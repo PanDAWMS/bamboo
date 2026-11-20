@@ -2072,7 +2072,9 @@ def runnable_fields_are_read(fragment: MapFragment) -> GateResult:
     for one in fragment.runnables:
         if RUN_CONDITION not in one.asked:
             continue
-        fields = [read_.partition(".")[2] for read_ in one.reads if read_.startswith("self.")]
+        # The field of self the read starts at: a read carried from a method run on a part of it,
+        # ``self.part.status``, reads the field ``part``.
+        fields = list(dict.fromkeys(read_.split(".")[1] for read_ in one.reads if read_.startswith("self.")))
         for bound in one.bound:
             file, _, name = bound.partition("::")
             for field in fields:

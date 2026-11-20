@@ -350,3 +350,139 @@ def test_the_return_lines_of_a_tree_are_read_once_and_are_its_returns():
     assert walked and runnable._return_lines(tree) == walked
     assert runnable._return_lines(tree) is runnable._return_lines(tree)
     assert runnable._return_lines(ast.parse("x = 1\n")) == frozenset()
+
+
+CARRIED = "pandaserver/taskbuffer/Carried.py"
+CARRIED_SOURCE = """\
+class Part:
+    def good(self):
+        return self.status == "ok"
+
+
+class Spec:
+    part: Part
+
+    def check_split_rule(self, key):
+        if self.splitRule is not None:
+            return key in self.splitRule.split(",")
+        return False
+
+    def useBuild(self):
+        return self.check_split_rule("useBuild")
+
+    def partGood(self):
+        return self.part.good()
+
+
+class SubSpec(Spec):
+    def useMerge(self):
+        return super().check_split_rule("useMerge")
+
+
+def text_of(x):
+    return x.upper
+
+
+def summed(t):
+    return text_of(t.a + t.b)
+
+
+def ping(t):
+    return t.x and pong(t)
+
+
+def pong(t):
+    return t.y and ping(t)
+
+
+class Driver:
+    def run(self, spec: Spec):
+        if spec.useBuild():  # B1
+            self.a = 1
+"""
+
+
+@pytest.fixture(scope="module")
+def carried(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[str, ...]]:
+    """Each definition of :data:`CARRIED_SOURCE`'s reads, as the judge reads them, by its name."""
+    tmp_path: Path = tmp_path_factory.mktemp("carried")
+    path = tmp_path / CARRIED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CARRIED_SOURCE)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    module = SourceModule(
+        package="pandaserver",
+        rel_path=CARRIED,
+        tree=parsed[1],
+        source=CARRIED_SOURCE,
+        blob_sha=blob_sha(CARRIED_SOURCE),
+    )
+    calls = sqlwrite.corpus_calls([module], {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {CARRIED: module.tree}
+    found: dict[str, tuple[str, ...]] = {}
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        judge = runnable._Judge(calls, record, trees)
+        for name in ("Spec.useBuild", "Spec.partGood", "SubSpec.useMerge", "summed", "ping", "pong"):
+            (target,) = runnable._defined(trees, f"{CARRIED}::{name}")
+            verdict = judge.of(target)
+            assert verdict.runnable, (name, verdict.stops)
+            found[name.rpartition(".")[2]] = verdict.reads
+    return found
+
+
+def test_a_method_reads_what_the_runnable_definitions_it_calls_read_of_its_object(
+    carried: dict[str, tuple[str, ...]],
+) -> None:
+    """``useBuild`` reads nothing itself; ``check_split_rule``, run on ``self``, reads ``self.splitRule`` -- and so
+    does ``super()``'s.  A constant argument reads nothing.  Run on ``self.part``, ``good``'s ``self.status`` is
+    ``self.part.status``."""
+    assert carried["useBuild"] == ("self.splitRule",)
+    assert carried["useMerge"] == ("self.splitRule",)
+    assert carried["partGood"] == ("self.part", "self.part.status")
+
+
+def test_a_value_made_of_what_is_handed_reads_each_name_it_spells_and_a_cycle_reads_all_of_it(
+    carried: dict[str, tuple[str, ...]],
+) -> None:
+    """``text_of`` reads ``x.upper`` of a sum of ``t``'s fields: not a chain, so ``t`` whole.  ``ping`` and ``pong``
+    run each other: each reads both fields, whichever is read first."""
+    assert carried["summed"] == ("t.a", "t.b", "t")
+    assert set(carried["ping"]) == set(carried["pong"]) == {"t.x", "t.y"}
+
+
+def test_the_fields_a_condition_s_definition_reads_through_what_it_runs_are_asked_of_its_class(
+    tmp_path: Path,
+) -> None:
+    """``spec.useBuild()`` in an arm's condition reads ``Spec``'s ``splitRule`` through ``check_split_rule``: the
+    field the class's :class:`FieldFrom` is asked for, as one it read itself would be."""
+    path = tmp_path / CARRIED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CARRIED_SOURCE)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    module = SourceModule(
+        package="pandaserver",
+        rel_path=CARRIED,
+        tree=parsed[1],
+        source=CARRIED_SOURCE,
+        blob_sha=blob_sha(CARRIED_SOURCE),
+    )
+    calls = sqlwrite.corpus_calls([module], {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    line = next(n for n, held in enumerate(CARRIED_SOURCE.splitlines(), 1) if held.rstrip().endswith("# B1"))
+    junction = JunctionNode(
+        name="m:B1",
+        map_id="m",
+        derived_from="v",
+        subject="Spec.status",
+        owner=f"{CARRIED}::run",
+        anchor=Anchor(package="pandaserver", file=CARRIED, line_start=line + 1),
+        branches=[Branch(outcome="B1", line=line + 1, path_condition=["spec.useBuild()"])],
+    )
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        fields = runnable.condition_fields([junction], {CARRIED: module.tree}, calls, record)
+    assert (f"{CARRIED}::Spec", "splitRule") in fields
