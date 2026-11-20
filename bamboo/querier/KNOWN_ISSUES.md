@@ -2008,6 +2008,20 @@ Asking such a writer by its rows' own texts around the key was measured and left
 holding no key, which the door then asks near the key's records (K60), a selection's whole cycle (NT-ready-stuck: 39
 asks of up to 209 strings).
 
+*Changed (P75's first step, the investigator's u4 NT-finishing-late 3, 2026-11-20):* a pass of a mark the method's
+calls share is read from the key's records alone (`Log.partial`), so rule 4 took no row missing from it as absent:
+getTasksToExecCommand_JEDI's pass at 089 21:41:07,262 (its one key row the orphan pickup's UPDATE, 4611) kept its
+command arms (4434-4469), and S2 stopped on "which way pass 1 went".  But a row printing the key in its message
+(4350 'start jediTaskID=N command=', 4386 'jediTaskID=N in status:') is in records asked by the key alone wherever it
+printed: where the door asked by the key alone, the log carries the key's class's identity columns
+(`Log.key_columns`), and `Run.would_print` counts such a row's absence in a cut run too, judged whole by the key's
+own searched span (`Row.prints_any`).  NT-finishing-late and MT-finishing-late: S2 reads every pass (70 in the
+latter) as running none of the arms that move the status, and the branch stops at S3 instead ("a guard the passes made
+false against every arm", none shown).  *Not read yet (P75's rest):* that the pass took the row by the orphan pickup
+and handed it to its caller, TaskCommando, which ran finish 7 ms later; S3 should take an arm whose loop's key row is
+absent (the loop never took the key) as the reason, not ask for a guard.  Records asked by strings (b253b8c's texts,
+marks) carry no key columns: their runs hold only the strings' lines.
+
 *Changed (W15, the investigator's u16, 2026-11-20):* the maker's selection's reading (`Rerun._waited_trigger`, P14's
 "the last such write for the key in the 10 minutes before the JobSpec was made") took any write its wakers' runs
 showed before the birth, and the records hold a waker's asked lines of the whole day: NJ-merging-late named

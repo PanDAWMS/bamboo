@@ -441,6 +441,10 @@ class Log:
     #: ``(machine, mark) -> heads`` of a narrowed mark's method asked with the key after them (``recorded._keyed_heads``):
     #: a row starting with one holds in a run of the mark only the key's lines
     keyed: dict[tuple[str, str], frozenset[str]] = field(default_factory=dict)
+    #: P75: where the records were asked by the key alone (no strings), the identity columns of the key's class
+    #: (``recorded._read``): a row printing one of them in its message is in these records wherever it printed, in a
+    #: run of a mark read from them alone too (:meth:`Run.would_print`)
+    key_columns: frozenset[str] = frozenset()
     notes: list[str] = field(default_factory=list)
     #: the machines a recorded listing says hold no file of the log (``no such log``): none of its runs is there (empty
     #: in a file handed in)
@@ -657,18 +661,23 @@ class Run:
         row that prints before it is missing whether it printed or not (a
         getJobs call's ``Start`` read as absent, and the call that sent the
         job was excluded).  A run whose mark holds the key is whole in it.  Nor in a run of a mark whose other records
-        were not asked (``Log.partial``), nor for a row of *func* a run asked for another's rows does not hold
+        were not asked (``Log.partial``) -- but for a row printing the key in its message, where the records were asked
+        by the key alone (``Log.key_columns``, P75: getTasksToExecCommand_JEDI's 4350 'start jediTaskID=N command=' is in
+        the key's records wherever it printed, so they, not its mark's, say whether the run is whole there) -- nor for a
+        row of *func* a run asked for another's rows does not hold
         (:meth:`holds`).  Nor in a line read alone (:attr:`alone`): its pass's other lines are not under it.
         """
         if self.alone:
             return False
         if self.log.extract_key and not keyed(self.log.extract_key).search(self.token):
             return False
-        if (self.machine, self.token) in self.log.partial:
+        # P75: a row printing the key is read in the key's own records, which hold its line wherever it printed
+        key_row = row is not None and bool(self.log.key_columns) and row.prints_any(self.log.key_columns)
+        if (self.machine, self.token) in self.log.partial and not key_row:
             return False
         if not self.holds(func, level, row):
             return False
-        if self.log.whole is not None and not self.log.whole(self.machine, self.token, self.first, self.last):
+        if self.log.whole is not None and not self.log.whole(self.machine, "" if key_row else self.token, self.first, self.last):
             return False
         rank = LEVEL_RANK.get(level)
         if rank is None:

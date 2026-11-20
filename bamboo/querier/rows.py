@@ -786,6 +786,11 @@ class Row:
             self.compiled[mode] = found
         return self.compiled[mode]
 
+    def prints_any(self, columns: frozenset[str]) -> bool:
+        """Whether a hole of this row's message holds one of *columns*, by the map's rows (``SkeletonHole.columns``):
+        a line of it holds that value (P75, ``Run.would_print``)."""
+        return any(set(getattr(h, "columns", None) or ()) & columns for r in self.map_rows for h in getattr(r, "holes", None) or ())
+
     def absence_counts(self, mode: str) -> bool:
         """Whether this row being missing from a run says it did not print."""
         if self.map_covers():

@@ -742,6 +742,10 @@ class RecordedLogs:
         log.partial = partial
         log.narrowed = narrowed
         log.keyed = keyed_heads
+        if not strings and cls is not None:
+            # P75: asked by the key alone, every line printing the key is here
+            log.key_columns = frozenset(next((t.identity_attrs for t in getattr(mapdump.fragment(), "tables", None) or []
+                                              if t.spec_class == cls and t.identity_attrs), []))
         if keyed_heads:
             heads = sorted({h for hs in keyed_heads.values() for h in hs})
             notes.append(f"{len(keyed_heads)} mark(s) asked for the key's own lines alone of a head whose next hole holds "

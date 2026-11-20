@@ -18239,6 +18239,36 @@ def test_p74_what_called_the_caller_is_read_by_the_linked_value_on_the_moving_pa
         "AtlasAnalWatchDog.doForWaitingJobs) are asked by the linked value (1 ask(s))"), got
 
 
+def test_p75_a_row_printing_the_key_is_shown_absent_in_a_cut_run_of_records_asked_by_the_key_alone(tmp_path):
+    """P75 (records.Run.would_print, Log.key_columns; the investigator's u4 NT-finishing-late 3): a pass of
+    getTasksToExecCommand_JEDI's shared mark is read from the key's records alone (Log.partial), so a DEBUG row missing
+    from it says nothing -- but 4350 'start jediTaskID=N command=' prints the key, and the records asked by the key alone
+    hold its line wherever it printed: its absence counts, judged whole by the key's own searched span.  Not where the
+    records were asked by other strings (no key_columns), nor for a row printing no key column."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier.records import Log, Record, Run
+
+        mark = "getTasksToExecCommand_JEDI < vo=None label=None >"
+        rec = Record(file="f", lineno=1, stamp="2026-11-13 21:41:07,262", logger="l", level="DEBUG", token=mark,
+                     message="UPDATE ... WHERE jediTaskID=:jediTaskID", machine="aipanda089.cern.ch")
+        whole = lambda machine, token, first, last: token == ""  # the key's span searched whole, the mark's not
+        def run(key_columns):
+            log = Log(path="panda-JediDBProxy.log", records=[rec], whole=whole, key_columns=key_columns,
+                      partial={("aipanda089.cern.ch", mark): "a mark the method's calls share"})
+            return Run(log, mark, [rec], [rec])
+        key_row = N(func="getTasksToExecCommand_JEDI", prints_any=lambda cols: "JediTaskSpec.jediTaskID" in cols)
+        other_row = N(func="getTasksToExecCommand_JEDI", prints_any=lambda cols: False)
+        keyed = run(frozenset({"JediTaskSpec.jediTaskID"}))
+        print(json.dumps({"key row": keyed.would_print("DEBUG", "getTasksToExecCommand_JEDI", key_row),
+                          "other row": keyed.would_print("DEBUG", "getTasksToExecCommand_JEDI", other_row),
+                          "asked by strings": run(frozenset()).would_print("DEBUG", "getTasksToExecCommand_JEDI", key_row)}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"key row": True, "other row": False, "asked by strings": False}, got
+
+
 def test_p76_the_makers_passes_between_its_wakers_last_write_and_the_birth_are_grouped_by_the_rows_they_printed(tmp_path):
     """P76's rest (rerun._maker_passes, the investigator's u16 NJ-merging-late 3): JobGeneratorThread.runImpl, whose
     run's mark holds the task, is asked by its marks from the waker's last write to the merge job's birth; its passes
