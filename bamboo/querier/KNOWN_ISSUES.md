@@ -2835,6 +2835,18 @@ the host, and the reading goes on there as above.  None, in logs read whole, eac
 cloud are recorded by insertNewJob's "inserted <PandaID>" in runImpl's storeJobs; panda-DBProxy.log and
 panda-JediDBProxy.log are asked of every machine (2 asks).  NR-J gshare stops at H2 on reassignShare (P40) before.
 
+*Changed (P43's next step, 2026-11-20, the investigator's u15 NR-J cloud 1):* the records answered those asks, and
+insertNewJob's run of the new job's PandaID was on 081 alone, but no JobGenerator pass held it inside its call at 845:
+insertNewJob prints under `<JediTaskID=N idPool=M>`, which every call for the task shares, and no entry row cuts it,
+so the run held calls from 08:31 to 12:06.  Where no entry row cuts such a run at the row, the call at the row is the
+span of the records holding the key, where they all lie within EDGE of it (`key_call`): a new row's own key is printed
+by the one call that inserted it.  NR-J cloud now names the JobGenerator pass at the row (081, 09:10:16,702 ..
+09:10:27,188, insertNewJob's run inside its call at 845) for each of the four arms.  *Not read:* which arm ran.  None of
+doGenerate, doGenerateBuild and doGeneratePrePro prints in the pass (doGenerate's rows print with time profiling only),
+and their tests read the task's columns (`taskSpec.cloud_as_vo()`, `usePrePro()`, `useBuild()`), whose row the rows
+file does not hold (it holds the job's only).  Measured on the 26 of the investigator's 47 that read a row's recorder:
+only NR-J cloud moves.
+
 ### K68. A local printed before an arm on every path is read by the arm's guards, through a conversion too
 
 H2's step 5 (`which_ran.judge`) reads an arm's guards (`pathcond.arm_condition`) in what the run printed: a column

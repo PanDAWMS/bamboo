@@ -2475,6 +2475,18 @@ class Blocked:
     stopped: tuple[str, ...] = ()
 
 
+def key_call(run: Run, lo: str, hi: str) -> Run | None:
+    """P43: the call of a method at a row, out of its run under a mark every call shares with no entry row cutting it
+    (insertNewJob's ``<JediTaskID=N idPool=M>``, its calls of one task over hours): the span of the records holding the
+    key (``Run.found_by``), where they all lie within *lo* .. *hi* -- a new row's own key (its PandaID) is printed by
+    the one call that inserted it.  None where the key's records reach past the span, or there are none."""
+    if not run.found_by or run.found_by[0].stamp[:19] < lo or run.found_by[-1].stamp[:19] > hi:
+        return None
+    first = next(k for k, x in enumerate(run.records) if x is run.found_by[0])
+    last = next(k for k, x in enumerate(run.records) if x is run.found_by[-1])
+    return run.part(first, last + 1)
+
+
 class LoopOff(NamedTuple):
     """An arm kept off by the loop around it (:meth:`Rerun._loop_not_at_key`): the ``for`` at *loop* over *over* (the
     map's selection at *site* whose rows it walks, 0 where none), whose row *start*, printed in every turn that runs the
@@ -7127,7 +7139,10 @@ class Rerun:
             parts = [p for m, lines in methods if of_mover(r, m)
                      for p in passes_of(R.function(m.partition("::")[0], m.partition("::")[2], lines), r, self.mode)[0]
                      if p is not r]
-            cut += [p for p in parts if at_window(p, (state["time"], state["time"]))] or [r]
+            at_row = [p for p in parts if at_window(p, (state["time"], state["time"]))]
+            if not at_row and (call := key_call(r, lo, hi)) is not None:
+                at_row = [call]
+            cut += at_row or [r]
         inner = cut
         if not inner:
             columns = set(self._key_columns(subject, key))

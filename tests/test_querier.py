@@ -22430,3 +22430,31 @@ def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_hande
     # the worker's log asked on the pass's machine by the worker's marks holding the key, from its print there to the move
     assert got["asked"] == ["5", ["panda-W.log"], ["2026-01-01 00:00:01", "2026-01-01 00:00:02"], "", ["< taskID=5 >"],
                             {"owners": ["pandajedi/w.py::Worker.runImpl"]}], got
+
+
+def test_p43_the_call_at_the_row_is_cut_out_of_a_run_whose_mark_every_call_shares_by_the_keys_records(tmp_path):
+    """P43 (rerun.key_call; the investigator's u15 NR-J cloud 1): insertNewJob prints under ``<JediTaskID=N idPool=M>``,
+    which every call for the task shares, and no entry row cuts its run: the run of the new job's PandaID held calls
+    from 08:31 to 12:06, so no JobGenerator pass held it inside its call at 845.  The call at the row is the span of the
+    records holding the key, where they all lie within EDGE of the row; none where they reach past it."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from bamboo.querier import rerun
+        from bamboo.querier.records import Log, Record, Run
+
+        mark = "insertNewJob <JediTaskID=5 idPool=1>"
+        rec = lambda stamp, text: Record(file="f", lineno=1, stamp=stamp, logger="l", level="DEBUG", token=mark,
+                                         message=text, machine="aipanda081.cern.ch")
+        records = [rec("2026-11-14 08:31:28,924", "resource_type is set to SCORE"), rec("2026-11-14 08:31:28,928", "inserted 1"),
+                   rec("2026-11-14 09:10:22,810", "resource_type is set to SCORE"), rec("2026-11-14 09:10:22,811", "inserted 77"),
+                   rec("2026-11-14 09:10:22,814", "77 all OK"), rec("2026-11-14 10:11:10,911", "inserted 2")]
+        log = Log(path="panda-JediDBProxy.log", records=records)
+        run = Run(log, mark, records, [records[3], records[4]])
+        call = rerun.key_call(run, "2026-11-14 09:00:23", "2026-11-14 09:20:23")
+        late = rerun.key_call(run, "2026-11-14 09:00:23", "2026-11-14 09:10:21")
+        spread = rerun.key_call(Run(log, mark, records, [records[1], records[3]]), "2026-11-14 09:00:23", "2026-11-14 09:20:23")
+        print(json.dumps({"call": [r.message for r in call.records], "found": len(call.found_by), "late": late is None,
+                          "spread": spread is None}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"call": ["inserted 77", "77 all OK"], "found": 2, "late": True, "spread": True}, got
