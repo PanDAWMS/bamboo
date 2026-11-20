@@ -486,6 +486,8 @@ TEMPLATES: dict[str, str] = {
     # H-3 at an H2 row (rerun._jedi_only_off)
     "not-its-row-a-jedi-writer": "it runs in JEDI's processes alone (every route into it passes {sites:join=, }), and the row was recorded on {host}, a {service} machine as the records say (H-3)",
     "why-the-caller-ran-on-the-row-only": "what made {caller} run on the row: none of its passes from {start} to {end} took it, and what makes it run on the row -- its own selection, or a caller past hop {hop} of the map's two -- is not read here (KNOWN_ISSUES.md K55)",
+    # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
+    "the-caller-did-not-run-on-the-row": "{caller} ran on the row neither from {start} to {end} (hop {hop}) nor at the move: no way through it took the row to {mover}",
     "for-an-agent-s-cycles": "for {agent}'s cycles around its call to {callee}, by {strings:rjoin=, } (its lines hold no key), on every machine",
     "ran-when-an-agent-s-cycle-took-it": "{caller} ran on the row when {agent}'s cycles took it: {takes:join=; }{before:join=}{kept:join=}{refused}{idle}; premises: {premises:join=; }{unknown:join=}",
     "for-a-callee-by-a-linked-value": "for {callee}'s runs by the row's linked {column} values, from {start} to {end}",

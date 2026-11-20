@@ -11438,7 +11438,8 @@ class Rerun:
         only where the window was searched whole, every log of it was asked and every line of its runs holds the key
         (its marks do) -- then up once to the callers ``called_from`` lists for it (hop 1's, at hop 2); else, where its
         passes that moved the row (*moving*) came from an agent's cycles, why they ran when they did ((C),
-        :meth:`_agent_cycles`); else it stops."""
+        :meth:`_agent_cycles`); else the branch is excluded (P49): no way through it took the row.  It stops where a
+        premise fails."""
         func = c.owner.split("::")[-1]
         start, end = up.window
         premises: dict[str, dict[str, Any]] = {"window": self._searched_whole(to_hand, asking, asking, [], holes, None),
@@ -11475,6 +11476,14 @@ class Rerun:
             return None
         if moving and self._caller_waker_turn(c, up):
             return None
+        if up.before is not None and not moving:
+            # P49 (the investigator's u5): a value that moved, and it ran on the row neither in the stay nor at the move
+            # (no pass of it ending then or later): no way through it took the row, and the branch ends there, excluded
+            # as a mover with no pass in the stay is -- the hand reads AtlasProdWatchDog's doActionForReassign so in
+            # NT-assigning-late.  A caller with a pass at the move (the one that moved it: why not before is the
+            # question), or a stuck value's (why it did not run on the row is), stops as before
+            raise Excluded(T.at(self.hop, T.Said("the-caller-did-not-run-on-the-row", {
+                "caller": func, "start": start, "end": end, "mover": up.mover.split("::")[-1], "hop": c.hop})))
         self.need(T.Said("why-the-caller-ran-on-the-row-only", {"caller": func, "start": start, "end": end, "mover": up.mover.split("::")[-1],
                                                                  "hop": c.hop}), None, "K55")
 

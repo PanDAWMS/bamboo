@@ -2269,6 +2269,16 @@ followed, a call) reads nothing.  The first build read the selections from the m
 selection's rows are the only way in: NT-toincexec-late took getConfigValue@355's rows as handing TaskCommando a task
 (withdrawn before commit).
 
+*Changed (P49, 2026-11-20, the investigator's u5):* a caller shown not to have run on the row (window searched whole,
+every log asked, its marks holding the key), past the hops read and with no reading of a moving pass through it, of a
+value that moved, and with no pass of it ending at the move or later either, is excluded: no way through it took the
+row, as a mover with no pass in the stay is.  It stopped on what made it run on the row.  NT-assigning-late's
+doActionForReassign (AtlasProdWatchDog, no line of the task in the stay; the hand reads it so), NJ-defined-late's and
+NJ-pending-late's update_job.  Not so: a caller with a pass at the move -- the one that moved it, whose not running
+before is the question (NJ-starting-late's run, NJ-merging-late's updateUnmergedJobs: a first build excluded them, and
+NJ-starting-late's whole run read as ended, its P45 stage hidden) -- nor a stuck value's caller, whose not running on
+the row is what kept the value (MT-scouting-stuck, MT-exhausted-stuck, NJ-transferring-stuck): those stop as before.
+
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
 A status's arm its run shows ran (H2's positive, K54) with no guard of its own ran because a call of its function's

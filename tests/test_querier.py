@@ -9846,7 +9846,7 @@ def test_up_reads_the_callers_passes_on_the_row_where_no_pass_of_the_mover_took_
                     else:
                         got[name] = ["callers", q.mover, q.entries, q.up, list(q.window)]
                 except rerun.Stop as e:
-                    got[name] = ["stop", str(e), e.code]
+                    got[name] = ["excluded" if isinstance(e, rerun.Excluded) else "stop", str(e), e.code]
                 got[name + ": asked"] = [list(r.asked[0].window), list(r.asked[0].strings), str(r.asked[0].why)] if r.asked else []
 
             # every pass of the caller on the row before the move went another way: S3 reads its call's guard
@@ -9855,6 +9855,7 @@ def test_up_reads_the_callers_passes_on_the_row_where_no_pass_of_the_mover_took_
             u2("it called", a, [before, moving], chosen=8)
             # no pass of it on the row: at hop 2 nothing further is listed; at hop 1 U1 goes up once
             u2("none, hop 2", a, [moving])
+            u2("none at all, hop 2", a, [])
             d = rerun.Caller(f"{M}::d", [18], 1, "marks", ("d < PandaID=1 >",))
             u2("none, hop 1", d, [moving])
             u2("none, hop 1, gone up", d, [moving], callers=rerun.Callers(**{**up.__dict__, "up": f"{M}::x"}))
@@ -9894,8 +9895,13 @@ def test_up_reads_the_callers_passes_on_the_row_where_no_pass_of_the_mover_took_
     assert got["none, hop 2"] == ["stop", "U2: what made a run on the row: none of its passes from 2026-10-29 09:06:09 to "
                                   "2026-10-29 13:33:46 took it, and what makes it run on the row -- its own selection, or a "
                                   "caller past hop 2 of the map's two -- is not read here (KNOWN_ISSUES.md K55)", "K55"]
+    # P49: no pass on the row in the stay nor at the move: no way through it took the row, the branch is excluded
+    assert got["none at all, hop 2"] == ["excluded", "U2: a ran on the row neither from 2026-10-29 09:06:09 to "
+                                         "2026-10-29 13:33:46 (hop 2) nor at the move: no way through it took the row to f",
+                                         None]
     assert got["none, hop 1"] == ["callers", f"{m}::d", [f"{m}:15"], f"{m}::d", ["2026-10-29 09:06:09", "2026-10-29 13:33:46"]]
-    assert got["none, hop 1, gone up"][0] == "stop" and "past hop 1" in got["none, hop 1, gone up"][1]
+    # d has no pass at all (the run asked is a's): gone up already, its branch is excluded too (P49)
+    assert got["none, hop 1, gone up"][0] == "excluded" and "(hop 1) nor at the move" in got["none, hop 1, gone up"][1]
     assert got["none, by the key alone"] == [
         "stop", "U2: a pass of b on the row from 2026-10-29 09:06:09 to 2026-10-29 13:33:46: none found, and not ruled out: "
         "prints: asked by the key alone, a pass of it printing no line with the key is not found (KNOWN_ISSUES.md K55)", "K55"]
