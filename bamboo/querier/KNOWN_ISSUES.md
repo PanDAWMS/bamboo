@@ -1829,6 +1829,21 @@ design):* the END says two more things, read from the records, with no reading o
   before the key's hole, on that machine alone, over those seconds; an ask no record answers is kept, with no stop.
   TaskCommando on aipanda089 got 5 tasks at 16:16:36,033, and its pass on the row began at 16:16:45,041.
 
+*Changed (P17's second form, 2026-11-20, the investigator's u2 NT-passed-late 4):* where the selections passed over
+before the first take, and the take, fit the selecting function's own lock (`agents.lock_of`: `lockedTime < now - W`,
+set to the clock by its take), and no take with no pass after was read off a write (`_unrun_takes`), the END's kept
+part says so (`Rerun._unprinted_lock`): the lock was set on the row between the last passed selection's start less W
+and the take's return less W, by a take that prints no key (getTasksToBeFinished_JEDI's 1628), so which selection set
+it is not told; the selections of the row's label on any machine whose span meets that interval are named -- but one
+that returned no row -- each with whether the worker ran a pass on the row on its machine after it and before the
+take, asked by the worker's marks holding the key there.  NT-passed-late: 75 selections from 14:05:24 to 14:15:17 and
+the take at 14:15:36 fit a lock set from 14:05:17 to 14:05:36, when only aipanda088's (got 25) and aipanda082's (got 3)
+selections ran, neither followed by a pass on the row there -- the hand's reading.  NT-toabort-late names one
+(aipanda091's, got 27), NT-breaking-late five; no ask is added.  *Not read:* why the cycle that set it did not hand
+the row on (NT-prepared-late's aipanda088 process stopped and came back under a new pid, P51; the pid's meaning is not
+in the map), and the lock read is the querier's own read of the selecting function's SQL text (`lock_of`), not the
+map's term tree, which states the same width.
+
 *Changed (A2, 2026-11-15, out/gm/qk-design.md, design A, tmaeno "OK" 2026-11-15):* where no pass of a late mover took
 the row before the one that moved it on, and the key each write of its arms takes the row by comes only from rows of
 selections on another table the map's `wakers` write -- getTasksToExecCommand_JEDI's 4483 by 4339's

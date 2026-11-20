@@ -22545,3 +22545,59 @@ def test_p77_the_waker_write_s_pass_mark_names_the_object_whose_end_kicked_it_an
     # Closer alone is asked, by its mark, on the write's machine; copyArchive's main has no mark holding the job's key
     assert got["asked"][0] == ["77", ["panda-closer.log"], "aipanda099.cern.ch", ["2026-11-14 17:34:56", "2026-11-14 17:54:56"],
                                ["-77"]], got
+
+
+def test_p17_the_selections_passed_over_and_the_take_fit_the_selecting_function_s_own_unprinted_lock(tmp_path):
+    """P17 (rerun._unprinted_lock; the investigator's u2 NT-passed-late 4): the selections passed over from 14:05:24
+    to 14:15:17 and the take at 14:15:36 fit getTasksToBeFinished_JEDI's own lock (10 min), which its take prints no
+    key for, set between the last passed one's start less 10 min and the take less 10 min.  The selections in that span
+    are named -- but one that returned no row -- each with whether the worker ran a pass on the row there after it
+    before the take (asked by the worker's marks; an ask the records lack kept).  None where the span is empty."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        pick = lambda m, after, at, count: N(machine=f"{m}.cern.ch", mark="<t>", label="user", after=f"2026-11-13 {after}",
+                                             at=f"2026-11-13 {at}", count=count)
+        p88, p82, p84 = pick("aipanda088", "14:05:24,754", "14:05:26,001", "25"), pick("aipanda082", "14:05:26,886", "14:05:26,977", "3"), \\
+            pick("aipanda084", "14:05:30,000", "14:05:30,100", "0")
+        late = pick("aipanda081", "14:15:17,000", "14:15:17,499", "4")
+        first = pick("aipanda085", "14:15:35,681", "14:15:36,290", "20")
+        picks = {"aipanda088.cern.ch": [p88], "aipanda082.cern.ch": [p82], "aipanda084.cern.ch": [p84],
+                 "aipanda081.cern.ch": [late], "aipanda085.cern.ch": [first]}
+        worker = "pandajedi/jediorder/PostProcessor.py::post_process_tasks"
+        rerun.key_marks = lambda owner, line, cls, key: ("<jediTaskID=5>",)
+        rerun.owners_of = lambda ids: {}
+        rerun.of_mover = lambda run, owner: True
+        asked = []
+
+        def ask(key, names, asking, owners, quiet=False):
+            asked.append([asking.machine, list(asking.window), list(asking.strings)])
+            if asking.machine.startswith("aipanda082"):
+                return {}, [(N(key="k"), "")], {}
+            return {"panda-PostProcessor.log": []}, [], {}
+
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.unanswered = [], "U2", []
+        r.args = N(key="5", subject="JediTaskSpec.status")
+        r.logs = N(names=lambda files: ["panda-PostProcessor.log"])
+        r.files_of = lambda owner, today, lines: ["PostProcessor.log"]
+        r._ask = ask
+        r._keep_unanswered = lambda m: r.unanswered.extend(m)
+        lock = N(span=datetime.timedelta(minutes=10), term="lockedTime<:timeLimit")
+        c, sel = N(owner=worker, lines=[132]), N(callee="getTasksToBeFinished_JEDI")
+        said = r._unprinted_lock(c, sel, picks, "user", [p88, p82, p84, late], first, lock)
+        none = r._unprinted_lock(c, sel, picks, "user", [p88, late], pick("aipanda085", "14:15:10,000", "14:15:10,100", "2"), lock)
+        print(json.dumps({"said": T.text(said), "none": none is None, "asked": asked, "kept": len(r.unanswered)}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (
+        "the 4 selection(s) passed over before it and the take at 2026-11-13 14:15:36,290 fit getTasksToBeFinished_JEDI's own "
+        "lock (lockedTime<:timeLimit, 0:10:00) set on the row between 2026-11-13 14:05:17 and 2026-11-13 14:05:36, which its "
+        "take prints no key for: the selections then were aipanda088's from 2026-11-13 14:05:24,754 to 2026-11-13 14:05:26,001 "
+        "(got 25), no pass of post_process_tasks on the row there after it before the take; aipanda082's from 2026-11-13 "
+        "14:05:26,886 to 2026-11-13 14:05:26,977 (got 3), the worker's passes there not in the records: asked (P17)"), got
+    assert got["none"] and got["kept"] == 1, got
+    assert got["asked"][0] == ["aipanda088.cern.ch", ["2026-11-13 14:05:26", "2026-11-13 14:15:36"], ["<jediTaskID=5>"]], got

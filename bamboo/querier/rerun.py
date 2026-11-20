@@ -11866,6 +11866,10 @@ class Rerun:
             kept.append(T.Said("kept-off-by-the-lock", {"n": len(between), "machines": len({q.machine for q in between}),
                                                         "start": take.at[:23], "end": (nxt.after or nxt.at)[:23], "callee": sel.callee,
                                                         "span": str(lock.span), "term": lock.term, "bound": lock.bound, "sets": lock.sets}))
+        # P17's second form: the selections passed over and the first take fit the selecting function's own lock, which
+        # prints no key, set by one of its selections in the span the lock's width leaves
+        if passed and not unrun and lock is not None and (fits := self._unprinted_lock(c, sel, picks, label, passed, first, lock)):
+            kept.append(fits)
         premises = [T.Said("one-process-a-label", {"agent": sel.agent_name, "label": label or "every label",
                                                   "machines": sorted({pick.machine.split(".")[0] for pick, _ in takes})})]
         premises += refused_premises
@@ -11909,6 +11913,53 @@ class Rerun:
                                                              "before": before, "kept": kept, "refused": refused,
                                                              "idle": idle_said, "premises": premises, "unknown": not_known}))
         return True
+
+    def _unprinted_lock(self, c: Caller, sel, picks: dict, label: str, passed: list, first, lock) -> T.Said | None:
+        """P17 (the investigator's u2 NT-passed-late 4, NT-prepared-late 3): the selections *passed* over before the
+        first take *first*, and the take, fit the selecting function's own lock (*lock*: ``lockedTime < now - W``, set to
+        the clock by its take) set on the row between the last passed selection's start less W and the take's return
+        less W: a selection before that would have found the lock off, the take after it on.  Its take prints no key
+        (getTasksToBeFinished_JEDI's 1628), so which selection set it is not told; the agent's selections (any machine,
+        the row's label) whose span meets that interval are named, each with whether the worker ran a pass on the row
+        on its machine after it and before the take -- asked by the worker's marks holding the key there, an ask the
+        records lack kept; one that returned no row locked none and is left out.  NT-passed-late: 75 selections from 14:05:24 to 14:15:17 and the take at 14:15:36 fit a lock
+        set from 14:05:17 to 14:05:36, when aipanda088's (got 25) and aipanda082's (got 3) selections ran, neither
+        followed by a pass on the row there.  None where no selection meets the interval."""
+        width = lock.span
+        lo = max(W.when(q.after or q.at) for q in passed) - width
+        hi = W.when(first.at) - width
+        if lo >= hi:
+            return None
+        # a selection that returned no row locked none
+        cands = sorted((q for qs in picks.values() for q in qs if (not label or q.label == label)
+                        and W.when(q.after or q.at) < hi and W.when(q.at) >= lo and q is not first
+                        and str(q.count).strip() != "0"), key=lambda q: q.at)
+        if not cands:
+            return None
+        cls = self.args.subject.partition(".")[0]
+        files = self.logs.names(self.files_of(c.owner, [], list(c.lines)))
+        marks = tuple(sorted({m for line in c.lines for m in key_marks(c.owner, line, cls, self.args.key)}))
+        said: list[T.Said] = []
+        for q in cands:
+            asking = W.Asking((q.at[:19], first.at[:19]), q.machine, T.Said("for-the-worker-s-pass-after-a-lock", {
+                "worker": c.owner.split("::")[-1], "machine": q.machine.split(".")[0], "start": q.at[:23],
+                "end": first.at[:23]}), marks)
+            runs, missed, _ = self._ask(self.args.key, files, asking, owners_of([c.owner]), quiet=True) if files else ({}, [], {})
+            if missed:
+                self._keep_unanswered(missed)
+                after: T.Said = T.Said("its-worker-pass-after-asked", {})
+            else:
+                hits = sorted(r.first for rs in runs.values() for r in rs if of_mover(r, c.owner)
+                              and r.machine == q.machine and q.at[:23] < r.first[:23] < first.at[:23])
+                after = (T.Said("its-worker-pass-after", {"worker": c.owner.split("::")[-1], "at": hits[0][:23]}) if hits
+                         else T.Said("no-worker-pass-after", {"worker": c.owner.split("::")[-1]}) if files
+                         else T.Said("its-worker-pass-after-not-read", {}))
+            said.append(T.Said("a-selection-that-may-have-locked", {
+                "machine": q.machine.split(".")[0], "after": (q.after or q.at)[:23], "at": q.at[:23], "count": q.count,
+                "after_it": after}))
+        return T.Said("kept-off-by-an-unprinted-lock", {
+            "n": len(passed), "take": first.at[:23], "callee": sel.callee, "term": lock.term, "span": str(width),
+            "lo": f"{lo:%Y-%m-%d %H:%M:%S}", "hi": f"{hi:%Y-%m-%d %H:%M:%S}", "selections": said})
 
     def _worker_before(self, c: Caller, fn: R.Function, pick, p) -> T.Said | str:
         """P8 (the investigator's u1 NT-toincexec-late step 3): the worker *c*'s passes on other rows on the machine of
