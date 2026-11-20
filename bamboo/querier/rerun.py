@@ -12795,6 +12795,69 @@ class Rerun:
             return None
         return _kept_lines(ek) & moving
 
+    def _rewrote_observed(self, q: Blocked) -> bool:
+        """P53's rest (the investigator's u6 NT-throttled-late 4): every pass that ran none of the arms printed a row of
+        its function holding the question's key in a hole whose name the call right after it hands on -- no statement
+        between that may leave -- into a function S1 read as writing only the observed value (``writes only it``, P56):
+        on the key, the pass took the way that writes the value the row holds again (or whose call refused the row), so
+        no way of it moved the row.  AtlasAnalWatchDog.doForPreStaging prints 180 ``action=throttle_{transferType}
+        jediTaskID={taskID} ...`` and calls ``throttleTask_JEDI(taskID, ...)`` at 182, which sets a task 'throttled':
+        NT-throttled-late's passes throttled the task again, the hand's 'throttle tried again and again'.  Why the pass
+        took that way (the user's transfer over its limit) is not read here.  Ends the branch; False where a pass is not
+        so read."""
+        fn = q.fn
+        node = getattr(fn, "node", None)
+        only = {_bare(e["owner"]) for e in (getattr(self, "result", None) or {}).get("movers") or []
+                if e.get("verdict") == "writes-only-it"}
+        args = getattr(self, "args", None)
+        if node is None or not only or args is None or not q.passes or any(p is None for p in q.passes):
+            return False
+        keeping: dict[int, set[str]] = {}
+        for callee, (lines, _) in _callees_by_line(f"{fn.rel}::{pathcond.qualified_name(node)}").items():
+            if _bare(callee) in only:
+                for line in lines:
+                    keeping.setdefault(line, set()).add(_bare(callee).split("::")[-1])
+        if not keeping:
+            return False
+        rows = {r.line: r for r in fn.rows}
+        found = []
+        for run in q.passes:
+            sn = R.claim([R.seen(fn, run, self.mode)])[0]
+            got = None
+            for line, placed in sorted(sn.unambiguous.items()):
+                row = rows.get(line)
+                parent = getattr(row.stmt, "parent", None) if row is not None else None
+                block = R.block_of(parent, row.stmt) if parent is not None and row is not None else None
+                if row is None or block is None:
+                    continue
+                names = {expr for i in placed for expr, value in row.capture(run.records[i]).items()
+                         if expr.isidentifier() and str(value).strip() == args.key}
+                if not names:
+                    continue
+                after = block[1][block[1].index(row.stmt) + 1:]
+                for st in after:
+                    calls = [c for c in ast.walk(st) if isinstance(c, ast.Call) and c.lineno in keeping]
+                    handed = [c for c in calls if any(isinstance(a, ast.Name) and a.id in names
+                                                      for a in [*c.args, *(k.value for k in c.keywords)])]
+                    if handed:
+                        got = (line, handed[0].lineno, sorted(keeping[handed[0].lineno]),
+                               run.records[placed[0]].span)
+                        break
+                    if R.may_divert(st):
+                        break
+                if got is not None:
+                    break
+            if got is None:
+                return False
+            found.append(got)
+        for n, (line, call, callees, span) in enumerate(found, 1):
+            self.say(f"  pass {n}: printed {line} with the key ({span}), then called {callees} at {call}")
+        self.end(T.Said("rewrote-the-observed-value", {
+            "fn_name": fn.shown, "n": len(found), "rows": sorted({f[0] for f in found}),
+            "calls": sorted({f[1] for f in found}), "callees": sorted({c for f in found for c in f[2]}),
+            "observed": getattr(args, "observed", "")}))
+        return True
+
     def _left_on_values(self, q: Blocked) -> bool:
         """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it
         (:meth:`_exit_by_printed`), each exit keeping the pass from every arm (:meth:`_kept_by_exit`): no arm was come
@@ -13033,6 +13096,8 @@ class Rerun:
             self.need(self._lock_timeline(q) or T.Said("every-pass-stopped-in-a-call", {
                 "n": len(q.passes), "func": fn.shown, "calls": sorted(set(q.stopped))}), None)
         if q.chosen_by and all(q.chosen_by) and self._left_on_values(q):
+            return None
+        if q.exit_line is None and q.left_by and self._rewrote_observed(q):
             return None
         if q.exit_line is None:
             # every pass ran none of the arms: what settles a guard is the path of the exit a pass was shown to leave by,

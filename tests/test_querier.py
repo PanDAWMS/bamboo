@@ -22791,3 +22791,82 @@ def test_p50_a_count_printed_before_an_exit_s_test_reads_the_test_and_sends_the_
     assert first is not None and first["exit"] == first_exit and first["row"] == data - 4, got
     assert got["grow"] is None and got["guarded"] is None, got
     assert got["continue"] is None and got["return"] == [arm], got
+
+
+_REWROTE = """
+class Dog:
+    def __init__(self):
+        self.logger = logger
+
+    def run(self, tasks, held):
+        self.logger.debug("start")
+        for taskID in tasks:
+            self.logger.debug(f"action=throttle jediTaskID={taskID}")
+            diag = "throttled"
+            self.buffer.throttleTask(taskID, diag)
+        for taskID in held:
+            self.logger.debug(f"action=release jediTaskID={taskID}")
+            self.buffer.release(taskID)
+
+    def checked(self, tasks):
+        self.logger.debug("start")
+        for taskID in tasks:
+            self.logger.debug(f"action=throttle jediTaskID={taskID}")
+            self.check(taskID)
+            self.buffer.throttleTask(taskID, "x")
+"""
+
+
+def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_value_kept_it(tmp_path):
+    """P53's rest (rerun._rewrote_observed; the investigator's u6 NT-throttled-late 4): AtlasAnalWatchDog's
+    doForPreStaging prints ``action=throttle_... jediTaskID={taskID}`` at 180 and calls throttleTask_JEDI(taskID, ...)
+    at 182, which S1 reads as writing only 'throttled'.  Every pass that ran no arm and printed such a row for the key,
+    the call handing the key's name right after it, kept the value: the branch ends.  A pass printing the row for
+    another key only, or one with a call between that may leave, is not so read."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandajedi" / "d.py").write_text(_REWROTE)
+    lines = _REWROTE.splitlines()
+    throttle = lines.index("            self.buffer.throttleTask(taskID, diag)") + 1
+    printed = throttle - 2
+    release = lines.index("            self.buffer.release(taskID)") + 1
+    checked_call = lines.index('            self.buffer.throttleTask(taskID, "x")') + 1
+
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:0{n},00{n} panda.log.X: DEBUG    <M> {t}\n" for n, t in enumerate(texts)))
+
+    log("kept.log", ["start", "action=throttle jediTaskID=5"])
+    log("other.log", ["start", "action=throttle jediTaskID=7"])
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        rerun.mapdump = N(fragment=lambda: N())
+        run = lambda name: runs_for(read_log(name), "M")[0]
+        got = {}
+        for func, name, calls in (("run", "kept.log", [THROTTLE]), ("run", "other.log", [THROTTLE]),
+                                  ("checked", "kept.log", [CHECKED])):
+            fn = R.function("pandajedi/d.py", func, within=[RELEASE] if func == "run" else [CHECKED])
+            rerun._callees_by_line = lambda owner, depth=6, toward=None, c=calls: {
+                "pandajedi/t.py::TaskModule.throttleTask_JEDI": (set(c), 2)}
+            r = object.__new__(rerun.Rerun)
+            r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {}, [], "S3"
+            r.ends, r.rests, r.end_code = [], [], None
+            r.result = {"movers": [{"owner": "pandajedi/t.py::TaskModule.throttleTask_JEDI", "verdict": "writes-only-it"}]}
+            r.args = N(key="5", observed="throttled")
+            q = rerun.Blocked(fn, None, [run(name)], [None], [rerun.Arm(RELEASE, ["running"], [])], left_by=(RELEASE,))
+            got[f"{func} {name}"] = [r._rewrote_observed(q), [str(w) for _, w in r.ends]]
+        print(json.dumps(got))
+        """.replace("THROTTLE", str(throttle)).replace("RELEASE", str(release)).replace("CHECKED", str(checked_call))))
+    got = json.loads(out.splitlines()[-1])
+    kept, ends = got["run kept.log"]
+    assert kept is True and len(ends) == 1, got
+    assert ends[0] == (f"every pass (1) of run ran none of its arms, and on the key printed {printed} and then called "
+                       f"throttleTask_JEDI at {throttle}, which writes only 'throttled' (S1): it kept the "
+                       "value, or its call refused the row; why it took that way is not read here"), ends
+    assert got["run other.log"] == [False, []], got
+    assert got["checked kept.log"] == [False, []], got

@@ -2182,6 +2182,17 @@ setScoutJobDataToTasks_JEDI@3578 took it at 17:20:39 on aipanda086 (3588).  Only
 read already are looked at (`_runs_memo`): an ask here would be one for every statement L2 leaves not settled.
 Measured on the 47 against u17's: those two cases move, besides P77's and P17's; no END, STOP or ask from it.
 
+*Changed (P53's rest, 2026-11-20, the investigator's u6 NT-throttled-late 4):* S3 (`_rewrote_observed`) ends where
+every pass that ran none of the arms printed a row of its function holding the question's key, in a hole whose name
+the call right after it hands on (nothing between that may leave), into a function L2 read as "writes only it": on the
+key the pass took the way that writes the value the row holds again, or its call refused the row.  AtlasAnalWatchDog's
+doForPreStaging prints 180 `action=throttle_{transferType} jediTaskID={taskID} ...` and calls `throttleTask_JEDI(taskID,
+...)` at 182: each of NT-throttled-late's 96 passes did so for the task -- the hand's repeated throttling.  Why it took
+that way (the user's transfer over its limit, 176) is not read.  *Premise:* doForPreStaging's mark holds no per-run
+token, so a pass cut at its 136 may hold two runs' records (two of the 96 are also read as leaving by 150); the reading
+is per record, 180 then 182 in one run.  Measured on the 3 of the 47 with such a mover: NT-throttled-late ends there,
+NT-running-late and NT-defined-late do not move.
+
 *Changed (2026-11-20, P70, out/gm/qk-design.md, the P70 walk continued on 2026-11-20 00:32, the delegated design):* a late value's mover that L2
 follows (it ran, it did not move the value) is read by S2 from just after the take before the last, where one of its
 own selections of the row has a condition every build requires, read on terms comparing columns with the clock
