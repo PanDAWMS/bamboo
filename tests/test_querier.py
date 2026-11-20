@@ -22310,3 +22310,123 @@ def test_p69_only_a_run_under_a_mark_its_method_s_calls_share_is_cut(tmp_path):
     )
     got = json.loads(out.splitlines()[-1])
     assert got == {"shared": 2, "other": 1, "copy": [1, True]}, got
+
+
+_NOT_AT_KEY = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def pick(self, resList, orphans):
+        self.logger.debug("begin")
+        ret = {}
+        for taskID, command in resList:
+            self.logger.debug(f"start taskID={taskID} command={command}")
+            if command == "finish":
+                task.status = "finishing"
+        for taskID in orphans:
+            self.logger.debug(f"orphan {varMap}")
+            ret[taskID] = 1
+        return ret
+"""
+
+_TAKER = """
+class Worker:
+    def __init__(self):
+        self.logger = logger
+
+    def runImpl(self):
+        self.logger.debug("take")
+"""
+
+
+def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_handed_the_row_on(tmp_path):
+    """P75's rest (rerun._loop_not_at_key, _handed_on; the investigator's u16 NT-finishing-late 3): an arm S3 shows no
+    guard false against sits in ``for taskID, command in resList``, whose turns that run it print ``taskID``; a pass that
+    printed it for no turn of the key, or only for another task, never came to the key -- no guard to read.  A pass
+    that printed it for the key is not so read.  Every arm so kept off, the pass's print of a hand-on of its rows (the
+    map's ``hand_ons``, the bind map holding the key) and the worker's next pass on that machine, where the mover that
+    moved it on takes its parts from the call's list, end the branch; a worker pass missing stops it."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "c.py").write_text(_NOT_AT_KEY)
+    (corpus / "pandajedi" / "w.py").write_text(_TAKER)
+    lines = _NOT_AT_KEY.splitlines()
+    arm = lines.index('                task.status = "finishing"') + 1
+    loop = lines.index("        for taskID, command in resList:") + 1
+    start = loop + 1
+    orphan = lines.index('            self.logger.debug(f"orphan {varMap}")') + 1
+    put = orphan + 1
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:0{n},00{n} panda.log.X: DEBUG    <M> {t}\n" for n, t in enumerate(texts)))
+
+    log("absent.log", ["begin", "orphan {':taskID': '5'}"])
+    log("other.log", ["begin", "start taskID=7 command=finish", "orphan {':taskID': '5'}"])
+    log("keyed.log", ["begin", "start taskID=5 command=pause"])
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        fn = R.function("pandaserver/c.py", "pick", within=[ARM])
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {}, [], "S3"
+        r.args = N(key="5", subject="JediTaskSpec.status")
+        run = lambda name: runs_for(read_log(name), "M")[0]
+        off = {name: r._loop_not_at_key(fn, ARM, [run(name)]) for name in ("absent.log", "other.log", "keyed.log")}
+        absent = run("absent.log")
+        site = N(owner=fn.owner, name=f"panda:{fn.owner}@3", row_loops=[], call_readings=[N(chain=["pandajedi/a.py:66"])],
+                 hand_ons=[N(line=PUT, into="ret", sure_prints=[N(line=ORPHAN, holes=[])])])
+        rerun.mapdump = N(fragment=lambda: N(read_sites=[site]))  # rerun's reader alone: the rows read on without a map
+        worker = "pandajedi/w.py::Worker.runImpl"
+        r._missed_q = N(mover=worker, run=N(log=N(name="panda-W.log")), moved=datetime.datetime(2026, 1, 1, 0, 0, 2))
+        rerun.AG.selection_of = lambda owner, line: (N(callee="pick", rel="pandajedi/a.py", call=66, agent_name="Agent.start",
+                                                       others=()), "")
+        wpass = lambda first: N(first=first, machine="")
+        took = {"took": [wpass("2026-01-01 00:00:01,008"), wpass("2026-01-01 00:00:00,500")]}
+        asked = []
+        rerun.owners_of = lambda ids: {"owners": ids}
+        rerun.key_marks = lambda owner, line, cls, key: ("< taskID=5 >",) if owner == worker and cls == "JediTaskSpec" else ()
+        r._ask = lambda key, names, asking, owners, quiet=False: asked.append([key, names, list(asking.window), asking.machine, list(asking.strings), owners]) or ({"panda-W.log": [N()]}, [], {})
+        rerun.of_mover = lambda run, owner: True
+        rerun.passes_of = lambda wfn, run, mode: (took["took"], "")
+        q = rerun.Blocked(fn, None, [absent], [None], [rerun.Arm(ARM, ["finishing"], [])])
+        looped = {ARM: off["absent.log"]}
+        r.end = lambda said: r.lines.append("END " + T.text(said))
+        r._handed_on(q, looped)
+        ended = r.lines[-1]
+        took["took"] = [wpass("2026-01-01 00:00:00,500")]
+        try:
+            r._handed_on(q, looped)
+            stopped = None
+        except rerun.Stop as e:
+            stopped = T.text(e.said) if hasattr(e, "said") else str(e)
+        # a worker whose list the map gives another way too: its pass is not shown to be the handed row's
+        took["took"] = [wpass("2026-01-01 00:00:01,008")]
+        rerun.AG.selection_of = lambda owner, line: (N(callee="pick", rel="pandajedi/a.py", call=66, agent_name="Agent.start",
+                                                       others=("pandajedi/b.py:9",)), "")
+        try:
+            r._handed_on(q, looped)
+            other = None
+        except rerun.Stop as e:
+            other = T.text(e.said)
+        print(json.dumps({"off": {k: (v._asdict() if v else None) for k, v in off.items()}, "ended": ended,
+                          "stopped": stopped, "asked": asked[0], "other": other}))
+        """.replace("ARM", str(arm)).replace("PUT", str(put)).replace("ORPHAN", str(orphan))))
+    got = json.loads(out.splitlines()[-1])
+    kept = {"loop": loop, "over": "resList", "site": 0, "start": start, "holes": ["command", "taskID"]}
+    assert got["off"] == {"absent.log": kept, "other.log": kept, "keyed.log": None}, got
+    assert got["ended"] == (
+        f"END pick ran none of its arms that move it, in the loop at {loop} over resList, whose turns that run the arm "
+        f"print {start} with command, taskID, none of whose turns came to the key; each of its 1 pass(es) handed the row on -- "
+        f"{orphan} at 2026-01-01 00:00:01,001 on , runImpl's pass there 7 ms after -- through Agent.start's call at "
+        "a.py:66, whose worker runImpl, the mover that moved it on, took it each time (P75)"), got
+    assert got["stopped"] is not None and "runImpl's pass on  after 2026-01-01 00:00:01,001" in got["stopped"], got
+    assert got["other"] is not None and "alone filling its list" in got["other"], got
+    # the worker's log asked on the pass's machine by the worker's marks holding the key, from its print there to the move
+    assert got["asked"] == ["5", ["panda-W.log"], ["2026-01-01 00:00:01", "2026-01-01 00:00:02"], "", ["< taskID=5 >"],
+                            {"owners": ["pandajedi/w.py::Worker.runImpl"]}], got

@@ -578,6 +578,12 @@ TEMPLATES: dict[str, str] = {
     "waited-trigger-earlier": "its maker's selection {where}: no waker of it wrote for the key from {since} to {until}; the last such write the records show before that was {waker}:{line}'s ({values:join=, }) at {at} on {machine}, {hours} h before the {cls} was made: why the maker made it only then is not read (P76)",
     # P76's rest (rerun._maker_passes)
     "for-the-maker-s-passes": "for {maker}'s passes on the key from {start} to {end}, by its marks",
+    "for-the-worker-s-passes": "for {worker}'s passes from {start} to {end}, after the hand-ons (P75)",
+    "arm-in-a-loop-not-at-the-key": "arm {arm_line} {outcomes}: in {loop}; no pass printed it for the key, so no turn of the key's ran the arm: no guard to read (P75)",
+    "a-hand-on-the-pass-printed": "a hand-on of {func}'s selections whose print pass {n} ({first}) made for the key, its arms in loops that never came to it",
+    "the-worker-the-call-hands-its-rows-to": "the worker the call(s) at {calls:join=, } hand {func}'s rows to, alone filling its list, as the mover that moved it on",
+    "the-worker-s-pass-after-the-hand-on": "{worker}'s pass on {machine} after {stamp}, before {func}'s next pass there",
+    "handed-on-to-the-mover": "{func} ran none of its arms that move it, in {loops:join=; }, none of whose turns came to the key; each of its {n} pass(es) handed the row on -- {handed:join=; } -- through {agent}'s call at {call}, whose worker {worker}, the mover that moved it on, took it each time (P75)",
     "maker-passes": "{maker}'s passes on the key from {since} to {until}: {n}, each printing {common:join=, }; by the rows the rest printed: {ends:join=; }{unsearched}; why they went so is not read (P76)",
     "maker-pass-group": "{n} printed {rows:join=, }",
     "maker-row": "{line} ({text})",

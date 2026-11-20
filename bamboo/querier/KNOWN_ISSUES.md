@@ -2017,10 +2017,28 @@ printed: where the door asked by the key alone, the log carries the key's class'
 (`Log.key_columns`), and `Run.would_print` counts such a row's absence in a cut run too, judged whole by the key's
 own searched span (`Row.prints_any`).  NT-finishing-late and MT-finishing-late: S2 reads every pass (70 in the
 latter) as running none of the arms that move the status, and the branch stops at S3 instead ("a guard the passes made
-false against every arm", none shown).  *Not read yet (P75's rest):* that the pass took the row by the orphan pickup
-and handed it to its caller, TaskCommando, which ran finish 7 ms later; S3 should take an arm whose loop's key row is
-absent (the loop never took the key) as the reason, not ask for a guard.  Records asked by strings (b253b8c's texts,
-marks) carry no key columns: their runs hold only the strings' lines.
+false against every arm", none shown).  Records asked by strings (b253b8c's texts, marks) carry no key columns: their
+runs hold only the strings' lines.
+
+*Changed (P75's rest, 2026-11-20):* S3 takes an arm no guard was shown false against as kept off by the loop around
+it where that loop never came to the key (`Rerun._loop_not_at_key`): of the `for` loops holding the arm, innermost
+first, one whose turn's first row (`which_ran.turn_start`, a must row of the arm) prints a name its target binds, and
+no pass printed that row for the key -- not at all, its absence counted as rule 4 counts it, or only for other values.
+getTasksToExecCommand_JEDI's command arms (4434-4469) sit in `for jediTaskID, commandStr, comComment in resList`
+(4349) over 4343's rows (PRODSYS_COMM), whose 4350 `start jediTaskID=... command=...` no pass printed for the task.
+Where every arm is so kept off, what each pass did with the row is read (`Rerun._handed_on`): the map's hand-ons of
+the function's other selections (`ReadSiteNode.hand_ons`), one whose sure print the pass printed for the key (a hole
+of the hand-on's key, or the printed bind map: 4611 `sqlOrpU + comment + str(varMap)`); and, the put needing a test
+nothing prints, the worker that takes what the call hands on -- L1's mover, where its list is filled by this
+function's call (`agents.selection_of`, the call a `call_readings` chain of the selection ends at) -- its first pass
+on the key on that machine after the print, before the function's next pass there, asked by the worker's key marks on
+that machine.  NT-finishing-late's second branch ends: 089's orphan pickup at 21:41:07,262 and 081's at 21:46:12,559,
+TaskCommandoThread's runImpl 7 ms and 6 ms after each; NT-tobroken-late's too (every branch of it now ends), and
+MT-finishing-late's, 70 hand-ons, the worker 141 ms to 50 s after each.  NT-defined-late: two of the three arms S3
+read (748, 767) are kept off by `for ... in task_ds_list` (146), and it stops on 770 as before.  Not read: why the put
+ran (its `nRow == 1` test prints nothing; the worker's pass after it stands for it), and a worker whose list is given
+another way too (`Selection.others`), or a caller that is not L1's mover (the branch stops on "the worker the call(s)
+at ... hand ...'s rows to").
 
 *Changed (W15, the investigator's u16, 2026-11-20):* the maker's selection's reading (`Rerun._waited_trigger`, P14's
 "the last such write for the key in the 10 minutes before the JobSpec was made") took any write its wakers' runs

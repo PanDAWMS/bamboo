@@ -109,6 +109,7 @@ from bamboo.codemap.models import (
     KEY_ROWS,
     KEY_UNKNOWN,
     MUST_PART_BIND,
+    MUST_PART_MARK,
     MUST_PART_MESSAGE,
     MUST_ROW_WRITTEN,
     RESULT_AGGREGATE,
@@ -167,6 +168,8 @@ from bamboo.querier.which_ran import (
     Candidate,
     Moment,
     Verdict,
+    _loops_holding,
+    _target_names,
     at_window,
     before_stretch,
     branches_at,
@@ -188,6 +191,7 @@ from bamboo.querier.which_ran import (
     spans,
     stable_holes,
     taken_back,
+    turn_start,
     write_prints,
 )
 
@@ -2469,6 +2473,35 @@ class Blocked:
     unhanded: tuple[str, ...] = ()
     #: P55: each pass's call it stopped in (``file:line``, :meth:`Rerun._stopped_in_call`), "" for one that did not
     stopped: tuple[str, ...] = ()
+
+
+class LoopOff(NamedTuple):
+    """An arm kept off by the loop around it (:meth:`Rerun._loop_not_at_key`): the ``for`` at *loop* over *over* (the
+    map's selection at *site* whose rows it walks, 0 where none), whose row *start*, printed in every turn that runs the
+    arm, prints the names *holes* its target binds, and which no pass printed for the key."""
+
+    loop: int
+    over: str
+    site: int
+    start: int
+    holes: list[str]
+
+
+def _loop_words(fn: R.Function, off: LoopOff) -> str:
+    """*off* as S3 says it: the loop, what it walks, and the row its turns that run the arm print."""
+    rows = f" (the rows of {fn.shown}@{off.site})" if off.site else ""
+    return (f"the loop at {off.loop} over {off.over}{rows}, whose turns that run the arm print {off.start} with "
+            f"{', '.join(off.holes)}")
+
+
+def _holds_handed_key(row: R.Row, record, holes: list[str], key: str) -> bool:
+    """Whether *record*, a line of the hand-on's sure print *row*, holds *key*: in a hole of the hand-on's key (*holes*,
+    ``HandOnPrint.holes``), or as a value of the bind map it prints after its statement (``sqltext.cut``):
+    getTasksToExecCommand_JEDI's 4611 ``sqlOrpU + comment + str(varMap)`` holds ``{':jediTaskID': <the key>}``."""
+    if any(_hole_holds(row, record, SimpleNamespace(part=MUST_PART_MESSAGE, expression=e, bind=""), key) for e in holes):
+        return True
+    got = sqltext.cut(record.text)
+    return got is not None and key in {str(v).strip().strip("'\"") for v in got[1].values()}
 
 
 @dataclass
@@ -12712,6 +12745,9 @@ class Rerun:
         if fixed != by_exit:
             self.say(f"settled by the rows the pass printed on the way {[line for line, _ in ways]}: "
                      f"{ {k: v for k, v in fixed.items() if k not in by_exit} }")
+        # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key
+        looped = {a.line: off for a in guarded if not blocking[a.line]
+                  and (off := self._loop_not_at_key(fn, a.line, q.passes)) is not None}
         for arm in q.arms:
             guards, handlers = read[arm.line]
             inside = "".join(f"; in an except handler at {u.line} ({u.detail})" for u in handlers)
@@ -12719,17 +12755,24 @@ class Rerun:
                 handler, rows = quiet[arm.line]
                 self.say(f"  arm {arm.line} {arm.outcomes}: in the except handler at {handler}; every pass printed row(s) {rows} "
                          "with nothing after it in the try that may raise: kept off, nothing raised")
+            elif arm.line in looped:
+                self.say("  " + T.text(T.Said("arm-in-a-loop-not-at-the-key", {
+                    "arm_line": arm.line, "outcomes": arm.outcomes, "loop": _loop_words(fn, looped[arm.line])})))
             else:
                 self.say(f"  arm {arm.line} {arm.outcomes}: needs {guards}{inside}; false in the passes: {blocking[arm.line]}")
+        guarded = [a for a in guarded if a.line not in looped]
         # what S3 needs to go on, not a finding: an arm none of whose guards the passes were shown to make false
         unshown = [str(a.line) + (" (in an except handler)" if read[a.line][1] else "") for a in guarded if not blocking[a.line]]
         self.need(T.Said("a-guard-the-passes-made-false-against", {"unshown": list(unshown)}), not unshown)
+        if looped and not guarded:
+            # no guard kept the passes off: the rows of the loops held none of the key's; what each pass did with it
+            return self._handed_on(q, looped)
         if not guarded:
             # kept off by no guard to follow: why nothing raised has no cause to walk, so the branch did not do it
             raise Excluded(T.at(self.hop, T.Said("every-arm-runs-only-in-an-except", {
                 "fn_name": fn.shown, "handlers": sorted({h for h, _ in quiet.values()}),
                 "rows": sorted({r for _, rows in quiet.values() for r in rows})})))
-        fewest = min(len(v) for v in blocking.values())
+        fewest = min(len(blocking[a.line]) for a in guarded)
         nearest = [a for a in guarded if len(blocking[a.line]) == fewest]
         guards = sorted({g for a in nearest for g in blocking[a.line]})
         self.need(T.Said("one-guard-against-the-nearest-arm-s"), len(guards) == 1)
@@ -12742,6 +12785,146 @@ class Rerun:
         where = guard_if(arm_stmt, guard) or early_exit_if(fn.node, arm_stmt, guard)
         where = self.need(T.Said("the-if-whose-test-is", {"guard": guard}), where)
         return Input(fn, guard, where.lineno, q.passes, q.envs, sorted({o for a in nearest for o in a.outcomes}))
+
+    def _loop_not_at_key(self, fn: R.Function, line: int, passes: list) -> LoopOff | None:
+        """P75's rest (out/gm/qk-design.md, P75's rest): the arm at *line*, which S3 shows no guard false against, kept
+        off by a loop around it that never came to the key.  Of the ``for`` loops holding it, innermost first, the first
+        whose row every turn that runs the arm prints before it (:func:`which_ran.turn_start`, a must row of the arm in
+        that loop) prints a name the loop's target binds -- in its message or its logger's mark, as the map's rows read
+        them -- where in every pass no record of that row holds the question's key there: none at all, its absence
+        counted as rule 4 counts it (``rows.absence_trusted``, ``Run.would_print``), or each one holding another value.
+        A turn that runs the arm prints that row with the turn's names, so no turn of the key's ran it: the loop's rows
+        held none of the key's, and there is no guard to read.  getTasksToExecCommand_JEDI's command arms sit in ``for jediTaskID,
+        commandStr, comComment in resList`` (4349) over 4343's rows, whose 4350 ``start jediTaskID={jediTaskID}
+        command={commandStr}`` no pass printed for the task.  None where no loop says so."""
+        args = getattr(self, "args", None)
+        stmt = R.statement_at(fn.node, line)
+        if args is None or stmt is None or not passes or any(p is None for p in passes):
+            return None
+        key = args.key
+        for loop in _loops_holding(stmt, fn.node):
+            if not isinstance(loop, (ast.For, ast.AsyncFor)) or not (names := _target_names(loop.target)):
+                continue
+            start = turn_start(fn, stmt, loop, set())
+            if start is None or start.stmt is stmt:
+                continue
+            holes = sorted({(part, h.expression) for m in start.map_rows
+                            for part, hs in ((MUST_PART_MESSAGE, getattr(m, "holes", None)),
+                                             (MUST_PART_MARK, getattr(m, "prefix_holes", None)))
+                            for h in hs or () if h.expression in names})
+            if not holes:
+                continue
+            for run in passes:
+                sn = R.claim([R.seen(fn, run, self.mode)])[0]
+                hits = [i for i, _, _ in sn.hits.get(start.line, ())]
+                if not hits:
+                    if not (R.absence_trusted(start, run.log, self.mode)[0] and run.would_print(start.level, start.func, start)):
+                        break
+                    continue
+                held = [[v for part, e in holes
+                         for v in hole_values(start, run.records[i], SimpleNamespace(part=part, expression=e, bind=""))]
+                        for i in hits]
+                if any(not values or key in values for values in held):
+                    break
+            else:
+                site = next((int(at) for rs in getattr(mapdump.fragment(), "read_sites", None) or []
+                             if rs.owner == fn.owner and (at := rs.name.rpartition("@")[2]).isdigit()
+                             and any((getattr(lp, "lines", None) or [0])[0] == loop.lineno
+                                     for lp in getattr(rs, "row_loops", None) or [])), 0)
+                return LoopOff(loop.lineno, ast.unparse(loop.iter), site, start.line, sorted({e for _, e in holes}))
+        return None
+
+    def _handed_on(self, q: Blocked, looped: dict[int, LoopOff]) -> None:
+        """P75's rest, its second half: every arm S3 reads sits in a loop that never came to the key
+        (:meth:`_loop_not_at_key`), so what each pass did with the row is read from the function's other selections:
+        the map's hand-ons of their rows (``ReadSiteNode.hand_ons``: a put, in the selection's row loop, into a name
+        read after the loop or returned), one whose sure print (``HandOn.sure_prints``) the pass printed for the key --
+        in a hole of the hand-on's key, or in the bind map it prints (:func:`_holds_handed_key`).  That print is made on
+        every way through the put, but the put needs its own test, which prints nothing; so the hand-on is read from
+        whom the call hands its rows to.  Where the mover that moved the value on (L1's) takes its parts from a worker's
+        list that this function's call fills (``agents.selection_of``, the call one of the selection's
+        ``call_readings`` ends at), its first pass on the key on that machine after the print, before the function's
+        next pass there, is the one that took the row.  getTasksToExecCommand_JEDI's orphan pickup at 4588 hands each
+        row on at 4615 into ``retTaskIDs``, printing 4611 ``UPDATE ... WHERE jediTaskID=:jediTaskID`` with its bind
+        map; TaskCommando's ``start`` calls it at 66, and its worker TaskCommandoThread's runImpl took the task on 089
+        7 ms after.  Ends the branch where every pass is so read; else stops on what is not."""
+        fn = q.fn
+        key = self.args.key
+        sites = [rs for rs in getattr(mapdump.fragment(), "read_sites", None) or []
+                 if rs.owner == fn.owner and getattr(rs, "hand_ons", None)]
+        handed: list[tuple[Any, Any, int, Any]] = []
+        for n, run in enumerate(q.passes, 1):
+            sn = R.claim([R.seen(fn, run, self.mode)])[0]
+            got = None
+            for rs in sites:
+                for h in rs.hand_ons:
+                    for p in getattr(h, "sure_prints", None) or []:
+                        stmt = R.statement_at(fn.node, p.line)
+                        row = fn.row_at(stmt) if stmt is not None else None
+                        if row is None:
+                            continue
+                        for i, _, _ in sn.hits.get(row.line, ()):
+                            if got is None and _holds_handed_key(row, run.records[i], list(p.holes or ()), key):
+                                got = (rs, h, p.line, run.records[i])
+            got = self.need(T.Said("a-hand-on-the-pass-printed", {"n": n, "first": run.first, "func": fn.shown}), got)
+            rs, h, line, record = got
+            self.say(f"  pass {n} ({run.first}): printed {line} for the key at {record.stamp} on {run.machine}, which the "
+                     f"hand-on at {h.line} (into {h.into}) of {fn.shown}@{rs.name.rpartition('@')[2]}'s rows passes every "
+                     "way through it in the turn")
+            handed.append(got)
+        calls = sorted({cr.chain[-1] for rs, *_ in handed for cr in getattr(rs, "call_readings", None) or []
+                        if getattr(cr, "chain", None)})
+        mq = getattr(self, "_missed_q", None)
+        worker: tuple[R.Function, Any] | None = None
+        if mq is not None and mq.run is not None:
+            wrel, wfunc = mq.mover.split("::", 1)
+            try:
+                wfn = R.function(wrel, wfunc)
+            except (LookupError, ValueError, SyntaxError):
+                wfn = None
+            sel = AG.selection_of(mq.mover, wfn.node.lineno)[0] if wfn is not None else None
+            # the worker's list filled by this call alone (no other way the map gives it): its pass on the key is one
+            # of the rows the call handed on
+            if (wfn is not None and sel is not None and sel.callee == fn.name and f"{sel.rel}:{sel.call}" in calls
+                    and not sel.others):
+                worker = (wfn, sel)
+        wfn, sel = self.need(T.Said("the-worker-the-call-hands-its-rows-to", {"func": fn.shown, "calls": calls}), worker)
+        mq = cast(Missed, mq)  # a worker is found only with L1's question held
+        # the worker's log on each machine a pass printed on, from its first print there to the move (L1's ask holds
+        # the moving machine alone; the door answers a machine's ask from that machine's records)
+        took: list = []
+        moved = f"{mq.moved:%Y-%m-%d %H:%M:%S}"
+        for machine in sorted({run.machine for run in q.passes}):
+            lo = min(record.stamp for run, (*_, record) in zip(q.passes, handed, strict=True) if run.machine == machine)[:19]
+            hi = max(lo, moved)
+            asking = W.Asking((lo, hi), machine, T.Said("for-the-worker-s-passes", {"worker": wfn.shown, "start": lo, "end": hi}))
+            # by the worker's marks holding the key, as S2 asks a mover's runs (TaskCommando's "< jediTaskID=N >")
+            asking = cast(W.Asking, self._by_key_marks(mq.mover, [r.line for r in wfn.rows], asking,
+                                                       self.args.subject.partition(".")[0], key))
+            runs, missed, _ = self._ask(key, [cast(Run, mq.run).log.name], asking, owners_of([mq.mover]), quiet=True)
+            if missed:
+                self._keep_unanswered(missed)
+            took += [p for found in runs.values() for run in found if of_mover(run, mq.mover)
+                     for p in passes_of(wfn, run, self.mode)[0]]
+        said: list[str] = []
+        gaps: list[int] = []
+        for run, (_, _, line, record) in zip(q.passes, handed, strict=True):
+            nxt = min((p.first for p in q.passes if p.machine == run.machine and p.first > record.stamp), default=None)
+            after = min((p for p in took if p.machine == run.machine and p.first >= record.stamp
+                         and (nxt is None or p.first < nxt)), key=lambda p: p.first, default=None)
+            after = self.need(T.Said("the-worker-s-pass-after-the-hand-on", {
+                "worker": wfn.shown, "machine": run.machine, "stamp": record.stamp, "func": fn.shown}), after)
+            ms = round((AG.when(after.first) - AG.when(record.stamp)).total_seconds() * 1000)
+            self.say(f"    {wfn.shown}'s pass on {run.machine} began at {after.first}, {ms} ms after")
+            said.append(f"{line} at {record.stamp} on {run.machine}, {wfn.shown}'s pass there {ms} ms after")
+            gaps.append(ms)
+        if len(said) > 3:
+            # each pass is said above: the END keeps the span of the gaps and the last hand-on, before the move
+            said = [f"{wfn.shown}'s pass on the same machine {min(gaps)} to {max(gaps)} ms after each", f"the last: {said[-1]}"]
+        self.end(T.Said("handed-on-to-the-mover", {
+            "func": fn.shown, "loops": sorted({_loop_words(fn, off) for off in looped.values()}), "n": len(q.passes),
+            "handed": said, "agent": sel.agent_name, "call": f"{sel.rel.rpartition('/')[2]}:{sel.call}",
+            "worker": wfn.shown}))
 
     def _rows_of_one_call(self, fn: R.Function, run) -> set[int]:
         """The rows of *fn* one call's pass *run* printed: none of a run of several calls, another of which may have
