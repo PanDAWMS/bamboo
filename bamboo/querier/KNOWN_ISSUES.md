@@ -2952,6 +2952,31 @@ str(code) at 853'})".
   a conversion that reads another name (`if flag:`), which the shown values could decide.
 - An attribute chain (`self.job.jobStatus`) is PVH's v2, for (iii), J and P1.
 
+*Changed (P50's rest, 2026-11-20, the investigator's u2 NT-assigning-late 5):* AtlasProdTaskBroker's runImpl prints
+`{len(nucleusList)} candidates passed data check` at 528, then `if not nucleusList:` at 530 sends the turn to 532's
+`continue`; both failed passes printed 0, and S2 left 14 exits open, so S3 stopped on arm 633's guard.
+- `printed_before` reads a hole `{len(N)}` of a bare local: the count is put as `len(N)`'s, and, where its caller hands
+  `truths`, N's truth (its length not 0) goes there as `evaluate.truth` reads an atom from its `fixed` -- N's value is
+  not put, so no comparison of N is read off a count.  The premise: N's class has no `__bool__` of its own.  N, a
+  container, must not be changed in place on the way, whatever the count.
+- Of the rows printing a name before the statement, only the last is read (each of its records in the run one value):
+  `held_since` reads the way from it, so an earlier row shows an earlier value -- 317, 421 and 457 print
+  `len(nucleusList)` too, each before a rebinding.  It was every row's records.
+- S2 (`_which_way`, `_exit_by_printed`): of the exits a pass that ran no arm may have left by, the one the test of the
+  `if` holding it sent the pass to, on those values -- the exit in its body (its `else`), the statements before it
+  there falling through or raising out of the turn (a raise from a call caught past the turn's loop does not come
+  back to it), and the pass shown to come to the `if` (a row of its own block before it placed in the pass, the
+  statements between alike).  Where exactly one exit is so read, the pass left by it, or raised short of it.
+- S3 (`_left_on_values`): where every pass's exit is so read and keeps the pass from every arm (the map's
+  `ExitKeeps`, over the turn; over the whole call for a `return` or a `raise` only), the branch ends on those tests.
+*Not read yet:* runImpl's 528 record is not placed: JobBrokerBase.add_summary_message 155 (`{len(new_unified)}
+candidates passed {message}`), which the job broker's dry run inside the turn prints with the task's logger, reads
+any text in `message` (`(.*)`), so "0 candidates passed data check" is either's (K42).  Its 49 callers hand literals,
+none of them "data check"; reading them as the hole's class is asked of the map.  On a copy of the querier that drops
+155 for a record whose message is none of them, NT-assigning-late's branch 1 ends: "every pass (2) of runImpl left
+by 532, its test 'not nucleusList' True at 530 ...".  Measured on the 47 against u17's base with c7ede8b in: no
+output moves.
+
 ### K69. A run holding no record only a function prints is its pass only where a caller's row after its call shows it ran
 
 S2 (a mover's passes) and U2 (a caller's) cut each run of the key at the function's entry row (`rows.passes`).  A run

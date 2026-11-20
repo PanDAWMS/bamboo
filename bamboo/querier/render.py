@@ -841,6 +841,8 @@ TEMPLATES: dict[str, str] = {
     "for-a-callee-s-print": "for {callee}'s print at {line} of what its call at {at} gives, inside the pass {first} .. {last}",
     "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here",
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
+    # P50: every pass's exit read off the test holding it, on what the pass printed before it
+    "left-by-an-exit-on-the-values-read": "every pass ({n}) of {fn_name} left by {exits:join=, }, its test {tests:join=; } on the values it printed before it, and each exit keeps a pass from the arms {arms:join=, } (the map's ExitKeeps): no arm was come to; why those values were what they were is not read here",
     "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}",
     # K-2 (a): a reached write read as run, its statement's status value the statuslog shows then
     "timeline-confirmed": "; read as run, the statuslog showing their statement's own status value then: {writes:join=; }",

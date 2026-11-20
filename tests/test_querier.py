@@ -22661,3 +22661,127 @@ def test_p56_a_statement_whose_loop_printed_the_key_in_the_stay_took_the_row_the
     assert got["said"] == (f"took it at 2026-11-14 15:26:40,333 (its loop printed {loop + 2}): a print of its loop over "
                            "its rows, with the row's key in the loop's name, is in the records then (P56)"), got
     assert got["none"], got
+
+
+_EXIT_BY_PRINTED = """
+class Broker:
+    def __init__(self):
+        self.logger = logger
+        self.summaryList = []
+
+    def summary(self, new_list):
+        self.summaryList.append(len(new_list))
+
+    def run(self, tasks):
+        for task in tasks:
+            self.logger.debug(f"start {task}")
+            nucleusList = self.get(task)
+            self.logger.debug(f"{len(nucleusList)} candidates passed status check")
+            if not nucleusList:
+                continue
+            nucleusList = self.check(nucleusList)
+            self.logger.debug(f"{len(nucleusList)} candidates passed data check")
+            self.summary(nucleusList)
+            if not nucleusList:
+                self.fail(task)
+                continue
+            task.status = "ready"
+
+    def grow(self, tasks):
+        for task in tasks:
+            nucleusList = self.get(task)
+            self.logger.debug(f"{len(nucleusList)} candidates passed data check")
+            nucleusList.append(task)
+            if not nucleusList:
+                continue
+            task.status = "ready"
+
+    def guarded(self, tasks):
+        for task in tasks:
+            try:
+                nucleusList = self.get(task)
+                self.logger.debug(f"{len(nucleusList)} candidates passed data check")
+                self.summary(nucleusList)
+                if not nucleusList:
+                    continue
+            except Exception:
+                pass
+            task.status = "ready"
+"""
+
+
+def test_p50_a_count_printed_before_an_exit_s_test_reads_the_test_and_sends_the_pass_there(tmp_path):
+    """P50 (which_ran.printed_before's ``{len(N)}``, rerun._exit_by_printed, _kept_by_exit; the investigator's
+    NT-assigning-late 5): AtlasProdTaskBroker's runImpl prints ``{len(nucleusList)} candidates passed data check`` and
+    then tests ``if not nucleusList:`` before a ``continue``.  A 0 printed there makes the test true, so a pass that
+    ran no arm left by that ``continue``; a count not 0 at an earlier test makes its exit false, and the earlier
+    prints of other counts do not count against the last.  A list changed in place between the print and the test is
+    not read, nor a pass whose way to the test passes a call inside a ``try`` of the turn holding the test too: a
+    raise there goes past the test to the handler, and on to the arm.  A ``continue`` keeps a pass that is the whole
+    call from no arm; a ``return`` from those after it."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandajedi" / "b.py").write_text(_EXIT_BY_PRINTED)
+    lines = _EXIT_BY_PRINTED.splitlines()
+    first_exit = lines.index("            if not nucleusList:") + 2
+    data = lines.index('            self.logger.debug(f"{len(nucleusList)} candidates passed data check")') + 1
+    second_test = data + 2
+    second_exit = second_test + 2
+    arm = second_exit + 1
+    grow_data = lines.index('            self.logger.debug(f"{len(nucleusList)} candidates passed data check")', data) + 1
+    grow_exit = grow_data + 3
+    guarded_data = lines.index('                self.logger.debug(f"{len(nucleusList)} candidates passed data check")') + 1
+    guarded_exit = guarded_data + 3
+
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:0{n},00{n} panda.log.X: DEBUG    <M> {t}\n" for n, t in enumerate(texts)))
+
+    log("empty.log", ["start 5", "3 candidates passed status check", "0 candidates passed data check"])
+    log("some.log", ["start 5", "3 candidates passed status check", "2 candidates passed data check"])
+    log("first.log", ["start 5", "0 candidates passed status check"])
+    log("grow.log", ["0 candidates passed data check"])
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import evaluate as E
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        rerun.mapdump = N(fragment=lambda: N())
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {}, [], "S2"
+        run = lambda name: runs_for(read_log(name), "M")[0]
+        fn = R.function("pandajedi/b.py", "run", within=[ARM])
+        got = {}
+        for name in ("empty.log", "some.log", "first.log"):
+            by = r._exit_by_printed(fn, run(name), E.Env(), [FIRST, SECOND])
+            got[name] = by._asdict() if by is not None else None
+        grow = R.function("pandajedi/b.py", "grow", within=[GROW])
+        by = r._exit_by_printed(grow, run("grow.log"), E.Env(), [GROW])
+        got["grow"] = by._asdict() if by is not None else None
+        guarded = R.function("pandajedi/b.py", "guarded", within=[GUARDED])
+        by = r._exit_by_printed(guarded, run("grow.log"), E.Env(), [GUARDED])
+        got["guarded"] = by._asdict() if by is not None else None
+        owner = fn.owner
+        keeps = [N(owner=owner, exit=f"continue@{SECOND}", arms=[ARM], calls=[], turns=[]),
+                 N(owner=owner, exit=f"return@{SECOND}", arms=[ARM], calls=[], turns=[])]
+        rerun.mapdump = N(fragment=lambda: N(exit_keeps=keeps[:1], print_loops=[]))
+        got["continue"] = rerun.Rerun._kept_by_exit(fn, SECOND, {ARM})
+        rerun.mapdump = N(fragment=lambda: N(exit_keeps=keeps[1:], print_loops=[]))
+        got["return"] = sorted(rerun.Rerun._kept_by_exit(fn, SECOND, {ARM}) or [])
+        print(json.dumps(got))
+        """.replace("FIRST", str(first_exit)).replace("SECOND", str(second_exit)).replace("ARM", str(arm))
+        .replace("GROW", str(grow_exit)).replace("GUARDED", str(guarded_exit))))
+    got = json.loads(out.splitlines()[-1])
+    empty = got["empty.log"]
+    assert empty is not None and empty["exit"] == second_exit and empty["test_line"] == second_test, got
+    assert empty["held"] is True and empty["test"] == "not nucleusList" and empty["row"] == data, empty
+    assert len(empty["read"]) == 1 and empty["read"][0].startswith(
+        f"nucleusList is empty: len(nucleusList) = 0 (hole of run:{data} at empty.log:3)"), empty
+    assert got["some.log"] is None, got
+    first = got["first.log"]
+    assert first is not None and first["exit"] == first_exit and first["row"] == data - 4, got
+    assert got["grow"] is None and got["guarded"] is None, got
+    assert got["continue"] is None and got["return"] == [arm], got

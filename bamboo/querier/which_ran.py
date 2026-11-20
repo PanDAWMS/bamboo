@@ -759,7 +759,8 @@ def constant_on_way(fn: R.Function, printed: list[int], test_line: int,
 
 
 def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.stmt], env: E.Env,
-                   several: dict[str, list[Any]] | None = None) -> dict[str, str]:
+                   several: dict[str, list[Any]] | None = None,
+                   truths: dict[str, bool] | None = None) -> dict[str, str]:
     """Put in *env* each bare local (``{N}`` or ``{str(N)}``) that a row of *fn* printed before *stmt* on every path to
     it (*before*, :func:`rows.must_rows`) -- a record of the row placed in the run (``Seen.unambiguous``) -- with one
     value in every record of the run the row reads, where the value shown is the one *stmt* reads: the value the
@@ -780,9 +781,21 @@ def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.
 
     *several*, where handed: each name whose ways give more than one value, with those values, put nowhere -- a reader
     of one test may take its answer where every value gives the same (J, :func:`_truth`).  killJob's ``code=None``
-    is None or the text "None", and ``code in ['2', '4']`` is false under both."""
-    values: dict[str, set[str]] = {}
-    last: dict[str, tuple[ast.stmt, str, str]] = {}
+    is None or the text "None", and ``code in ['2', '4']`` is false under both.
+
+    A hole ``{len(N)}`` of a bare local (P50, out/gm/qk-design.md D-3): its text, a count, is put as ``len(N)``'s, and
+    where *truths* is handed, N's truth goes in it under N -- its length not 0, the premise that N's class has no
+    ``__bool__`` of its own -- as :func:`evaluate.truth` reads an atom out of its ``fixed``; no value of N is put, so
+    nothing else of N is read off it.  N, a container, must not be changed in place on the way whatever its text.
+    AtlasProdTaskBroker's runImpl prints ``{len(nucleusList)} candidates passed data check`` at 528, and ``if not
+    nucleusList:`` at 530 reads its 0.
+
+    Of the rows printing a name, only the last before *stmt* is read, each of its records in the run showing one
+    value: the way from it to *stmt* is what ``held_since`` reads, so an earlier print shows an earlier value -- 317,
+    421 and 457 print ``len(nucleusList)`` too, each before a rebinding of it."""
+    # each name (or ``len(N)``) by each row's statement printing it: its name, its hole, the values its records in the
+    # run show, and where a placed one is
+    seen: dict[str, dict[int, tuple[ast.stmt, str, str, set[str], list[str]]]] = {}
     for s in before:
         row = fn.row_at(s)
         # a row is read only where the run places a record of it: a text two rows (or two functions) print alike is
@@ -792,22 +805,36 @@ def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.
             continue
         for i, _, _ in sn.hits.get(row.line, ()):
             for expr, value in row.capture(sn.run.records[i]).items():
-                inner = re.fullmatch(r"str\((\w+)\)", expr)
-                name = inner[1] if inner else expr
+                inner = re.fullmatch(r"(str|len)\((\w+)\)", expr)
+                name = inner[2] if inner else expr
                 if not name.isidentifier() or env.canonical(name) != name or env.knows(name) or env.knows(expr):
                     continue
+                slot = expr if inner and inner[1] == "len" else name
+                at = seen.setdefault(slot, {}).setdefault(s.lineno, (s, name, expr, set(), []))
                 # every record the row reads counts against one value, the placed ones name the source
-                values.setdefault(name, set()).add(value.strip())
-                if i in placed and (name not in last or last[name][0].lineno < s.lineno):
-                    last[name] = (s, expr, f"hole of {fn.shown}:{row.line} at {sn.run.records[i].span}")
+                at[3].add(value.strip())
+                if i in placed:
+                    at[4].append(f"hole of {fn.shown}:{row.line} at {sn.run.records[i].span}")
     put: dict[str, str] = {}
-    for name, seen_values in values.items():
-        if len(seen_values) != 1 or name not in last:
+    for slot, rows_at in seen.items():
+        shown = [at for at in rows_at.values() if at[4]]
+        if not shown:
             continue
-        text = next(iter(seen_values))
-        s, expr, source = last[name]
+        s, name, expr, seen_values, sources = max(shown, key=lambda at: at[0].lineno)
+        if len(seen_values) != 1:
+            continue
+        text, source = next(iter(seen_values)), sources[-1]
         held = pathcond.held_since(fn.node, name, stmt, s)
         if held.others or not (held.raw or held.conversions):
+            continue
+        if slot != name:
+            # a count of N: N itself is not put, its truth is handed where asked
+            if not text.isdigit() or held.conversions or _changed_in_place(fn, name, s, stmt):
+                continue
+            env.put_printed(expr, text, source)
+            put[expr] = text
+            if truths is not None:
+                truths[name] = int(text) != 0
             continue
         if not _immutable_scalar(text) and _changed_in_place(fn, name, s, stmt):
             continue

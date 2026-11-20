@@ -2473,6 +2473,9 @@ class Blocked:
     unhanded: tuple[str, ...] = ()
     #: P55: each pass's call it stopped in (``file:line``, :meth:`Rerun._stopped_in_call`), "" for one that did not
     stopped: tuple[str, ...] = ()
+    #: P50: each pass's exit read off the test holding it on the values printed before it (:meth:`Rerun.
+    #: _exit_by_printed`), None for one not so read; empty where none is
+    chosen_by: tuple[ExitBy | None, ...] = ()
 
 
 def key_call(run: Run, lo: str, hi: str) -> Run | None:
@@ -2497,6 +2500,43 @@ class LoopOff(NamedTuple):
     site: int
     start: int
     holes: list[str]
+
+
+class ExitBy(NamedTuple):
+    """P50: the exit a pass that ran no arm left by, read off the ``if`` at *test_line* holding it (:meth:`Rerun.
+    _exit_by_printed`): its *test*, *held* (True where the exit is in its body, False in its ``else``) on the values
+    *read* -- each said with where it was printed -- before it, which the pass came to from its row *row*."""
+
+    exit: int
+    test_line: int
+    test: str
+    held: bool
+    row: int
+    read: list[str]
+
+
+def _raise_leaves_turn(stmt: ast.AST, func: ast.AST, turn: ast.AST | None) -> bool:
+    """Whether a raise out of *stmt* leaves the turn of the loop *turn* (the whole call where None): no ``try`` with a
+    handler, nor a ``with`` (whose manager may swallow it), holds *stmt* between it and *turn* -- what catches it lies
+    past the turn, which it does not come back to.  AtlasProdTaskBroker's runImpl: 214's ``try`` holds the ``for`` at
+    221 whose turn a pass is, so a raise in 529's ``add_summary_message`` leaves the turn."""
+    node: ast.AST | None = stmt
+    while node is not None and node is not turn and node is not func:
+        parent = getattr(node, "parent", None)
+        if isinstance(parent, R.TRYS) and parent.handlers and any(s is node for s in parent.body):
+            return False
+        if isinstance(parent, (ast.With, ast.AsyncWith)):
+            return False
+        node = parent
+    return node is turn or (turn is None and node is func)
+
+
+def _falls_or_leaves(stmt: ast.stmt, func: ast.AST, turn: ast.AST | None) -> bool:
+    """Whether control past *stmt* falls through it or leaves the turn: no jump in it, and a call in it that may raise
+    raises out of the turn (:func:`_raise_leaves_turn`)."""
+    if isinstance(stmt, R.JUMPS) or R.contains(stmt, R.JUMPS):
+        return False
+    return not R.may_divert(stmt) or _raise_leaves_turn(stmt, func, turn)
 
 
 def _loop_words(fn: R.Function, off: LoopOff) -> str:
@@ -10405,6 +10445,7 @@ class Rerun:
         left_by: set[int] = set()  # the exits a pass that ran no arm may have left by (S-1, S-2a)
         unhanded: list[str] = []  # D-4: a pass every arm of which was a call handing no element of the key's turn
         stopped: list[str] = []  # P55: the call each pass stopped in, "" for one that did not
+        chosen_by: list[ExitBy | None] = [None] * len(found)  # P50: each pass's exit read off the test holding it
         arm_lines = {a.line for a in arms}
         for n, p in enumerate(found, 1):
             stopped.append("")
@@ -10427,7 +10468,14 @@ class Rerun:
             elif (way := ran_no_arm(j, {a.line for a in arms})) is not None:
                 # S-2a: every arm excluded, so the pass ran none, the exit it took shown or not
                 shown, left = way
-                if shown is not None:
+                if shown is None and left and (read := self._exit_by_printed(fn, p, env, left)) is not None:
+                    # P50: the test holding one of the exits, on the values printed before it, sent the pass there
+                    shown = read.exit
+                    chosen_by[n - 1] = read
+                    self.say(f"  pass {n} ran no arm of {func} that moves the value: every arm excluded; it left by {shown}: "
+                             f"{read.test!r} at {read.test_line} was {read.held} on the values printed before it, which it "
+                             f"came to from {read.row} -- {'; '.join(read.read)}")
+                elif shown is not None:
                     self.say(f"  pass {n} ran no arm of {func} that moves the value: every arm excluded; it left by {shown}")
                 else:
                     by = f" ({j.chosen.line} chosen by elimination, which no row shows)" if j.chosen is not None else ""
@@ -10448,7 +10496,8 @@ class Rerun:
         if all(v is None for v in chosen) and len(set(took)) == 1 and took[0] is not None:
             # every pass ran no arm and was shown to leave by the same exit: the way they went
             self.say(f"every pass ({len(found)}) left by {func}:{took[0]}")
-            return Blocked(fn, took[0], found, envs, arms, unhanded=tuple(unhanded))
+            return Blocked(fn, took[0], found, envs, arms, unhanded=tuple(unhanded),
+                           chosen_by=tuple(chosen_by) if any(chosen_by) else ())
         taken = {v.line if v is not None else None for v in chosen}
         self.need(T.Said("one-exit-every-pass-took"), len(taken) == 1)
         exit_line = taken.pop()
@@ -10457,7 +10506,79 @@ class Rerun:
                  else f"every pass ({len(found)}) of {func} ran none of its arms")
         return Blocked(fn, exit_line, found, envs, arms, tuple(sorted(left_by)),
                        tuple(took) if exit_line is None and any(x is not None for x in took) else (), tuple(unhanded),
-                       tuple(stopped) if any(stopped) else ())
+                       tuple(stopped) if any(stopped) else (),
+                       tuple(chosen_by) if exit_line is None and any(chosen_by) else ())
+
+    def _exit_by_printed(self, fn: R.Function, run, env: E.Env, exits: list[int]) -> ExitBy | None:
+        """P50 (out/gm/qk-design.md, D-3's rest): the one exit of *exits* -- those a pass *run* that ran no arm may
+        have left by -- that the test of the ``if`` holding it sent the pass to, on the values the pass printed before
+        it (:func:`printed_before`, a printed ``{len(N)}`` giving N's truth): the exit in the ``if``'s body (its
+        ``else``), the statements before it there falling through or raising out of the turn
+        (:func:`_falls_or_leaves`), the test true (false) on those values, and the pass shown to come to the ``if``: a
+        row of its own block before it printed in the pass, the statements between falling through or raising out of
+        the turn.  A raise on the way leaves the turn too, so the pass left by the exit or before it, short of the
+        arms after it; which is not read.  None where no exit, or more than one, is so read.  AtlasProdTaskBroker's
+        runImpl prints ``0 candidates passed data check`` at 528, so ``not nucleusList`` holds at 530 and the turn left
+        by 532's ``continue``; its 317, 421 and 457, each before an ``if not nucleusList:`` too, printed a count not 0."""
+        node = getattr(fn, "node", None)
+        if run is None or node is None:
+            return None
+        entry = R.entry_row(fn) if getattr(fn, "rows", None) else None
+        loops = print_loops(getattr(fn, "owner", ""), entry.line) if entry is not None else None
+        turn = R.statement_at(node, loops[0]) if loops else None
+        if loops and turn is None:
+            return None
+        sn = R.claim([R.seen(fn, run, self.mode)])[0]
+        found = []
+        for x in exits:
+            stmt = R.statement_at(node, x)
+            test_if = getattr(stmt, "parent", None)
+            if stmt is None or not isinstance(test_if, ast.If):
+                continue
+            placed = R.block_of(test_if, stmt)
+            if placed is None or placed[0] not in ("body", "orelse"):
+                continue
+            body = placed[1]
+            # an ``elif``'s test is read only after the tests before it: not read here
+            if placed[0] == "orelse" and len(body) == 1 and isinstance(body[0], ast.If):
+                continue
+            if not all(_falls_or_leaves(s, node, turn) for s in body[:body.index(stmt)]):
+                continue
+            row = self._came_to(fn, sn, test_if, node, turn)
+            if row is None:
+                continue
+            view = env.reading(fn.owner, test_if.lineno)
+            truths: dict[str, bool] = {}
+            printed_before(fn, sn, test_if, R.must_rows(node, test_if)[0], view, truths=truths)
+            held = placed[0] == "body"
+            if E.truth(test_if.test, truths, view) is not held:
+                continue
+            test = ast.unparse(test_if.test)
+            read = [f"{k} = {view.lookup(k)!r} ({source})" for k, source in list(view.used.items())]
+            for name, truth in truths.items():
+                if re.search(rf"\b{re.escape(name)}\b", test) and view.knows(count := f"len({name})"):
+                    read.append(f"{name} {'holds something' if truth else 'is empty'}: {count} = {view.lookup(count)!r} "
+                                f"({view.values[view.canonical(count)].source})")
+            found.append(ExitBy(x, test_if.lineno, test, held, row, list(dict.fromkeys(read))))
+        return found[0] if len(found) == 1 else None
+
+    @staticmethod
+    def _came_to(fn: R.Function, sn, stmt: ast.stmt, func: ast.AST, turn: ast.AST | None) -> int | None:
+        """The row of *fn* the pass *sn* printed that shows it came to *stmt*: the nearest before it in its own block
+        printed in the pass (``Seen.unambiguous``), every statement between falling through or raising out of the turn
+        (:func:`_falls_or_leaves`).  None where none is."""
+        parent = getattr(stmt, "parent", None)
+        placed = R.block_of(parent, stmt) if parent is not None else None
+        if placed is None:
+            return None
+        block = placed[1]
+        for s in reversed(block[:block.index(stmt)]):
+            row = fn.row_at(s)
+            if row is not None and sn.unambiguous.get(row.line):
+                return row.line
+            if not _falls_or_leaves(s, func, turn):
+                return None
+        return None
 
     # ------------------------------------------------------------ Callers: what called the mover on the row
     def callers(self, q: Callers):
@@ -12647,6 +12768,46 @@ class Rerun:
 
     # ------------------------------------------------------------ Blocked: what kept it from moving
     @staticmethod
+    def _kept_by_exit(fn: R.Function, x: int, moving: set[int]) -> set[int] | None:
+        """The arms of *moving* the exit *x* keeps a pass from, by the map's ``ExitKeeps`` as :meth:`_keeps_said` reads
+        it: over the turn a pass cut at an entry row in a loop is, over the whole call for a ``return`` or a ``raise``
+        where a pass is the whole call.  None where the map lists no such reading (a ``continue`` or a ``break`` in a
+        pass that is the whole call keeps it from one turn's arms, not the call's)."""
+        keeps = exit_keeps(getattr(fn, "owner", ""))
+        ek = keeps.get(x) if keeps else None
+        if ek is None:
+            return None
+        entry = R.entry_row(fn) if getattr(fn, "rows", None) and getattr(fn, "node", None) is not None else None
+        loops = print_loops(getattr(fn, "owner", ""), entry.line) if entry is not None else None
+        if loops:
+            turns = {t.loop: t for t in getattr(ek, "turns", None) or []}
+            return _kept_lines(turns[loops[0]]) & moving if loops[0] in turns else None
+        if ek.exit.partition("@")[0] not in ("return", "raise"):
+            return None
+        return _kept_lines(ek) & moving
+
+    def _left_on_values(self, q: Blocked) -> bool:
+        """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it
+        (:meth:`_exit_by_printed`), each exit keeping the pass from every arm (:meth:`_kept_by_exit`): no arm was come
+        to, so no guard of one is read, and the branch ends on those tests.  Why the values were what they were
+        (nucleusList emptied by the data check) is another question, not read here.  False where an exit does not
+        keep a pass from every arm."""
+        fn = q.fn
+        moving = {a.line for a in q.arms}
+        reads = [by for by in q.chosen_by if by is not None]
+        if len(reads) != len(q.passes) or any(self._kept_by_exit(fn, by.exit, moving) != moving for by in reads):
+            return False
+        tests = list(dict.fromkeys(f"{by.test!r} {by.held} at {by.test_line}" for by in reads))
+        exits = sorted({by.exit for by in reads})
+        self.say(f"{fn.shown}: every pass ({len(reads)}) left by {exits}, sent there by {tests} on the values it printed "
+                 f"before; the map's ExitKeeps: each keeps a pass from every arm {sorted(moving)}")
+        for n, by in enumerate(reads, 1):
+            self.say(f"  pass {n}: {by.exit} -- {'; '.join(by.read)}")
+        self.end(T.Said("left-by-an-exit-on-the-values-read", {
+            "fn_name": fn.shown, "n": len(reads), "exits": exits, "tests": tests, "arms": sorted(moving)}))
+        return True
+
+    @staticmethod
     def _keeps_said(fn: R.Function, exits: list[int], arms: list[Arm]) -> tuple[str, str]:
         """S-2b (qk-design.md, tmaeno "OK" 2026-11-16 16:1x): what the map's ``ExitKeeps`` says of the exits a pass that
         ran no arm may have left by -- one keeping a run from none of the *arms* is, by the flow, no reason it ran none
@@ -12862,6 +13023,8 @@ class Rerun:
             # pass from taking the row between is the next question (the lock timeline, not built yet)
             self.need(self._lock_timeline(q) or T.Said("every-pass-stopped-in-a-call", {
                 "n": len(q.passes), "func": fn.shown, "calls": sorted(set(q.stopped))}), None)
+        if q.chosen_by and all(q.chosen_by) and self._left_on_values(q):
+            return None
         if q.exit_line is None:
             # every pass ran none of the arms: what settles a guard is the path of the exit a pass was shown to leave by,
             # and what the passes printed on the way
