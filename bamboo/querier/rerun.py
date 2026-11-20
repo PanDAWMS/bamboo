@@ -2489,8 +2489,8 @@ def key_call(run: Run, lo: str, hi: str) -> Run | None:
 
 class LoopOff(NamedTuple):
     """An arm kept off by the loop around it (:meth:`Rerun._loop_not_at_key`): the ``for`` at *loop* over *over* (the
-    map's selection at *site* whose rows it walks, 0 where none), whose row *start*, printed in every turn that runs the
-    arm, prints the names *holes* its target binds, and which no pass printed for the key."""
+    map's selection at *site* whose rows it walks, 0 where none), whose row *start*, printed in every turn, prints the
+    names *holes* its target binds, and which no pass printed for the key."""
 
     loop: int
     over: str
@@ -2500,9 +2500,9 @@ class LoopOff(NamedTuple):
 
 
 def _loop_words(fn: R.Function, off: LoopOff) -> str:
-    """*off* as S3 says it: the loop, what it walks, and the row its turns that run the arm print."""
+    """*off* as S3 says it: the loop, what it walks, and the row each of its turns prints."""
     rows = f" (the rows of {fn.shown}@{off.site})" if off.site else ""
-    return (f"the loop at {off.loop} over {off.over}{rows}, whose turns that run the arm print {off.start} with "
+    return (f"the loop at {off.loop} over {off.over}{rows}, each of whose turns prints {off.start} with "
             f"{', '.join(off.holes)}")
 
 
@@ -10248,9 +10248,19 @@ class Rerun:
         if not took or not calls[0][2]:
             return None
         gaps = [str(W.when(b[0]) - W.when(a[0])).split(".")[0] for a, b in zip(took, took[1:], strict=False)]
+        refusals: dict[str, list[str]] = {}
+        for at, m, is_take in calls:
+            if not is_take:
+                refusals.setdefault(m, []).append(at[11:23])
+        ended = self._takers_ended(q, took)
         facts = {"n": len(q.passes), "func": q.fn.shown, "calls": sorted(set(q.stopped)),
                  "caller": ".".join(caller.rpartition("::")[2].split(".")[-2:]), "line": line, "lock": name,
-                 "takes": [f"{a[:23]} on {m}" for a, m, _ in took], "gaps": gaps, "refused": len(calls) - len(took)}
+                 "takes": [f"{a[:23]} on {m}" for a, m, _ in took], "gaps": gaps, "refused": len(calls) - len(took),
+                 "by": [f"{m} {len(ts)}" + (f" ({ts[0]})" if len(ts) == 1 else f" ({ts[0]} .. {ts[-1]})")
+                        for m, ts in sorted(refusals.items())],
+                 "ended": T.Said("the-takers-runs-ended", {
+                     "runs": ended, "logs": sorted({p.log.name for p in q.passes if getattr(p, "log", None) is not None})})
+                 if ended else ""}
         width = self._lock_width(lock, caller)
         if width is not None:
             # each refusal within the width of the take before it, each later take past the width after the one before
@@ -10266,6 +10276,28 @@ class Rerun:
             if fits:
                 return T.Said("every-pass-stopped-the-lock-width", {**facts, "width": str(width)})
         return T.Said("every-pass-stopped-the-lock-read", facts)
+
+    def _takers_ended(self, q: Blocked, took: list[tuple[str, str, bool]]) -> list[str]:
+        """P55's rest (the investigator's u4 NJ-holding-late 2): after each take of the lock but the last, the run of the
+        key in the mover's log on the taking machine that began at the take, before the next take -- its span, and, in a
+        log read whole (no ``Log.holes``), that no other run of the key followed it there before the next take: the pass
+        that took the lock ended there, and the lock stood.  093's run after the take at 15:35:38 ended at 15:35:40, 098's
+        after 15:46:24 at 15:46:38 (its last row 'updating DB', the call at 472 it stopped in, as S2 read it).  The
+        mover's log is the one S2 read the passes from; a take with no such run is left out."""
+        logs = {id(log): log for p in q.passes if (log := getattr(p, "log", None)) is not None}
+        runs = [r for log in logs.values() for r in self._key_runs(log, self.args.key)]
+        whole = bool(logs) and not any(log.holes for log in logs.values())
+        out: list[str] = []
+        for (at, m, _), (nxt, _m, _t) in zip(took, took[1:], strict=False):
+            mine = sorted((r for r in runs if str(r.machine or "").split(".")[0] == m and at <= r.first < nxt),
+                          key=lambda r: r.first)
+            if not mine:
+                continue
+            first = mine[0]
+            rest = (f", then {len(mine) - 1} more run(s) of the key there" if len(mine) > 1
+                    else ", none of the key after it there" if whole else "")
+            out.append(f"{m}'s from {first.first[11:23]} to {first.last[11:23]}{rest} before the take at {nxt[11:23]}")
+        return out
 
     def _which_way(self, fn: R.Function, rel: str, func: str, found: list, arms: list[Arm]) -> Blocked:
         """Which way each pass of *found* went -- an arm of *arms*, an exit of *fn*, or none of them -- and the one way
@@ -12805,11 +12837,13 @@ class Rerun:
         """P75's rest (out/gm/qk-design.md, P75's rest): the arm at *line*, which S3 shows no guard false against, kept
         off by a loop around it that never came to the key.  Of the ``for`` loops holding it, innermost first, the first
         whose row every turn that runs the arm prints before it (:func:`which_ran.turn_start`, a must row of the arm in
-        that loop) prints a name the loop's target binds -- in its message or its logger's mark, as the map's rows read
-        them -- where in every pass no record of that row holds the question's key there: none at all, its absence
-        counted as rule 4 counts it (``rows.absence_trusted``, ``Run.would_print``), or each one holding another value.
-        A turn that runs the arm prints that row with the turn's names, so no turn of the key's ran it: the loop's rows
-        held none of the key's, and there is no guard to read.  getTasksToExecCommand_JEDI's command arms sit in ``for jediTaskID,
+        that loop) is printed by every turn -- in the loop's body itself, no statement before it there that may leave
+        the turn (``rows.may_divert``) -- and prints a name the loop's target binds, in its message or its logger's mark
+        as the map's rows read them, where in every pass no record of that row holds the question's key there: none at
+        all, its absence counted as rule 4 counts it (``rows.absence_trusted``, ``Run.would_print``), or each one holding
+        another value.  Every turn prints that row with the turn's names, so the loop had no turn of the key's: its rows
+        held none of the key's, and there is no guard to read.  A row deeper in the turn says only that no turn of the
+        key's reached it -- ContentsFeeder's 746, which a turn of the task's left before -- and is not read so.  getTasksToExecCommand_JEDI's command arms sit in ``for jediTaskID,
         commandStr, comComment in resList`` (4349) over 4343's rows, whose 4350 ``start jediTaskID={jediTaskID}
         command={commandStr}`` no pass printed for the task.  None where no loop says so."""
         args = getattr(self, "args", None)
@@ -12822,6 +12856,13 @@ class Rerun:
                 continue
             start = turn_start(fn, stmt, loop, set())
             if start is None or start.stmt is stmt:
+                continue
+            # printed by every turn, not only by those that run the arm: in the loop's body itself, nothing before it there
+            # that may leave the turn -- a row deeper in it is missed by a turn of the key that left before it
+            # (ContentsFeeder's 746, after the tests a turn of the task's took another way at)
+            body = list(getattr(loop, "body", None) or [])
+            at = next((k for k, st in enumerate(body) if st is start.stmt), None)
+            if at is None or any(R.may_divert(st) for st in body[:at]):
                 continue
             holes = sorted({(part, h.expression) for m in start.map_rows
                             for part, hs in ((MUST_PART_MESSAGE, getattr(m, "holes", None)),

@@ -21581,7 +21581,7 @@ def test_p55_the_lock_a_caller_takes_before_the_mover_is_read_as_takes_and_refus
             def part(at, take):
                 return N(first=f"2026-11-13 {at},000", hits={5: [(0, 9, "")]} if take else {2: [(0, 9, "")]})
 
-            def go(parts):
+            def go(parts, passes=(1,)):
                 r = RR.Rerun.__new__(RR.Rerun)
                 r.lines, r.mode, r.unanswered = [], None, []
                 r.args = N(key="7")
@@ -21589,22 +21589,35 @@ def test_p55_the_lock_a_caller_takes_before_the_mover_is_read_as_takes_and_refus
                 r.files_of = lambda owner, files, lines: files
                 r.logs = N(names=lambda files: files)
                 r._ask = lambda key, names, asking, owners, quiet=False: ({"db.log": [N(machine="m1.x", parts=parts)]}, [], {})
-                q = RR.Blocked(N(rel="g.py", node=node, shown="g.py::process"), None, [1], [], [], stopped=("g.py:472",))
+                # the mover's log S2 read: the key's runs on the taking machine after each take but the last
+                r._key_runs = lambda log, key: [N(machine="m1.x", first="2026-11-13 10:00:00,010", last="2026-11-13 10:00:02,000"),
+                                                N(machine="m2.x", first="2026-11-13 10:00:30,000", last="2026-11-13 10:00:31,000")]
+                q = RR.Blocked(N(rel="g.py", node=node, shown="g.py::process"), None, list(passes), [], [], stopped=("g.py:472",))
                 said = r._lock_timeline(q)
-                return None if said is None else {k: said.facts[k] for k in ("takes", "gaps", "refused", "caller", "lock")}
+                if said is None:
+                    return None
+                got = {k: said.facts[k] for k in ("takes", "gaps", "refused", "caller", "lock", "by")}
+                got["ended"] = said.facts["ended"].facts if said.facts["ended"] else ""
+                return got
 
             print(json.dumps({
                 "read": go([part("10:00:00", True), part("10:01:00", False), part("10:05:00", False), part("10:11:00", True)]),
                 "refused first": go([part("09:58:00", False), part("10:00:00", True)]),
                 "no take": go([part("10:01:00", False)]),
+                "ended": go([part("10:00:00", True), part("10:01:00", False), part("10:11:00", True)],
+                            [N(log=N(name="adder.log", holes=[]))]),
             }))
             """,
         )
     )
     got = json.loads(out.splitlines()[-1])
     assert got["read"] == {"takes": ["2026-11-13 10:00:00,000 on m1", "2026-11-13 10:11:00,000 on m1"], "gaps": ["0:11:00"],
-                           "refused": 2, "caller": "T.run", "lock": "lockX"}, got
+                           "refused": 2, "caller": "T.run", "lock": "lockX", "by": ["m1 2 (10:01:00,000 .. 10:05:00,000)"],
+                           "ended": ""}, got
     assert got["refused first"] is None and got["no take"] is None, got
+    # P55's rest: the taker's run on its machine after the take, nothing of the key after it there before the next take
+    assert got["ended"]["ended"] == {"runs": ["m1's from 10:00:00,010 to 10:00:02,000, none of the key after it there "
+                                             "before the take at 10:11:00,000"], "logs": ["adder.log"]}, got
 
 
 def test_p55_the_lock_s_width_is_read_off_the_route_through_its_caller(tmp_path):
@@ -22328,6 +22341,13 @@ class Proxy:
             self.logger.debug(f"orphan {varMap}")
             ret[taskID] = 1
         return ret
+
+    def deep(self, resList):
+        for taskID, command in resList:
+            if command is None:
+                continue
+            self.logger.debug(f"go taskID={taskID}")
+            task.status = "finishing"
 """
 
 _TAKER = """
@@ -22342,7 +22362,7 @@ class Worker:
 
 def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_handed_the_row_on(tmp_path):
     """P75's rest (rerun._loop_not_at_key, _handed_on; the investigator's u16 NT-finishing-late 3): an arm S3 shows no
-    guard false against sits in ``for taskID, command in resList``, whose turns that run it print ``taskID``; a pass that
+    guard false against sits in ``for taskID, command in resList``, each of whose turns prints ``taskID`` first; a pass that
     printed it for no turn of the key, or only for another task, never came to the key -- no guard to read.  A pass
     that printed it for the key is not so read.  Every arm so kept off, the pass's print of a hand-on of its rows (the
     map's ``hand_ons``, the bind map holding the key) and the worker's next pass on that machine, where the mover that
@@ -22356,6 +22376,7 @@ def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_hande
     start = loop + 1
     orphan = lines.index('            self.logger.debug(f"orphan {varMap}")') + 1
     put = orphan + 1
+    deep = len(lines)
     def log(name, texts):
         (tmp_path / name).write_text("".join(
             f"2026-01-01 00:00:0{n},00{n} panda.log.X: DEBUG    <M> {t}\n" for n, t in enumerate(texts)))
@@ -22379,6 +22400,9 @@ def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_hande
         run = lambda name: runs_for(read_log(name), "M")[0]
         off = {name: r._loop_not_at_key(fn, ARM, [run(name)]) for name in ("absent.log", "other.log", "keyed.log")}
         absent = run("absent.log")
+        # a row deeper in the turn, past a test that may leave it: a turn of the key may have left before it
+        deep = R.function("pandaserver/c.py", "deep", within=[DEEP])
+        off["deep"] = r._loop_not_at_key(deep, DEEP, [absent])
         site = N(owner=fn.owner, name=f"panda:{fn.owner}@3", row_loops=[], call_readings=[N(chain=["pandajedi/a.py:66"])],
                  hand_ons=[N(line=PUT, into="ret", sure_prints=[N(line=ORPHAN, holes=[])])])
         rerun.mapdump = N(fragment=lambda: N(read_sites=[site]))  # rerun's reader alone: the rows read on without a map
@@ -22416,13 +22440,13 @@ def test_p75_an_arm_in_a_loop_that_never_came_to_the_key_and_the_pass_that_hande
             other = T.text(e.said)
         print(json.dumps({"off": {k: (v._asdict() if v else None) for k, v in off.items()}, "ended": ended,
                           "stopped": stopped, "asked": asked[0], "other": other}))
-        """.replace("ARM", str(arm)).replace("PUT", str(put)).replace("ORPHAN", str(orphan))))
+        """.replace("ARM", str(arm)).replace("PUT", str(put)).replace("ORPHAN", str(orphan)).replace("DEEP", str(deep))))
     got = json.loads(out.splitlines()[-1])
     kept = {"loop": loop, "over": "resList", "site": 0, "start": start, "holes": ["command", "taskID"]}
-    assert got["off"] == {"absent.log": kept, "other.log": kept, "keyed.log": None}, got
+    assert got["off"] == {"absent.log": kept, "other.log": kept, "keyed.log": None, "deep": None}, got
     assert got["ended"] == (
-        f"END pick ran none of its arms that move it, in the loop at {loop} over resList, whose turns that run the arm "
-        f"print {start} with command, taskID, none of whose turns came to the key; each of its 1 pass(es) handed the row on -- "
+        f"END pick ran none of its arms that move it, in the loop at {loop} over resList, each of whose turns prints "
+        f"{start} with command, taskID, none of whose turns came to the key; each of its 1 pass(es) handed the row on -- "
         f"{orphan} at 2026-01-01 00:00:01,001 on , runImpl's pass there 7 ms after -- through Agent.start's call at "
         "a.py:66, whose worker runImpl, the mover that moved it on, took it each time (P75)"), got
     assert got["stopped"] is not None and "runImpl's pass on  after 2026-01-01 00:00:01,001" in got["stopped"], got

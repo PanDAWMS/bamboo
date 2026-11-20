@@ -649,6 +649,14 @@ lockJobOutputReport.time_limit: add_main's `taskBuffer: Any` stops the call (a P
 is a closure read (the map's CLO) -- so the stop says why each later take came when it did is not read.  On the map's
 probe x14ou (both in) the route [TaskBuffer.py:2506, add_main.py:115] settles it at 600 s.  No unlock's runs are read.
 
+*Changed (P55's rest, 2026-11-20, the investigator's u4 NJ-holding-late 2):* the stop also says, after each take but
+the last, the run of the key in the mover's log (the one S2 read) on the taking machine that began at the take before
+the next one, its span, and, in a log read whole, that no other run of the key followed it there before the next take
+(`_takers_ended`): 093's from 15:35:38,457 to 15:35:40,792 and 098's from 15:46:24,641 to 15:46:38,283, nothing of the
+key after either there -- the pass that took the lock ended there and the lock stood.  And the refusals by machine with
+their times (090 once, at 15:46:25,017, a second after 098's take).  Where each taker's pass stopped is S2's reading
+(098's in the call at 472); 093's run is not shown to be a pass of process_job_report (K69), and its stop is not said.
+
 ## L2 -- the movers of a late value (`Rerun.missed`, `Rerun._movers_in_window`)
 
 ### K15. A writer that takes a row by its key is ruled out only by judgement 3, and one that ran is followed alone
@@ -2022,8 +2030,9 @@ runs hold only the strings' lines.
 
 *Changed (P75's rest, 2026-11-20):* S3 takes an arm no guard was shown false against as kept off by the loop around
 it where that loop never came to the key (`Rerun._loop_not_at_key`): of the `for` loops holding the arm, innermost
-first, one whose turn's first row (`which_ran.turn_start`, a must row of the arm) prints a name its target binds, and
-no pass printed that row for the key -- not at all, its absence counted as rule 4 counts it, or only for other values.
+first, one whose row every turn prints -- a must row of the arm (`which_ran.turn_start`) in the loop's body itself,
+nothing before it there that may leave the turn (`rows.may_divert`) -- prints a name its target binds, and no pass
+printed that row for the key -- not at all, its absence counted as rule 4 counts it, or only for other values.
 getTasksToExecCommand_JEDI's command arms (4434-4469) sit in `for jediTaskID, commandStr, comComment in resList`
 (4349) over 4343's rows (PRODSYS_COMM), whose 4350 `start jediTaskID=... command=...` no pass printed for the task.
 Where every arm is so kept off, what each pass did with the row is read (`Rerun._handed_on`): the map's hand-ons of
@@ -2034,8 +2043,10 @@ function's call (`agents.selection_of`, the call a `call_readings` chain of the 
 on the key on that machine after the print, before the function's next pass there, asked by the worker's key marks on
 that machine.  NT-finishing-late's second branch ends: 089's orphan pickup at 21:41:07,262 and 081's at 21:46:12,559,
 TaskCommandoThread's runImpl 7 ms and 6 ms after each; NT-tobroken-late's too (every branch of it now ends), and
-MT-finishing-late's, 70 hand-ons, the worker 141 ms to 50 s after each.  NT-defined-late: two of the three arms S3
-read (748, 767) are kept off by `for ... in task_ds_list` (146), and it stops on 770 as before.  Not read: why the put
+MT-finishing-late's, 70 hand-ons, the worker 141 ms to 50 s after each.  As first committed (e31eab6) the row was
+only the first one of the arm's must rows in the loop, and NT-defined-late's arms 748 and 767 were read as kept off by
+`for ... in task_ds_list` (146): wrong, as 746 and 765 sit deep in the turn, which ContentsFeeder's pass of the task (its
+records under the task's mark) left before them; they are read for a guard again, as before e31eab6.  Not read: why the put
 ran (its `nRow == 1` test prints nothing; the worker's pass after it stands for it), and a worker whose list is given
 another way too (`Selection.others`), or a caller that is not L1's mover (the branch stops on "the worker the call(s)
 at ... hand ...'s rows to").
