@@ -22601,3 +22601,63 @@ def test_p17_the_selections_passed_over_and_the_take_fit_the_selecting_function_
         "14:05:26,886 to 2026-11-13 14:05:26,977 (got 3), the worker's passes there not in the records: asked (P17)"), got
     assert got["none"] and got["kept"] == 1, got
     assert got["asked"][0] == ["aipanda088.cern.ch", ["2026-11-13 14:05:26", "2026-11-13 14:15:36"], ["<jediTaskID=5>"]], got
+
+
+_RESETS = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def restart(self, resTR):
+        self.logger.debug("start")
+        for (jediTaskID,) in resTR:
+            nRow = 3
+            self.logger.debug(f"jediTaskID={jediTaskID} reset {nRow} datasets in ready")
+        self.logger.debug("done")
+"""
+
+
+def test_p56_a_statement_whose_loop_printed_the_key_in_the_stay_took_the_row_then(tmp_path):
+    """P56 (rerun._took_by_its_loop; the investigator's u4 NT-defined-late 3): a statement L2 leaves not settled, whose
+    rows a loop walks one by one, took the row where a run of its function in the stay -- among the runs of the key
+    already read -- holds a record of a print in the loop's body with the key in the hole of the loop's name:
+    restartTasksForContentsUpdate_JEDI@1885 printed 1896 for the task at 15:26:40 on aipanda086.  A record of another
+    key, or one outside the stay, is not one; nothing is asked."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "p.py").write_text(_RESETS)
+    lines = _RESETS.splitlines()
+    loop = lines.index("        for (jediTaskID,) in resTR:") + 1
+    (tmp_path / "db.log").write_text("".join(
+        f"2026-11-14 {t} panda.log.X: DEBUG    <restart> {m}\n" for t, m in [
+            ("14:50:00,000", "jediTaskID=5 reset 3 datasets in ready"), ("15:26:40,333", "jediTaskID=7 reset 3 datasets in ready"),
+            ("15:26:40,333", "jediTaskID=5 reset 3 datasets in ready")]))
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        owner = "pandaserver/p.py::Proxy.restart"
+        log = read_log("db.log")
+        runs = runs_for(log, "5")
+        rerun.mapdump = N(fragment=lambda: N(read_sites=[N(owner=owner, name=f"panda:{owner}@LOOP0",
+                                                            row_loops=[N(lines=[LOOP, LOOP + 2], each_row=True)])]))
+        rerun.of_mover = lambda run, o: True
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode = [], "outside"
+        r.args = N(key="5")
+        r.files_of = lambda o, today, lines: [log.name]
+        r._runs_memo = {(id(log), "5"): (log, runs)}
+        q = N(since=datetime.datetime(2026, 11, 14, 14, 56, 38), moved=datetime.datetime(2026, 11, 14, 16, 21, 1))
+        st = N(owner=owner, line=LOOP0, result="rows")
+        said = r._took_by_its_loop(st, q)
+        r._runs_memo = {}
+        print(json.dumps({"said": T.text(said) if said else None, "none": r._took_by_its_loop(st, q) is None}))
+        """.replace("LOOP0", str(loop - 1)).replace("LOOP", str(loop))))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (f"took it at 2026-11-14 15:26:40,333 (its loop printed {loop + 2}): a print of its loop over "
+                           "its rows, with the row's key in the loop's name, is in the records then (P56)"), got
+    assert got["none"], got

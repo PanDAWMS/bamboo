@@ -909,6 +909,7 @@ TEMPLATES: dict[str, str] = {
     # P65: a guard on a parameter read with the one literal its ways hand
     "guard-read-by-the-handed-value": "{guard!r} read {got}: every way of {name} hands {value} (the map's ParameterFrom; a caller leaving it hands its default)",
     # P24: a selection whose rows key a write of a time column, read as having returned the row at that write
+    "took-it-in-its-loop": "took it at {at:join=, }: a print of its loop over its rows, with the row's key in the loop's name, is in the records then (P56)",
     "took-it-by-its-writes": "took it at {at:join=, }: {arms:join=, } writes {column} on each row it returns, and the column's writes read in the stay show it then",
     # P56: a writer of the observed value alone
     "writes-only-the-value": "every write of {subject} the map reads in it writes {observed!r} (at {lines:join=, }): it moves no row off {observed!r}",

@@ -13484,7 +13484,7 @@ class Rerun:
             # the call that moved the value on returned the row: a term the row fails was not in that build
             took = st.owner == q.mover and (took_by is None or st is took_by.statement)
             kind, said = self._passed_over(st, q, took)
-            if not took and kind == "not settled" and (taken := self._took_by_its_writes(st, q)) is not None:
+            if not took and kind == "not settled" and (taken := self._took_by_its_writes(st, q) or self._took_by_its_loop(st, q)) is not None:
                 # P24: a write keyed by the rows it returned shows it returned the row then
                 kind = T.text(taken)
             if took and took_by is not None and took_by.line is None:
@@ -13648,6 +13648,63 @@ class Rerun:
                     return T.Said("took-it-by-its-writes", {"at": list(dict.fromkeys(f"{t:%Y-%m-%d %H:%M:%S}" for t in sorted(takes))),
                                                             "arms": sorted(arms), "column": column})
         return None
+
+    def _took_by_its_loop(self, st, q: Missed) -> T.Said | None:
+        """P56 (the investigator's u4 NT-defined-late 3): a statement L2 leaves not settled whose rows a loop of its
+        function walks one by one (the map's ``RowLoop``, ``each_row``) returned the row where a run of the function in
+        the stay holds a record of a print in that loop's body with the question's key in the hole of a name the loop's
+        target binds: the turn of the row ran there.  restartTasksForContentsUpdate_JEDI@1885's loop over ``resTR``
+        prints 1896 ``jediTaskID={jediTaskID} reset {nRow} datasets in ready``; aipanda086's run at 15:26:40 holds it
+        for the task.  The runs read are those of the key the reading has read already in the function's logs (no new
+        ask: it would be one for every statement L2 leaves not settled).  None where no such loop or print, or no such
+        record among them."""
+        if st.result == RESULT_AGGREGATE:
+            return None
+        site = next((rs for rs in getattr(mapdump.fragment(), "read_sites", None) or []
+                     if _bare(str(rs.owner)) == _bare(st.owner) and str(rs.name).endswith(f"@{st.line}")), None)
+        loops = [lp for lp in getattr(site, "row_loops", None) or [] if getattr(lp, "each_row", False)
+                 and len(getattr(lp, "lines", None) or []) == 2] if site is not None else []
+        if not loops:
+            return None
+        rel, _, func = _bare(st.owner).partition("::")
+        try:
+            fn = R.function(rel, func.rpartition(".")[2], within=[loops[0].lines[0]])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        prints: list[tuple[R.Row, list[str]]] = []
+        for lp in loops:
+            head = R.statement_at(fn.node, lp.lines[0])
+            if not isinstance(head, (ast.For, ast.AsyncFor)):
+                continue
+            names = _target_names(head.target)
+            for row in fn.rows:
+                if lp.lines[0] < row.line <= lp.lines[1]:
+                    held = sorted({h.expression for m in row.map_rows for h in getattr(m, "holes", None) or []
+                                   if h.expression in names})
+                    if held:
+                        prints.append((row, held))
+        if not prints:
+            return None
+        key = self.args.key
+        # the runs of the key this reading has read already (the logs other steps asked by the key): no new ask -- one
+        # here would be one for every statement L2 leaves not settled
+        memo = self.__dict__.get("_runs_memo") or {}
+        logs = set(self.files_of(st.owner, [], [row.line for row, _ in prints]))
+        known = [r for (_, k), (log, rs) in memo.items() if k == key and log.name in logs for r in rs]
+        found: list[str] = []
+        for run in (r for r in known if of_mover(r, st.owner)):
+            sn = R.seen(fn, run, self.mode)
+            for row, held in prints:
+                for i, _, _ in sn.hits.get(row.line, ()):
+                    rec = run.records[i]
+                    if q.since <= W.when(rec.stamp) <= q.moved and any(
+                            key in hole_values(row, rec, SimpleNamespace(part=MUST_PART_MESSAGE, expression=e, bind=""))
+                            for e in held):
+                        where = f" on {str(run.machine).split('.')[0]}" if run.machine else ""
+                        found.append(f"{rec.stamp[:23]}{where} (its loop printed {row.line})")
+        if not found:
+            return None
+        return T.Said("took-it-in-its-loop", {"at": sorted(set(found))})
 
     def _movers_in_window(self, q: Missed, kinds: dict) -> list[tuple[str, str]]:
         """M2, late: every mover in the window with what the map and the row's values alone say of it --

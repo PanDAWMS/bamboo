@@ -2172,6 +2172,16 @@ with no arm writing another value whose every write of the subject the map reads
 getTasksToBeFinished_JEDI and throttleTask_JEDI likewise; it was "undecided" as if it wrote through its calls (K14).
 Measured on the investigator's 48 cases: those four lines move; no END, STOP or ask.
 
+*Changed (P56's rest, 2026-11-20, the investigator's u4 NT-defined-late 3):* L2 also says a not-settled selection took
+the row where a run of its function in the stay holds a record of a print in the body of a loop walking the
+selection's rows one by one (the map's `RowLoop`, `each_row`) with the question's key in the hole of a name the loop's
+target binds (`_took_by_its_loop`): the turn of the row ran there.  restartTasksForContentsUpdate_JEDI@1885's loop
+over `resTR` prints 1896 `jediTaskID={jediTaskID} reset {nRow} datasets in ready`: NT-defined-late's L2 says it took
+the task at 15:26:40 on aipanda086 (the hand's reading) and at 16:16:57 on aipanda084; NT-running-late's says
+setScoutJobDataToTasks_JEDI@3578 took it at 17:20:39 on aipanda086 (3588).  Only the runs of the key the reading has
+read already are looked at (`_runs_memo`): an ask here would be one for every statement L2 leaves not settled.
+Measured on the 47 against u17's: those two cases move, besides P77's and P17's; no END, STOP or ask from it.
+
 *Changed (2026-11-20, P70, out/gm/qk-design.md, the P70 walk continued on 2026-11-20 00:32, the delegated design):* a late value's mover that L2
 follows (it ran, it did not move the value) is read by S2 from just after the take before the last, where one of its
 own selections of the row has a condition every build requires, read on terms comparing columns with the clock
