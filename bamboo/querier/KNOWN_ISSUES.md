@@ -2072,6 +2072,17 @@ task_status') and 963 ('done'); 152 printed 700 ('brokerage failed'), one 801 ('
 the merge jobs.  *Not read:* why the brokerage failed (the broker's own logs), and the passes' count is of the passes
 cut by their entry rows, not of the agent's cycles.
 
+*Changed (P77, the investigator's u17 NJ-merging-late 3, 2026-11-20):* the waker's write the maker's selection took is
+read as H-4 reads a moving run (`Rerun._kick_of`): where the write's pass runs under a mark holding the key of another
+object of a class with a history (`updateUnmergedDatasets < PandaID=<a job> >`), that object's last status before the
+write is said from the rows file's history, and asked as a `row` where the rows file lacks it; and the waker's callers
+within two calls whose runs the map marks by that class's key (`key_marks`: Closer.run's `-<PandaID>`; copyArchive's
+main has none) are asked by those marks on the write's machine within EDGE of it.  NT-scouting-late: the write at
+17:44:56 on aipanda099 ran under the last scout job's mark, which turned merging there at the same second; Closer's log
+is asked (1 ask).  NJ-merging-late: the job of the write's mark is not in the rows file (a row ask), and Closer's log on
+aipanda094 is asked (1 ask).  *Not read:* whether that job is the waited row's sibling (its files in the same dataset),
+and copyArchive's runs, whose lines hold no job key.
+
 *Changed (speed, 2026-11-20, the map's and tmaeno's reading of the investigator's speed report):* judgement's P
 (`printed.prove`, inside which_ran.judge) walked each pass of a mover's runs for each arm, and a running job's
 heartbeats print the same lines call after call: NJ-starting-late's updateJobStatus, 72 passes on 9 machines, its

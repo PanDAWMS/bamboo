@@ -22482,3 +22482,66 @@ def test_p43_the_call_at_the_row_is_cut_out_of_a_run_whose_mark_every_call_share
         """))
     got = json.loads(out.splitlines()[-1])
     assert got == {"call": ["inserted 77", "77 all OK"], "found": 2, "late": True, "spread": True}, got
+
+
+def test_p77_the_waker_write_s_pass_mark_names_the_object_whose_end_kicked_it_and_its_callers_are_asked(tmp_path):
+    """P77 (rerun._kick_of; the investigator's u17 NJ-merging-late 3): the waker's write the maker's selection took
+    ran under ``updateUnmergedDatasets < PandaID=<a job> >``: that job's last status before the write is read from the
+    rows file's history (asked as a ``row`` where it is not there), and the waker's callers within two calls whose runs
+    the map marks by the job's key are asked by those marks on the write's machine near it -- a caller with no such
+    mark (copyArchive's main) is not asked."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        waker = "pandaserver/m.py::Misc.updateUnmergedDatasets"
+        closer, copy = "pandaserver/closer.py::Closer.run", "pandaserver/copyArchive.py::main"
+        rerun.R._prints_of = lambda owner, lines: N(runs=[N(mark="updateUnmergedDatasets < PandaID={} >",
+                                                            key=[N(columns=["JobSpec.PandaID"])])])
+        rerun.PT.history_of_class = lambda cls: object() if cls == "JobSpec" else None
+        rerun._identity_attrs = lambda cls: ["JobSpec.PandaID"] if cls == "JobSpec" else []
+        rerun.MR.graph = lambda: N(rows={})
+        rerun.MR.owners = lambda name, record: [waker]
+        rerun.MR.reaching = lambda name, depth: {"pandaserver/TaskBuffer.py::TaskBuffer.updateUnmergedDatasets", closer, copy}
+        rerun.R.print_lines = lambda owner: [] if "TaskBuffer" in owner else [10]
+        rerun.prints_nothing = lambda owner, lines: False
+        rerun.key_marks = lambda owner, line, cls, key: (f"-{key}",) if owner == closer else ()
+        rerun.owners_of = lambda ids: {}
+        asked = []
+
+        def ask(key, names, asking, owners, quiet=False):
+            asked.append([key, names, asking.machine, list(asking.window), list(asking.strings)])
+            return {}, [(N(key="k"), "")], {}
+
+        def go(statuslogs):
+            r = object.__new__(rerun.Rerun)
+            r.lines, r.hop, r.unanswered, r.rows_asks = [], "U1", [], {}
+            r.data = {"statuslogs": statuslogs}
+            r.logs = N(names=lambda files: ["panda-closer.log"] if files else [])
+            r.files_of = lambda owner, today, lines: ["closer.log"]
+            r._ask = ask
+            r._keep_unanswered = lambda m: r.unanswered.extend(m)
+            p = N(token="updateUnmergedDatasets < PandaID=77 >", machine="aipanda099.cern.ch")
+            said = [T.text(x) for x in r._kick_of(p, datetime.datetime(2026, 11, 14, 17, 44, 56), waker, 1971)]
+            return said, [a["rows"] for a in r.rows_asks.values()], len(r.unanswered)
+
+        held = {"JobSpec": {"by_key": {"77": [{"time": "2026-11-14T17:40:00", "status": "running", "host": "aipanda090.cern.ch"},
+                                              {"time": "2026-11-14T17:44:56", "status": "merging", "host": "aipanda099.cern.ch"},
+                                              {"time": "2026-11-14T20:00:00", "status": "finished", "host": "aipanda099.cern.ch"}]}}}
+        print(json.dumps({"held": go(held), "lacked": go({}), "asked": asked}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    said, rows, kept = got["held"]
+    assert said[0] == ("the write ran under JobSpec 77's mark: its last status before it was merging at 2026-11-14T17:44:56 "
+                       "on aipanda099, 0 s before (P77)"), got
+    assert said[1].startswith("Misc.updateUnmergedDatasets's callers Closer.run asked for 77's runs on aipanda099 from "
+                              "2026-11-14 17:34:56 to 2026-11-14 17:54:56: the logs of Closer.run there are not in the records"), got
+    assert rows == [] and kept == 1, got
+    said, rows, kept = got["lacked"]
+    assert said[0] == "the write ran under JobSpec 77's mark: its row and history are not in the rows file: asked (P77)", got
+    assert rows == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 77}}}], got
+    # Closer alone is asked, by its mark, on the write's machine; copyArchive's main has no mark holding the job's key
+    assert got["asked"][0] == ["77", ["panda-closer.log"], "aipanda099.cern.ch", ["2026-11-14 17:34:56", "2026-11-14 17:54:56"],
+                               ["-77"]], got

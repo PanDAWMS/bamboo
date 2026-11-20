@@ -9468,12 +9468,106 @@ class Rerun:
                     "where": where, "since": since, "until": until, "waker": owner.split("::")[-1].rpartition(".")[2],
                     "line": line, "values": shown, "at": f"{at:%Y-%m-%d %H:%M:%S}", "machine": p.machine.split(".")[0],
                     "hours": f"{(born - at).total_seconds() / 3600:.1f}", "cls": cls}),
+                    *self._kick_of(p, at, owner, line),
                     *self._maker_passes(maker_owners, link_column.partition(".")[0], link, at, born)]
             return [T.Said("waited-trigger-none", {"where": where, "since": since, "until": until})]
         at, p, owner, line, shown = before[-1]
         return [T.Said("waited-trigger", {"where": where, "waker": owner.split("::")[-1].rpartition(".")[2], "line": line,
                                           "values": shown, "at": f"{at:%Y-%m-%d %H:%M:%S}", "machine": p.machine.split(".")[0],
-                                          "cls": cls})]
+                                          "cls": cls}),
+                *self._kick_of(p, at, owner, line)]
+
+    def _kick_of(self, p: Any, at: datetime.datetime, owner: str, line: int) -> list[T.Said]:
+        """P77 (the investigator's u17 NJ-merging-late 3): the waker's write the maker's selection took, read as H-4
+        reads a moving run (:meth:`_mark_key`, :meth:`_mark_row_life`): where the pass *p* that wrote it at *at* runs
+        under a mark holding the key of another object of a class with a history -- updateUnmergedDatasets' 'ready'
+        under ``updateUnmergedDatasets < PandaID=<a job> >`` -- that object's last status before the write, from the
+        rows file's history of it (asked as a ``row`` where the rows file lacks it); and the waker's callers two calls
+        up (Closer's run, copyArchive's main) asked for that object's runs on the write's machine within EDGE of it,
+        those found named, an ask the records lack kept.  Whether the object is the waited row's sibling (its files in
+        the same dataset) is not read.  Nothing said where the mark names no such object."""
+        token = str(getattr(p, "token", "") or "")
+        found: list[tuple[str, str]] = []
+        try:
+            prints = R._prints_of(owner, [line])
+        except (LookupError, OSError, SyntaxError, ValueError):
+            return []
+        for r in getattr(prints, "runs", None) or []:
+            vs = mark_values(token, str(getattr(r, "mark", "") or ""))
+            if vs is None or len(vs) != len(getattr(r, "key", None) or []):
+                continue
+            for k, v in zip(r.key, vs, strict=True):
+                for column in getattr(k, "columns", None) or []:
+                    cls = str(column).partition(".")[0]
+                    if str(v).strip() and PT.history_of_class(cls) is not None:
+                        found.append((cls, str(v).strip()))
+        found = list(dict.fromkeys(found))
+        if len(found) != 1:
+            return []
+        cls, other = found[0]
+        out: list[T.Said] = []
+        states = HOP.states_of(((self.data.get("statuslogs") or {}).get(cls) or {}).get("by_key", {}).get(other))
+        last = [st for st in states if HOP._when(st) <= at]
+        if last:
+            st = last[-1]
+            out.append(T.Said("kick-mark-object-state", {
+                "cls": cls, "key": other, "status": st.get("status"), "time": str(st.get("time"))[:23],
+                "machine": str(st.get("host") or "").split(".")[0], "gap": f"{(at - HOP._when(st)).total_seconds():.0f}"}))
+        elif not states:
+            ident = _identity_attrs(cls)
+            if ident:
+                attr = ident[0].partition(".")[2]
+                self.ask_rows({"kind": "row", "row": {"entity": cls, "key": {attr: int(other) if other.isdigit() else other}}},
+                              f"the {cls} the waker's write ran under (P77): its row and history, for the kick", "row")
+            out.append(T.Said("kick-mark-object-asked" if ident else "kick-mark-object-missing", {"cls": cls, "key": other}))
+        else:
+            out.append(T.Said("kick-mark-object-none-before", {"cls": cls, "key": other}))
+        # the waker's callers two calls up whose runs the map marks by the object's class's key (a caller whose runs
+        # carry no such key is not found by it), asked by those marks on the write's machine near it
+        record = MR.graph()
+        named = (MR.owners(owner, record) if record is not None else []) or [owner]
+        near: list[str] = []
+        marks: dict[str, tuple[str, ...]] = {}
+        for c in sorted({c for n in named for c in MR.reaching(n, 2)} - set(named)):
+            try:
+                lines = R.print_lines(c)
+                if not lines or prints_nothing(c, lines):
+                    continue
+                held = tuple(sorted({m for ln in lines[:1] for m in key_marks(c, ln, cls, other)}))
+            except (LookupError, ValueError, SyntaxError):
+                continue
+            if held:
+                near.append(c)
+                marks[c] = held
+        if not near:
+            return out
+        lo, hi = (at - EDGE).strftime("%Y-%m-%d %H:%M:%S"), (at + EDGE).strftime("%Y-%m-%d %H:%M:%S")
+        ran: list[str] = []
+        asked: list[str] = []
+        read = 0
+        for caller in near:
+            names = self.logs.names(self.files_of(caller, [], []))
+            if not names:
+                continue
+            asking = W.Asking((lo, hi), p.machine or None, T.Said("for-the-kicks-callers", {
+                "caller": caller.split("::")[-1], "key": other, "start": lo, "end": hi}), marks[caller])
+            runs, missed, _ = self._ask(other, names, asking, owners_of([caller]), quiet=True)
+            if missed:
+                self._keep_unanswered(missed)
+                asked.append(caller.split("::")[-1])
+                continue
+            read += 1
+            hits = [r for rs in runs.values() for r in rs if of_mover(r, caller)]
+            if hits:
+                first = min(hits, key=lambda r: r.first)
+                ran.append(f"{caller.split('::')[-1]} at {first.first} ({first.log.name})")
+        out.append(T.Said("kick-callers", {
+            "waker": named[0].split("::")[-1], "callers": [c.split("::")[-1] for c in near], "key": other,
+            "machine": str(p.machine or "").split(".")[0], "start": lo, "end": hi,
+            "ran_said": T.Said("kick-callers-ran", {"ran": ran}) if ran else T.Said("kick-callers-none-ran", {}) if read else "",
+            "sep": "; " if asked and (ran or read) else "",
+            "asked_said": T.Said("kick-callers-asked", {"asked": asked}) if asked else ""}))
+        return out
 
     def _maker_passes(self, owners: set[str], link_cls: str, link: str, since: datetime.datetime,
                       born: datetime.datetime) -> list[T.Said]:
