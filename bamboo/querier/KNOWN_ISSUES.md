@@ -1865,6 +1865,20 @@ read_asks wants them so; record.py splits a grep at 1000 strings).  A test the p
 break; a name no row prints, its setting print under the call's mark; a call that printed before the loop but nothing
 after it, a raise.  The counts are said; calls no record answers are asked and said.  NT-ready-late: 9 asks, 606 to
 882 strings each (3 a call), for the 2245 calls.
+*Changed (S3d, 2026-11-21, the harness's rnd17 finding):* a mark is not one call.  getTasksToBeProcessed_JEDI's
+mark holds the call's time in seconds and no resource type or peek flag (3214, 3221-3223), so every call one process
+makes in one second for one queue and cloud shares it: in NT-ready-late's stay 1632 of the 2245 marks hold 2 to 5
+calls.  The premise "each run of its mark one call" was wrong.  Now each mark's lines -- the key's listing lines and
+those asked by the mark and the entry's, the break tests' and the after-loop line's message heads -- are put in file
+order (byte offset, else line) and cut into calls at the function's entry row (`R.entry_row`: 3224 'start label=');
+each call naming the row is read on its own (`_left_calls`).  A mark whose cut puts two 'returning' lines in one call
+interleaves two threads: its calls are not told apart, said.  One listing line and nothing after the loop is not told
+from a peek (S3b), said.  Where the exits' lines or the entry are not read, or the asks come back empty, the marks are
+read as marks, the unit said.  Also fixed: an ask by strings that hold no key (S1's mark head, S3c's exit lines) was
+read through `_ask`'s runs, which keep only the key's records -- every answer came back empty; such asks are now read
+straight from the logs (`_string_records`).  NT-ready-late on rnd17's records: 2245 calls in 2245 marks naming the
+task, 1332 left by the break at 3525 (i_tasks >= nTasks), 904 by 3531 (memory_exceed), 9 by a raise; NT-passed-late:
+aipanda088's process that took the lock was replaced, aipanda082's selected again at 14:06:27.
 
 *Changed (P17's second form, 2026-11-20, the investigator's u2 NT-passed-late 4):* where the selections passed over
 before the first take, and the take, fit the selecting function's own lock (`agents.lock_of`: `lockedTime < now - W`,
