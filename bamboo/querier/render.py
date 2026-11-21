@@ -955,6 +955,8 @@ TEMPLATES: dict[str, str] = {
     # the harness's rnd14 costs: a writer marking no run by the key, over a window holding the row's move
     "shared-logs-not-asked-bare": "  {func}: {logs:join=, } not asked by the key alone from {start} to {end} (the records do not answer it): its marks hold no key, and the window holds the row's move at {move}, where every call of the key's object and of the rows tied to it prints the key there (the logs most functions print into); not searched there",
     # P65: a guard on a parameter read with the one literal its ways hand
+    "its-callers-did-not-call-it": "{fn}:{line}: its function was not called on the row: every way in the map names runs under a guard read false ({ways:join=; })",
+    "a-way-in-shut": "{caller}:{line} under {guard!r}, false by running {cls}.{method}() on {cls} {key}'s row (P43)",
     "guard-read-by-running-the-method": "{guard!r} read {got} by running {cls}.{method}() on {cls} {key}'s row ({fields:join=, } handed; the map's runnable, P43)",
     "guard-read-by-the-handed-value": "{guard!r} read {got}: every way of {name} hands {value} (the map's ParameterFrom; a caller leaving it hands its default)",
     # P24: a selection whose rows key a write of a time column, read as having returned the row at that write

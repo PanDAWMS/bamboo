@@ -1349,7 +1349,9 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
     (corpus / "pandajedi" / "jediorder").mkdir(parents=True, exist_ok=True)
     (corpus / "pandajedi" / "jediorder" / "JG.py").write_text(
         "class G:\n    def gen(self, taskSpec, job):\n        if taskSpec.cloud_as_vo():\n            job.cloud = 'VO'\n"
-        "        else:\n            job.cloud = 'WORLD'\n        if job.x:\n            job.cloud = 'X'\n")
+        "        else:\n            job.cloud = 'WORLD'\n        if job.x:\n            job.cloud = 'X'\n"
+        "        if taskSpec.usePrePro():\n            self.pre(taskSpec, job)\n\n    def pre(self, taskSpec, job):\n"
+        "        job.cloud = 'PP'\n")
     out = _ok(_run(tmp_path, """
         import json
         import sys
@@ -1357,6 +1359,7 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
         from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
         from bamboo.querier import rows as R
+        from bamboo.querier import render as T
 
         R.ROWS_FROM = "walk"
         fake = types.ModuleType("bamboo.codemap.panda.rundef")
@@ -1369,7 +1372,11 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
         sys.modules["bamboo.codemap.panda.rundef"] = fake
         record = N(owner="pandaserver/taskbuffer/JediTaskSpec.py::cloud_as_vo", asked_at=["pandajedi/jediorder/JG.py:3"],
                    runnable=True, reads=["self.splitRule"])
-        RR.mapdump.fragment = lambda: N(runnables=[record])
+        pre = N(owner="pandaserver/taskbuffer/JediTaskSpec.py::usePrePro", asked_at=["pandajedi/jediorder/JG.py:9"],
+                runnable=True, reads=["self.splitRule"])
+        entered = N(owner="pandajedi/jediorder/JG.py::G.pre", open=False,
+                    sites=[N(owner="pandajedi/jediorder/JG.py::G.gen", line=10)])
+        RR.mapdump.fragment = lambda: N(runnables=[record, pre], entered_froms=[entered])
         RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"] if cls == "JediTaskSpec" else []
         fn = R.function("pandajedi/jediorder/JG.py", "gen", [])
 
@@ -1394,6 +1401,13 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
         r, _ = rerun({})
         r.data |= {"classes": {"task": "JediTaskSpec"}, "rows": {"task": {"splitRule": {"value": "CV=1"}}}}
         got["own"] = [r._guard_by_spec_row(fn, 4, "taskSpec.cloud_as_vo()", "JediTaskSpec.mergeWalltime"), list(r.rows_asks)]
+        # P43's second step: every way into pre runs under usePrePro(), false on the row: not called
+        for label, split in (("shut", "NG=1"), ("open", "CV=1")):
+            r, _ = rerun({"JediTaskSpec": {"77": {"row": {"splitrule": split}}}})
+            got[label] = [T.text(x) for x in r._callers_shut("pandajedi/jediorder/JG.py::G.pre", "JobSpec.cloud") or []]
+        entered.open = True
+        r, _ = rerun({"JediTaskSpec": {"77": {"row": {"splitrule": "NG=1"}}}})
+        got["a way open"] = r._callers_shut("pandajedi/jediorder/JG.py::G.pre", "JobSpec.cloud")
         got["runs"] = runs
         print(json.dumps(got, default=str))
         """))
@@ -1408,6 +1422,9 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
     assert got["not a call"] is None, got
     assert got["own"] == [[True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"], []], got
     assert got["runs"][0] == [["splitRule", "NG=1"]], got
+    assert got["shut"] == ["gen:10 under 'taskSpec.usePrePro()', false by running JediTaskSpec.usePrePro() on JediTaskSpec "
+                           "77's row (P43)"], got
+    assert got["open"] == [] and got["a way open"] is None, got
 
 
 def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path):

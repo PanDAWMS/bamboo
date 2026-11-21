@@ -5833,6 +5833,12 @@ class Rerun:
                     read[g] = spx[0]
                     self.say(T.text(T.Said("guard-read-by-running-the-method", {
                         "guard": g, "method": spx[1], "cls": spx[2], "key": spx[4], "fields": spx[3], "got": spx[0]})))
+            # P43's second step: an arm no run shows ran, every way into whose function the map names (EnteredFrom, none
+            # open) runs under a guard read false the same way -- doGenerate calls doGeneratePrePro only under
+            # taskSpec.usePrePro() -- was not reached on the row
+            if branch and not shown and (shut := self._callers_shut(chosen.candidate.owner, q.subject)) is not None:
+                raise Excluded(T.at(self.hop, T.Said("its-callers-did-not-call-it", {
+                    "fn": site_fn.shown, "line": chosen.line, "ways": shut})))
             if branch and (false := [g for g, got in read.items() if got is False]):
                 # it did not write at this row: an older one it may have written at, else it is not among the arms
                 h = held.get(false[0])
@@ -17679,6 +17685,34 @@ class Rerun:
                 out.add(text)
         return tuple(sorted(out)), used
 
+    def _callers_shut(self, owner: str, subject: str) -> list[T.Said] | None:
+        """P43's second step: each way into *owner* the map names (its EnteredFrom, none open), a call whose path holds
+        a guard read false by running a spec method on the row (:meth:`_guard_by_spec_row`): one line per way; None
+        where a way stays open or the map names none."""
+        entered = next((e for e in getattr(mapdump.fragment(), "entered_froms", None) or []
+                        if LK.norm(e.owner) == LK.norm(owner)), None)
+        if entered is None or getattr(entered, "open", False) or not entered.sites:
+            return None
+        said: list[T.Said] = []
+        for site in entered.sites:
+            rel, _, qual = _bare(site.owner).partition("::")
+            try:
+                cfn = R.function(rel, qual.rpartition(".")[2], [site.line])
+            except (LookupError, ValueError, SyntaxError):
+                return None
+            stmt = R.statement_at(cfn.node, site.line)
+            if stmt is None:
+                return None
+            for g in pathcond.arm_condition(cast(ast.stmt, stmt)):
+                spx = self._guard_by_spec_row(cfn, site.line, g, subject)
+                if spx is not None and spx[0] is False:
+                    said.append(T.Said("a-way-in-shut", {"caller": cfn.shown, "line": site.line, "guard": g, "method": spx[1],
+                                                         "cls": spx[2], "key": spx[4]}))
+                    break
+            else:
+                return None
+        return said
+
     def _guard_by_spec_row(self, fn: R.Function, line: int, guard: str, subject: str
                            ) -> tuple[bool, str, str, list[str], str] | None:
         """P43 (out/gm/qk-design.md, P43's querier side; the map's SPX, codemap e704f2d): *guard* calls a method of an
@@ -17730,7 +17764,10 @@ class Rerun:
         if not entry.get("row"):
             self.ask_rows({"kind": "row", "row": {"entity": cls, "key": {attr: int(key) if str(key).isdigit() else key}}},
                           f"the {cls} whose {method}() the guard {guard!r} calls (P43): its row, to run the method", "row")
-            self.say(f"  {guard!r}: {cls} {key}'s row is not in the rows file: asked, to run {method}() (P43)")
+            told = self.__dict__.setdefault("_spx_asked", set())
+            if (cls, str(key), method) not in told:
+                told.add((cls, str(key), method))
+                self.say(f"  {guard!r}: {cls} {key}'s row is not in the rows file: asked, to run {method}() (P43)")
             return None
         row = {str(k).lower(): v for k, v in entry["row"].items()}
         fields = {}

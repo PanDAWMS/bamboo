@@ -1379,10 +1379,12 @@ the job is made), as the rows file's `rows_by_key` holds it: false excludes the 
 A guard on the question's own class reads its own row in the rows file, as fetched.  A row the rows file does not
 hold is asked (place `row`), the branch stopping as before.  NR-T-53639338-mergeWalltime's `taskSpec.mergeOutput()`
 now reads true on the task's own row (other guards still unread); NR-J-7423807701-cloud asks its task's row; with a task row whose splitRule holds no CV (a synthetic check only) doGenerate:1248 is excluded and
-1250's `not (taskSpec.cloud_as_vo())` reads true.  Not read yet: a guard of the callers that made the arm's function
-run (runImpl's `taskSpec.useBuild()` at 1166 and `usePrePro()` at 1150 for doGenerateBuild:1992 and
-doGeneratePrePro:2174), and a method with arguments.  Where the map's rundef is not there (master's map before the
-train), nothing is read.
+1250's `not (taskSpec.cloud_as_vo())` reads true.  Second step (`Rerun._callers_shut`): an arm no run shows ran,
+every way into whose function the map names (its EnteredFrom, none open) is a call under a guard read false the same
+way, was not reached: its branch is excluded -- doGenerate calls doGenerateBuild at 1169 only under
+`taskSpec.useBuild()` and doGeneratePrePro at 1151 only under `taskSpec.usePrePro()`.  With the synthetic task row,
+NR-J cloud's four arms leave doGenerate:1250 alone, the hand's WORLD branch, its other guards unread.  Not read: a
+method with arguments.  Where the map's rundef is not there (master's map before the train), nothing is read.
 
 ### K39. S1 names what a mover's rows wait on only where the map states it, and does not ask whether it ran
 
