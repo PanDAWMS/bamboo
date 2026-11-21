@@ -485,7 +485,7 @@ class _Judge:
         tree = self.trees.get(file) or self.types.tree(file)
         if tree is None:
             return False
-        last = _last_binding(getattr(tree, "body", []), name, before)
+        last = last_binding(getattr(tree, "body", []), name, before)
         if last is None:
             return False
         index, value = last
@@ -521,7 +521,7 @@ class _Judge:
                     and inner.value.id in ("self", "cls", cls.name)
                 ):
                     return False
-        last = _last_binding(cls.body, attr, before)
+        last = last_binding(cls.body, attr, before)
         if last is not None:
             index, value = last
             return value is None or self._expression(file, cls, value, seen, frozenset(), index)
@@ -589,7 +589,7 @@ class _Judge:
         if isinstance(value, ast.Name):
             if value.id in names:
                 return True
-            if cls is not None and _last_binding(cls.body, value.id, at) is not None:
+            if cls is not None and last_binding(cls.body, value.id, at) is not None:
                 return self._class_attribute(file, cls, value.id, seen, at)
             if self.types.is_builtin(file, cls or self.trees.get(file) or _NOWHERE, value.id):
                 return True
@@ -637,7 +637,7 @@ def _exception(name: str) -> bool:
     return isinstance(held, type) and issubclass(held, BaseException)
 
 
-def _last_binding(body: list[ast.stmt], name: str, before: Optional[int]) -> Optional[tuple[int, Optional[ast.expr]]]:
+def last_binding(body: list[ast.stmt], name: str, before: Optional[int]) -> Optional[tuple[int, Optional[ast.expr]]]:
     """The last statement of *body* before *before* binding *name*: its index, and the value an assignment binds --
     ``None`` for a definition, a class, an import."""
     found: Optional[tuple[int, Optional[ast.expr]]] = None
