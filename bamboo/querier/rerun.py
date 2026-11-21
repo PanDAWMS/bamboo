@@ -1970,6 +1970,69 @@ def _in_caller(term: str, passed: dict[str, str]) -> str:
 _GUARD_REASONS = ("step 5:", "rule 6:")
 
 
+def _row_names(row: R.Row) -> set[str]:
+    """The expressions *row*'s holes print, in its message or its logger's mark, as the map's rows read them."""
+    return {h.expression for m in row.map_rows for hs in (getattr(m, "holes", None), getattr(m, "prefix_holes", None))
+            for h in hs or ()}
+
+
+def _turn_exits(stmts: list, nested: bool = False):
+    """``(divert, the statement before it in its block)`` for each statement of *stmts* that leaves the turn of the
+    loop they are the body of: a ``continue`` or a ``break`` not inside a nested loop, a ``return``, a ``raise``."""
+    for i, st in enumerate(stmts):
+        if isinstance(st, (ast.Return, ast.Raise)) or (isinstance(st, (ast.Continue, ast.Break)) and not nested):
+            yield st, stmts[i - 1] if i else None
+            continue
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        inner = nested or isinstance(st, (ast.For, ast.AsyncFor, ast.While))
+        for block in ("body", "orelse", "finalbody"):
+            yield from _turn_exits(getattr(st, block, None) or [], inner)
+        for h in getattr(st, "handlers", None) or []:
+            yield from _turn_exits(h.body, inner)
+
+
+def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
+    """S3 (out/gm/qk-design.md, batch S): *fn*'s ``for`` loop over the rows' keys (its target binds one of *names*)
+    every turn of which prints a row naming its target before it can end -- on the way past each statement that may
+    leave the turn early, the statement just before the leaving one is such a row (getTasksToBeProcessed_JEDI's 3297:
+    3325 'skipping ... jediTaskID={}' then ``continue``, else 3329 'getting jediTaskID={}') -- with those rows and
+    the loop's exits other than a ``continue`` -- a ``break``, a ``return``, a ``raise`` -- each with its line and words
+    (``break at 3525 (i_tasks >= nTasks)``).  None where no loop is so."""
+    for loop in ast.walk(fn.node):
+        if not isinstance(loop, (ast.For, ast.AsyncFor)):
+            continue
+        targets = set(_target_names(loop.target)) & names
+        if not targets:
+            continue
+        body = list(loop.body)
+        top = next(((k, row) for k, st in enumerate(body) if (row := fn.row_at(st)) is not None and _row_names(row) & targets),
+                   None)
+        if top is None:
+            continue
+        rows = [top[1]]
+        ok = True
+        for st in body[:top[0]]:
+            for _, before in _turn_exits([st]):
+                row = fn.row_at(before) if before is not None else None
+                if row is None or not _row_names(row) & targets:
+                    ok = False
+                    break
+                rows.append(row)
+            if not ok:
+                break
+        if not ok:
+            continue
+        exits = []
+        for d, _ in _turn_exits(body):
+            held = next((a for a in pathcond.ancestors(d) if isinstance(a, ast.If)), None)
+            if not isinstance(d, ast.Continue):
+                exits.append((d.lineno, f"{type(d).__name__.lower()} at {d.lineno}",
+                              ast.unparse(held.test) if held is not None else ""))
+        return loop, rows, [(line, f"{word}") if not test else (line, f"{word} ({test})") for line, word, test in exits]
+    return None
+
+
 def _callee_mark(callee: str, agent: str) -> tuple[Any, str, int, str] | None:
     """S1 (out/gm/qk-design.md, batch S): the map's prints of the one function named *callee* that marks its runs (a DB
     proxy method, not the facade that prints nothing), its run mark (``vo={} label={} pid={}``) and the index of the
@@ -12036,7 +12099,8 @@ class Rerun:
         sel, why = AG.selection_of(c.owner, fn.node.lineno)
         if sel is None:
             self.say(f"(C) not read: {why}")
-            return False
+            # S3: the places making it all hand what one selecting function returned: its calls are read
+            return self._selections_left_row(c, up, fn)
         crows = AG.cycle_rows(sel)
         strings = AG.ask_strings(list(crows.rows)) if crows is not None else ()
         files = sorted({f for r in (crows.rows if crows is not None else ()) for f in (r.log_files or [])})
@@ -12368,6 +12432,80 @@ class Rerun:
                     out.append((pick, w))
                     mine.add(id(pick))
         return out
+
+    def _selections_left_row(self, c: Caller, up: Callers, fn: R.Function) -> bool:
+        """S3 (out/gm/qk-design.md, batch S, P61; the investigator's NT-ready-late 2): where the worker's list is made at
+        several places (C1 reads none) but every one of them is what one selecting function returned
+        (:func:`agents.selections_of`: JobGenerator.start's and two message processors' getTasksToBeProcessed_JEDI),
+        that function's calls are read from the key's records over the stay, each run of its mark one call (its
+        tagged logger's mark holds the call's time).  Its loop over the rows' keys whose every turn prints a row
+        naming the key before it can end (:func:`_take_loop`: 3297, 3325 'skipping' or 3329 'getting') tells, for a
+        call whose records name the row but hold no such row's: it listed the row and left that loop before the row's
+        turn, by one of the loop's exits (3521 ``i_tasks >= nTasks``, 3529 ``memory_exceed``) -- which one, and where
+        the row stood in the loop's order, are not read.  The calls that came to the row's turn are named.  An END
+        and True; False, said why, where it does not read so."""
+        sels, why = AG.selections_of(c.owner, fn.node.lineno)
+        callees = {s.callee for s in sels}
+        if len(sels) < 2 or len(callees) != 1 or up.before is None:
+            if len(sels) != 1:
+                self.say(f"(S3) not read: {why or f'its {len(sels)} place(s) hand what {sorted(callees)} returned'}")
+            return False
+        callee = next(iter(callees))
+        found = [fp for fp in getattr(mapdump.fragment(), "function_prints", None) or []
+                 if str(fp.owner).rpartition("::")[2].rpartition(".")[2] == callee and getattr(fp, "runs", None)]
+        if len(found) != 1:
+            self.say(f"(S3) not read: the map marks the runs of {len(found)} function(s) named {callee}, not one")
+            return False
+        rel, _, qual = str(found[0].owner).partition("::")
+        statements = getattr(found[0], "statements", None) or []
+        lines = sorted({st.line for st in statements})
+        try:
+            sfn = R.function(rel, qual.rpartition(".")[2], lines)
+        except (LookupError, ValueError, SyntaxError):
+            return False
+        names = {a.partition(".")[2] for a in _identity_attrs(up.subject.partition(".")[0])}
+        took = _take_loop(sfn, names)
+        if took is None:
+            self.say(f"(S3) not read: {callee} has no loop over its rows' keys whose every turn prints the key before it "
+                     "can end")
+            return False
+        loop, turn_rows, exits = took
+        files = self.logs.names(self.files_of(f"{rel}::{qual.rpartition('.')[2]}",
+                                              sorted({f for st in statements for f in (st.log_files or [])}), lines))
+        since, before = up.window[0], up.before
+        asking = W.Asking((since[:19], before[:19]), None, T.Said("for-a-selection-s-calls", {
+            "callee": callee, "start": since[:19], "end": before[:19]}), strings=())
+        runs, missed, _ = self._ask(self.args.key, files, asking, {}, quiet=True) if files else ({}, [], {})
+        if missed:
+            self._keep_unanswered(missed)
+            self.say(f"(S3) not read: {callee}'s calls over the stay are asked")
+            return False
+        calls = [r for rs in runs.values() for r in rs if str(r.token).startswith(f"{callee} <")
+                 and since[:19] <= r.first[:19] and r.last[:19] <= before[:19]]
+        if not calls:
+            self.say(f"(S3) not read: no call of {callee} named the row in the stay")
+            return False
+        if not all(R.absence_trusted(row, run.log, self.mode)[0] and run.would_print(row.level, row.func, row)
+                   for row in turn_rows for run in calls):
+            self.say(f"(S3) not read: {callee}'s turn rows {sorted(r.line for r in turn_rows)} are not all ones a run would "
+                     "print")
+            return False
+        came = [r for r in calls if any(row.matches(rec, self.mode)[0] for rec in r.records for row in turn_rows)]
+        left = [r for r in calls if r not in came]
+        if not left:
+            self.say(f"(S3) not read: each of {callee}'s {len(came)} call(s) naming the row in the stay came to its turn in "
+                     f"the loop at {loop.lineno}; why each did not hand it on is not read here")
+            return False
+        self.end(T.Said("selections-left-before-the-row", {
+            "caller": c.owner.split("::")[-1], "places": len(sels), "callee": callee, "n": len(left),
+            "machines": len({r.machine for r in left}), "first": min(r.first for r in left)[:23],
+            "last": max(r.last for r in left)[:23], "loop": loop.lineno, "over": ast.unparse(loop.iter),
+            "rows": sorted(r.line for r in turn_rows), "names": sorted(names & set(_target_names(loop.target))),
+            "exits": [words for _, words in exits],
+            "came": T.Said("calls-at-the-row-s-turn", {"items": [
+                T.Said("a-call-at-the-row-s-turn", {"machine": r.machine.split(".")[0], "at": r.first[:23]})
+                for r in sorted(came, key=lambda r: r.first)]}) if came else ""}))
+        return True
 
     def _take_process(self, sel, machine: str, start: str, at: str, until: str) -> T.Said | str:
         """S1 (out/gm/qk-design.md, batch S; P17's rest, the investigator's NT-prepared-late 3 and NT-passed-late 4):

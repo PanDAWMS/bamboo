@@ -164,10 +164,29 @@ def _handed(site_fn: ast.AST, line: int, func: str) -> str | None:
 def selection_of(owner: str, line: int) -> tuple[Selection | None, str]:
     """C1 for the caller *owner* whose ``def`` is at *line*: the selecting call its worker's list comes from, or None
     with why not."""
+    sels, why = selections_of(owner, line)
+    words, n = _MADE.get((owner, line), ("", 0))
+    if n > 1:
+        return None, f"{words} is made at {n} place(s) in the map, not one"
+    if why:
+        return None, why
+    return sels[0], ""
+
+
+#: per caller and def line, the words for the parameter its worker's list is handed by
+#: (``JobGeneratorThread.__init__'s inputList``) and the number of places the map makes it at
+_MADE: dict[tuple[str, int], tuple[str, int]] = {}
+
+
+def selections_of(owner: str, line: int) -> tuple[list[Selection], str]:
+    """C1 for every place the worker's list is made (S3, out/gm/qk-design.md, batch S): ``([Selection], "")``, one for
+    each place the map makes the parameter at -- JobGeneratorThread's inputList, made by JobGenerator.start and by two
+    message processors, each of what getTasksToBeProcessed_JEDI returned -- or ``([], why)``.  A place whose list is
+    not read the one way (a local bound to a call) makes it ``([], why)`` too."""
     rel, func = owner.split("::", 1)
     holder = R.def_holding(rel, line)
     if holder is None:
-        return None, f"{func} is not read"
+        return [], f"{func} is not read"
     took = _takes(holder)
     if took is None:
         rec = SR.entered(owner, line)
@@ -178,41 +197,45 @@ def selection_of(owner: str, line: int) -> tuple[Selection | None, str]:
                 holder, rel = sfn, srel
                 break
     if took is None:
-        return None, (f"{func} takes no part of a worker's list (self.<field>.get()), nor is handed one by the map's "
-                      "calls into it")
+        return [], (f"{func} takes no part of a worker's list (self.<field>.get()), nor is handed one by the map's "
+                    "calls into it")
     qual = pathcond.qualified_name(holder)
     cls = f"{rel}::{qual.rpartition('.')[0]}" if "." in qual else ""
     ff = SR._field_froms().get((cls, took))
     params = [s for b in getattr(ff, "bindings", None) or [] for s in getattr(b, "sources", None) or []
               if getattr(s, "kind", "") == "parameter"]
     if len(params) != 1:
-        return None, f"{cls.split('::')[-1]}.{took} is not given by one parameter in the map ({len(params)})"
+        return [], f"{cls.split('::')[-1]}.{took} is not given by one parameter in the map ({len(params)})"
     p = params[0]
     pf = SR._callers()[0].get((p.site_owner, p.name))
     sources = getattr(pf, "sources", None) or []
     made = [s for s in sources if getattr(s, "kind", "") == "object" and getattr(s, "at", None)]
     others = tuple(sorted({a for s in sources if s not in made for a in (getattr(s, "at", None) or [])}))
-    if len(made) != 1:
-        return None, f"{p.site_owner.split('::')[-1]}'s {p.name} is made at {len(made)} place(s) in the map, not one"
-    mrel, _, mline = made[0].at[0].rpartition(":")
-    handed = made[0].route[-1].rpartition(":")[2] if made[0].route else mline
-    agent = R.def_holding(mrel, int(mline))
-    stmt = R.statement_at(agent, int(mline)) if agent is not None else None
-    call = next((n for n in ast.walk(stmt) if isinstance(n, ast.Call) and n.args), None) if stmt is not None else None
-    arg = call.args[0] if call is not None else None
-    if agent is None or not isinstance(arg, ast.Name):
-        return None, f"the list made at {made[0].at[0]} is not made of a local"
-    line_of = lambda b: getattr(b.site, "lineno", 0)  # noqa: E731
-    before = [b for b in pathcond.bindings(agent, arg.id) if not b.nested and line_of(b) < int(mline)]
-    if not before:
-        return None, f"{arg.id} at {made[0].at[0]} has no binding before it"
-    bound = max(before, key=line_of)
-    value = bound.value
-    if not isinstance(value, ast.Call):
-        return None, f"{arg.id} is bound at {mrel}:{line_of(bound)} to no call"
-    callee = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", "")
-    return Selection(cls, took, f"{mrel}::{pathcond.qualified_name(agent)}", mrel, int(mline), int(handed),
-                     line_of(bound), callee, others), ""
+    _MADE[(owner, line)] = (f"{p.site_owner.split('::')[-1]}'s {p.name}", len(made))
+    if not made:
+        return [], f"{p.site_owner.split('::')[-1]}'s {p.name} is made at 0 place(s) in the map, not one"
+    out: list[Selection] = []
+    for m in made:
+        mrel, _, mline = m.at[0].rpartition(":")
+        handed = m.route[-1].rpartition(":")[2] if m.route else mline
+        agent = R.def_holding(mrel, int(mline))
+        stmt = R.statement_at(agent, int(mline)) if agent is not None else None
+        call = next((n for n in ast.walk(stmt) if isinstance(n, ast.Call) and n.args), None) if stmt is not None else None
+        arg = call.args[0] if call is not None else None
+        if agent is None or not isinstance(arg, ast.Name):
+            return [], f"the list made at {m.at[0]} is not made of a local"
+        line_of = lambda b: getattr(b.site, "lineno", 0)  # noqa: E731
+        before = [b for b in pathcond.bindings(agent, arg.id) if not b.nested and line_of(b) < int(mline)]
+        if not before:
+            return [], f"{arg.id} at {m.at[0]} has no binding before it"
+        bound = max(before, key=line_of)
+        value = bound.value
+        if not isinstance(value, ast.Call):
+            return [], f"{arg.id} is bound at {mrel}:{line_of(bound)} to no call"
+        callee = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", "")
+        out.append(Selection(cls, took, f"{mrel}::{pathcond.qualified_name(agent)}", mrel, int(mline), int(handed),
+                             line_of(bound), callee, others))
+    return out, ""
 
 
 @dataclass(frozen=True)

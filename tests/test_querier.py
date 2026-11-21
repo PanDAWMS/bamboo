@@ -23122,6 +23122,136 @@ def test_s1_a_take_s_process_replaced_before_it_handed_the_row_on(tmp_path):
     assert got["kept"] == 2 and got["no map"] == "", got
 
 
+_TAKE_LOOP = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def pick(self, resList, nTasks):
+        self.logger.debug(f"start nTasks={nTasks}")
+        for row in resList:
+            self.logger.debug(f"jediTaskID={row} listed")
+        i_tasks = 0
+        for idx, jediTaskID in enumerate(resList):
+            ready = True
+            if idx % 2:
+                for x in resList:
+                    if x:
+                        break
+                if ready:
+                    self.logger.debug(f"skipping jediTaskID={jediTaskID}")
+                    continue
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+            if not self.commit():
+                raise RuntimeError("Commit error")
+            i_tasks += 1
+            if i_tasks >= nTasks:
+                break
+        self.logger.debug(f"returning {i_tasks}")
+
+    def silent(self, resList):
+        for idx, jediTaskID in enumerate(resList):
+            if idx:
+                continue
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+"""
+
+
+def test_s3_a_selection_s_loop_every_turn_of_which_names_the_row_before_it_can_end(tmp_path):
+    """S3 (batch S, P61; the investigator's NT-ready-late 2): the selecting function's loop over the rows' keys, every
+    turn of which prints a row naming its target before it can end -- the row just before each statement that leaves
+    the turn early names it (skipping ... then continue), else the turn's own row (getting ...) -- with its exits other
+    than a continue: a raise, a break (a break of a nested loop is not one).  A loop with a way out of the turn that
+    names nothing is none; a loop over other names is not looked at."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_TAKE_LOOP)
+    text = _TAKE_LOOP.splitlines()
+
+    def at(s: str) -> int:
+        return next(i for i, line in enumerate(text, 1) if s in line)
+
+    outer = next(i for i, line in enumerate(text, 1) if line == "                break")
+    out = _ok(_run(tmp_path, """
+        import json
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+
+        R.ROWS_FROM = "walk"
+        got = {}
+        for name in ("pick", "silent"):
+            fn = R.function("pandaserver/s.py", name, within=[])
+            took = rerun._take_loop(fn, {"jediTaskID"})
+            got[name] = None if took is None else [took[0].lineno, sorted(r.line for r in took[1]), took[2]]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["pick"] == [at("for idx, jediTaskID in enumerate(resList):"),
+                           [at('skipping jediTaskID='), at('getting jediTaskID=')],
+                           [[at('raise RuntimeError'), "raise at %d (not self.commit())" % at('raise RuntimeError')],
+                            [outer, "break at %d (i_tasks >= nTasks)" % outer]]], got
+    assert got["silent"] is None, got
+
+
+def test_s3_calls_that_listed_the_row_and_left_the_loop_before_its_turn_end_the_branch(tmp_path):
+    """S3: where the worker's list is made at several places, each of what one selecting function returned, that
+    function's calls naming the row in the stay are read: a call whose records name it (listed) but hold none of the
+    take loop's turn rows for it left the loop before the row's turn -- an END naming the loop's exits and the calls
+    that came to the row's turn; with every call at the row's turn it is not read, said; places of two functions are
+    not read."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_TAKE_LOOP)
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+
+    log("left.log", ["pick < a 1 > jediTaskID=5 listed", "pick < a 2 > jediTaskID=5 listed",
+                     "pick < a 3 > jediTaskID=5 listed", "pick < a 3 > getting jediTaskID=5"])
+    log("came.log", ["pick < a 1 > jediTaskID=5 listed", "pick < a 1 > getting jediTaskID=5"])
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        fn = R.function("pandaserver/s.py", "pick", within=[])
+        read = {name: runs_for(read_log(name), "5") for name in ("left.log", "came.log")}
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {}, [], "U1"
+        r.args = N(key="5", subject="JediTaskSpec.status")
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda files: list(files))
+        r.end = lambda said: r.lines.append("END " + T.text(said))
+        rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        rerun.mapdump.fragment = lambda: N(function_prints=[N(owner="pandaserver/s.py::Proxy.pick", runs=[N()],
+                                                              statements=[N(line=7, log_files=["a.log"])])])
+        c = rerun.Caller("pandajedi/w.py::runImpl", [9], 0, "none")
+        up = rerun.Callers("pandajedi/w.py::Worker.runImpl", [], "JediTaskSpec.status", "5",
+                           ("2026-01-01 00:00:00", "2026-01-01 00:01:00"), "before", [], before="2026-01-01 00:01:00")
+        got = {}
+        for name, callees in (("left.log", ["pick", "pick"]), ("came.log", ["pick", "pick"]), ("two", ["pick", "other"])):
+            rerun.AG.selections_of = lambda owner, line, callees=callees: ([N(callee=x) for x in callees], "")
+            runs = read[name if name != "two" else "left.log"]
+            r._ask = lambda key, names, asking, owners, quiet=False, runs=runs: ({"a.log": runs}, [], {})
+            r.lines = []
+            done = r._selections_left_row(c, up, fn)
+            got[name] = [done, [line for line in r.lines if line.startswith(("END", "(S3)"))]]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    done, said = got["left.log"]
+    assert done and len(said) == 1 and said[0].startswith(
+        "END runImpl was handed no part holding the row before the move: its list is made at 2 place(s), each of what "
+        "pick returned, and pick's 2 call(s) naming the row on 1 machine(s)"), got
+    assert "each left that loop before the row's turn, by one of its exits (raise at" in said[0], said
+    assert said[0].endswith("the call(s) that came to the row's turn:  at 2026-01-01 00:00:02,002"), said
+    assert got["came.log"] == [False, ["(S3) not read: each of pick's 1 call(s) naming the row in the stay came to its "
+                                       "turn in the loop at 11; why each did not hand it on is not read here"]], got
+    assert got["two"] == [False, ["(S3) not read: its 2 place(s) hand what ['other', 'pick'] returned"]], got
+
+
 def test_w17_a_lock_another_function_wrote_in_the_span_is_no_take_s_lock(tmp_path):
     """W17 (the investigator's u18, NT-toabort-late): P17 read the selections passed over and the take as fitting the
     selecting function's own lock, set by one of its selections in the span the lock's width leaves; but the records

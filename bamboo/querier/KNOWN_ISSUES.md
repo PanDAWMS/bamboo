@@ -1829,6 +1829,22 @@ design):* the END says two more things, read from the records, with no reading o
   before the key's hole, on that machine alone, over those seconds; an ask no record answers is kept, with no stop.
   TaskCommando on aipanda089 got 5 tasks at 16:16:36,033, and its pass on the row began at 16:16:45,041.
 
+*Changed (S3, 2026-11-21, batch S, P61; the investigator's NT-ready-late 2):* where the worker's list is made at several
+places (C1 read none) and every one is what one selecting function returned -- JobGeneratorThread's inputList, made by
+JobGenerator.start and two message processors, each of getTasksToBeProcessed_JEDI's return (`agents.selections_of`) --
+that function's calls naming the row over the stay are read in the key's records, each run of its mark one call (its
+tagged logger's mark holds the call's time; a premise).  Its loop over the rows' keys every turn of which prints a row
+naming its target before it can end (`_take_loop`: the row just before each statement leaving the turn early names it,
+else the turn's own row -- 3297: 3325 'skipping ... jediTaskID=' then `continue`, else 3330 'getting jediTaskID=') tells,
+of a call whose records name the row but hold none of those rows for it, that it listed the row and left the loop
+before the row's turn, by one of the loop's exits other than a `continue` (raise at 3518, break at 3525
+`i_tasks >= nTasks`, break at 3531 `memory_exceed`): an END, the calls that came to the row's turn named.  Which exit,
+and where the row stood in the loop's order (the 'returning N' and 'start ... nTasks=' lines, which hold no key), are
+not read.  NT-ready-late: 2245 calls on 9 machines in the stay listed the task and left the loop before its turn;
+aipanda084's 13:54:51 call came to it (the hand's take).  MT-ready-late: each of the 25 calls naming the row came to
+its turn, said and not read so (why each did not hand it on is another question).  A loop with a way out of a turn
+that names nothing, or places handing what two functions returned, are not read, said.
+
 *Changed (P17's second form, 2026-11-20, the investigator's u2 NT-passed-late 4):* where the selections passed over
 before the first take, and the take, fit the selecting function's own lock (`agents.lock_of`: `lockedTime < now - W`,
 set to the clock by its take), and no take with no pass after was read off a write (`_unrun_takes`), the END's kept
