@@ -12145,6 +12145,12 @@ class Rerun:
         hi = W.when(first.at) - width
         if lo >= hi:
             return None
+        # W17 (the investigator's u18): where the records show the lock column written by another function from the
+        # span's start to the take, the lock in force was not a take's of the span -- lockTask_JEDI's lockedTime at
+        # 00:36:12 in it (NT-toabort-late), prepareTasksToBeFinished_JEDI's at 03:57:57 after it (NT-breaking-late)
+        if (other := self._lock_written_by_another(sel, lock, lo, W.when(first.at))) is not None:
+            self.say(f"(P17) not read: {other}")
+            return None
         # a selection that returned no row locked none
         cands = sorted((q for qs in picks.values() for q in qs if (not label or q.label == label)
                         and W.when(q.after or q.at) < hi and W.when(q.at) >= lo and q is not first
@@ -12175,6 +12181,31 @@ class Rerun:
         return T.Said("kept-off-by-an-unprinted-lock", {
             "n": len(passed), "take": first.at[:23], "callee": sel.callee, "term": lock.term, "span": str(width),
             "lo": f"{lo:%Y-%m-%d %H:%M:%S}", "hi": f"{hi:%Y-%m-%d %H:%M:%S}", "selections": said})
+
+    def _lock_written_by_another(self, sel, lock, lo: datetime.datetime, hi: datetime.datetime) -> str | None:
+        """W17: the writes of the lock's column the records show (L2's timeline of it, :meth:`_timeline`) from *lo* to
+        *hi* (the take) by an arm of a function other than the selecting one (*sel.callee*), said: a lock P17 would name
+        was set before such a write, or by it; None where none is read, or the timeline is not read (no late question's
+        L2).  A passed selection's statement read true then (``excluded-term-true``) does not rule P17 out: that rests
+        on the take's lock write, which prints no key, not having run -- P17's own question (NT-passed-late)."""
+        q = getattr(self, "_missed_q", None)
+        args = getattr(self, "args", None)
+        if q is None or args is None:
+            return None
+        cls = args.subject.partition(".")[0]
+        column = lock.term.partition("<")[0].strip()
+        try:
+            tl = self._timeline(f"{cls}.{column}", q)
+        except (LookupError, ValueError, TypeError, AttributeError):
+            return None
+        others = [w for w in (tl.writes if tl is not None else ()) if lo <= w.at <= hi
+                  and not any(a.partition(":")[0] == sel.callee for a in w.arms)]
+        if not others:
+            return None
+        return (f"{cls}.{column} was written from {lo:%Y-%m-%d %H:%M:%S} to {hi:%Y-%m-%d %H:%M:%S}, from the earliest a "
+                f"lock of {sel.callee}'s take could be set to the take, by " + "; ".join(
+                    f"{'/'.join(w.arms)} at {w.at:%H:%M:%S.%f}"[:-3] for w in others)
+                + " (the records): no lock of a take before it was in force then")
 
     def _worker_before(self, c: Caller, fn: R.Function, pick, p) -> T.Said | str:
         """P8 (the investigator's u1 NT-toincexec-late step 3): the worker *c*'s passes on other rows on the machine of

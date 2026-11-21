@@ -22977,3 +22977,37 @@ def test_w16_a_wakers_pass_holding_no_record_of_the_key_writes_nothing_for_it(tm
     assert got["why"] is None and len(got["writes"]) == 1, got
     assert got["writes"][0][1] == "2026-01-01 00:00:02,002" and got["writes"][0][2] == write, got
     assert got["writes"][0][3] == ["incexec"], got
+
+
+def test_w17_a_lock_another_function_wrote_in_the_span_is_no_take_s_lock(tmp_path):
+    """W17 (the investigator's u18, NT-toabort-late): P17 read the selections passed over and the take as fitting the
+    selecting function's own lock, set by one of its selections in the span the lock's width leaves; but the records
+    showed lockTask_JEDI writing lockedTime at 00:36:12 in that span.  The lock in force was that write: P17 is not read.
+    A write by the selecting function itself, or no timeline read, leaves P17 as it was."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        t = lambda s: datetime.datetime.strptime(s, "%H:%M:%S").replace(year=2026, month=11, day=14)
+        r = object.__new__(rerun.Rerun)
+        r.args = N(subject="JediTaskSpec.status", key="5")
+        r._missed_q = N()
+        sel = N(callee="getTasksToBeFinished_JEDI")
+        lock = N(term="lockedTime<:timeLimit", span=datetime.timedelta(minutes=10))
+        got = {}
+        for name, arms in (("other", ("lockTask_JEDI:2755",)), ("own", ("getTasksToBeFinished_JEDI:1628",))):
+            r._timeline = lambda subject, q, a=arms: N(writes=[N(at=t("00:36:12"), arms=a)]) if subject == "JediTaskSpec.lockedTime" else None
+            got[name] = r._lock_written_by_another(sel, lock, t("00:36:06"), t("00:36:57"))
+        r._timeline = lambda subject, q: N(writes=[N(at=t("00:40:00"), arms=("lockTask_JEDI:2755",))])
+        got["outside"] = r._lock_written_by_another(sel, lock, t("00:36:06"), t("00:36:57"))
+        del r._missed_q
+        got["no L2"] = r._lock_written_by_another(sel, lock, t("00:36:06"), t("00:36:57"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["other"] == ("JediTaskSpec.lockedTime was written from 2026-11-14 00:36:06 to 2026-11-14 00:36:57, from the "
+                            "earliest a lock of getTasksToBeFinished_JEDI's take could be set to the take, by "
+                            "lockTask_JEDI:2755 at 00:36:12.000 (the records): no lock of a take before it was in force "
+                            "then"), got
+    assert got["own"] is None and got["outside"] is None and got["no L2"] is None, got

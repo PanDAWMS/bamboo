@@ -1844,6 +1844,16 @@ the row on (NT-prepared-late's aipanda088 process stopped and came back under a 
 in the map), and the lock read is the querier's own read of the selecting function's SQL text (`lock_of`), not the
 map's term tree, which states the same width.
 
+*Changed (W17, 2026-11-21, the investigator's u18):* NT-toabort-late's and NT-breaking-late's selections named were
+wrong: the records show the lock column written by another function from the span's start to the take --
+lockTask_JEDI's lockedTime at 00:36:12.670 inside the span (NT-toabort-late; the hand's JobGenerator lock and lockTask),
+prepareTasksToBeFinished_JEDI's at 03:57:57 after it (NT-breaking-late), so no lock a take set in the span was in force
+at the take.  P17 is now not read where L2's timeline of the lock column (`_timeline`) shows such a write
+(`_lock_written_by_another`), said.  A passed selection's statement read true then ("... (true for the row then)")
+does not rule it out: that rests on the take's lock write, which prints no key, not having run -- P17's own question; a
+first build that ruled it out so dropped NT-passed-late's reading too.  Measured on the 6 of the 47 reaching P17
+(against b85423e): NT-toabort-late and NT-breaking-late say why P17 is not read; NT-passed-late keeps its reading.
+
 *Changed (A2, 2026-11-15, out/gm/qk-design.md, design A, tmaeno "OK" 2026-11-15):* where no pass of a late mover took
 the row before the one that moved it on, and the key each write of its arms takes the row by comes only from rows of
 selections on another table the map's `wakers` write -- getTasksToExecCommand_JEDI's 4483 by 4339's
