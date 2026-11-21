@@ -20939,6 +20939,25 @@ def test_a_field_set_on_a_loops_element_reaches_where_its_container_goes(tmp_pat
     ]
 
 
+def test_a_plus_equals_on_a_loops_element_reaches_its_container_too(tmp_path):
+    """``correct_lfn`` counts ``tmp_job.nInputDataFiles += 1`` for each input file of each ``tmp_job in self.jobs``: a
+    ``+=`` computing a new value writes the element's field as an assignment does, so the loop's container holds it and
+    the caller holds that -- not a use found nowhere, which it was where nothing after it read the field."""
+    rel = "pandajedi/jediorder/Agent.py"
+    source = (
+        "class Agent:\n"
+        "    def count(self, jobs: list[JobSpec]):\n"
+        "        for job in jobs:\n"
+        "            job.PandaID = 0\n"
+        "            for fileSpec in job.Files:\n"
+        "                job.PandaID += 1\n"
+    )
+    froms, _keys = _flushed(tmp_path, source, rel, more={"pandaserver/taskbuffer/JobSpec.py": _ADDERS})
+
+    read = sorted((one.owner.rpartition("::")[2], one.object, one.unread, one.writes) for one in froms if not one.term)
+    assert read == [("count", "job", KEY_KEPT, {"JobSpec.PandaID": [4, 6]})]
+
+
 def test_a_plus_equals_arm_says_what_its_field_reaches(tmp_path):
     """A ``+=`` that adds to a value and leaves is an arm of its own (the attribute slice's runtime branch), and like
     an assignment's it has a record of what its field reaches next: ``job`` was handed in, so the caller holds it."""

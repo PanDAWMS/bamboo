@@ -5856,8 +5856,8 @@ class _PathCarry:
         name: str,
         steps: tuple[str, ...],
         node: ast.AST,
-        source: ast.AST,
-        take: Callable[[_Paths], _Paths],
+        source: Optional[ast.AST],
+        take: Optional[Callable[[_Paths], _Paths]],
         seen: set[str],
     ) -> None:
         """A field written on an element a loop took is written in the loop's iterable too -- the element is the
@@ -5920,9 +5920,14 @@ class _PathCarry:
                 and not (self.unread_kept and isinstance(node.op, ast.Add) and self._augmented_kinds(node) == {None})
             ):
                 # ``total += row[2]``, ``x /= 2``, ``msg += f"..."``: a value computed from the old holds none of the
-                # rows (U1) -- a name's replaces it, a field of an object is written with nothing.
+                # rows (U1) -- a name's replaces it, a field of an object is written with nothing.  A field of a
+                # loop's element is its container's as an assignment's is (``correct_lfn``'s ``tmp_job.nInputDataFiles
+                # += 1`` for each ``tmp_job in self.jobs``): without it, a ``+=`` the reading starts from reaches no
+                # parameter, and nothing later reads the field to carry it there.
                 for write in self._target_writes(node.target, node):
                     self._add(write)
+                    if write.steps:
+                        self._into_container(write.name, write.steps, node, None, None, {write.name})
             elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
