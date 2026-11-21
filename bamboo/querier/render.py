@@ -548,6 +548,7 @@ TEMPLATES: dict[str, str] = {
     "another-way-in-closed": "{worker}'s parts given at {at}: no send in PanDA names {types:join=, }, none of a type not read could carry it, and none comes from outside, by the map's message receivers: none come that way (P47)",
     "another-way-in-not-read": "{worker}'s parts given at {at:join=, } (another way in, a message processor's) are not read",
     # M3(a)-cap: the first selection below its cap after the statement's turn took the row
+    "ran-when-its-ordered-selection-took-it-within-the-cap": "{caller} ran on the row when {agent}'s selection took it within its cap: {where} returns at most {cap} row(s) ordered by {order} and began to return the row at {turn}; from then {full} selection(s) on {machines} machine(s) returned {cap} and their calls printed no turn of the row's ({lines:join=, }) -- {cap} rows ahead of it in that order -- and {empty} none; {machine}'s cycle {mark} returned {count} at {at} and its call printed the row's turn: the row ranked within the cap then, and the pass on it began at {first} (P48); premises: {premises:join=; }",
     "ran-when-the-first-selection-below-its-cap-took-it": "{caller} ran on the row when {agent}'s first selection below its cap took it: {where} returns at most {cap} row(s) and began to return the row at {turn}; from then {full} selection(s) on {machines} machine(s) returned {cap} (rows ahead of it) and {empty} none; {machine}'s cycle {mark} returned {count} at {at}, fewer than {cap}: every row selectable then, and the pass on it began at {first}; premises: {premises:join=; }",
     # L4: the mover's first pass after its statement turned for the row took it
     "took-it-at-its-first-pass-after-the-turn": "{func} took the row at its first pass after {where} turned for it: {false} surely false for the row from the stay's start {since} to {turn}, so no pass of it that ended before then took it ({before} read, on {on:join=, }); no pass of it began between {turn} and its pass on {machine} from {first}, which took it at {moved}, on the {n} machine(s) its log was asked of ({logs:join=, }); premises: {premises:join=; }",
@@ -566,6 +567,7 @@ TEMPLATES: dict[str, str] = {
     "a-way-with-its-prints": "{way}: {prints:join=, }",
     "moved-after-a-lock-not-given-back": "{mover} moved it on at {moved}{lock}",
     "over-the-stay-for-the-lock-s-work": "over the stay from {start} to {end}, for the passes of {work} the lock's take goes on to",
+    "for-the-ordered-selection-s-turns": "from {start} to {end}, for the calls of {func} whose turns print the row's key (P48)",
     "a-row-holding": "a row for it holding {subject}={value}",
     "a-row-for-it": "a row for it",
     "through-the-entry": ", entered from {entries:join=, }",

@@ -2018,25 +2018,40 @@ def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[
     key = LK.norm(fn.owner)
     for lt in sorted((lt for lt in getattr(fragment, "loop_targets", None) or []
                       if LK.norm(lt.owner) == key and set(lt.targets) & names), key=lambda lt: lt.line):
-        targets = set(lt.targets) & names
-        ways = [(ek, tk) for ek in fragment.exit_keeps if LK.norm(ek.owner) == key
-                for tk in ek.turns or [] if tk.loop == lt.line and getattr(tk, "ends", "")]
-        falls = [fo for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == lt.line]
-        firsts: set[int] = set()
-        for named in [tk.names for _, tk in ways] + [fo.names for fo in falls]:
-            lines = sorted(n.line for n in named or [] if n.target in targets)
-            if not lines:
-                break
-            firsts.add(lines[0])
-        else:
-            rows = sorted((r for r in fn.rows if r.line in firsts), key=lambda r: r.line)
-            loop = next((n for n in ast.walk(fn.node) if isinstance(n, (ast.For, ast.AsyncFor)) and n.lineno == lt.line), None)
-            if not firsts or loop is None or {r.line for r in rows} != firsts:
-                continue
-            exits = sorted({(int(ek.exit.partition("@")[2]), f"{ek.exit.partition('@')[0]} at {ek.exit.partition('@')[2]}"
-                             + (f" ({ek.under_test})" if ek.under_test else "")) for ek, tk in ways if tk.ends == "loop"})
-            return loop, rows, exits
+        firsts = _way_first_prints(fragment, fn.owner, lt.line, set(lt.targets) & names)
+        rows = sorted((r for r in fn.rows if r.line in (firsts or ())), key=lambda r: r.line)
+        loop = next((n for n in ast.walk(fn.node) if isinstance(n, (ast.For, ast.AsyncFor)) and n.lineno == lt.line), None)
+        if not firsts or loop is None or {r.line for r in rows} != firsts:
+            continue
+        exits = sorted({(int(ek.exit.partition("@")[2]), f"{ek.exit.partition('@')[0]} at {ek.exit.partition('@')[2]}"
+                         + (f" ({ek.under_test})" if ek.under_test else "")) for ek, tk in _turn_ways(fragment, fn.owner, lt.line)
+                        if tk.ends == "loop"})
+        return loop, rows, exits
     return None
+
+
+def _turn_ways(fragment: Any, owner: str, line: int) -> list[tuple[Any, Any]]:
+    """The map's ExitKeeps of *owner* whose TurnKeeps of the loop at *line* ends the turn or the loop, each with that
+    TurnKeeps (:func:`_take_loop`)."""
+    key = LK.norm(owner)
+    return [(ek, tk) for ek in getattr(fragment, "exit_keeps", None) or [] if LK.norm(ek.owner) == key
+            for tk in ek.turns or [] if tk.loop == line and getattr(tk, "ends", "")]
+
+
+def _way_first_prints(fragment: Any, owner: str, line: int, targets: set[str]) -> set[int] | None:
+    """The first print naming one of *targets* on each way the map says ends a turn of the loop at *line* in *owner*
+    (:func:`_turn_ways`, and each FallOff of its body): every turn prints one of them.  None where a way has none, or the
+    loop has no way."""
+    key = LK.norm(owner)
+    named = [tk.names for _, tk in _turn_ways(fragment, owner, line)]
+    named += [fo.names for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == line]
+    firsts: set[int] = set()
+    for way in named:
+        lines = sorted(n.line for n in way or [] if n.target in targets)
+        if not lines:
+            return None
+        firsts.add(lines[0])
+    return firsts or None
 
 
 def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[int] | None:
@@ -2046,8 +2061,7 @@ def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[
     if not _turns_read(fragment):
         return None
     key = LK.norm(owner)
-    named = [tk.names for ek in fragment.exit_keeps if LK.norm(ek.owner) == key
-             for tk in ek.turns or [] if tk.loop == line and getattr(tk, "ends", "")]
+    named = [tk.names for _, tk in _turn_ways(fragment, owner, line)]
     named += [fo.names for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == line]
     sets = [{n.line for n in way or [] if n.target in names} for way in named]
     return set.intersection(*sets) if sets else set()
@@ -13661,7 +13675,8 @@ class Rerun:
             return False
         host = self._move_host(up.before) if up.before is not None else None
         p = next((p for p in sorted(moving, key=lambda p: p.first) if p.machine == host), None) or min(moving, key=lambda p: p.first)
-        found, why = AG.cap_take(picks, p.machine, p.first, turn, cap, label)
+        ordered, turn_printed, lines = self._ordered_turns(st, q.subject, turn, p.first)
+        found, why = AG.cap_take(picks, p.machine, p.first, turn, cap, label, ordered, turn_printed)
         if found is None:
             self.say(f"(C) not read by {where}'s cap ({cap} row(s)) from its turn {turn:%Y-%m-%d %H:%M:%S}: {why}")
             return False
@@ -13679,6 +13694,15 @@ class Rerun:
         if found.others:
             premises.append(T.Said("another-width-another-label", {"n": len(found.others), "agent": sel.agent_name,
                                                                    "width": found.width}))
+        if found.ordered:
+            # P48: the take returned the cap and printed the row's turn: the row ranked within it by the order
+            self.end(T.Said("ran-when-its-ordered-selection-took-it-within-the-cap", {
+                "caller": c.owner.split("::")[-1], "agent": sel.agent_name, "where": where, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
+                "cap": cap, "order": found.ordered, "full": len(found.full), "empty": len(found.empty),
+                "machines": len({x.machine for x in (*found.full, *found.empty)}), "lines": sorted(lines),
+                "machine": take.machine.split(".")[0], "mark": take.mark, "at": take.at[:23],
+                "count": take.count, "first": p.first[:23], "premises": premises}))
+            return True
         self.end(T.Said("ran-when-the-first-selection-below-its-cap-took-it", {
             "caller": c.owner.split("::")[-1], "agent": sel.agent_name, "where": where, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
             "cap": cap, "full": len(found.full), "empty": len(found.empty),
@@ -13686,6 +13710,64 @@ class Rerun:
             "machine": take.machine.split(".")[0], "mark": take.mark, "at": take.at[:23],
             "count": take.count, "first": p.first[:23], "premises": premises}))
         return True
+
+    def _ordered_turns(self, st, subject: str, turn: datetime.datetime, first: str
+                       ) -> tuple[str, Callable[[str, datetime.datetime, datetime.datetime], bool | None] | None, set[int]]:
+        """P48 (out/gm/qk-design.md, the P48 walk section): where the capped statement *st* orders its rows (the map's read
+        site ``order_by``) and a loop over its rows (``row_loops``) prints the row's key on every way of its turn
+        (:func:`_way_first_prints`; getTasksToRefine_JEDI's 1374, every turn printing 1378's ``:jediTaskID``):
+        ``(the order, whether a selection's call printed such a line for the row, those lines)``.  The calls' runs are
+        the selecting function's runs of the key on its log over *turn* .. *first*, every machine; a selection's call is
+        its span on its machine (``agents._call_span``).  None for a call where the log was not searched whole there; ``("", None, set())`` where the statement has no order or no such loop."""
+        fragment = mapdump.fragment()
+        rs = next((r for r in getattr(fragment, "read_sites", None) or []
+                   if LK.norm(r.owner) == LK.norm(st.owner) and r.name.rpartition("@")[2] == str(st.line)), None)
+        order = ", ".join(getattr(rs, "order_by", None) or []) if rs is not None else ""
+        if not order or not _turns_read(fragment):
+            return "", None, set()
+        names = {a.partition(".")[2] for a in _identity_attrs(subject.partition(".")[0])}
+        lines: set[int] = set()
+        for lp in getattr(rs, "row_loops", None) or []:
+            at = (getattr(lp, "lines", None) or [0])[0]
+            lt = next((x for x in getattr(fragment, "loop_targets", None) or []
+                       if LK.norm(x.owner) == LK.norm(st.owner) and x.line == at), None)
+            if lt is not None and (firsts := _way_first_prints(fragment, st.owner, at, set(lt.targets) & names)):
+                lines |= firsts
+        if not lines:
+            return "", None, set()
+        owner = _bare(st.owner)
+        rel, func = owner.split("::", 1)
+        try:
+            fn = R.function(rel, func.rpartition(".")[2], sorted(lines))
+        except (LookupError, ValueError, SyntaxError):
+            return "", None, set()
+        read: list[tuple[bool, list[tuple[str, datetime.datetime]]]] = []
+
+        def asked() -> tuple[bool, list[tuple[str, datetime.datetime]]]:
+            # asked at the first selection read so -- one at the cap -- not before
+            if not read:
+                prints = R._prints_of(owner, ())
+                to_hand = self.logs.names(self.files_of(owner, sorted({f for x in prints.statements for f in x.log_files})
+                                                        if prints else [], sorted(lines)))
+                start, end = f"{turn:%Y-%m-%d %H:%M:%S}", first[:19]
+                asking = W.Asking((start, end), None, T.Said("for-the-ordered-selection-s-turns", {
+                    "func": func.rpartition(".")[2], "start": start, "end": end}))
+                runs, missed, holes = self._ask(self.args.key, to_hand, asking, owners_of([owner]), quiet=True)
+                if missed:
+                    self._keep_unanswered(missed)
+                whole = not missed and bool(self._searched_whole(to_hand, asking, asking, [], holes, None)["held"])
+                read.append((whole, [(run.machine.split(".")[0], W.when(run.records[i].stamp))
+                                     for name in to_hand for run in runs.get(name, []) if of_mover(run, owner)
+                                     for line in sorted(lines) for i, _, _ in R.seen(fn, run, self.mode).hits.get(line, ())]))
+            return read[0]
+
+        def printed(machine: str, lo: datetime.datetime, hi: datetime.datetime) -> bool | None:
+            whole, stamps = asked()
+            if any(m == machine.split(".")[0] and lo < t <= hi for m, t in stamps):
+                return True
+            return False if whole else None
+
+        return order, printed, lines
 
     def _label_of(self, subject: str, hole: str) -> str:
         """The row's value of the column the agent's loop element *hole* names (``prod_source_label`` names

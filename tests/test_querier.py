@@ -18279,6 +18279,66 @@ def test_cap_take_reads_the_first_selection_below_the_cap_after_the_turn(tmp_pat
     assert got["alone"] == "<a2>", got
 
 
+def test_cap_take_reads_an_ordered_selection_at_its_cap_by_its_call_printing_the_row_s_turn(tmp_path):
+    """P48 (agents.cap_take, _call_span): where the capped statement orders its rows, a selection that returned the cap
+    took the row where the row ranked within it -- its call (from the count before it in its cycle, or the last count
+    of the machine's previous cycle of its width, to its own) printed a turn of the row's.  Each earlier full selection
+    of the row's printed none (the cap rows ahead of it); one whose records do not say, or one that printed it too, is
+    not read.  Without an order, a selection at the cap is no take, as before."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime
+            import json
+            from bamboo.querier import agents as AG
+
+            P = AG.Pick
+            turn = datetime.datetime(2026, 1, 1, 0, 10)
+            def cycle(m, mark, at, counts):
+                return [P(m, mark, "", "", f"2026-01-01 {at},{i:03d}", str(n)) for i, n in enumerate(counts)]
+            picks = {
+                "a": [*cycle("a", "<a0>", "00:05:00", [5, 0, 0, 0]),
+                      *cycle("a", "<a1>", "00:11:00", [999, 0, 0, 0]),
+                      *cycle("a", "<s1>", "00:12:00", [3]),
+                      *cycle("a", "<a2>", "00:15:00", [999, 0, 0, 0])],
+                "b": [*cycle("b", "<b1>", "00:12:30", [0, 0, 0, 0])],
+                "c": [*cycle("c", "<s0>", "00:11:30", [2])],
+            }
+            stamp = datetime.datetime(2026, 1, 1, 0, 14, 59)
+            spans = []
+            def printed(machine, lo, hi):
+                spans.append([machine, str(lo), str(hi)])
+                return machine == "a" and lo < stamp <= hi
+            got = {}
+            found, why = AG.cap_take(picks, "a", "2026-01-01 00:15:40,000", turn, 999, "", "modificationtime", printed)
+            got["ordered"] = [found.take.mark, found.take.count, [q.mark for q in found.full], [q.mark for q in found.empty],
+                              found.place, found.width, found.ordered]
+            got["spans"] = spans
+            got["unknown"] = AG.cap_take(picks, "a", "2026-01-01 00:15:40,000", turn, 999, "", "modificationtime",
+                                         lambda m, lo, hi: True if lo < stamp <= hi else None)[1]
+            got["twice"] = AG.cap_take(picks, "a", "2026-01-01 00:15:40,000", turn, 999, "", "modificationtime",
+                                       lambda m, lo, hi: m == "a")[1]
+            got["silent"] = AG.cap_take(picks, "a", "2026-01-01 00:15:40,000", turn, 999, "", "modificationtime",
+                                        lambda m, lo, hi: False)[1]
+            got["unordered"] = AG.cap_take(picks, "a", "2026-01-01 00:15:40,000", turn, 999, "", "", printed)[1]
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["ordered"] == ["<a2>", "999", ["<a1>"], ["<b1>"], 0, 4, "modificationtime"], got
+    # the take's call: from <a1>'s last count to its own; <a1>'s: from <a0>'s last count
+    assert got["spans"][:2] == [["a", "2026-01-01 00:11:00.003000", "2026-01-01 00:15:00"],
+                                ["a", "2026-01-01 00:05:00.003000", "2026-01-01 00:11:00"]], got
+    lead = "cycles of 4 selection(s) are the row's (cycles of 1 selection(s) are not: c's selection at 00:11:30,000 returned 2 row(s), fewer than 999, and did not take it): "
+    assert got["unknown"] == lead + "a's selection at 00:11:00,000 returned 999 row(s), and whether its call printed a turn of the row's is not read", got
+    assert got["twice"] == lead + "a's selection at 00:11:00,000 returned 999 row(s), and its call printed a turn of the row's too", got
+    assert got["silent"] == lead + ("the last selection of them on a before the pass returned 999 row(s), not fewer than 999, "
+                                    "and its call printed no turn of the row's"), got
+    assert got["unordered"] == lead + "the last selection of them on a before the pass returned 999 row(s), not fewer than 999", got
+
+
 def test_waker_readers_take_a_movers_key_from_a_table_its_wakers_write(tmp_path):
     """A2 (agents.waker_readers): a late mover whose writes of the subject take the row's key only from the rows of a
     selection on another table, written by the map's wakers -- getTasksToExecCommand_JEDI's 4483 by 4339's

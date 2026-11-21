@@ -2518,6 +2518,23 @@ column from a select of the caller's that is not marked as the same rows, the ca
 of them the child selects (retryChildTasks_JEDI, killChildTasks_JEDI, kickChildTasks_JEDI) and ContentsFeeder's
 parent_tid pick other rows.
 
+*Changed (P48, 2026-11-21, the investigator's W3 / u19 P48, delegated design; the map's read site order_by / row_loops
+and TurnKeeps / FallOff names, codemap a13230f):* M3(a)-cap took the first selection below the cap as the take, so a
+selection that returned the cap could not take the row.  Where the capped statement orders its rows (its read site's
+`order_by`) and a loop over its rows (`row_loops`) prints the row's key on every way of its turn (`_way_first_prints`;
+getTasksToRefine_JEDI's orphan rescue sqlOrpS@1369, `ORDER BY tabT.modificationtime`, `rownum<1000`, loop 1374
+printing 1378's `:jediTaskID`), a selection at the cap took the row where its call printed such a line for it: the row
+ranked within the cap by that order (`Rerun._ordered_turns`, `agents.cap_take`'s *ordered* / *printed*).  A call is
+its span on its machine (`agents._call_span`): from the count before it in its cycle, or, the first of its cycle,
+from the last count of the machine's previous cycle of the same width, to its own count.  Each earlier selection of
+the row's place that returned the cap printed no turn of the row's -- the cap rows ahead of it -- read in the
+selecting function's runs of the key on every machine, asked only when a selection at the cap is read; one whose
+records do not say, or one that printed it too, leaves it not read.  NT-registered-late: STOP U2 -> END, aipanda081's
+03:24:34 selection returned 999 and its call printed the task at 1378, after 28 selections on 9 machines from the turn
+(03:16:37) returned 999 with none; this also settles which of 081's two processes took it (C-3's "not told").  The
+other cap cases (MT-registered-late, MT-rerefine-late, MT-staged-late) take below the cap and are read as before.
+Which rows ranked ahead (their modificationtime) and a label per selection (DB-side) are not read.
+
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
 A status's arm its run shows ran (H2's positive, K54) with no guard of its own ran because a call of its function's
