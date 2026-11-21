@@ -271,6 +271,18 @@ dropped one's line, and its `reach` in result.json.
 *Revisit:* following a mover's calls to their arms (S2 per callee).  The map closing holes (its precision items after
 reach v1) moves movers from kept to dropped with no change here.
 
+*Changed (L2's movers, 2026-11-21, tmaeno's question on NJ-starting-late, delegated design):* L2 asks the same reach of
+a mover with no arm of its own whose statements do not all refuse the row (`Rerun._movers_in_window`; one refused by
+them stays `refused`): `reach_said`'s drop is its verdict `reaches no write`, out of "not ruled out"; a kept one says
+the reach's line beside K14's.  On lkwm's 39 cases it dropped 31 functions' entries in 30 cases, each read on its pin:
+readers (peekJob, getTaskWithID_JEDI), writers of other columns (superStatus, useJumbo, frozenTime, files' status,
+DEFT's table), getTasksToBeFinished_JEDI (scouted to running only), and retryJob, whose in-place UPDATE at 4162 no
+placed caller runs (K30: every route hands getNewPandaID True), so its 4032 makes a new row.  NJ-starting-late: copyArchive's selections at 309,
+472 and 1172 hand their rows to Watcher.run, whose first call is peekJobs -- L2 named peekJob a mover and left it
+undecided, though it only reads (closure 20, nothing open); the writer on that way, Watcher.run's arm 117, is a mover
+of its own there.  copyArchive's main reaches 8 writers and stays.  A mover whose def is not found in the corpus is
+kept, as S1 keeps one.
+
 ### K27. A value computed from a statement's rows in Python is read as the rows
 
 S1 takes no mover from a statement the map says aggregates (`ReadSiteNode.result`), but that fact is the SQL's own.

@@ -8996,7 +8996,7 @@ class Rerun:
                 out[owner] = (False, T.Said("kept-by-reach", {"whose": whose, "said": said or T.Said("the-reach-was-not-asked")}), reach)
         return out
 
-    def _reach_of(self, q: Stuck, owner: str, lines: list[int], without: list[int] | tuple = ()) -> dict | None:
+    def _reach_of(self, q: Stuck | Missed, owner: str, lines: list[int], without: list[int] | tuple = ()) -> dict | None:
         """What the map's reach says of a mover with no arm of its own: from the defs holding its statements at *lines*
         -- every def of its name where it has none, as it takes rows another selects -- does any function it can go on
         into hold an arm moving *q.subject* off *q.observed* (``reach.moving_off``)?  The writes reached (``[]`` for none
@@ -14893,9 +14893,26 @@ class Rerun:
                     verdict = "refused"
                     reasons.append({"code": "refused", "record": T.Said("statements-refused", {"said": list(said)})})
                 else:
-                    verdict = "could have" if spans else "undecided"
-                    said.append(T.Said("no-arm-through-calls"))
-                    reasons.append({"code": "K14", "record": said[-1]})
+                    # S1's rule for a mover with no arm of its own (reach_said): the map's reach drops it where nothing
+                    # it goes on into moves the value and nothing on the way is left open -- peekJob, the first call of
+                    # Watcher.run that copyArchive's selections hand their rows to, reads and writes nothing
+                    lines = [st.line for st in paths if st.owner == owner]
+                    try:
+                        defs = defs_holding(rel, func, lines)
+                    except (OSError, SyntaxError):
+                        defs = []  # no def to start the reach from: kept, as S1 keeps one (kept-def-not-found)
+                    reach = self._reach_of(q, owner, lines) if defs else None
+                    dropped, reach_line = reach_said(reach, hides_where(q.gaps.get(owner) or []))
+                    if dropped and reach_line is not None:
+                        verdict = "reaches no write"
+                        said.append(reach_line)
+                        reasons.append({"code": "reach", "record": reach_line})
+                    else:
+                        if reach_line is not None:
+                            said.append(reach_line)
+                        verdict = "could have" if spans else "undecided"
+                        said.append(T.Said("no-arm-through-calls"))
+                        reasons.append({"code": "K14", "record": said[-1]})
             elif armed and (refusal := self._own_select_refuses(q, owner, armed)) is not None:
                 # P18: every arm writes by its own select's rows, and those selects cannot pick the row in the window
                 verdict = "refused"
@@ -14915,7 +14932,8 @@ class Rerun:
                 gap = T.Said("map-could-not-read-all", {"gaps": gaps})
                 said.append(gap)
                 reasons.append({"code": "map-gap", "record": gap})
-            if verdict not in ("moved it", "write refuses", "refused", "not reached", "writes only it"):
+            if verdict not in ("moved it", "write refuses", "refused", "not reached", "writes only it",
+                               "reaches no write"):
                 # what keeps each statement from a verdict: a value the rows file does not hold, a run-time key
                 for st in paths:
                     where = f"{st.owner.split('::')[-1]}@{st.line}"
@@ -14937,7 +14955,7 @@ class Rerun:
                             "verdict": verdict.replace(" ", "-"), "reasons": reasons, "premises": premises,
                             **({"gaps": gaps} if gaps else {})})
         self.result["movers"] = entries
-        left = [o for o, v in out if v not in ("moved it", "write refuses", "refused", "not reached", "did not run",
+        left = [o for o, v in out if v not in ("moved it", "write refuses", "refused", "not reached", "did not run", "reaches no write",
                                                "writes only it")]
         self.say(f"not ruled out: {len(left)} mover(s)")
         return out

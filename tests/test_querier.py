@@ -4141,6 +4141,49 @@ def test_l2_says_each_movers_verdict(tmp_path):
         "its logs are not asked: a run not found would not rule it out (prints: not known) (KNOWN_ISSUES.md K15)")
 
 
+def test_l2_drops_a_mover_with_no_arm_of_its_own_by_the_maps_reach_as_s1_does(tmp_path):
+    # NJ-starting-late: copyArchive's selections hand their rows to Watcher.run, whose first call is peekJob -- a read;
+    # L2 named it a mover and left it undecided (K14).  The map's reach says it goes on into no write of another value
+    # with nothing open: dropped, as S1 drops one.  copyArchive's main reaches writers: kept, the reach said.
+    out = _ok(
+        _run(
+            tmp_path,
+            _M2_SETUP + """
+    def st(owner, line):
+        return N(owner=owner, line=line, keys=[], selects=["JobSpec.jobStatus=starting"], excludes=[],
+                 restricts=["JobSpec.jobStatus=starting"], refuses=[], condition_trees=[], call_readings=[])
+
+    q.movers = {"s/j.py::peekJob": "main@472 hands the rows it selects to it", "d/c.py::main": "main@661 selects the rows"}
+    q.paths = {"s/j.py::peekJob": [st("d/c.py::main", 472)], "d/c.py::main": [st("d/c.py::main", 661)]}
+    q.by_key, q.refusing, q.mover, q.writers = [], [], "p/w.py::moved", [
+        N(owner="p/w.py::moved", log_files=[], branches=[N(line=5, outcome="failed", path_condition=[], row_precondition=[])])]
+    rerun.defs_holding = lambda rel, func, lines: [rel]
+    reaches = {
+        "s/j.py::peekJob": {"starts": ["s/j.py::peekJob"], "writes": [], "holes": 0, "first_holes": [], "assumptions": {},
+                            "closed": 0, "first_closed": [], "closure": 20, "own_arms": []},
+        "d/c.py::main": {"starts": ["d/c.py::main"], "holes": 0, "first_holes": [], "assumptions": {}, "closed": 0,
+                         "first_closed": [], "closure": 90, "own_arms": [],
+                         "writes": [{"function": "w/Watcher.py::Watcher.run", "arms": ["failed@117"], "chain": []}]}}
+    asked = []
+    r._reach_of = lambda q, owner, lines: asked.append((owner, lines)) or reaches[owner]
+    verdicts = r._movers_in_window(q, {("d/c.py::main", 472): "not settled", ("d/c.py::main", 661): "not settled"})
+    print(json.dumps([verdicts, asked, r.result["movers"], [l for l in r.lines if "peekJob" in l or "main:" in l]], default=str))
+    """,
+        )
+    )
+    verdicts, asked, movers, lines = json.loads(out.splitlines()[-1])
+    assert dict(map(tuple, verdicts))["s/j.py::peekJob"] == "reaches no write"
+    assert dict(map(tuple, verdicts))["d/c.py::main"] == "undecided"
+    # the reach starts at the mover's own statements' lines, none for peekJob (every def of its name)
+    assert asked == [["s/j.py::peekJob", []], ["d/c.py::main", [661]]]
+    by_owner = {m["owner"]: m for m in movers}
+    assert [r["code"] for r in by_owner["s/j.py::peekJob"]["reasons"]] == ["reach"]
+    assert [r["code"] for r in by_owner["d/c.py::main"]["reasons"]] == ["K14"]
+    assert any("peekJob: reaches no write -- " in line and "reaches no write of another value with nothing left open (closure 20" in line
+               for line in lines)
+    assert any("main: undecided -- " in line and "reaches 1 writer(s) of another value" in line for line in lines)
+
+
 def test_l2_asks_a_movers_logs_only_where_judgement_3_could_rule_it_out_and_goes_on_past_unanswered_asks(tmp_path):
     out = _ok(
         _run(
