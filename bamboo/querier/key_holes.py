@@ -69,12 +69,55 @@ def other_column(record: Record, log: str, key: str, cls: str) -> bool:
     return known[at]
 
 
+#: the width of the pieces :func:`_candidates` indexes rows by
+GRAM = 4
+#: ``{id(rows): (rows, {piece: [row index]}, [row index with no piece of GRAM characters])}``, per rows list of a log
+_INDEX: dict[int, tuple[list, dict[str, list[int]], list[int]]] = {}
+
+
+def _index(rows: list) -> tuple[dict[str, list[int]], list[int]]:
+    """Each row of *rows* under one GRAM-character piece of its literals, the one fewest rows hold: a row reading a
+    record holds every literal in one of the record's lines, so that piece is in the line too."""
+    held = _INDEX.get(id(rows))
+    if held is not None and held[0] is rows:
+        return held[1], held[2]
+    grams = [{lit[i:i + GRAM] for lit in lits for i in range(len(lit) - GRAM + 1)} for _, _, _, lits in rows]
+    count: dict[str, int] = {}
+    for gs in grams:
+        for g in gs:
+            count[g] = count.get(g, 0) + 1
+    index: dict[str, list[int]] = {}
+    always: list[int] = []
+    for i, gs in enumerate(grams):
+        if gs:
+            index.setdefault(min(gs, key=lambda g: (count[g], g)), []).append(i)
+        else:
+            always.append(i)
+    _INDEX[id(rows)] = (rows, index, always)
+    return index, always
+
+
+def _candidates(lines: list[str], rows: list) -> list[int]:
+    """The indices, in order, of the rows of *rows* that may read one of *lines*: those whose indexed piece one of the
+    lines holds, and those with none -- a narrowing of the in-order test, never a reading (2026-11-21's profile of
+    NT-throttled-late: 467 million row tests, 252 s of its 914)."""
+    index, always = _index(rows)
+    found = set(always)
+    for text in lines:
+        for i in range(len(text) - GRAM + 1):
+            hit = index.get(text[i:i + GRAM])
+            if hit:
+                found.update(hit)
+    return sorted(found)
+
+
 def _reading(record: Record, rows: list) -> list[tuple[str, int, Any, tuple]]:
     """``(owner, line, map row, hole values)`` of the rows reading *record* whole; else of those reading it with every
     hole taking any characters (``trace.reads_literally``)."""
     lines = [record.message, f"{record.token} {record.message}", f"{record.token}{record.message}"]
     whole, loose = [], []
-    for owner, line, row, lits in rows:
+    for at in _candidates(lines, rows):
+        owner, line, row, lits = rows[at]
         # a whole or loosened reading holds the loosened literals in order: rows without them are passed over
         if not any(trace._in_order(x, lits) for x in lines):
             continue

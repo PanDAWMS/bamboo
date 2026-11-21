@@ -1171,9 +1171,18 @@ def def_at(rel: str, name: str, lines: Iterable[int]) -> ast.FunctionDef | ast.A
     return _holding(found, tuple(lines))
 
 
+@functools.cache
+def _defs_of(rel: str) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
+    """Every def in *rel*, walked once per process (the corpus does not change in one)."""
+    return tuple(f for f, _ in pathcond.functions_with_owner(tree(rel)))
+
+
+@functools.cache
 def def_holding(rel: str, line: int) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    """The innermost def in *rel* holding *line*, or None: the def a ``called_from`` site calls from."""
-    holding = [f for f, _ in pathcond.functions_with_owner(tree(rel)) if f.lineno <= line <= (f.end_lineno or f.lineno)]
+    """The innermost def in *rel* holding *line*, or None: the def a ``called_from`` site calls from.  Kept per
+    ``(rel, line)``: a slow case asked it 561,136 times, walking the file's defs each time (2026-11-21's profile of
+    NT-throttled-late, 260 s of its 914)."""
+    holding = [f for f in _defs_of(rel) if f.lineno <= line <= (f.end_lineno or f.lineno)]
     return min(holding, key=lambda f: (f.end_lineno or f.lineno) - f.lineno) if holding else None
 
 

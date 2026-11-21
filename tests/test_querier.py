@@ -20599,6 +20599,33 @@ def test_k67b_a_record_naming_the_keys_digits_only_as_another_column_makes_no_ru
     }, got
 
 
+def test_k67b_the_rows_a_record_is_read_by_are_narrowed_by_a_piece_of_their_literals_and_none_is_lost(tmp_path):
+    """The narrowing before K67b's reading (2026-11-21's profile): each row is indexed under one four-character piece of
+    its literals, and only rows whose piece a line of the record holds, or rows with no such piece, are tested in
+    order.  Every row the in-order test passes is among them, in the rows' order; a row with a piece no line holds is
+    not."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from bamboo.codemap import trace
+        from bamboo.querier import key_holes as KH
+
+        rows = [(f"o{i}", i, None, lits) for i, lits in enumerate([
+            ["jediTaskID=", "updated"], ["start"], ["jediTaskID=", "files read"], [], ["ab"], ["status=", "done"],
+            ["upd", "ated"], ["PandaID=", " ok"], ["Task", "ID="], ["never printed here"]])]
+        got = []
+        for token, message in [("updateTask < vo=atlas >", "jediTaskID=53 updated"), ("x <", "status=1 done"),
+                               ("getX < PandaID=7 >", "jediTaskID=5 files read"), ("", "start ok"), ("PandaID=", "9 ok")]:
+            lines = [message, f"{token} {message}", f"{token}{message}"]
+            passing = [i for i, (_, _, _, lits) in enumerate(rows) if any(trace._in_order(x, lits) for x in lines)]
+            cands = KH._candidates(lines, rows)
+            got.append({"lost": sorted(set(passing) - set(cands)), "ordered": cands == sorted(cands),
+                        "never": 9 in cands})
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert all(g == {"lost": [], "ordered": True, "never": False} for g in got), got
+
+
 def test_i_a_mover_whose_writes_take_the_row_by_its_parameters_runs_on_it_only_as_its_callers_hand_it(tmp_path):
     """I-2 (D-4b): a stuck value's mover whose every write of the subject at its arms takes the row by a key the map
     draws from its parameters alone runs on the row only as a caller hands it -- activateJob's by ``job.PandaID`` --,
