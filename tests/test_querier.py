@@ -17590,6 +17590,9 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
     assert ok and said == got["p22"][1], said
     assert "start's callees: 1 pass(es) over before the row of 'scouting' at 2026-11-13 14:20:00.500000, in its second: not read" in says, says
     assert "start's callees: 1 pass(es) begun after the row of 'scouted' at 2026-11-13 14:35:06.300000, the move: not read" in says, says
+    # the helper reached through the call into the mover too runs inside the mover's passes: not asked (the harness's rnd16)
+    assert any(line.startswith("start's callees reached through its calls into getTasksToBeFinished_JEDI at [80] (1) run "
+                               "inside that function's passes") for line in says), says
     ok, ended, says = got["edges-mover"]
     assert not ok and ended == [] and "start's callees asked: no pass on the row but the one that moved it" in says, got
     ok, said = got["edges-none"]

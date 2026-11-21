@@ -1930,6 +1930,16 @@ AtlasProdJobBroker and two watchdogs, NT-registered-late AtlasAnalTaskRefiner); 
 AtlasAnalJobBroker's runs: the querier needs the mark's parts to ask '<jediTaskID=K datasetID=' and '<jediTaskID=K>'
 (asked of the map), then a records round.
 
+*Corrected (the harness, 2026-11-21 01:2x):* the 17 failed brokerages are after the move -- rnd16's JobGenerator,
+AtlasTaskSetupper and JobSplitter lines (242, 74, 52) all lie after 13:56:41, none in the stay -- and the brokers run
+only inside runImpl's passes, which runImpl's own marks show none of in the stay: "no pass on the row but the one that
+moved it" stood, on runImpl's marks.  The asks of the brokers' logs added nothing, and could not: `told` already left
+out a callee reached through the caller's calls into the mover.  Such a callee is now not asked at all, and said ("...
+reached through its calls into runImpl at [193] (666) run inside that function's passes, read by its own marks: not
+asked"); the plugin narrowing and the unasked-mark naming apply to the callees left.  Measured on the same 11 (against
+4775b09): NT-ready-late asks runImpl's log alone (41 callees -> 1) and names none unasked; NJ-assigned-stuck's main
+41 -> 7; no outcome moves.
+
 *Changed (A2s, 2026-11-18, out/gm/qk-design.md "A2s", delegated design):* a stuck value's A2 whose wakers wrote no row
 for the key in the window, every waker's log searched whole and the table written here alone (no inbound boundary on
 it), ends: no row the mover takes it by came.  It stopped (K55) before.  The map's DFC (tmaeno's fact through the

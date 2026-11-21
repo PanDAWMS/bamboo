@@ -11143,8 +11143,15 @@ class Rerun:
         label = row["prodSourceLabel"].get("value") if isinstance(row.get("prodSourceLabel"), dict) else None
         left_out: dict[str, str] = {}
         unread: set[str] = set()
+        through: set[str] = set()
         for o, (lines, _) in reached.items():
             bare = _bare(o)
+            # a callee reached through the caller's calls into the mover runs inside the mover's passes, which S2 read by
+            # the mover's own marks: its runs tell no way of the caller's (``told`` below), so it is not asked -- the
+            # brokers inside JobGenerator's runImpl, reached through WorkerThread.run's 193 (the harness's rnd16)
+            if bare != mover and set(lines) & set(c.lines):
+                through.add(bare)
+                continue
             if (why := plugin_left_out(o, vo, label)) is not None:
                 left_out[o.rpartition("::")[2].rpartition(".")[0]] = why
                 continue
@@ -11170,6 +11177,9 @@ class Rerun:
                         unread.add(bare.rpartition("::")[2])
                     continue
             printing[bare] = (lines, o, set(jedi_files(o, sorted({f for st in found.statements for f in st.log_files}))))
+        if through:
+            self.say(f"{func}'s callees reached through its calls into {mover.rpartition('::')[2]} at {sorted(c.lines)} "
+                     f"({len(through)}) run inside that function's passes, read by its own marks: not asked")
         if left_out:
             self.say(f"{func}'s callees left out for vo={vo} label={label}, plugins no factory hands out for them: "
                      + "; ".join(f"{k} ({v})" for k, v in sorted(left_out.items())))
