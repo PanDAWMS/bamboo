@@ -17591,7 +17591,7 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
     assert "start's callees: 1 pass(es) over before the row of 'scouting' at 2026-11-13 14:20:00.500000, in its second: not read" in says, says
     assert "start's callees: 1 pass(es) begun after the row of 'scouted' at 2026-11-13 14:35:06.300000, the move: not read" in says, says
     ok, ended, says = got["edges-mover"]
-    assert not ok and ended == [] and "start's callees: no pass on the row but the one that moved it" in says, got
+    assert not ok and ended == [] and "start's callees asked: no pass on the row but the one that moved it" in says, got
     ok, said = got["edges-none"]
     assert ok and said.startswith("start's passes on the row, read by its callees' runs: aipanda085 2026-11-13 14:20:00,100 "), said
 
@@ -22870,3 +22870,48 @@ def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_valu
                        "value, or its call refused the row; why it took that way is not read here"), ends
     assert got["run other.log"] == [False, []], got
     assert got["checked kept.log"] == [False, []], got
+
+
+def test_a_callee_behind_a_factory_runs_only_for_the_rows_its_choice_hands_it_out_for(tmp_path):
+    """The harness's rnd16 (NT-ready-late): U2 read JobGenerator's thread by its callees' runs, and asked the production
+    brokers' logs for a user task, whose brokerage is AtlasAnalJobBroker's.  The map's plugin_choices (JFC) hand out, by
+    FactoryBase.getImpl's fallback (the vo's entries else "any"'s, in them the label's else "any"'s), AtlasAnalJobBroker
+    for (atlas, user) and AtlasProdJobBroker for (atlas, any): a method of the latter runs for no row of (atlas, user).
+    A class no choice names is not so read.  A callee with a mark the map ties to no column may hold the key unasked."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        C = "pandajedi/jediconfig/jedi_config.py::"
+        ch = lambda cfg, vo, label, plugin, sub="any": N(config=C + cfg, vo=vo, label=label, sub_type=sub,
+                                                       plugin=f"pandajedi/b/{plugin}.py::{plugin}")
+        rerun.mapdump = N(fragment=lambda: N(plugin_choices=[
+            ch("jobbroker", "atlas", "user", "AtlasAnalJobBroker"), ch("jobbroker", "atlas", "any", "AtlasProdJobBroker"),
+            ch("watchdog", "atlas", "managed", "AtlasProdWatchDog"), ch("watchdog", "atlas", "user", "AtlasAnalWatchDog"),
+            ch("watchdog", "any", "any", "AsyncWatchDog", "async")]))
+        m = lambda cls, f="doBrokerage": f"pandajedi/b/{cls}.py::{cls}.{f}"
+        got = {
+            "user": {k.rpartition("::")[2]: sorted(v) for k, v in rerun.plugins_for("atlas", "user").items()},
+            "managed": {k.rpartition("::")[2]: sorted(v) for k, v in rerun.plugins_for("atlas", "managed").items()},
+            "other vo": {k.rpartition("::")[2]: sorted(v) for k, v in rerun.plugins_for("cms", "user").items()},
+            "prod for user": rerun.plugin_left_out(m("AtlasProdJobBroker"), "atlas", "user"),
+            "anal for user": rerun.plugin_left_out(m("AtlasAnalJobBroker"), "atlas", "user"),
+            "prod for managed": rerun.plugin_left_out(m("AtlasProdJobBroker"), "atlas", "managed"),
+            "no plugin": rerun.plugin_left_out(m("GenJobBroker"), "atlas", "user"),
+            "label unknown": rerun.plugin_left_out(m("AtlasProdJobBroker"), "atlas", None),
+            "unread mark": rerun._mark_made_of_parts(N(statements=[N(rows=[N(prefix_holes=[N(columns=[])])])])),
+            "read mark": rerun._mark_made_of_parts(N(statements=[N(rows=[N(prefix_holes=[N(columns=["JediTaskSpec.jediTaskID"])])])])),
+        }
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    P = "pandajedi/b/{0}.py::{0}".format
+    assert got["user"] == {"jobbroker": [P("AtlasAnalJobBroker")], "watchdog": [P("AtlasAnalWatchDog")]}, got
+    assert got["managed"] == {"jobbroker": [P("AtlasProdJobBroker")], "watchdog": [P("AtlasProdWatchDog")]}, got
+    # no entry of the vo: "any"'s; in it no label of the row's: "any"'s
+    assert got["other vo"] == {"jobbroker": [], "watchdog": [P("AsyncWatchDog")]}, got
+    assert got["prod for user"] == "jobbroker hands out ['AtlasAnalJobBroker']", got
+    assert got["anal for user"] is None and got["prod for managed"] is None, got
+    assert got["no plugin"] is None and got["label unknown"] is None, got
+    assert got["unread mark"] is True and got["read mark"] is False, got

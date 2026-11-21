@@ -4595,6 +4595,53 @@ def _kept_lines(keeps) -> set[int]:
 _GF: list = [None, {}]
 
 
+def plugins_for(vo: str | None, label: str | None) -> dict[str, set[str]] | None:
+    """For each factory config of the map's ``PluginChoice`` records (JFC), the plugin classes it can hand out for a
+    row's *vo* and *label*, every sub type: FactoryBase.getImpl's own fallback -- the vo's entries, else "any"'s; in
+    them the label's, else "any"'s.  A jobbroker for (atlas, user) is AtlasAnalJobBroker; (atlas, any)'s
+    AtlasProdJobBroker is not (NT-ready-late).  None from a dump that reads none, or where *vo* or *label* is not
+    known."""
+    choices = getattr(mapdump.fragment(), "plugin_choices", None)
+    if not choices or vo is None or label is None:
+        return None
+    by_config: dict[str, list] = {}
+    for ch in choices:
+        by_config.setdefault(ch.config, []).append(ch)
+    out: dict[str, set[str]] = {}
+    for config, chs in by_config.items():
+        on_vo = [c for c in chs if c.vo == vo] or [c for c in chs if c.vo == "any"]
+        on_label = [c for c in on_vo if c.label == label] or [c for c in on_vo if c.label == "any"]
+        out[config] = {c.plugin for c in on_label}
+    return out
+
+
+def _mark_made_of_parts(prints) -> bool:
+    """Whether a function's prints (``R._prints_of``) hold a row with a mark the map ties to no column (a hole of its
+    prefix with no ``columns``): AtlasAnalJobBroker's ``msg_tag``, ``<jediTaskID={} datasetID={}>``, which MsgWrapper's
+    token reading stops at as a value made from parts.  Such a mark may hold the key, and the querier cannot ask by
+    it."""
+    for st in getattr(prints, "statements", None) or []:
+        for row in getattr(st, "rows", None) or []:
+            if any(not getattr(hole, "columns", None) for hole in getattr(row, "prefix_holes", None) or []):
+                return True
+    return False
+
+
+def plugin_left_out(owner: str, vo: str | None, label: str | None) -> str | None:
+    """Why *owner* (``file::Class.method``) runs for no row of (*vo*, *label*): its class is a plugin of the map's
+    choices that no factory config naming it hands out for them (:func:`plugins_for`) -- the configs and what they
+    hand out instead; None where it may run for them, or is no plugin, or the choices are not read."""
+    chosen = plugins_for(vo, label)
+    if chosen is None:
+        return None
+    cls = owner.rpartition(".")[0] if "." in owner.partition("::")[2] else ""
+    configs = sorted({ch.config for ch in getattr(mapdump.fragment(), "plugin_choices", None) or [] if ch.plugin == cls})
+    if not cls or not configs or any(cls in chosen.get(cfg, set()) for cfg in configs):
+        return None
+    return "; ".join(f"{cfg.rpartition('::')[2]} hands out {sorted(p.rpartition('::')[2] for p in chosen[cfg]) or 'none'}"
+                     for cfg in configs)
+
+
 def guard_froms(owner: str) -> list:
     """The map's ``GuardFrom`` of *owner* (``file::function``, as :func:`_bare` spells it): what each name a test on
     the way to its arms reads holds, way by way."""
@@ -11084,8 +11131,23 @@ class Rerun:
         # P13: a callee marked by a linked row's column: (that column, the linked rows' values of it, the mark texts)
         linked: dict[str, tuple[str, list[str], dict[str, tuple[str, ...]]]] = {}
         cls = up.subject.partition(".")[0]
+        # the harness's rnd16 (NT-ready-late): a callee behind a factory runs for the rows of the (vo, label) a choice
+        # hands it out for -- a user task's brokerage is AtlasAnalJobBroker's, never AtlasProdJobBroker's or
+        # GenJobBroker's; and a callee whose mark the map stops at as made from parts may hold the key unasked
+        # the row's vo and label as the rows file holds them (they do not change): not ``_row_of``, which reads a value
+        # read at as_of as ``after``
+        data = getattr(self, "data", None) or {}
+        entity = next((e for e, k in (data.get("classes") or {}).items() if k == cls), None)
+        row = (data.get("rows") or {}).get(entity) or {} if entity else {}
+        vo = next((row[a].get("value") for a in ("vo", "VO") if isinstance(row.get(a), dict)), None)
+        label = row["prodSourceLabel"].get("value") if isinstance(row.get("prodSourceLabel"), dict) else None
+        left_out: dict[str, str] = {}
+        unread: set[str] = set()
         for o, (lines, _) in reached.items():
             bare = _bare(o)
+            if (why := plugin_left_out(o, vo, label)) is not None:
+                left_out[o.rpartition("::")[2].rpartition(".")[0]] = why
+                continue
             try:
                 found = R._prints_of(o)
             except LookupError:
@@ -11104,12 +11166,20 @@ class Rerun:
                     # linked rows' values of it
                     linked[bare] = held
                 else:
+                    if _mark_made_of_parts(found):
+                        unread.add(bare.rpartition("::")[2])
                     continue
             printing[bare] = (lines, o, set(jedi_files(o, sorted({f for st in found.statements for f in st.log_files}))))
+        if left_out:
+            self.say(f"{func}'s callees left out for vo={vo} label={label}, plugins no factory hands out for them: "
+                     + "; ".join(f"{k} ({v})" for k, v in sorted(left_out.items())))
+        unasked = sorted(unread)
+        not_asked = (f"; not asked: {len(unasked)} callee(s) whose marks the map ties to no column, which may hold the key "
+                     f"({', '.join(unasked[:6])}{', ...' if len(unasked) > 6 else ''})" if unasked else "")
         files = {f for _, _, fs in printing.values() for f in fs}
         to_hand = self.logs.names(sorted(files))
         if not printing or not to_hand:
-            self.say(f"{func}'s callees: none prints the key in a log to hand")
+            self.say(f"{func}'s callees: none prints the key in a log to hand{not_asked}")
             return False
         start, end = up.window[0], up.before or up.window[1]
         asking = W.Asking((start, end), None, T.Said("for-the-callers-callees", {"caller": func, "start": start, "end": end,
@@ -11228,7 +11298,7 @@ class Rerun:
                     return True
         if all(any(q[3] == mover for q in g) for g in grouped):
             # only the pass that moved it: nothing read of the passes before it
-            self.say(f"{func}'s callees: no pass on the row but the one that moved it")
+            self.say(f"{func}'s callees asked: no pass on the row but the one that moved it{not_asked}")
             return False
         mine = {qual, *reached}
 
@@ -11283,7 +11353,7 @@ class Rerun:
             self.say(f"{func}'s callees: {line}")
         on_row = [g for i, g in enumerate(grouped) if i not in off]
         if all(any(q[3] == mover for q in g) for g in on_row):
-            self.say(f"{func}'s callees: no pass on the row but the one that moved it")
+            self.say(f"{func}'s callees asked: no pass on the row but the one that moved it{not_asked}")
             return False
         self.end(T.Said("the-caller-s-passes-by-its-callees", {
             "caller": func, "passes": [words(g) for g in on_row], "premises": callee_premises(on_row),

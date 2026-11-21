@@ -1915,6 +1915,21 @@ other lines stay.  Measured (p7xm, 25 cases reaching it): WorkerThread.run's cal
 logs stay asked -- that thread's own callees (NT-ready-late, MT-ready-late, NT-scouting-stuck's first branch); no
 outcome moves.
 
+*Changed (2026-11-21, the harness's rnd16, NT-ready-late):* those brokers were the production ones.  The task is a user
+task, brokered by AtlasAnalJobBroker; `_call_tied` asked AtlasProdJobBroker's, AtlasProdTaskBroker's and GenJobBroker's
+logs (0 lines, no file), left AtlasAnalJobBroker out (its mark `msg_tag`, `<jediTaskID={} datasetID={}>`, is tied to
+no column, so it neither prints the key nor has key marks for the querier), and said "no pass on the row but the one
+that moved it" -- on logs the task's brokerage never wrote to, while JobGenerator's lines show 17 failed brokerages.
+Now a callee whose class is a plugin of the map's `plugin_choices` (JFC) that no factory config naming it hands out for
+the row's vo and label -- FactoryBase.getImpl's fallback: the vo's entries else "any"'s, in them the label's else
+"any"'s (`plugins_for`, `plugin_left_out`) -- is left out, and said; the row's vo and label are the rows file's (not
+`_row_of`, which reads a value read at as_of as `after`).  A callee left unasked because its mark is tied to no
+column is named beside "callees asked: no pass ...", which no longer reads as covering them.  Measured on the 11 of
+the 47 reaching `_call_tied` (against c61f136): only those lines move (NT-ready-late and MT-scouting-stuck leave out
+AtlasProdJobBroker and two watchdogs, NT-registered-late AtlasAnalTaskRefiner); no outcome moves.  *Not read yet:*
+AtlasAnalJobBroker's runs: the querier needs the mark's parts to ask '<jediTaskID=K datasetID=' and '<jediTaskID=K>'
+(asked of the map), then a records round.
+
 *Changed (A2s, 2026-11-18, out/gm/qk-design.md "A2s", delegated design):* a stuck value's A2 whose wakers wrote no row
 for the key in the window, every waker's log searched whole and the table written here alone (no inbound boundary on
 it), ends: no row the mover takes it by came.  It stopped (K55) before.  The map's DFC (tmaeno's fact through the
