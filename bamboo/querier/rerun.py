@@ -10959,6 +10959,8 @@ class Rerun:
         rel, func = c.owner.split("::", 1)
         mover = up.mover.split("::")[-1]
         start, end = up.window
+        if (selected := self._handed_from_select(c, up)) is not None:
+            self._caller_selected(c, up, *selected)
         # Q1 part 2: a caller whose runs print no key, or whose logs are not to hand, is read by its callees' runs
         if c.how == "none" and self._call_tied(c, up):
             return None
@@ -11517,6 +11519,60 @@ class Rerun:
         holding = [(cowner, line, r) for cowner, line in tied for r in found
                    if of_mover(r, cowner) and r.machine == run.machine and r.first <= run.first and r.last >= run.last]
         return holding, found, missed
+
+    def _handed_from_select(self, c: Caller, up: Callers) -> tuple[Any, str] | None:
+        """P78b (the harness's review of 0b2578f): where every call of *c* into the mover hands it the row's key from the
+        rows of a select of *c*'s own that picks them by another column than that key (the map's ``parameter_froms`` of
+        the mover's key parameter, a ``rows`` source of *c*'s routed through the call; the select's ``keys``):
+        ``(the select's read site, the key's subject)``.  Its runs' mark holds its own parameter, a row it picks the
+        others by, not the row's key: retryChildTasks_JEDI's children, picked by parent_tid at 5471 and handed to
+        retryTask_JEDI at 5508, are run under the parent's ``< jediTaskID=... >``.  None where a call hands its own
+        parameter, the select picks by the key itself (getTaskWithID_JEDI's), or the map says nothing."""
+        fragment = mapdump.fragment()
+        cls = up.subject.partition(".")[0]
+        idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
+        mover = _bare(up.mover)
+        here = _bare(c.owner)
+        rel = c.owner.partition("::")[0]
+        sources = [s for p in getattr(fragment, "parameter_froms", None) or []
+                   if _bare(p.owner) == mover and p.parameter.lower().replace("_", "") in idents for s in p.sources]
+        found = None
+        for line in c.lines:
+            on = [s for s in sources if any(r == f"{rel}:{line}" for r in s.route or [])]
+            rows = [s for s in on if s.kind == "rows" and _bare(s.site_owner) == here and not s.same_rows]
+            if not on or len(rows) != len(on) or len({s.site_line for s in rows}) != 1:
+                return None
+            src = rows[0]
+            site = next((r for r in getattr(fragment, "read_sites", None) or []
+                         if _bare(r.owner) == here and r.anchor.line_start == src.site_line), None)
+            handed = self._class_attr(fragment, str(src.column)) if site is not None else ""
+            if site is None or not handed or handed in (site.keys or []):
+                return None
+            if found is not None and found[0] is not site:
+                return None
+            found = (site, handed)
+        return found
+
+    def _caller_selected(self, c: Caller, up: Callers, site: Any, handed: str) -> None:
+        """P78b: U2 for a caller that hands the mover the key of rows its select picks by another column
+        (:meth:`_handed_from_select`).  Its mark is not asked for the row.  Where a condition every build of the select
+        holds is false for the row all the window (retryChildTasks_JEDI's ``parent_tid<>jediTaskID`` on a task that is
+        its own parent), it never picks the row: no way through it took the row, the branch excluded.  Else it stops:
+        its run on the row as one it picked is marked by another row's key (the parent's), not asked."""
+        func = c.owner.split("::")[-1]
+        mover = up.mover.split("::")[-1]
+        line = site.anchor.line_start
+        keys = list(site.keys or [])
+        self.say(f"{func}'s calls at {c.lines} hand {mover} the {handed} of the rows its select at {line} picks by "
+                 f"{', '.join(keys) or 'no key'}: its run's mark holds its own parameter, not the row's key (P78b)")
+        q = getattr(self, "_missed_q", None)
+        false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e: e in (site.conditions or [])) if q is not None else []
+        if false:
+            raise Excluded(T.at(self.hop, T.Said("the-callers-select-cannot-pick-the-row", {
+                "caller": func, "line": line, "mover": mover,
+                "why": "; ".join(self._tree_words(entry, leaves) for entry, leaves in false)})))
+        self.need(T.Said("a-run-of-the-caller-on-a-row-it-picked", {"caller": func, "line": line, "keys": ", ".join(keys) or "no key"}),
+                  None, "K55")
 
     def _caller_absent(self, c: Caller, up: Callers, to_hand: list[str], asking: W.Asking, holes: dict, moving: list | None = None):
         """U2 where no pass of the caller *c* took the row in the window: judgement 3 for it -- it did not run on the row
@@ -16296,6 +16352,8 @@ class Rerun:
             return None
         if t.node in ("null", "not_null"):
             return f"the row holds {held!r}" if (held is None) == (t.node == "not_null") else None
+        if t.node in ("equal", "unequal") and len(t.values) == 1 and t.values[0].kind == "column":
+            return self._columns_leaf(t, held, q)
         if held is None or not t.values or not all(_settled(v) for v in t.values):
             return None
         if t.node == "equal":
@@ -16307,6 +16365,21 @@ class Rerun:
             return f"the row holds {held!r}" if values == {str(held)} and not any(v.base for v in t.values) else None
         whys = [self._compared(t.op, held, v, q) for v in t.values]
         return "; ".join(cast("list[str]", whys)) if all(whys) else None
+
+    def _columns_leaf(self, t, held, q: Missed) -> str | None:
+        """P78b: ``col = other`` / ``col <> other``, both columns of the row's own class (retryChildTasks_JEDI's
+        ``parent_tid<>jediTaskID``): false for the row all the window where the rows file holds both, not NULL, and
+        they differ (``=``) or match (``<>``); None else -- a column of another class (a join's) is not read."""
+        v = t.values[0]
+        cls = q.subject.partition(".")[0]
+        if v.base or t.subject.partition(".")[0] != cls or str(v.subject).partition(".")[0] != cls:
+            return None
+        known, other = self._held(str(v.subject), q)
+        if not known or other is None or held is None:
+            return None
+        if (str(held) == str(other)) != (t.node == "unequal"):
+            return None
+        return f"the row holds {t.subject.partition('.')[2]}={held!r} and {str(v.subject).partition('.')[2]}={other!r}"
 
     @staticmethod
     def _compared(op: str, held, v, q: Missed) -> str | None:

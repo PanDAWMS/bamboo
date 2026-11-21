@@ -2339,6 +2339,21 @@ the mover itself; there the pass that moved the task was read as calling retryCh
 wakers were asked (a stop, and on pin m an ask).  The stage (TaskCommando's worker ran four other tasks one after
 another before this one) is the other branch's reading, runImpl's (C) end.  A caller at hop 1 with a pass at the move
 goes up as before (NJ-merging-late's archiveJob, NJ-starting-late's process_job_report).
+*Changed (P78b, 2026-11-21, the harness's review of P78):* P78's evidence was the wrong row's.  retryChildTasks_JEDI
+hands retryTask_JEDI the jediTaskID of the children its select at 5471 picks by parent_tid (cJediTaskID at 5508), under
+a logger tagged with its own parameter, the parent's; the pass its mark found for the key was the key task's own pass
+as a parent, which retryTask_JEDI runs after moving it.  So for a task with a parent P78 would find no pass at the move
+whatever the parent's pass did.  Now a caller every call of which hands the mover the key from rows of its own select
+picking by another column than that key (the map's `parameter_froms` of the mover's key parameter, a `rows` source of
+the caller's through the call; the select's `keys`) is not asked by its mark: the select's conditions every build holds
+are read on the row -- false all the window (retryChildTasks_JEDI's `parent_tid<>jediTaskID` on a task that is its own
+parent: both toincexec cases' rows), the branch is excluded, no way through it took the row; else it stops, its run on
+the row as a child (the parent's mark, through parent_tid) not asked.  A select picking by the key itself
+(getTaskWithID_JEDI's) or a call handing its own parameter is read as before.  Two columns of the row's own class
+compared in a condition (`=`, `<>`) are read on the rows file's values.  In the map 12 calls on each pin hand a key
+column from a select of the caller's that is not marked as the same rows, the caller having a parameter of that name;
+of them the child selects (retryChildTasks_JEDI, killChildTasks_JEDI, kickChildTasks_JEDI) and ContentsFeeder's
+parent_tid pick other rows.
 
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 

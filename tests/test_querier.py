@@ -22984,6 +22984,90 @@ def test_w16_a_wakers_pass_holding_no_record_of_the_key_writes_nothing_for_it(tm
     assert got["writes"][0][3] == ["incexec"], got
 
 
+def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_select(tmp_path):
+    """P78b (the harness's review of 0b2578f): retryChildTasks_JEDI hands retryTask_JEDI the jediTaskID of the children
+    its select at 5471 picks by parent_tid, under a mark tagged with its own parameter, the parent's.  Its mark is not
+    asked for the row; the select's condition every build holds (parent_tid<>jediTaskID) is read on the row: false for a
+    task that is its own parent, the branch excluded; else a stop, the run on the row as a child not asked.  A select
+    picking by the key itself, or a call handing its own parameter, is read as before.  Two columns of the row compared
+    (= or <>) are read on the rows file's values."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        M = "pandaserver/m.py"
+        mover, caller = f"{M}::retryTask_JEDI", f"{M}::retryChildTasks_JEDI"
+        col = lambda s: N(kind="column", subject=s, base="", constant="", needs=[], said="")
+        leaf = lambda node, a, b: N(node=node, items=[], text=f"{a}{'<>' if node == 'unequal' else '='}{b}",
+                                    subject=f"JediTaskSpec.{a}", op="<>", values=[col(f"JediTaskSpec.{b}")], settled=True)
+        held = {}
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.hand, r.hand_used, r.unanswered = [], "U2", {}, [], []
+        r.opened, r.ends, r.branches = [], [], []
+        r._history_rows = lambda subject, q: None
+        r._held = lambda subject, q: (subject in held, held.get(subject))
+        q = N(subject="JediTaskSpec.status", observed="ready")
+        r._missed_q = q
+        got = {}
+        held.update({"JediTaskSpec.parent_tid": 7, "JediTaskSpec.jediTaskID": 7})
+        got["<> same"] = r._leaf(leaf("unequal", "parent_tid", "jediTaskID"), q)
+        got["= same"] = r._leaf(leaf("equal", "parent_tid", "jediTaskID"), q)
+        held["JediTaskSpec.parent_tid"] = 3
+        got["<> differ"] = r._leaf(leaf("unequal", "parent_tid", "jediTaskID"), q)
+        got["= differ"] = r._leaf(leaf("equal", "parent_tid", "jediTaskID"), q)
+        other = leaf("equal", "jediTaskID", "jediTaskID")
+        other.values = [col("FileSpec.jediTaskID")]
+        got["another class"] = r._leaf(other, q)
+
+        def fragment(keys, kind="rows"):
+            site = N(owner=caller, anchor=N(line_start=5471), keys=keys, conditions=["parent_tid<>jediTaskID"],
+                     condition_trees=[N(entry="parent_tid<>jediTaskID", tree=leaf("unequal", "parent_tid", "jediTaskID"))])
+            src = N(kind=kind, site_owner=caller, site_line=5471, column="jedi_tasks.jeditaskid", route=[f"{M}:5508"], same_rows=False)
+            return N(parameter_froms=[N(owner=mover, parameter="jediTaskID", sources=[src])], read_sites=[site],
+                     tables=[N(name="JEDI_Tasks", rows_of="JediTaskSpec")], junctions=[N(subject="JediTaskSpec.jediTaskID")])
+
+        rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        rerun._bare = lambda owner: owner
+        c = rerun.Caller(caller, [5508], 1, "marks", ("retryChildTasks_JEDI < jediTaskID=7 >",))
+        up = rerun.Callers(mover, [], "JediTaskSpec.status", "7", ("2026-11-13 16:16:36", "2026-11-13 16:16:45"), "before",
+                           [], before="2026-11-13 16:16:45")
+        for name, keys, kind, parent in (("own parent", ["JediTaskSpec.parent_tid"], "rows", 7),
+                                         ("a child", ["JediTaskSpec.parent_tid"], "rows", 3),
+                                         ("by the key", ["JediTaskSpec.jediTaskID"], "rows", 7),
+                                         ("a parameter", ["JediTaskSpec.parent_tid"], "parameter", 7)):
+            rerun.mapdump.fragment = lambda keys=keys, kind=kind: fragment(keys, kind)
+            held["JediTaskSpec.parent_tid"] = parent
+            r.lines = []
+            sel = r._handed_from_select(c, up)
+            if sel is None:
+                got[name] = None
+                continue
+            try:
+                r._caller_selected(c, up, *sel)
+                got[name] = ["none"]
+            except rerun.Stop as e:
+                got[name] = ["excluded" if isinstance(e, rerun.Excluded) else "stop", str(e), e.code]
+            got[name + ": said"] = r.lines[-1:]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["<> same"] == "the row holds parent_tid=7 and jediTaskID=7", got
+    assert got["= differ"] == "the row holds parent_tid=3 and jediTaskID=7", got
+    assert got["= same"] is None and got["<> differ"] is None and got["another class"] is None, got
+    assert got["own parent"] == ["excluded", "U2: retryChildTasks_JEDI hands retryTask_JEDI only rows its select at 5471 "
+                                 "picks, and that select cannot pick the row: parent_tid<>jediTaskID the row holds "
+                                 "parent_tid=7 and jediTaskID=7; no way through it took the row", None], got
+    assert got["own parent: said"] == ["retryChildTasks_JEDI's calls at [5508] hand retryTask_JEDI the "
+                                       "JediTaskSpec.jediTaskID of the rows its select at 5471 picks by "
+                                       "JediTaskSpec.parent_tid: its run's mark holds its own parameter, not the row's "
+                                       "key (P78b)"], got
+    assert got["a child"] == ["stop", "U2: a run of retryChildTasks_JEDI on the row as one its select at 5471 picks by "
+                              "JediTaskSpec.parent_tid: its mark holds the row it picked by, not the row's key; not asked "
+                              "(KNOWN_ISSUES.md K55)", "K55"], got
+    assert got["by the key"] is None and got["a parameter"] is None, got
+
+
 def test_w17_a_lock_another_function_wrote_in_the_span_is_no_take_s_lock(tmp_path):
     """W17 (the investigator's u18, NT-toabort-late): P17 read the selections passed over and the take as fitting the
     selecting function's own lock, set by one of its selections in the span the lock's width leaves; but the records
