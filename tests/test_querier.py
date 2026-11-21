@@ -23531,6 +23531,57 @@ def test_s3_a_selection_s_loop_every_turn_of_which_names_the_row_before_it_can_e
     assert got["silent"] is None, got
 
 
+def test_s3_reads_the_turns_ways_from_the_maps_turn_ends_and_an_older_dump_by_its_own_walk(tmp_path):
+    """LTN (codemap a13230f): S3's loop is read off the map -- each ExitKeeps whose turn of the loop ends it ("turn":
+    the continue at 19; "loop": the raise at 22, the break at 25) and the FallOff of its body, each with the prints
+    naming the target before it; the nested loop's break at 16 goes on with the turn ("") and is no way of it.  The
+    rows are each way's first such print (18, 20), the exits those ending the loop.  A way with no print naming the
+    target: no loop.  Every turn prints only what is on every way (P75's check): nothing here, 20 where the continue's
+    way prints it too.  A dump whose turns say no ends is read by S3's own walk, as before."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_TAKE_LOOP)
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+        from bamboo.querier import rows as R
+
+        R.ROWS_FROM = "walk"
+        O = "pandaserver/s.py::Proxy.pick"
+        def name(line):
+            return N(line=line, target="jediTaskID", expression="jediTaskID", mark=False)
+        def fragment(cont=(18,), ends=True):
+            e = (lambda v: v) if ends else (lambda v: "")
+            return N(loop_targets=[N(owner=O, line=8, targets=["row"]), N(owner=O, line=11, targets=["idx", "jediTaskID"]),
+                                   N(owner=O, line=14, targets=["x"])],
+                     exit_keeps=[N(owner=O, exit="break@16", under_test="x", turns=[N(loop=14, ends=e("loop"), names=[]),
+                                                                                  N(loop=11, ends="", names=[])]),
+                                 N(owner=O, exit="continue@19", under_test="ready",
+                                   turns=[N(loop=11, ends=e("turn"), names=[name(n) for n in cont])]),
+                                 N(owner=O, exit="raise@22", under_test="not self.commit()",
+                                   turns=[N(loop=11, ends=e("loop"), names=[name(20)])]),
+                                 N(owner=O, exit="break@25", under_test="i_tasks >= nTasks",
+                                   turns=[N(loop=11, ends=e("loop"), names=[name(20)])])],
+                     fall_offs=[N(owner=O, loop=11, after=24, names=[name(20)])])
+        fn = R.function("pandaserver/s.py", "pick", within=[])
+        got = {}
+        for label, frag in (("map", fragment()), ("unnamed way", fragment(cont=())), ("old dump", fragment(cont=(), ends=False))):
+            mapdump.fragment = lambda frag=frag: frag
+            took = rerun._take_loop(fn, {"jediTaskID"})
+            got[label] = None if took is None else [took[0].lineno, sorted(r.line for r in took[1]), took[2]]
+        got["printed"] = sorted(rerun._turn_printed(fragment(), O, 11, {"jediTaskID"}))
+        got["printed both"] = sorted(rerun._turn_printed(fragment(cont=(18, 20)), O, 11, {"jediTaskID"}))
+        got["printed old"] = rerun._turn_printed(fragment(ends=False), O, 11, {"jediTaskID"})
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["map"] == [11, [18, 20], [[22, "raise at 22 (not self.commit())"], [25, "break at 25 (i_tasks >= nTasks)"]]], got
+    assert got["unnamed way"] is None, got
+    # the own walk: the same loop, rows and exits, from the source
+    assert got["old dump"] == got["map"], got
+    assert got["printed"] == [] and got["printed both"] == [20] and got["printed old"] is None, got
+
+
 _PEEKING_SELECT = """
 class Proxy:
     def __init__(self):

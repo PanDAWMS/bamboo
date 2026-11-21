@@ -2233,6 +2233,21 @@ ran (its `nRow == 1` test prints nothing; the worker's pass after it stands for 
 another way too (`Selection.others`), or a caller that is not L1's mover (the branch stops on "the worker the call(s)
 at ... hand ...'s rows to").
 
+*Changed (LTN's querier side, 2026-11-21, delegated design; the map's TurnKeeps.ends / FallOff / LoopTarget,
+codemap 1ea7d95 and a13230f):* S3's loop (`_take_loop`) and P75's "printed by every turn" (`_turn_printed`) are read
+off the map's ways of a turn -- each ExitKeeps whose turn of the loop ends it (`ends` "turn": a `continue`; "loop": a
+`break`, a `return`, a `raise` no handler inside the loop catches) and each FallOff of the loop's body, with the
+prints naming the loop's target on every way to it (`names`).  S3's rows are each way's first such print, its exits
+those ending the loop; P75's row must be on every way.  Side by side with S3's own walk over every loop binding an
+identity name (82 functions, 112 loops, on x18k{v,s,d}), 7 differ, each read on its pin and the map's right: a print
+inside an `if` / `try` on every way is now read (trigger_component_action 175, feed_contents_to_tasks 147,
+getTasksToExecCommand_JEDI 4474, getTasksToRefine_JEDI 1377), a `raise` the turn's own `try` catches is no exit
+(getTasksToRefine_JEDI's 1274 and 1314, prepare_tasks_to_be_finished_jedi_db's 3771 and 3786), and a logger's mark
+bound before the loop names no target (unlockJobOutputReport's 2302: the parameter's panda_id, not the loop's).  On
+lkwm's 39 cases and the 5 of the 98 that use S3's loop or P75 (NT-ready-late's END, MT-ready-late, the three NT
+P75 cases), no output changed.  A dump whose turns say no ends (before a13230f; an M dump) is read by S3's own walk
+and P75's old check (`_take_loop_own`), until the map's train lands.
+
 *Changed (W15, the investigator's u16, 2026-11-20):* the maker's selection's reading (`Rerun._waited_trigger`, P14's
 "the last such write for the key in the 10 minutes before the JobSpec was made") took any write its wakers' runs
 showed before the birth, and the records hold a waker's asked lines of the whole day: NJ-merging-late named

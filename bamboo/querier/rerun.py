@@ -1993,8 +1993,69 @@ def _turn_exits(stmts: list, nested: bool = False):
             yield from _turn_exits(h.body, inner)
 
 
+def _turns_read(fragment: Any) -> bool:
+    """Whether the dump says how each exit leaves a loop's turn (codemap a13230f's ``TurnKeeps.ends``): some turn of
+    its ExitKeeps ends the turn or the loop.  A dump before it -- none, or every ``ends`` empty -- is read by S3's own
+    walk (:func:`_take_loop_own`) until the map's train lands."""
+    return any(getattr(tk, "ends", "") for ek in getattr(fragment, "exit_keeps", None) or [] for tk in ek.turns or [])
+
+
 def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
-    """S3 (out/gm/qk-design.md, batch S): *fn*'s ``for`` loop over the rows' keys (its target binds one of *names*)
+    """S3 (out/gm/qk-design.md, batch S; LTN, codemap 1ea7d95 / a13230f): *fn*'s ``for`` loop over the rows' keys (a
+    LoopTarget binding one of *names*) every way of whose turn ends after a print naming the target -- the map's
+    ways: each ExitKeeps of the function whose turn of the loop ends it (``ends`` "turn", a ``continue``, or "loop", a
+    ``break``, a ``return``, a ``raise`` no handler inside the loop catches) and each FallOff of the loop's body, each
+    with its TurnKeeps / FallOff ``names`` -- with the first such print of each way and the loop's exits (``ends``
+    "loop"), each with its line and words (``break at 3431 (i_tasks >= nTasks)``).  getTasksToBeProcessed_JEDI's 3203:
+    3231 'skipping ... jediTaskID={}' before the ``continue`` at 3235, 3236 before every other way.  A print inside an
+    ``if`` on every way counts (trigger_component_action's 181 / 183), a ``raise`` the turn's own ``try`` catches is no
+    exit (getTasksToRefine_JEDI's 1274), and a logger's mark bound before the loop names no target
+    (unlockJobOutputReport's 2302).  The loop's node is returned for S3b / S3c.  None where no loop is so; a dump that
+    does not say the turns' ends is read by :func:`_take_loop_own`."""
+    fragment = mapdump.fragment()
+    if not _turns_read(fragment):
+        return _take_loop_own(fn, names)
+    key = LK.norm(fn.owner)
+    for lt in sorted((lt for lt in getattr(fragment, "loop_targets", None) or []
+                      if LK.norm(lt.owner) == key and set(lt.targets) & names), key=lambda lt: lt.line):
+        targets = set(lt.targets) & names
+        ways = [(ek, tk) for ek in fragment.exit_keeps if LK.norm(ek.owner) == key
+                for tk in ek.turns or [] if tk.loop == lt.line and getattr(tk, "ends", "")]
+        falls = [fo for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == lt.line]
+        firsts: set[int] = set()
+        for named in [tk.names for _, tk in ways] + [fo.names for fo in falls]:
+            lines = sorted(n.line for n in named or [] if n.target in targets)
+            if not lines:
+                break
+            firsts.add(lines[0])
+        else:
+            rows = sorted((r for r in fn.rows if r.line in firsts), key=lambda r: r.line)
+            loop = next((n for n in ast.walk(fn.node) if isinstance(n, (ast.For, ast.AsyncFor)) and n.lineno == lt.line), None)
+            if not firsts or loop is None or {r.line for r in rows} != firsts:
+                continue
+            exits = sorted({(int(ek.exit.partition("@")[2]), f"{ek.exit.partition('@')[0]} at {ek.exit.partition('@')[2]}"
+                             + (f" ({ek.under_test})" if ek.under_test else "")) for ek, tk in ways if tk.ends == "loop"})
+            return loop, rows, exits
+    return None
+
+
+def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[int] | None:
+    """The print lines naming one of *names* on every way the map says ends a turn of the loop at *line* in *owner*
+    (each ExitKeeps' TurnKeeps of it with an ``ends``, each FallOff of its body): what every turn prints.  ``set()``
+    where the loop has no such way; None where the dump does not say the turns' ends (:func:`_turns_read`)."""
+    if not _turns_read(fragment):
+        return None
+    key = LK.norm(owner)
+    named = [tk.names for ek in fragment.exit_keeps if LK.norm(ek.owner) == key
+             for tk in ek.turns or [] if tk.loop == line and getattr(tk, "ends", "")]
+    named += [fo.names for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == line]
+    sets = [{n.line for n in way or [] if n.target in names} for way in named]
+    return set.intersection(*sets) if sets else set()
+
+
+def _take_loop_own(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
+    """S3's own walk for a dump that does not say the turns' ends (:func:`_take_loop`); to go when the map's train
+    lands.  *fn*'s ``for`` loop over the rows' keys (its target binds one of *names*)
     every turn of which prints a row naming its target before it can end -- on the way past each statement that may
     leave the turn early, the statement just before the leaving one is such a row (getTasksToBeProcessed_JEDI's 3297:
     3325 'skipping ... jediTaskID={}' then ``continue``, else 3329 'getting jediTaskID={}') -- with those rows and
@@ -14122,13 +14183,19 @@ class Rerun:
             start = turn_start(fn, stmt, loop, set())
             if start is None or start.stmt is stmt:
                 continue
-            # printed by every turn, not only by those that run the arm: in the loop's body itself, nothing before it there
-            # that may leave the turn -- a row deeper in it is missed by a turn of the key that left before it
-            # (ContentsFeeder's 746, after the tests a turn of the task's took another way at)
-            body = list(getattr(loop, "body", None) or [])
-            at = next((k for k, st in enumerate(body) if st is start.stmt), None)
-            if at is None or any(R.may_divert(st) for st in body[:at]):
-                continue
+            # printed by every turn, not only by those that run the arm: on every way the map says ends the turn, naming
+            # a target -- a row deeper in it is missed by a turn of the key that left before it (ContentsFeeder's 746,
+            # after the tests a turn of the task's took another way at); a dump that does not say the turns' ends: in the
+            # loop's body itself, nothing before it there that may leave the turn
+            printed = _turn_printed(mapdump.fragment(), fn.owner, loop.lineno, set(names))
+            if printed is not None:
+                if start.line not in printed:
+                    continue
+            else:
+                body = list(getattr(loop, "body", None) or [])
+                pos = next((k for k, st in enumerate(body) if st is start.stmt), None)
+                if pos is None or any(R.may_divert(st) for st in body[:pos]):
+                    continue
             holes = sorted({(part, h.expression) for m in start.map_rows
                             for part, hs in ((MUST_PART_MESSAGE, getattr(m, "holes", None)),
                                              (MUST_PART_MARK, getattr(m, "prefix_holes", None)))
