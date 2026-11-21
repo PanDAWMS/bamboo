@@ -2249,6 +2249,18 @@ door's asks of the marks near the texts' records (K60) cost once a round answers
 record of "jediTaskID=N status=" and none of the others over MT-aborting-late's window.  P67's flush prints
 (`_flushed_writes`) are withheld as before.
 
+*Changed (judgement 4's narrow ask, 2026-11-21, the harness's pv2 finding, delegated design):* judgement 4
+(`_late_passes`) went out as the key alone wherever its mover's marks hold none, with no withholding: VT-staging-late-dc2
+(pin v) asked the task ID over panda-JediDBProxy.log on every JEDI machine, 20921 records for 26 in the window, 9 of
+12 files cut at 1 MB.  It now takes the rule above: its window always holds the row's move (the stay's start to the
+move), so over a shared log the records do not answer it is asked by the mover's row texts
+(getTasksToExecCommand_JEDI's "start jediTaskID=N command=", every turn's first print at 4207 on pin v), and said with
+the premise "a pass printing none of them is not found"; with no text the key alone is withheld, as judgement 3's.
+On VT-staging-late-dc2's rounds 1-2 records the ask is the text in place of the ID, nothing else moves; the door
+answers it from the bare record of the later rounds with the same 2022 records of the mover's mark S2 read (the bare
+ID: 25553).  The 18 of the 47 whose judgement 4 asks by the key alone: outputs and asks unchanged (the records answer
+the key alone).
+
 *Changed (2026-11-20, the map's LFS, `MapFragment.log_file_services`):* `files_of` leaves out, for a function every
 route into which passes pandajedi, the files the map says no JEDI process writes (`jedi_files`): a proxy mixin's
 panda-DBProxy.log (the server's; JEDI binds the logger again for panda-JediDBProxy.log).  This reaches every reader

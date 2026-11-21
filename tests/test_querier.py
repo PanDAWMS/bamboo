@@ -9750,6 +9750,90 @@ def test_judgement_4_asks_a_late_movers_marks_over_its_stay_and_reads_its_passes
     assert got["L2, by its key"] == "judgement 4" and got["L2, a statement of its own"] == "Ordered"
 
 
+def test_judgement_4_whose_marks_hold_no_key_asks_a_shared_log_over_the_move_by_its_row_texts(tmp_path):
+    """The harness's pv2 (VT-staging-late-dc2: the task ID alone over panda-JediDBProxy.log, 20921 records for 26 in
+    the window): judgement 4's mover whose marks hold no key, over a shared log the records do not answer and a window
+    holding the row's move, is asked again by the texts of its prints holding the key before its arms, as judgement 3's
+    (b253b8c); a pass printing none of them is not found.  Where the records answer the key alone, or no text is read,
+    it is asked as before."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import ast, datetime, json
+            from types import SimpleNamespace as N
+            from bamboo.querier import rerun, which_ran
+
+            node = ast.parse("def f():\\n    if a:\\n        x = 1\\n    return 2\\n").body[0]
+            fn = N(node=node, owner="p/j.py::f", name="f")
+            rerun.R.function = lambda rel, func, lines: fn
+            rerun.R.seen = lambda fn, run, mode: None
+            rerun.stable_holes = lambda *a, **k: None
+            rerun.class_of = lambda fn: None
+            rerun.arms_of = lambda writers, owner, subject, observed: {3: rerun.Arm(3, ["activated"], [])}
+            rerun.key_marks = lambda owner, line, cls, key: ()
+            rerun.shared_logs = lambda names: list(names)
+            log = "panda-JediDBProxy.log"
+
+            def rerun_(answered, texts):
+                rerun.key_texts = lambda writers, owner, lines, columns, key: texts
+                r = object.__new__(rerun.Rerun)
+                r.lines, r.hop, r.hand, r.hand_used, r.unanswered = [], "L2", {}, [], []
+                r.opened, r.ends, r.branches = [], [], []
+                r.mode, r.decide = "map", "positive"
+                r.data = {"statuslog": {"states": [{"time": "2026-10-29 09:06:09.1"}, {"time": "2026-10-29 13:33:46.2"}]}}
+                r.args = N(observed="assigned", key="1", asks="asks.jsonl")
+                r.logs = N(needs_window=True, names=lambda files: [f for f in files if f == log])
+                r.files_of = lambda owner, today, lines: today
+                r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+                run = N(token="f < vo=atlas >", first="2026-10-29 10:00:00,000", last="2026-10-29 10:00:01,000",
+                        describe=lambda: "the run", said=lambda: "the run", machine="aipanda081", found_by=[0])
+                r.asked = []
+
+                def ask(key, names, asking, owners=None):
+                    r.asked.append(asking)
+                    if asking.strings or answered:
+                        return {log: [run]}, [], {}
+                    return {}, [(N(name=log, key=key), "why")], {}
+                r._ask = ask
+                r.runs = lambda key, logs, asking, owners: {log: [run]}
+                return r
+
+            q = rerun.Missed("JobSpec.jobStatus", "assigned", "activated", datetime.datetime(2026, 10, 29, 9, 6, 9),
+                             datetime.datetime(2026, 10, 29, 13, 33, 46), [], "p/j.py::f", None,
+                             writers=[N(owner="p/j.py::f", log_files=[log])])
+            got = {}
+            for name, answered, texts in (("narrowed", False, {7: ("start PandaID=1 command=",)}),
+                                          ("answered by the key alone", True, {7: ("start PandaID=1 command=",)}),
+                                          ("no text", False, {})):
+                r = rerun_(answered, texts)
+                try:
+                    p = r._late_passes(q)
+                    got[name] = {"asked": [[list(a.strings), str(a.why)] for a in r.asked],
+                                 "unsure": [str(u) for u in p.unsure],
+                                 "said": [l.strip() for l in r.lines if "text(s)" in l or "not asked by the key alone" in l]}
+                except rerun.Stop as e:
+                    got[name] = {"asked": [[list(a.strings), str(a.why)] for a in r.asked], "stop": str(e),
+                                 "said": [l.strip() for l in r.lines if "not asked by the key alone" in l]}
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    alone = "from the stay's start to the move, for the key alone (its mark holds none)"
+    texts = "from the stay's start to the move, for 1 text(s) of its prints holding the key before its arms (its mark holds none)"
+    assert got["narrowed"]["asked"] == [[[], alone], [["start PandaID=1 command="], texts]], got
+    assert got["narrowed"]["unsure"] == ["a pass printing none of start PandaID=1 command= is not found"], got
+    assert got["narrowed"]["said"] == ["f: asked by 1 text(s) of its prints holding the key before its arms (rows 7), "
+                                       "not by the key alone over panda-JediDBProxy.log across a move of the row"], got
+    # the records answer the key alone: read as before, one ask
+    assert got["answered by the key alone"]["asked"] == [[[], alone]], got
+    assert got["answered by the key alone"]["unsure"] == ["a pass printing no line with the key is not found"], got
+    # no text read: the key alone is withheld over the shared log, as judgement 3's, and the log is a hole
+    assert got["no text"]["asked"] == [[[], alone]], got
+    assert len(got["no text"]["said"]) == 1 and "not asked by the key alone" in got["no text"]["said"][0], got
+
+
 def test_up_reads_the_callers_passes_on_the_row_where_no_pass_of_the_mover_took_it(tmp_path):
     corpus = _corpus(tmp_path)
     (corpus / "pandaserver" / "m.py").write_text(

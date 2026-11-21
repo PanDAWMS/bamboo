@@ -14884,10 +14884,24 @@ class Rerun:
         self.say(f"  {func}: {len(arms)} arm(s) that write another value {[(a.line, a.outcomes) for a in arms.values()]}; "
                  f"logs {files}, asked {asking.why}")
         found, missed, holes = self._ask(self.args.key, to_hand, asking)
+        # the narrow ask, as judgement 3's (b253b8c): its marks holding no key, a shared log over the stay, which holds the
+        # row's move, is asked by the texts of its prints holding the key before its arms, not by the key alone (the
+        # harness's pv2, VT-staging-late-dc2: the task ID alone over panda-JediDBProxy.log, 20921 records for 26 in the
+        # window; getTasksToExecCommand_JEDI's "start jediTaskID=N command=" is every turn's first print)
+        texts: dict[int, tuple[str, ...]] = {}
+        if not marks and (texts := self._by_row_texts(func, q.mover, list(arms), asking, missed, self.args.key, q.writers,
+                                                      subject=q.subject)):
+            strings = tuple(sorted({t for ts in texts.values() for t in ts}))
+            asking = replace(asking, strings=strings, why=T.Said("from-the-stays-start", {
+                "how": T.Said("for-its-row-texts", {"n": len(strings)})}))
+            found, missed, holes = self._ask(self.args.key, to_hand, asking)
+        missed = self._bare_over_a_move(func, asking, missed, holes)
         self._stop_unanswered(missed)
         # no pass found says none ran only where every line of its runs holds the key and the window was searched whole
         unasked = [f for f in files if f not in to_hand]
-        unsure = [*([] if marks else [T.Said("a-pass-printing-no-key-not-found")]),
+        printed = sorted({t for ts in texts.values() for t in ts})
+        unsure = [*([] if marks or texts else [T.Said("a-pass-printing-no-key-not-found")]),
+                  *([T.Said("a-pass-printing-not-its-row-texts-not-found", {"texts": printed})] if texts else []),
                   *([T.Said("files-not-searched-all-the-window", {"files": list(holes)})] if holes else []),
                   *([T.Said("files-not-to-hand", {"files": unasked})] if unasked else [])]
         if holes:

@@ -371,6 +371,7 @@ TEMPLATES: dict[str, str] = {
     "from-the-stays-start": "from the stay's start to the move, {how}",
     "for-marks": "for {marks:rjoin=, }",
     "for-the-key-alone": "for the key alone (its mark holds none)",
+    "for-its-row-texts": "for {n} text(s) of its prints holding the key before its arms (its mark holds none)",
     # what an arm H2 left rests on (rerun.Premise)
     "its-condition-not-read": "its condition {guard!r} not read",
     "functions-between-not-read": "the {n} function(s) between the call and it not read",
@@ -437,6 +438,7 @@ TEMPLATES: dict[str, str] = {
     "a-pass-of-before-the-one-that": "a pass of {func} before the one that moved it on at {q_before}: none from {since}, asked {asking_why} -- the delay is in what calls {func_2} on the row, not followed here (KNOWN_ISSUES.md K45)",
     "a-pass-of-before-the-one-that-2": "a pass of {func} before the one that moved it on at {q_before}: none found from {since}, asked {asking_why}, and not ruled out: {q_unsure:join=; } (KNOWN_ISSUES.md K45)",
     "a-pass-printing-no-key-not-found": "a pass printing no line with the key is not found",
+    "a-pass-printing-not-its-row-texts-not-found": "a pass printing none of {texts:join=, } is not found",
     # U1, U2: the callers of a mover none of whose passes took the row (KNOWN_ISSUES.md K55)
     "a-caller-the-map-lists": "a caller of {func} that called_from lists (KNOWN_ISSUES.md K55)",
     "caller-branch": "the caller {caller} at {lines}",
