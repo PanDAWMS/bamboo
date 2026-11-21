@@ -131,6 +131,24 @@ TEXT = textwrap.dedent(
         if done:
             forget(job)  # C6
         release(job)  # C7
+
+
+    def scan(jobs):
+        for job in jobs:  # L4
+            for part in job.parts:  # L5
+                if part.bad:
+                    break  # X4
+                if part.skip:
+                    continue  # X5
+            try:
+                if job.broken:
+                    raise KeyError("x")  # X6
+            except KeyError:  # H3
+                log.error("broken")  # P13
+            if job.last:
+                return job  # X7
+            log.debug(f"job={job}")  # P14
+        return None  # X8
     """
 )
 
@@ -317,7 +335,11 @@ def test_each_loop_says_what_it_walks_and_the_names_it_binds(built: MapFragment)
         ("L1", "items", ["item_id", "rows"]),
         ("L2", "users.items()", ["name", "size"]),
         ("L3", "jobs", ["job"]),
+        ("L4", "jobs", ["job"]),
+        ("L5", "job.parts", ["part"]),
     ]
+    lasts = {MARKERS[one.line]: one.last for one in built.loop_targets}
+    assert (lasts["L4"], lasts["L5"]) == (LINES["X8"] - 1, LINES["X5"])
 
 
 def test_a_turn_s_end_is_under_an_if_of_its_body_only_and_the_function_s_under_any(built: MapFragment) -> None:
@@ -378,3 +400,17 @@ def test_a_run_falling_off_after_a_loop_may_have_run_the_calls_of_its_body(built
     (end,) = [one for one in _fall_offs(built, "feed") if one.loop == 0]
     assert (MARKERS[end.after], end.before, end.must_calls) == ("L1", [], {})
     assert _callees(end.may_calls) == {"release": ["C3", "C4"], "take": ["C2"]}
+
+
+def test_each_turn_says_whether_the_exit_ends_the_turn_the_loop_or_neither(built: MapFragment) -> None:
+    """The inner loop's break and continue end its own loop and turn, and neither of the outer turn; the raise is
+    caught inside the outer loop by the handler naming its class, so that turn goes on; the return leaves the loop."""
+
+    def ends(marker: str) -> list[tuple[str, str]]:
+        return [(MARKERS[turn.loop], turn.ends) for turn in _exit(built, marker).turns]
+
+    assert ends("X4") == [("L5", "loop"), ("L4", "")]
+    assert ends("X5") == [("L5", "turn"), ("L4", "")]
+    assert (ends("X6"), _exit(built, "X6").caught) == ([("L4", "")], LINES["H3"])
+    assert ends("X7") == [("L4", "loop")]
+    assert ends("X8") == []

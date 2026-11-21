@@ -39,6 +39,8 @@ from pydantic import BaseModel
 from bamboo.codemap import pathcond, reach
 from bamboo.codemap.calls import def_name, own_nodes
 from bamboo.codemap.models import (
+    TURN_ENDS_LOOP,
+    TURN_ENDS_TURN,
     ChangePoint,
     ExitKeeps,
     FallOff,
@@ -246,9 +248,11 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                     must_calls=turn_must,
                     may_calls=turn_may,
                     names=_names(held, loop, in_turn),
+                    ends=_turn_ends(node, loop),
                 )
             )
         under, test, in_else = _under(node)
+        handler = _caught(node) if isinstance(node, ast.Raise) else None
         found.append(
             ExitKeeps(
                 owner=owner,
@@ -263,7 +267,7 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                 under=under,
                 under_test=test,
                 under_else=in_else,
-                caught=_caught(node) if isinstance(node, ast.Raise) else 0,
+                caught=handler.lineno if handler is not None else 0,
             )
         )
     return sorted(found, key=lambda one: int(one.exit.rpartition("@")[2]))
@@ -371,10 +375,16 @@ def _loop_targets(held: _Function) -> list[LoopTarget]:
     for node in own_nodes(held.func):
         if isinstance(node, (ast.For, ast.AsyncFor)):
             found.append(
-                LoopTarget(owner=owner, line=node.lineno, iter=ast.unparse(node.iter), targets=_target_names(node))
+                LoopTarget(
+                    owner=owner,
+                    line=node.lineno,
+                    iter=ast.unparse(node.iter),
+                    targets=_target_names(node),
+                    last=node.end_lineno or node.lineno,
+                )
             )
         elif isinstance(node, ast.While):
-            found.append(LoopTarget(owner=owner, line=node.lineno))
+            found.append(LoopTarget(owner=owner, line=node.lineno, last=node.end_lineno or node.lineno))
     return sorted(found, key=lambda one: one.line)
 
 
@@ -483,18 +493,41 @@ def _under(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) 
     return 0, "", False
 
 
-def _caught(node: ast.Raise) -> int:
-    """The line of the handler catching every exception of the innermost ``try`` of *node*'s function holding it in
-    its body; 0 where none does."""
+def _caught(node: ast.Raise) -> Optional[ast.ExceptHandler]:
+    """The handler catching *node*, of the innermost ``try`` of its function holding it in its body with one that
+    catches every exception or names the raised class as the raise spells it; None where none does."""
+    raised = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    spelled = ast.unparse(raised) if raised is not None else ""
     child: ast.AST = node
     current = getattr(node, "parent", None)
     while current is not None and not isinstance(current, _SCOPES):
         if isinstance(current, _TRIES) and any(one is child for one in current.body):
             for handler in current.handlers:
-                if catches_all(handler):
-                    return handler.lineno
+                if catches_all(handler) or (spelled and spelled in _handled(handler)):
+                    return handler
         child, current = current, getattr(current, "parent", None)
-    return 0
+    return None
+
+
+def _handled(handler: ast.ExceptHandler) -> list[str]:
+    """The classes *handler* names, as spelled."""
+    kind = handler.type
+    if kind is None:
+        return []
+    return [ast.unparse(one) for one in (kind.elts if isinstance(kind, ast.Tuple) else [kind])]
+
+
+def _turn_ends(node: ast.stmt, loop: ast.AST) -> str:
+    """What *node*, an exit in *loop*'s body, ends of the loop (:attr:`TurnKeeps.ends`)."""
+    if isinstance(node, (ast.Continue, ast.Break)):
+        if not any(one is loop for one in flow.loops_around(node)[:1]):
+            return ""
+        return TURN_ENDS_TURN if isinstance(node, ast.Continue) else TURN_ENDS_LOOP
+    if isinstance(node, ast.Raise):
+        handler = _caught(node)
+        if handler is not None and loop in flow.loops_around(handler):
+            return ""
+    return TURN_ENDS_LOOP
 
 
 def _target_names(loop: ast.AST) -> list[str]:

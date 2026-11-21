@@ -5428,6 +5428,11 @@ class WritePrint(BaseModel):
     )
 
 
+#: :attr:`TurnKeeps.ends`: the exit ends the loop's turn only, or the loop.
+TURN_ENDS_TURN = "turn"
+TURN_ENDS_LOOP = "loop"
+
+
 class TargetName(BaseModel):
     """A hole of a print on every way to a point in a loop's turn that holds the turn's target: the row key a turn's
     lines carry (:attr:`TurnKeeps.names`).  ``getTasksToBeProcessed_JEDI``'s ``tmpLog.debug(f"skipping
@@ -5459,6 +5464,14 @@ class TurnKeeps(BaseModel):
     arms: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.arms`, over the turn.")
     prints: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.prints`, over the turn.")
     calls: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.calls`, over the turn.")
+    ends: str = Field(
+        default="",
+        description=(
+            f"What the exit ends of this loop: ``{TURN_ENDS_TURN}`` for the loop's own ``continue``, ``{TURN_ENDS_LOOP}`` "
+            "for its own ``break``, a ``return``, and a raise no handler inside the loop catches; empty where the turn "
+            "goes on -- an inner loop's ``continue`` or ``break``, a raise caught inside the loop (:attr:`ExitKeeps.caught`)."
+        ),
+    )
     before: list[int] = Field(
         default_factory=list,
         description=(
@@ -5567,9 +5580,10 @@ class ExitKeeps(BaseModel):
     caught: int = Field(
         default=0,
         description=(
-            "A raise's: the line of the handler catching every exception (:func:`bamboo.codemap.reaching.catches_all`) "
-            "of the innermost ``try`` of its function holding it in its body -- a way the function goes on, not one "
-            "out of it; 0 where none does, and for the other kinds."
+            "A raise's: the line of the handler catching it, of the innermost ``try`` of its function holding it in its "
+            "body with one that catches every exception (:func:`bamboo.codemap.reaching.catches_all`) or names the "
+            "raised class as the raise spells it (``raise KeyError(...)``, ``except KeyError``) -- a way the function "
+            "goes on, not one out of it; 0 where none does, and for the other kinds."
         ),
     )
 
@@ -5680,6 +5694,7 @@ class LoopTarget(BaseModel):
     line: int = Field(description="The loop's header line.")
     iter: str = Field(default="", description="What a ``for`` walks, as the source spells it; empty for a ``while``.")
     targets: list[str] = Field(default_factory=list, description="The names its target binds, as spelled, in order.")
+    last: int = Field(default=0, description="The loop's last line, its ``else`` included.")
 
 
 class MessageEdge(BaseModel):
