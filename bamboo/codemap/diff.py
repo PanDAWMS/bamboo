@@ -441,6 +441,18 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: the loops holding each print statement of a function exit_keeps reads -- "
         "see PrintLoops; a dump's section compare reads them"
     ),
+    "fall_offs": (
+        "records beside the nodes, not nodes: each way a run falls off a function's or a loop's body, of a function "
+        "exit_keeps reads -- see FallOff; a dump's section compare reads them"
+    ),
+    "loop_targets": (
+        "records beside the nodes, not nodes: each loop of a function exit_keeps reads and the names it binds -- see "
+        "LoopTarget; a dump's section compare reads them"
+    ),
+    "change_points": (
+        "records beside the nodes, not nodes: where each change a guard's ways list runs, read as a point -- see "
+        "ChangePoint; a dump's section compare reads them"
+    ),
     "declaration_yields": _REPORT,
     "annotation_readings": _REPORT,
     "spec_annotation_forms": _REPORT,

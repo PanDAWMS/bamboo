@@ -306,6 +306,8 @@ class _Change(NamedTuple):
     value: tuple[_Way, ...]
     #: :attr:`HeldChange.value_text`.
     value_text: str = ""
+    #: :attr:`HeldChange.key_text`.
+    key_text: str = ""
 
 
 def _stop(stop: str, name: str = "", what: str = "", at: str = "") -> _Way:
@@ -2091,6 +2093,7 @@ class _Reader:
                     one.via,
                     value,
                     _value_text(one.value),
+                    one.key_text,
                 )
             )
         return tuple(made)
@@ -3658,6 +3661,7 @@ def _change_said(change: _Change) -> HeldChange:
         value=value,
         value_stops=stops,
         value_text=change.value_text,
+        key_text=change.key_text,
     )
 
 

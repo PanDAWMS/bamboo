@@ -4586,6 +4586,14 @@ class HeldChange(BaseModel):
     key: str = Field(
         description="The item (``'transPath'``) or attribute (``.status``) it changes; ``*`` where it is not said."
     )
+    key_text: str = Field(
+        default="",
+        description=(
+            "Where *key* is ``*`` for a key the source spells and is no literal, that spelling: ``userName`` for "
+            "``user_motion_to_keep_throttled.setdefault(userName, set())``, ``k`` for ``d[k] = v``; empty otherwise.  "
+            "What it held where the change ran is the reader's, by the prints on the way there (:class:`ChangePoint`)."
+        ),
+    )
     what: str = Field(default="", description="The method, where the object went, or the call not followed.")
     via: list[str] = Field(
         default_factory=list,
@@ -5420,6 +5428,26 @@ class WritePrint(BaseModel):
     )
 
 
+class TargetName(BaseModel):
+    """A hole of a print on every way to a point in a loop's turn that holds the turn's target: the row key a turn's
+    lines carry (:attr:`TurnKeeps.names`).  ``getTasksToBeProcessed_JEDI``'s ``tmpLog.debug(f"skipping
+    jediTaskID={jediTaskID}")`` at 3325 before the ``continue`` at 3329 of the ``for`` at 3297; through a bind map:
+    ``getTasksToRefine_JEDI``'s ``tmpLog.debug(sqlOrpU + comment + str(varMap))`` at 1378, ``varMap[":jediTaskID"]``
+    filled from the target on every way there.  Said only where the target the hole reads is this turn's: no other
+    binding of the name reaches the print (or the logger's making, for a hole of its mark), and a map's entry is
+    filled from it after the map was last bound and after any other fill of the key."""
+
+    line: int = Field(description="The print statement's line.")
+    expression: str = Field(description="What fills the hole, as :attr:`SkeletonHole.expression` spells it.")
+    target: str = Field(description="The loop's target name it holds.")
+    map: str = Field(default="", description="The bind map the hole prints whole, where it holds the target as an entry.")
+    key: str = Field(default="", description="That entry's key: ``:jediTaskID``.")
+    mark: bool = Field(
+        default=False,
+        description="A hole of the logger's mark (:attr:`PrintRow.prefix_holes`), made in the turn on every way there.",
+    )
+
+
 class TurnKeeps(BaseModel):
     """What an exit keeps a run from over one turn of a loop whose body holds it (:attr:`ExitKeeps.turns`): that loop
     and every loop around it gone round once, every loop inside it as often as it may, and only the statements of its
@@ -5431,6 +5459,30 @@ class TurnKeeps(BaseModel):
     arms: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.arms`, over the turn.")
     prints: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.prints`, over the turn.")
     calls: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.calls`, over the turn.")
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the turn's start (the loop's header taking its next item; a way ends there) to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the turn's start (the loop's header taking its next item; a way ends there) to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="Of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
 
 
 class ExitKeeps(BaseModel):
@@ -5486,6 +5538,40 @@ class ExitKeeps(BaseModel):
             "*calls*; a ``return`` or raise in no loop has none."
         ),
     )
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the function's entry to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the function's entry to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    caught: int = Field(
+        default=0,
+        description=(
+            "A raise's: the line of the handler catching every exception (:func:`bamboo.codemap.reaching.catches_all`) "
+            "of the innermost ``try`` of its function holding it in its body -- a way the function goes on, not one "
+            "out of it; 0 where none does, and for the other kinds."
+        ),
+    )
 
 
 class PrintLoops(BaseModel):
@@ -5497,6 +5583,103 @@ class PrintLoops(BaseModel):
     owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
     line: int = Field(description="The print statement's line (:attr:`PrintStatement.line`).")
     loops: list[int] = Field(default_factory=list, description="The loops' header lines, innermost first.")
+
+
+class FallOff(BaseModel):
+    """One way a run falls off the end of a function's body or of a loop's body -- the function's or the turn's end
+    with no ``return``, raise, ``continue`` or ``break`` (:mod:`bamboo.codemap.panda.exitkeeps`): the exits
+    :class:`ExitKeeps` does not list.  Read beside them so that every way a pass or a turn ends is a record:
+    ``AdderGen.run`` has no exit statement, and its ends are two -- off the ``try`` body after ``del`` at 125, with
+    the prints at 105, 115 and 118 on every way there, and off the handler after ``unlockJobOutputReport`` at 132,
+    with 128 and 130.
+
+    One per statement a run may fall off the body after: the last of a block whose fall-through is the body's end --
+    an ``if``'s both sides (the ``if`` itself where a side is missing), a ``try``'s ``else`` or body and each handler,
+    or its ``finally``, a ``with``'s body, a loop's own ``break`` statements, its ``else``, and its header unless it is
+    ``while True``.  For every function :attr:`MapFragment.exit_keeps` reads, and every loop of it."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    loop: int = Field(default=0, description="The loop's header line whose body it ends; 0 for the function's body.")
+    after: int = Field(description="The line of the statement the run falls off after.")
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the function's entry -- for a loop's, the turn's start -- to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the function's entry -- for a loop's, the turn's start -- to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="A loop's: of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+
+
+class PointTurn(BaseModel):
+    """What a run reaching a point passed over one turn of a loop holding it (:attr:`ChangePoint.turns`)."""
+
+    loop: int = Field(description="The loop's header line.")
+    before: list[int] = Field(
+        default_factory=list,
+        description="The function's print statements on every way from the turn's start to the point.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="Of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
+
+
+class ChangePoint(BaseModel):
+    """Where a :class:`HeldChange` runs, read as a point a run reaches (:mod:`bamboo.codemap.panda.exitkeeps`): the
+    ``if`` it sits under and the prints on every way to it -- the operands a reader of a run's lines tells whether
+    it ran by.  ``AtlasAnalWatchDog.doForPreStaging``'s ``setdefault`` at 184 runs under 175 (``userTotal >
+    maxSize``), with 173 and 176 printing the operands on every way there from each turn's start.  One per
+    :attr:`HeldChange.at` of the fragment's :attr:`MapFragment.guard_froms`, joined to the change by it."""
+
+    at: str = Field(description="``file:line``, as :attr:`HeldChange.at`.")
+    owner: str = Field(description="``module::function`` holding the line, as :attr:`ExitKeeps.owner`.")
+    before: list[int] = Field(
+        default_factory=list,
+        description="The function's print statements on every way from its entry to the change.",
+    )
+    turns: list[PointTurn] = Field(
+        default_factory=list, description="One per loop whose body holds the change, innermost first."
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+
+
+class LoopTarget(BaseModel):
+    """A loop of a function :attr:`MapFragment.exit_keeps` reads, and the names each turn binds
+    (:mod:`bamboo.codemap.panda.exitkeeps`): ``for jediTaskID, dsList in task_ds_list`` binds ``jediTaskID`` and
+    ``dsList``; a ``while`` binds none."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    line: int = Field(description="The loop's header line.")
+    iter: str = Field(default="", description="What a ``for`` walks, as the source spells it; empty for a ``while``.")
+    targets: list[str] = Field(default_factory=list, description="The names its target binds, as spelled, in order.")
 
 
 class MessageEdge(BaseModel):
@@ -5726,6 +5909,27 @@ class MapFragment(BaseModel):
         description=(
             "The loops holding each print statement of a function :attr:`exit_keeps` reads (:class:`PrintLoops`), in "
             "the order of the files and lines."
+        ),
+    )
+    fall_offs: list[FallOff] = Field(
+        default_factory=list,
+        description=(
+            "Each way a run falls off a function's or a loop's body, of a function :attr:`exit_keeps` reads "
+            "(:class:`FallOff`), in the order of the files, loops and lines."
+        ),
+    )
+    loop_targets: list[LoopTarget] = Field(
+        default_factory=list,
+        description=(
+            "Each loop of a function :attr:`exit_keeps` reads and the names it binds (:class:`LoopTarget`), in the "
+            "order of the files and lines."
+        ),
+    )
+    change_points: list[ChangePoint] = Field(
+        default_factory=list,
+        description=(
+            "Where each change a guard's ways list runs, read as a point (:class:`ChangePoint`), in the order of "
+            "the files and lines."
         ),
     )
     declaration_yields: dict[str, int] = Field(

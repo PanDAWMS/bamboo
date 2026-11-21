@@ -1,0 +1,380 @@
+"""What a run reaching each exit, or falling off a body's end, passed on every way there -- ``ExitKeeps.before`` and
+its turns, ``MapFragment.fall_offs``, ``loop_targets`` and ``change_points`` (``codemap.panda.exitkeeps``), and a
+change's key as spelled (``HeldChange.key_text``)."""
+
+from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from bamboo.codemap import calls as calls_mod
+from bamboo.codemap import pathcond, reach, trace
+from bamboo.codemap.gitsource import blob_sha
+from bamboo.codemap.models import (
+    Anchor,
+    Branch,
+    EntityNode,
+    ExitKeeps,
+    FallOff,
+    FunctionPrintsNode,
+    GuardFrom,
+    HeldChange,
+    HeldSource,
+    JunctionNode,
+    MapFragment,
+    SourceModule,
+    TargetName,
+)
+from bamboo.codemap.panda import changes, exitkeeps
+from bamboo.codemap.panda.recognizers import sqlwrite
+
+PACKAGE = "pandajedi"
+FILE = "pandajedi/jediorder/Feeder.py"
+
+TEXT = textwrap.dedent(
+    """\
+    import logging
+
+    log = logging.getLogger("x")
+
+
+    class MsgWrapper:
+        def __init__(self, logger, token=None):
+            self.logger = logger
+            self.token = token
+
+        def debug(self, msg):
+            self.logger.debug(f"{self.token} {msg}")
+
+
+    def release(job):
+        job.lockedBy = None  # A1
+
+
+    def drop(job):
+        job.lockedBy = "gone"  # A2
+
+
+    def take(job):
+        job.lockedBy = "me"  # A3
+        return True
+
+
+    class Adder:
+        def run(self, job):
+            try:
+                log.debug("start")  # P1
+                done = self.work(job)
+                log.debug("took")  # P2
+                if done:
+                    drop(job)  # C1
+                del done  # E1
+            except Exception:
+                log.error("failed")  # P3
+                release(job)  # E2
+
+
+    class Feeder:
+        def feed(self, items):
+            for item_id, rows in items:  # L1
+                got = take(item_id)  # C2
+                if not got:  # T2
+                    log.debug("no task")  # P4
+                    continue  # X1
+                tmpLog = MsgWrapper(log, f"<item_id={item_id}>")
+                varMap = {}
+                varMap[":item_id"] = item_id
+                tmpLog.debug("rows " + str(varMap))  # P5
+                if rows:
+                    release(item_id)  # C3
+                else:
+                    release(item_id)  # C4
+                tmpLog.debug(f"done {item_id}")  # P6
+
+        def throttle(self, users, limit):
+            kept = {}
+            for name, size in users.items():  # L2
+                log.debug(f"user={name} total={size}")  # P7
+                if size > limit:  # T3
+                    log.debug(f"user={name} over {limit}")  # P8
+                    kept.setdefault(name, set()).add("x")  # H1
+            if "a" in kept:  # T1
+                release(users)  # C5
+
+
+    def check(job):
+        try:
+            if not job:  # T4
+                raise ValueError("x")  # X2
+        except Exception:  # H2
+            log.error("bad")  # P9
+        if job is None:  # T5
+            raise ValueError("y")  # X3
+        log.debug("ok")  # P10
+
+
+    def walk(jobs, on):
+        if on:  # T6
+            for job in jobs:  # L3
+                log.debug(f"job={job}")  # P11
+
+
+    def forget(job):
+        job.cursor.execute("DELETE FROM t WHERE id=:id", {":id": job.id})
+
+
+    def finish(job, done):
+        log.debug("finish")  # P12
+        if done:
+            forget(job)  # C6
+        release(job)  # C7
+    """
+)
+
+LINES = {held.rsplit("# ", 1)[1]: number for number, held in enumerate(TEXT.splitlines(), 1) if "  # " in held}
+MARKERS = {number: marker for marker, number in LINES.items()}
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
+    tmp_path: Path = tmp_path_factory.mktemp("exitbefore")
+    path = tmp_path / FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(TEXT)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    modules = [SourceModule(package=PACKAGE, rel_path=FILE, tree=parsed[1], source=TEXT, blob_sha=blob_sha(TEXT))]
+    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    assert calls is not None
+    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=PACKAGE, file=FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+    ]
+    junctions = [
+        JunctionNode(
+            name=f"m:{owner}:{marker}",
+            map_id="m",
+            derived_from="v",
+            subject="Job.lockedBy",
+            owner=f"{FILE}::{owner}",
+            anchor=Anchor(package=PACKAGE, file=FILE, line_start=LINES[marker]),
+            branches=[Branch(outcome=marker, line=LINES[marker])],
+        )
+        for owner, marker in (("release", "A1"), ("drop", "A2"), ("take", "A3"))
+    ]
+    # A guard whose ways list the change at H1, as heldfrom reads ``kept`` at T1.
+    guards = [
+        GuardFrom(
+            owner=f"{FILE}::throttle",
+            test_line=LINES["T1"],
+            test="'a' in kept",
+            name="kept",
+            sources=[
+                HeldSource(
+                    kind="made",
+                    name="kept",
+                    changes=[HeldChange(at=f"{FILE}:{LINES['H1']}", kind="method", key="*", key_text="name")],
+                )
+            ],
+        )
+    ]
+    # A table whose rows ``forget`` deletes: a write of no column, no arm.
+    entities = [
+        EntityNode(name="t", map_id="m", derived_from="v", spec_class="Job", tables=["t"], deleted_by=[f"{FILE}::forget"])
+    ]
+    fragment = MapFragment(
+        map_id="m",
+        derived_from="v",
+        junctions=junctions,
+        function_prints=prints,
+        guard_froms=guards,
+        entities=entities,
+    )
+    exitkeeps.attach(fragment, modules, record)
+    return fragment
+
+
+def _named(lines: list[int]) -> list[str]:
+    return [MARKERS[line] for line in lines]
+
+
+def _callees(said: dict[str, list[int]]) -> dict[str, list[str]]:
+    return {callee.rpartition("::")[2]: _named(lines) for callee, lines in said.items()}
+
+
+def _exit(fragment: MapFragment, marker: str) -> ExitKeeps:
+    (one,) = [one for one in fragment.exit_keeps if one.exit.endswith(f"@{LINES[marker]}")]
+    return one
+
+
+def _fall_offs(fragment: MapFragment, owner: str) -> list[FallOff]:
+    return [one for one in fragment.fall_offs if one.owner == f"{FILE}::{owner}"]
+
+
+def _names(names: list[TargetName]) -> list[tuple[str, str, str, str, str, bool]]:
+    return [(MARKERS[one.line], one.expression, one.target, one.map, one.key, one.mark) for one in names]
+
+
+def test_an_exit_says_the_prints_and_the_callees_on_every_way_to_it_from_the_entry_and_over_each_turn(
+    built: MapFragment,
+) -> None:
+    """The ``continue`` at X1 is reached past the take at C2 and the print at P4 on every way; from the entry a
+    previous turn's release (C3 or C4) may have run too, over the turn not.  It sits under ``not got``."""
+    one = _exit(built, "X1")
+    assert _named(one.before) == ["P4"]
+    assert (_callees(one.must_calls), _callees(one.may_calls)) == ({"take": ["C2"]}, {"release": ["C3", "C4"]})
+    assert (one.under, one.under_test, one.under_else, one.caught) == (LINES["T2"], "not got", False, 0)
+    (turn,) = one.turns
+    assert (MARKERS[turn.loop], _named(turn.before)) == ("L1", ["P4"])
+    assert (_callees(turn.must_calls), turn.may_calls, turn.names) == ({"take": ["C2"]}, {}, [])
+
+
+def test_a_raise_a_catch_all_handler_of_its_own_function_catches_says_the_handler(built: MapFragment) -> None:
+    """X2 sits in a ``try`` whose handler catches every exception: the function goes on there.  X3 leaves it."""
+    assert (_exit(built, "X2").caught, _exit(built, "X2").under_test) == (LINES["H2"], "not job")
+    assert _exit(built, "X3").caught == 0
+
+
+def test_a_function_with_no_exit_statement_ends_where_a_run_falls_off_each_way(built: MapFragment) -> None:
+    """``Adder.run`` falls off the ``try`` body after ``del`` at E1 -- the prints P1 and P2 on every way, the drop at
+    C1 on some -- and off the handler after the release at E2, which ran; an exception may come from before P1, so
+    only P3 is on every way there."""
+    ends = _fall_offs(built, "run")
+    assert [(MARKERS[one.after], one.loop, _named(one.before)) for one in ends] == [
+        ("E1", 0, ["P1", "P2"]),
+        ("E2", 0, ["P3"]),
+    ]
+    assert [(_callees(one.must_calls), _callees(one.may_calls)) for one in ends] == [
+        ({}, {"drop": ["C1"]}),
+        ({"release": ["E2"]}, {"drop": ["C1"]}),
+    ]
+
+
+def test_a_turn_ends_at_its_body_s_end_with_a_callee_one_of_whose_calls_every_way_runs_and_the_target_s_names(
+    built: MapFragment,
+) -> None:
+    """The turn of L1 with no early exit falls off after P6.  Neither release (C3, C4) is on every way, one of
+    them is: the callee is.  The target ``item_id`` is named directly (P6), through the bind map's ``:item_id``
+    entry filled from it (P5), and by the logger's mark made from it in the turn (P5, P6)."""
+    (end,) = [one for one in _fall_offs(built, "feed") if one.loop == LINES["L1"]]
+    assert (MARKERS[end.after], _named(end.before)) == ("P6", ["P5", "P6"])
+    assert (_callees(end.must_calls), end.may_calls) == ({"release": ["C3", "C4"], "take": ["C2"]}, {})
+    assert _names(end.names) == [
+        ("P5", "str(varMap)", "item_id", "varMap", ":item_id", False),
+        ("P5", "item_id", "item_id", "", "", True),
+        ("P6", "item_id", "item_id", "", "", False),
+        ("P6", "item_id", "item_id", "", "", True),
+    ]
+
+
+def test_a_run_falling_off_an_if_with_no_else_ends_after_the_if_in_its_else(built: MapFragment) -> None:
+    """The turn of L2 ends after the change at H1, or past the ``if`` at T3 when its test is false."""
+    ends = [one for one in _fall_offs(built, "throttle") if one.loop == LINES["L2"]]
+    assert [(MARKERS[one.after], _named(one.before), MARKERS[one.under], one.under_else) for one in ends] == [
+        ("T3", ["P7"], "T3", True),
+        ("H1", ["P7", "P8"], "T3", False),
+    ]
+
+
+def test_a_change_a_guard_s_ways_list_is_read_as_a_point_with_the_operands_printed_on_every_way(
+    built: MapFragment,
+) -> None:
+    """The change at H1 runs under ``size > limit``; P7 and P8 print its operands on every way there, and name the
+    turn's target ``name``."""
+    (point,) = built.change_points
+    assert (point.at, point.owner) == (f"{FILE}:{LINES['H1']}", f"{FILE}::throttle")
+    assert (_named(point.before), MARKERS[point.under], point.under_test, point.under_else) == (
+        ["P7", "P8"],
+        "T3",
+        "size > limit",
+        False,
+    )
+    (turn,) = point.turns
+    assert (MARKERS[turn.loop], _named(turn.before)) == ("L2", ["P7", "P8"])
+    assert [(MARKERS[one.line], one.expression) for one in turn.names] == [
+        ("P7", "name"),
+        ("P7", "size"),
+        ("P8", "name"),
+    ]
+
+
+def test_each_loop_says_what_it_walks_and_the_names_it_binds(built: MapFragment) -> None:
+    assert [(MARKERS[one.line], one.iter, one.targets) for one in built.loop_targets] == [
+        ("L1", "items", ["item_id", "rows"]),
+        ("L2", "users.items()", ["name", "size"]),
+        ("L3", "jobs", ["job"]),
+    ]
+
+
+def test_a_turn_s_end_is_under_an_if_of_its_body_only_and_the_function_s_under_any(built: MapFragment) -> None:
+    """The turn of L3 ends after P11 with no test of its own: the ``if`` at T6 holds the loop, not a turn's way.
+    The function ends past T6 itself when its test is false, or past the loop under T6."""
+    ends = [(one.loop, MARKERS[one.after], one.under, one.under_else) for one in _fall_offs(built, "walk")]
+    assert ends == [
+        (0, "T6", LINES["T6"], True),
+        (0, "L3", LINES["T6"], False),
+        (LINES["L3"], "P11", 0, False),
+    ]
+
+
+CHANGED = textwrap.dedent(
+    """\
+    class Holder:
+        def read(self, kept, name, key):
+            kept.setdefault(name, set())
+            kept[key] = 1
+            kept.pop("old", None)
+            if kept:
+                pass
+    """
+)
+
+
+def test_a_change_of_a_key_no_literal_spells_says_the_key_as_spelled(tmp_path: Path) -> None:
+    root = tmp_path / "pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "__init__.py").write_text("")
+    (root / "held.py").write_text(CHANGED)
+    tree = ast.parse(CHANGED)
+    pathcond.attach_parents(tree)
+    module = SourceModule(package="pkg", rel_path="pkg/held.py", tree=tree, source=CHANGED, blob_sha=blob_sha(CHANGED))
+    calls = sqlwrite.corpus_calls([module], {"pkg": root})
+    assert calls is not None
+    read = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "read")
+    (last,) = [node for node in ast.walk(read) if isinstance(node, ast.If)]
+    found = changes.object_changes(calls, "pkg/held.py", read, "kept", read.args, last)
+    assert [(one.kind, one.key, one.what, one.key_text) for one in found] == [
+        ("method", "*", "setdefault", "name"),
+        ("store", "*", "", "key"),
+        ("method", "'old'", "pop", ""),
+    ]
+
+
+def test_a_callee_writing_a_table_by_no_arm_is_on_the_way_as_one_writing_an_arm_is(built: MapFragment) -> None:
+    """``forget`` deletes the row a lock holds -- an entity's ``deleted_by`` names it -- and writes no column: the
+    end of ``finish`` says it ran on some way (C6), beside the release every way runs (C7)."""
+    (end,) = _fall_offs(built, "finish")
+    assert (MARKERS[end.after], _named(end.before)) == ("C7", ["P12"])
+    assert (_callees(end.must_calls), _callees(end.may_calls)) == ({"release": ["C7"]}, {"forget": ["C6"]})
+
+
+def test_a_run_falling_off_after_a_loop_may_have_run_the_calls_of_its_body(built: MapFragment) -> None:
+    """``feed`` ends after the ``for`` at L1: the loop may have run no turn, so no call is on every way, and any
+    turn's take and release may have run -- read past the flow's ``for``, which stands for the loop's start."""
+    (end,) = [one for one in _fall_offs(built, "feed") if one.loop == 0]
+    assert (MARKERS[end.after], end.before, end.must_calls) == ("L1", [], {})
+    assert _callees(end.may_calls) == {"release": ["C3", "C4"], "take": ["C2"]}

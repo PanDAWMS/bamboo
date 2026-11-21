@@ -200,6 +200,9 @@ class ObjectChange(NamedTuple):
     func: Optional[ast.AST] = None
     value: Optional[ast.expr] = None
     element: str = ""
+    #: The key as the source spells it where *key* is :data:`EVERY` for one not a literal: ``userName`` for
+    #: ``d.setdefault(userName, set())``, ``k`` for ``d[k] = v``.
+    key_text: str = ""
 
 
 class _Follow(NamedTuple):
@@ -1852,12 +1855,19 @@ def _target_change(
         return ObjectChange(
             file, line, CHANGE_INNER, key, ast.unparse(target), func=func
         )
+    spelled = _key_text(here)
     if isinstance(statement, ast.Delete):
-        return ObjectChange(file, line, CHANGE_DELETE, key, func=func)
+        return ObjectChange(file, line, CHANGE_DELETE, key, func=func, key_text=spelled)
     if isinstance(statement, ast.AugAssign):
-        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func)
+        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func, key_text=spelled)
     value = getattr(statement, "value", None) if alone else None
-    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value)
+    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value, key_text=spelled)
+
+
+def _key_text(node: ast.expr) -> str:
+    """A subscript's key as spelled where it is not a literal (:attr:`ObjectChange.key_text`); empty otherwise."""
+    index = getattr(node, "slice", None) if isinstance(node, ast.Subscript) else None
+    return "" if index is None or isinstance(index, ast.Constant) else ast.unparse(index)
 
 
 def _is_object(value: Optional[ast.AST], holds) -> bool:
@@ -2126,7 +2136,8 @@ def _container_changes(
         return found or [
             ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func)
         ]
-    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func)]
+    spelled = ast.unparse(first) if method in ("pop", "setdefault") and first is not None else ""
+    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, key_text=spelled)]
 
 
 def _put_value(said: callfacts.Method, call: ast.Call) -> Optional[tuple[ast.expr, str]]:

@@ -1005,12 +1005,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         kept = exitkeeps.attach(fragment, self._modules, record)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
-            "of a loop around their own; %d print(s) in a loop",
+            "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "
+            "falls off, %d of a loop's turn; %d loop(s); %d change point(s)",
             len(fragment.exit_keeps),
             kept,
             sum(1 for one in fragment.exit_keeps if one.calls),
             sum(1 for one in fragment.exit_keeps if len(one.turns) > (one.exit.startswith(("continue", "break")))),
             len(fragment.print_loops),
+            sum(1 for one in fragment.exit_keeps if one.before),
+            len(fragment.fall_offs),
+            sum(1 for one in fragment.fall_offs if one.loop),
+            len(fragment.loop_targets),
+            len(fragment.change_points),
         )
         lap("exits")
         if self._calls is not None:

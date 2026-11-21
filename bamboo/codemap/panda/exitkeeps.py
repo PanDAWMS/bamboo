@@ -1,5 +1,6 @@
 """What each exit of a function keeps a run from: the junction arms, the prints and the calls into arms a run leaving
-there can no longer reach, and could have reached had it gone on past it (:class:`~bamboo.codemap.models.ExitKeeps`).
+there can no longer reach, and could have reached had it gone on past it (:class:`~bamboo.codemap.models.ExitKeeps`);
+and what a run reaching each exit, or falling off a body's end, passed on every way there.
 
 A reader of a pass that ran none of a junction's arms has two reasons to tell apart: the pass left by an exit before
 the arms, or it went past every exit and a test on the way sent it another way.  The exits it may have left by are
@@ -9,10 +10,23 @@ raise over the call's pass, a ``continue`` or a ``break`` over one turn of its l
 holding it, for a reader whose pass is one turn of the loop its entry row's print is in (each print's loops are said
 too, :class:`~bamboo.codemap.models.PrintLoops`).
 
+A reader of a pass that stopped printing asks the other side: which way out did it take?  Each exit says the prints
+on every way from the entry to it (mustprints' rule: no way there passes none of them) and the callees every way, or
+some way, runs a call of; each turn of a loop holding it the same from the turn's start, with the print holes holding
+the loop's target (:class:`~bamboo.codemap.models.TargetName`) -- the row key a turn's lines carry; the ``if`` it sits
+under; and, for a raise, the handler of its own function catching it.  The ends a run falls off with no exit
+statement are read the same way (:class:`~bamboo.codemap.models.FallOff`), so every way a pass or a turn ends is a
+record; a loop's turn ends at its body's end too.  A turn's prints on every way are the entry's that its body holds:
+every way from the entry to a point in the body passes the turn's start, and a way from the start skipping a print,
+prefixed by the entry's way to the start, would skip it from the entry.  A callee is read per turn: its call before
+the loop is on every way from the entry, not from the turn's start.
+
 The functions read are those holding an arm (located as :mod:`mustprints` locates a branch's statements) or a print
 (:class:`~bamboo.codemap.models.FunctionPrintsNode`); every exit of each is listed, keeping a run from nothing or not.
 A call into arms is an edge of the reach record whose callee holds an arm -- the function the record places an arm's
-line in -- or reaches one through the record's edges.
+line in -- or reaches one through the record's edges.  The flow is path-insensitive: every branch both ways, every
+loop any number of times; an exception out of a call is not an exit -- any call may raise one --, and a reader whose
+pass shows none of its ways' prints tells it from the run's records.
 """
 
 from __future__ import annotations
@@ -20,27 +34,40 @@ from __future__ import annotations
 import ast
 from typing import Optional, Sequence
 
-from bamboo.codemap import reach
+from pydantic import BaseModel
+
+from bamboo.codemap import pathcond, reach
 from bamboo.codemap.calls import def_name, own_nodes
 from bamboo.codemap.models import (
+    ChangePoint,
     ExitKeeps,
+    FallOff,
     FunctionPrintsNode,
+    HeldChange,
     JunctionNode,
+    LoopTarget,
     MapFragment,
+    PointTurn,
     PrintLoops,
+    PrintStatement,
     SourceModule,
+    TargetName,
     TurnKeeps,
 )
-from bamboo.codemap.panda import flow, mustprints
+from bamboo.codemap.panda import flow, mapentries, mustprints
+from bamboo.codemap.reaching import catches_all, reaching
 
 #: The statements leaving a pass or a turn.
 EXITS = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+_TRIES: tuple[type[ast.Try], ...] = (ast.Try, getattr(ast, "TryStar", ast.Try))
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
 class _Function:
     """One function read: its arms' and prints' statements, each with the lines it stands for."""
 
-    __slots__ = ("func", "file", "arms", "prints", "calls")
+    __slots__ = ("func", "file", "arms", "prints", "calls", "callees", "records")
 
     def __init__(self, func: ast.AST, file: str) -> None:
         self.func = func
@@ -49,23 +76,35 @@ class _Function:
         self.arms: dict[int, tuple[ast.stmt, set[int]]] = {}
         self.prints: dict[int, tuple[ast.stmt, set[int]]] = {}
         self.calls: dict[int, tuple[ast.stmt, set[int]]] = {}
+        #: callee (the reach record's ``to``) -> id(statement) -> (statement, the call lines it stands for)
+        self.callees: dict[str, dict[int, tuple[ast.stmt, set[int]]]] = {}
+        #: id(print statement) -> its records (holes)
+        self.records: dict[int, list[PrintStatement]] = {}
 
 
 def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None) -> int:
-    """Fill *fragment*'s :attr:`~bamboo.codemap.models.MapFragment.exit_keeps` and
-    :attr:`~bamboo.codemap.models.MapFragment.print_loops`; the calls into arms from *record*, none without it.
+    """Fill *fragment*'s :attr:`~bamboo.codemap.models.MapFragment.exit_keeps`,
+    :attr:`~bamboo.codemap.models.MapFragment.print_loops`, :attr:`~bamboo.codemap.models.MapFragment.fall_offs` and
+    :attr:`~bamboo.codemap.models.MapFragment.loop_targets`; the calls into arms from *record*, none without it.
     Returns how many exits keep a run from an arm."""
     trees = {module.rel_path: module.tree for module in modules}
     functions = _functions(fragment.junctions, fragment.function_prints, trees)
     if record is not None:
-        _calls(functions, fragment.junctions, record)
+        _calls(functions, fragment.junctions, record, _writers(fragment, trees, record))
     found: list[ExitKeeps] = []
     loops: list[PrintLoops] = []
+    ends: list[FallOff] = []
+    targets: list[LoopTarget] = []
     for held in sorted(functions.values(), key=lambda one: (one.file, getattr(one.func, "lineno", 0))):
         found += _keeps(held)
         loops += _print_loops(held)
+        ends += _fall_offs(held)
+        targets += _loop_targets(held)
     fragment.exit_keeps = found
     fragment.print_loops = loops
+    fragment.fall_offs = ends
+    fragment.loop_targets = targets
+    fragment.change_points = _change_points(fragment, functions, trees)
     return sum(1 for one in found if one.arms)
 
 
@@ -95,11 +134,17 @@ def _functions(
             found = mustprints._statement_at(func, statement.line)
             if found is not None:
                 held.prints.setdefault(id(found), (found, set()))[1].add(statement.line)
+                held.records.setdefault(id(found), []).append(statement)
     return functions
 
 
-def _calls(functions: dict[int, _Function], junctions: Sequence[JunctionNode], record: reach.ReachGraph) -> None:
-    """Each function's calls into arms: the lines of its row's edges whose callee holds an arm or reaches one."""
+def _calls(
+    functions: dict[int, _Function], junctions: Sequence[JunctionNode], record: reach.ReachGraph, writers: set[str]
+) -> None:
+    """Each function's calls into arms: the lines of its row's edges whose callee holds an arm or reaches one; and,
+    for the callees on the way to a point (:attr:`_Function.callees`), those whose callee holds or reaches an arm or a
+    table's write (*writers*, the record's owners) -- ``deleteJobOutputReport``'s ``DELETE`` releases a lock row and
+    writes no column."""
     holding = set()
     for junction in junctions:
         file = junction.owner.partition("::")[0]
@@ -112,25 +157,53 @@ def _calls(functions: dict[int, _Function], junctions: Sequence[JunctionNode], r
     for caller_row in record.rows.values():
         for call in caller_row.calls:
             callers.setdefault(call.to, set()).add(caller_row.owner)
-    reaching = set(holding)
-    stack = list(holding)
-    while stack:
-        for caller in callers.get(stack.pop(), ()):
-            if caller not in reaching:
-                reaching.add(caller)
-                stack.append(caller)
+    reaching_arms = _reaching(holding, callers)
+    reaching_writes = _reaching(holding | writers, callers)
     for held in functions.values():
         owner = record.function_at(held.file, getattr(held.func, "lineno", 0))
         row = record.rows.get(owner) if owner is not None else None
         if row is None:
             continue
         for call in row.calls:
-            if call.to not in reaching:
+            if call.to not in reaching_writes:
                 continue
             for line in call.lines or [call.line]:
                 statement = mustprints._statement_at(held.func, line)
                 if statement is not None:
-                    held.calls.setdefault(id(statement), (statement, set()))[1].add(line)
+                    if call.to in reaching_arms:
+                        held.calls.setdefault(id(statement), (statement, set()))[1].add(line)
+                    held.callees.setdefault(call.to, {}).setdefault(id(statement), (statement, set()))[1].add(line)
+
+
+def _reaching(holding: set[str], callers: dict[str, set[str]]) -> set[str]:
+    """*holding* and every function whose calls reach one of them."""
+    found = set(holding)
+    stack = list(holding)
+    while stack:
+        for caller in callers.get(stack.pop(), ()):
+            if caller not in found:
+                found.add(caller)
+                stack.append(caller)
+    return found
+
+
+def _writers(fragment: MapFragment, trees: dict[str, ast.AST], record: reach.ReachGraph) -> set[str]:
+    """The reach record's owners of the functions a table's INSERT, UPDATE or DELETE is in
+    (:attr:`~bamboo.codemap.models.EntityNode.created_by`, ``updated_by``, ``deleted_by``)."""
+    named = {
+        owner for entity in fragment.entities for owner in (*entity.created_by, *entity.updated_by, *entity.deleted_by)
+    }
+    found: set[str] = set()
+    for file in sorted({owner.partition("::")[0] for owner in named}):
+        tree = trees.get(file)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and f"{file}::{def_name(node)}" in named:
+                owner = record.function_at(file, node.lineno)
+                if owner is not None:
+                    found.add(owner)
+    return found
 
 
 def _defined_at(tree: ast.AST, line: int) -> Optional[ast.AST]:
@@ -139,9 +212,14 @@ def _defined_at(tree: ast.AST, line: int) -> Optional[ast.AST]:
     return func if func is not None and func.lineno == line else None  # type: ignore[attr-defined]
 
 
+def _owner(held: _Function) -> str:
+    return f"{held.file}::{def_name(held.func)}"
+
+
 def _keeps(held: _Function) -> list[ExitKeeps]:
-    owner = f"{held.file}::{def_name(held.func)}"
+    owner = _owner(held)
     asked = [statement for statement, _lines in (*held.arms.values(), *held.prints.values(), *held.calls.values())]
+    entry = [held.func.args]  # type: ignore[attr-defined]
 
     def lines(kept: set[int], of: dict[int, tuple[ast.stmt, set[int]]]) -> list[int]:
         return sorted({line for key, (_s, held_lines) in of.items() if key in kept for line in held_lines})
@@ -151,17 +229,26 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
         if not isinstance(node, EXITS):
             continue
         kept = {id(statement) for statement in flow.kept_from(node, asked)} if asked else set()
+        before = _before(held, node, entry)
+        must, may = _callees_before(held, node, entry)
         turns = []
         for loop in flow.loops_around(node):
             over = {id(statement) for statement in flow.kept_from(node, asked, over=loop)} if asked else set()
+            in_turn = _in_body(before, loop)
+            turn_must, turn_may = _callees_before(held, node, [loop])
             turns.append(
                 TurnKeeps(
                     loop=getattr(loop, "lineno", 0),
                     arms=lines(over, held.arms),
                     prints=lines(over, held.prints),
                     calls=lines(over, held.calls),
+                    before=_print_lines(held, in_turn),
+                    must_calls=turn_must,
+                    may_calls=turn_may,
+                    names=_names(held, loop, in_turn),
                 )
             )
+        under, test, in_else = _under(node)
         found.append(
             ExitKeeps(
                 owner=owner,
@@ -170,13 +257,389 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                 prints=lines(kept, held.prints),
                 calls=lines(kept, held.calls),
                 turns=turns,
+                before=_print_lines(held, before),
+                must_calls=must,
+                may_calls=may,
+                under=under,
+                under_test=test,
+                under_else=in_else,
+                caught=_caught(node) if isinstance(node, ast.Raise) else 0,
             )
         )
     return sorted(found, key=lambda one: int(one.exit.rpartition("@")[2]))
 
 
+def _fall_offs(held: _Function) -> list[FallOff]:
+    """Each statement a run may fall off the function's body after, and each a turn of one of its loops may."""
+    owner = _owner(held)
+    entry = [held.func.args]  # type: ignore[attr-defined]
+    found: list[FallOff] = []
+    bodies: list[tuple[Optional[ast.AST], list[ast.stmt]]] = [(None, held.func.body)]  # type: ignore[attr-defined]
+    bodies += [(node, node.body) for node in own_nodes(held.func) if isinstance(node, _LOOPS)]
+    for loop, body in bodies:
+        for last in dict.fromkeys(_ends(body)):
+            if not reaching(last, entry):
+                continue
+            before = _before(held, last, entry, ran=True)
+            if loop is not None:
+                before = _in_body(before, loop)
+            must, may = _callees_before(held, last, [loop] if loop is not None else entry)
+            under, test, in_else = _under(last, ran=True, within=loop)
+            found.append(
+                FallOff(
+                    owner=owner,
+                    loop=getattr(loop, "lineno", 0),
+                    after=last.lineno,
+                    before=_print_lines(held, before),
+                    must_calls=must,
+                    may_calls=may,
+                    names=_names(held, loop, before) if loop is not None else [],
+                    under=under,
+                    under_test=test,
+                    under_else=in_else,
+                )
+            )
+    return sorted(found, key=lambda one: (one.loop, one.after))
+
+
+def _change_points(
+    fragment: MapFragment, functions: dict[int, _Function], trees: dict[str, ast.AST]
+) -> list[ChangePoint]:
+    """Each :attr:`HeldChange.at` of the fragment's guards, read as a point: the ``if`` over it and the prints on
+    every way there, from the entry and from each turn's start."""
+    found: list[ChangePoint] = []
+    for at in sorted(_change_ats(fragment.guard_froms), key=lambda one: (one.rpartition(":")[0], _line_of(one))):
+        file, _, line = at.rpartition(":")
+        tree = trees.get(file)
+        if tree is None or not line.isdigit():
+            continue
+        mustprints._parented(tree)
+        func = mustprints._function_at(tree, int(line))
+        statement = mustprints._statement_at(func, int(line)) if func is not None else None
+        if func is None or statement is None:
+            continue
+        held = functions.get(id(func)) or _Function(func, file)
+        before = _before(held, statement, [func.args])  # type: ignore[attr-defined]
+        under, test, in_else = _under(statement)
+        found.append(
+            ChangePoint(
+                at=at,
+                owner=_owner(held),
+                before=_print_lines(held, before),
+                turns=[
+                    PointTurn(
+                        loop=getattr(loop, "lineno", 0),
+                        before=_print_lines(held, _in_body(before, loop)),
+                        names=_names(held, loop, _in_body(before, loop)),
+                    )
+                    for loop in flow.loops_around(statement)
+                ],
+                under=under,
+                under_test=test,
+                under_else=in_else,
+            )
+        )
+    return found
+
+
+def _line_of(at: str) -> int:
+    line = at.rpartition(":")[2]
+    return int(line) if line.isdigit() else 0
+
+
+def _change_ats(roots: Sequence[BaseModel]) -> set[str]:
+    """The :attr:`HeldChange.at` of every change *roots* hold, however deep."""
+    found: set[str] = set()
+    stack: list[object] = list(roots)
+    while stack:
+        here = stack.pop()
+        if isinstance(here, HeldChange):
+            found.add(here.at)
+        if isinstance(here, BaseModel):
+            for name in type(here).model_fields:
+                value = getattr(here, name)
+                if isinstance(value, BaseModel):
+                    stack.append(value)
+                elif isinstance(value, list) and value and isinstance(value[0], BaseModel):
+                    stack.extend(value)
+    return found
+
+
+def _loop_targets(held: _Function) -> list[LoopTarget]:
+    owner = _owner(held)
+    found = []
+    for node in own_nodes(held.func):
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            found.append(
+                LoopTarget(owner=owner, line=node.lineno, iter=ast.unparse(node.iter), targets=_target_names(node))
+            )
+        elif isinstance(node, ast.While):
+            found.append(LoopTarget(owner=owner, line=node.lineno))
+    return sorted(found, key=lambda one: one.line)
+
+
+def _ends(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements a run falls off the end of *body* after, with no ``return``, raise, ``continue`` or ``break``."""
+    return _ends_of(body[-1]) if body else []
+
+
+def _ends_of(statement: ast.stmt) -> list[ast.stmt]:
+    if isinstance(statement, EXITS):
+        return []
+    if isinstance(statement, ast.If):
+        return _ends(statement.body) + (_ends(statement.orelse) if statement.orelse else [statement])
+    if isinstance(statement, _TRIES):
+        if statement.finalbody:
+            return _ends(statement.finalbody)
+        found = _ends(statement.orelse) if statement.orelse else _ends(statement.body)
+        for handler in statement.handlers:
+            found += _ends(handler.body)
+        return found
+    if isinstance(statement, (ast.With, ast.AsyncWith)):
+        return _ends(statement.body)
+    if isinstance(statement, _LOOPS):
+        breaks: list[ast.stmt] = [
+            node
+            for node in own_nodes(statement)
+            if isinstance(node, ast.Break) and any(loop is statement for loop in flow.loops_around(node)[:1])
+        ]
+        forever = (
+            isinstance(statement, ast.While) and isinstance(statement.test, ast.Constant) and bool(statement.test.value)
+        )
+        fall = [] if forever else (_ends(statement.orelse) if statement.orelse else [statement])
+        return fall + breaks
+    if isinstance(statement, ast.Match):
+        return [found for case in statement.cases for found in _ends(case.body)] + [statement]
+    return [statement]
+
+
+def _before(held: _Function, point: ast.stmt, start: list, ran: bool = False) -> list[ast.stmt]:
+    """The print statements on every way from *start* to *point* -- with *ran*, *point* itself too, a run falling off
+    after it having run it.  Empty where no way reaches it."""
+    if not reaching(point, start):
+        return []
+    return [
+        statement
+        for statement, _lines in held.prints.values()
+        if (ran and statement is point) or not reaching(point, start, [statement])
+    ]
+
+
+def _in_body(statements: list[ast.stmt], loop: ast.AST) -> list[ast.stmt]:
+    """Of *statements*, those *loop*'s body holds: a turn's share of the entry's prints on every way."""
+    return [statement for statement in statements if loop in flow.loops_around(statement)]
+
+
+def _print_lines(held: _Function, statements: list[ast.stmt]) -> list[int]:
+    return sorted({line for statement in statements for line in held.prints[id(statement)][1]})
+
+
+def _callees_before(
+    held: _Function, point: ast.stmt, start: list
+) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    """The callees every way from *start* to *point* runs a call of, and those only some way does, each with the
+    lines of its calls on a way there; a way ends where it comes back to *start* (a turn's loop header).  *point*'s
+    own calls ran: an exit's before it leaves, the statement a run fell off after.  A run falling off after a loop's
+    header went through its body any number of times: the flow reads a ``for`` at its start, before any turn, so a
+    call in the body is on some way there when it is reached at all."""
+    must: dict[str, list[int]] = {}
+    may: dict[str, list[int]] = {}
+    if not reaching(point, start):
+        return must, may
+    for callee, sites in sorted(held.callees.items()):
+        statements = [statement for statement, _lines in sites.values()]
+        on_way = [
+            statement
+            for statement in statements
+            if statement is point
+            or (
+                reaching(statement, start)
+                and (point in flow.loops_around(statement) or reaching(point, [statement], start))
+            )
+        ]
+        if not on_way:
+            continue
+        lines = sorted({line for statement in on_way for line in sites[id(statement)][1]})
+        if point in on_way or not reaching(point, start, statements):
+            must[callee] = lines
+        else:
+            may[callee] = lines
+    return must, may
+
+
+def _under(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) -> tuple[int, str, bool]:
+    """The innermost ``if`` whose branch holds *node* -- in *within*'s body where it is a loop: a turn's end is not
+    decided by a test around the loop --: its line, its test as spelled, and whether *node* is in its ``else``;
+    with *ran* and *node* an ``if`` itself -- a run fell off its missing ``else`` -- that ``if``, its ``else``."""
+    if ran and isinstance(node, ast.If):
+        return node.lineno, ast.unparse(node.test), True
+    child: ast.AST = node
+    current = getattr(node, "parent", None)
+    while current is not None and current is not within and not isinstance(current, _SCOPES):
+        if isinstance(current, ast.If):
+            in_else = not any(one is child for one in current.body)
+            return current.lineno, ast.unparse(current.test), in_else
+        child, current = current, getattr(current, "parent", None)
+    return 0, "", False
+
+
+def _caught(node: ast.Raise) -> int:
+    """The line of the handler catching every exception of the innermost ``try`` of *node*'s function holding it in
+    its body; 0 where none does."""
+    child: ast.AST = node
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, _SCOPES):
+        if isinstance(current, _TRIES) and any(one is child for one in current.body):
+            for handler in current.handlers:
+                if catches_all(handler):
+                    return handler.lineno
+        child, current = current, getattr(current, "parent", None)
+    return 0
+
+
+def _target_names(loop: ast.AST) -> list[str]:
+    target = getattr(loop, "target", None)
+    if target is None:
+        return []
+    return [node.id for node in ast.walk(target) if isinstance(node, ast.Name)]
+
+
+def _statement_of(node: ast.AST) -> Optional[ast.AST]:
+    current: Optional[ast.AST] = node
+    while current is not None and not isinstance(current, (ast.stmt, ast.ExceptHandler)):
+        current = getattr(current, "parent", None)
+    return current
+
+
+def _binding_sites(func: ast.AST, name: str) -> list[ast.AST]:
+    """The statements of *func* itself binding *name* (a ``for``, an assignment, a handler's ``as``...)."""
+    sites: list[ast.AST] = []
+    for binding in pathcond.bindings(func, name):
+        if binding.nested or isinstance(binding.site, ast.arg):
+            continue
+        site = binding.site if isinstance(binding.site, (ast.stmt, ast.ExceptHandler)) else _statement_of(binding.site)
+        if site is not None and all(site is not one for one in sites):
+            sites.append(site)
+    return sites
+
+
+def _this_turns(func: ast.AST, loop: ast.AST, name: str, at: ast.AST) -> bool:
+    """Whether *name* read at *at* holds what *loop*'s header bound it to in this turn: its only binding reaching
+    *at* is the loop's."""
+    live = reaching(at, _binding_sites(func, name))
+    return len(live) == 1 and live[0] is loop
+
+
+def _names(held: _Function, loop: ast.AST, before: list[ast.stmt]) -> list[TargetName]:
+    """Of the print statements *before* (on every way from *loop*'s turn start to a point), the holes holding the
+    loop's target: a hole spelling it; a bind map printed whole one of whose entries is filled from it; a hole of the
+    logger's mark, the logger made from it in the turn."""
+    targets = _target_names(loop)
+    if not targets:
+        return []
+    func = held.func
+    found: dict[tuple, TargetName] = {}
+    for statement in before:
+        made = _mark_made(func, loop, statement)
+        for record in held.records.get(id(statement), []):
+            for row in record.rows:
+                for hole in row.holes:
+                    named = _hole_names(func, loop, targets, statement, hole.expression)
+                    if named is not None:
+                        target, map_name, key = named
+                        found[(record.line, hole.expression, map_name, key, False)] = TargetName(
+                            line=record.line, expression=hole.expression, target=target, map=map_name, key=key
+                        )
+                if made is None:
+                    continue
+                for hole in row.prefix_holes:
+                    named = _hole_names(func, loop, targets, made, hole.expression)
+                    if named is not None and not named[1]:
+                        found[(record.line, hole.expression, "", "", True)] = TargetName(
+                            line=record.line, expression=hole.expression, target=named[0], mark=True
+                        )
+    return sorted(found.values(), key=lambda one: (one.line, one.mark, one.expression, one.map))
+
+
+def _hole_names(
+    func: ast.AST, loop: ast.AST, targets: list[str], at: ast.AST, expression: str
+) -> Optional[tuple[str, str, str]]:
+    """``(target, map, key)`` where *expression*, read at *at*, holds this turn's target: the name itself, or a map
+    printed whole one of whose entries every way fills from it (*map*, *key*)."""
+    try:
+        read = ast.parse(expression, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(read, ast.Name) and read.id in targets and _this_turns(func, loop, read.id, at):
+        return read.id, "", ""
+    printed = mapentries.printed_map(read)
+    if not printed:
+        return None
+    for target in targets:
+        key = _map_filled_from(func, loop, printed, target, at)
+        if key:
+            return target, printed, key
+    return None
+
+
+def _map_filled_from(func: ast.AST, loop: ast.AST, name: str, target: str, at: ast.AST) -> str:
+    """The key of *name*'s entry filled from this turn's *target* on every way from the turn's start to *at*, after
+    the map was last bound and after any other fill of the key; empty where none is."""
+    fills: dict[str, list[ast.AST]] = {}
+    others: dict[str, list[ast.AST]] = {}
+    for node in own_nodes(loop):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        aimed = node.targets[0]
+        if (
+            isinstance(aimed, ast.Subscript)
+            and isinstance(aimed.value, ast.Name)
+            and aimed.value.id == name
+            and isinstance(aimed.slice, ast.Constant)
+            and isinstance(aimed.slice.value, str)
+        ):
+            holds = isinstance(node.value, ast.Name) and node.value.id == target
+            if holds and _this_turns(func, loop, target, node):
+                fills.setdefault(aimed.slice.value, []).append(node)
+            else:
+                others.setdefault(aimed.slice.value, []).append(node)
+        elif isinstance(aimed, ast.Name) and aimed.id == name and isinstance(node.value, ast.Dict):
+            for key_node, value in zip(node.value.keys, node.value.values, strict=True):
+                if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                    holds = isinstance(value, ast.Name) and value.id == target
+                    if holds and _this_turns(func, loop, target, node):
+                        fills.setdefault(key_node.value, []).append(node)
+                    else:
+                        others.setdefault(key_node.value, []).append(node)
+    if not fills or not reaching(at, [loop]):
+        return ""
+    bound = _binding_sites(func, name)
+    for key, filled in sorted(fills.items()):
+        stale = [loop, *[site for site in bound if all(site is not fill for fill in filled)], *others.get(key, [])]
+        if not reaching(at, stale, filled):
+            return key
+    return ""
+
+
+def _mark_made(func: ast.AST, loop: ast.AST, printed: ast.stmt) -> Optional[ast.AST]:
+    """The statement making the logger *printed* prints through, where it is a name whose one binding reaching
+    *printed* sits in *loop*'s body and every way from the turn's start to *printed* runs it:
+    ``tmpLog = MsgWrapper(self.logger, f"<jediTaskID={jediTaskID} ...>")``."""
+    call = getattr(printed, "value", None)
+    receiver = getattr(getattr(call, "func", None), "value", None)
+    if not isinstance(receiver, ast.Name):
+        return None
+    live = reaching(printed, _binding_sites(func, receiver.id))
+    if len(live) != 1 or loop not in flow.loops_around(live[0]):
+        return None
+    made = live[0]
+    if reaching(printed, [loop], [made]):
+        return None
+    return made
+
+
 def _print_loops(held: _Function) -> list[PrintLoops]:
-    owner = f"{held.file}::{def_name(held.func)}"
+    owner = _owner(held)
     found = []
     for statement, lines in held.prints.values():
         loops = [getattr(loop, "lineno", 0) for loop in flow.loops_around(statement)]
