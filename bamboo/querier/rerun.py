@@ -839,6 +839,7 @@ def prints_naming(writers: list, owner: str, lines, columns: set[str], asked: se
     if not lines:
         return {"held": None, "why": T.Said("prints-no-arm-of-its-own")}
     unread, bare, whole, unnamed, unasked = [], [], [], [], []
+    kept: dict[int, str] = {}
     for line in sorted(lines):
         for b in (b for j in writers if j.owner == owner for b in j.branches if b.line == line):
             if b.must_prints is None:
@@ -849,7 +850,13 @@ def prints_naming(writers: list, owner: str, lines, columns: set[str], asked: se
                                                for n in b.must_names or []):
                 unasked.append(line)
             elif not any(n.row == MUST_ROW_WRITTEN and n.column in columns for n in b.must_names or []):
-                if b.must_names_whole:
+                # a hole of a key column the map keeps with why -- it reads a key, not shown the written row's -- is not
+                # a print naming nothing (the harness's finding on 7aed7aa; MustName.why): not known
+                why = next((str(getattr(n, "why", "") or "") for n in b.must_names or []
+                            if n.column in columns and n.row != MUST_ROW_WRITTEN and getattr(n, "why", "")), "")
+                if why:
+                    kept.setdefault(line, why)
+                elif b.must_names_whole:
                     whole.append(line)
                 else:
                     unnamed.append(line)
@@ -863,6 +870,9 @@ def prints_naming(writers: list, owner: str, lines, columns: set[str], asked: se
                                                                               "columns": sorted(columns)})}
     if unread:
         return {"held": None, "why": T.Said("prints-not-read-before", {"unread": unread})}
+    if kept:
+        return {"held": None, "why": T.Said("prints-a-key-not-shown-the-row-s", {
+            "lines": sorted(kept), "columns": sorted(columns), "why": sorted(set(kept.values()))[0]})}
     if unnamed:
         return {"held": None, "why": T.Said("prints-not-known-named", {"lines": sorted(set(unnamed)), "columns": sorted(columns)})}
     return {"held": True, "why": T.Said("prints-name-the-key", {"lines": sorted(lines), "columns": sorted(columns)})}
@@ -17737,8 +17747,11 @@ class Rerun:
     def _copies_another_value(self, owner: str, line: int, subject: str) -> str | None:
         """P35 (e) (the investigator's u4 NR-J prodUserName): the column of the row's own class the arm of *owner* at
         *line* copies into *subject* (the map's ``passthrough(<Class>.<attr>)`` outcome), where the rows file holds the
-        two columns of the row with different values: a copy is equal to its source, so it was not the last write.  None
-        where the arm copies nothing, another class's column, or a value the rows file lacks."""
+        two columns of the row with different values: a copy is equal to its source, so it was not the last write --
+        where every writer of the copied column the map names writes it before the copy in the same function or as the
+        row is made (no later rewrite of the source; the harness's review), and the copy is stored as assigned (a
+        premise, said).  None where the arm copies nothing, another class's column, a value the rows file lacks, or
+        another writer may have rewritten the source."""
         cls, _, attr = subject.partition(".")
         outcome = next((str(b.outcome or "") for j in getattr(mapdump.fragment(), "junctions", None) or []
                         if j.subject == subject and LK.norm(j.owner) == LK.norm(owner) for b in j.branches
@@ -17754,7 +17767,22 @@ class Rerun:
             return v.get("value") if isinstance(v, dict) else v
 
         mine, theirs = value(attr), value(m.group(2))
-        return f"{cls}.{m.group(2)}" if mine is not None and theirs is not None and str(mine) != str(theirs) else None
+        if mine is None or theirs is None or str(mine) == str(theirs):
+            return None
+        # the copied column not rewritten after the copy (the harness's review): every writer of it the map names writes
+        # it before the copy in the same function or as the row is made; another leaves it not read
+        source = f"{cls}.{m.group(2)}"
+        for j in getattr(mapdump.fragment(), "junctions", None) or []:
+            if j.subject != source:
+                continue
+            marks = birth_marks(j.owner, source)
+            for b in j.branches:
+                if b.line is None or born(b, marks):
+                    continue
+                if LK.norm(j.owner) == LK.norm(owner) and b.line < line:
+                    continue
+                return None
+        return source
 
     def _callers_shut(self, owner: str, subject: str) -> list[T.Said] | None:
         """P43's second step: each way into *owner* the map names (its EnteredFrom, none open), a call whose path holds

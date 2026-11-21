@@ -563,6 +563,13 @@ it did not run (judgement 3)"); result.json's verdict `no-run-found` or `did-not
 "the lines before the arm(s) at [...] were read whole and none names the written row's [...]").
 *Revisit:* when the map sees a key a print holds through another value (a key chain, a whole object printed).
 
+*Changed (2026-11-22, the harness's finding on 7aed7aa):* a branch whose must names hold no hole of a key column of
+the written row, but keep one with row "" and a `why` (`MustName.why`: the hole reads a key not shown to be the
+written row's -- archiveJob's 1272 `job.PandaID` in the mark for 15 of its 16 arms; Watcher.run's `str(pandaID)` on
+the map's x18o), is not known (held None, "the lines before the arm(s) at [...] print a hole of [...] the map does
+not show is the written row's (<why>): not known"), not a whole read naming none (held False).  The verdict is the
+same -- the logs are not asked either way -- the reason and the side it counts to (a map-side tie, not PanDA's) differ.
+
 ### K25. S1 does not follow a function that prints nothing of its own, and H2 stops where no writer has a log
 
 A function the map has no prints of its own for (`prints_nothing`) has no run of its own in a log, so S1 does not
@@ -1389,8 +1396,11 @@ method with arguments.  Where the map's rundef is not there (master's map before
 *Changed (P35 (e), 2026-11-22, the investigator's u4 NR-J prodUserName, delegated design):* an arm left that writes
 its column as a copy of another column of the row's own class (the map's `passthrough(<Class>.<attr>)` outcome) did
 not write last where the rows file holds the two columns with different values: its branch is excluded
-(`Rerun._copies_another_value`).  The premise: the rows file's values are the row's as fetched, the copied column not
-rewritten after the copy (insertNewJob writes prodUserID before it, and nothing after the birth).
+(`Rerun._copies_another_value`).  Checked: every writer of the copied column the map names writes it before the copy
+in the same function or as the row is made (insertNewJob's 3079 is prodUserID's one writer); another writer leaves
+it not read (the harness's review of 7aed7aa).  Not checked, a premise the exclusion says: the copy is stored as
+assigned -- no truncation or conversion between the two columns on the way to the row -- and the rows file's values
+are the row's as fetched.
 NR-J-7424719827-prodUserName: insertNewJob's 3085 `job.prodUserName = job.prodUserID` is excluded and the answer is
 3082's `clean_user_id(job.prodUserID)`, shown in its run, in place of "one of 2 arms left, which the data does not
 decide".

@@ -1481,10 +1481,13 @@ def test_p35e_an_arm_copying_another_column_is_not_the_last_writer_where_the_row
         import bamboo.querier.rerun as RR
 
         O = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::insertNewJob"
-        RR.mapdump.fragment = lambda: N(junctions=[N(owner=O, subject="JobSpec.prodUserName", branches=[
+        names = N(owner=O, subject="JobSpec.prodUserName", branches=[
             N(line=3082, outcome="runtime(CoreUtils.clean_user_id(job.prodUserID))"),
             N(line=3085, outcome="passthrough(JobSpec.prodUserID)"),
-            N(line=3090, outcome="passthrough(JediTaskSpec.userName)")])])
+            N(line=3090, outcome="passthrough(JediTaskSpec.userName)")])
+        ids = N(owner=O, subject="JobSpec.prodUserID", branches=[N(line=3079, outcome="runtime(user)")])
+        later = N(owner="p/other.py::fix", subject="JobSpec.prodUserID", branches=[N(line=10, outcome="runtime(x)")])
+        RR.mapdump.fragment = lambda: N(junctions=[names, ids])
 
         def read(line, row):
             r = RR.Rerun.__new__(RR.Rerun)
@@ -1492,12 +1495,17 @@ def test_p35e_an_arm_copying_another_column_is_not_the_last_writer_where_the_row
             return r._copies_another_value(O, line, "JobSpec.prodUserName")
 
         apart = {"prodUserName": "a", "prodUserID": "/x=b"}
-        print(json.dumps({"apart": read(3085, apart), "same": read(3085, {"prodUserName": "a", "prodUserID": "a"}),
-                          "no copy": read(3082, apart), "other class": read(3090, apart),
-                          "lacking": read(3085, {"prodUserName": "a"})}))
+        got = {"apart": read(3085, apart), "same": read(3085, {"prodUserName": "a", "prodUserID": "a"}),
+               "no copy": read(3082, apart), "other class": read(3090, apart),
+               "lacking": read(3085, {"prodUserName": "a"})}
+        # another writer of the copied column may have rewritten it after the copy: not read
+        RR.mapdump.fragment = lambda: N(junctions=[names, ids, later])
+        got["rewritten"] = read(3085, apart)
+        print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
-    assert got == {"apart": "JobSpec.prodUserID", "same": None, "no copy": None, "other class": None, "lacking": None}, got
+    assert got == {"apart": "JobSpec.prodUserID", "same": None, "no copy": None, "other class": None, "lacking": None,
+                   "rewritten": None}, got
 
 
 def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path):
@@ -3348,6 +3356,7 @@ def test_judgement_3s_prints_premise_holds_only_where_a_line_before_every_arm_na
         branch(22, [5], None, "names: the arm does not write the subject as an attribute of an object"),
         branch(23, [5], [name(5, "JobSpec.jobStatus")], whole=True),
         branch(24, [5], [], whole=True),
+        branch(25, [5], [name(5, "JobSpec.PandaID", row="")], whole=True),
         branch(30, []),
         branch(40, None, None, "not read: a lambda"),
     ])]
@@ -3357,7 +3366,8 @@ def test_judgement_3s_prints_premise_holds_only_where_a_line_before_every_arm_na
                       "sql": held([22]), "none before": held([10, 30, 20]), "unread": held([10, 40]),
                       "no key column": held([10], set()), "no arm": held([]), "named whole": held([10, 12]),
                       "whole, another column": held([10, 23]), "whole, none": held([24]), "whole before unread": held([40, 24]),
-                      "none before whole": held([23, 30]), "whole and not": held([20, 23])}, default=str))
+                      "none before whole": held([23, 30]), "whole and not": held([20, 23]),
+                      "whole, a key kept": held([25])}, default=str))
     """,
         )
     )
@@ -3366,8 +3376,12 @@ def test_judgement_3s_prints_premise_holds_only_where_a_line_before_every_arm_na
     assert got["named"] == [True, "a line before every arm at [10, 11] names the written row's ['JobSpec.PandaID']"]
     # a name of another column, of a row not known to be the written one, or none read (an SQL arm), where the map did
     # not read the names whole: not known
-    for case in ("another column", "not the row", "sql"):
+    for case in ("another column", "sql"):
         assert got[case][0] is None and "the map did not read their names whole" in got[case][1]
+    # a hole of the key column the map keeps with why (not shown the written row's): not known, whole or not
+    kept = "print a hole of ['JobSpec.PandaID'] the map does not show is the written row's (rebound): not known"
+    assert got["not the row"] == [None, f"the lines before the arm(s) at [21] {kept}"], got
+    assert got["whole, a key kept"] == [None, f"the lines before the arm(s) at [25] {kept}"], got
     # read whole: the key named still holds; none naming it says no run need print it, ahead of an arm not known
     assert got["named whole"] == [True, "a line before every arm at [10, 12] names the written row's ['JobSpec.PandaID']"]
     whole = ("were read whole and none names the written row's ['JobSpec.PandaID']: a search by the key cannot show a "

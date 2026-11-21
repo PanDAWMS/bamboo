@@ -808,6 +808,7 @@ TEMPLATES: dict[str, str] = {
     "prints-no-key-column": "the rows file says no column of the row holds the key",
     "prints-no-arm-of-its-own": "no arm of its own: what it calls prints, if anything",
     "prints-no-line-before": "no line runs before the arm(s) at {lines} on every path",
+    "prints-a-key-not-shown-the-row-s": "the lines before the arm(s) at {lines} print a hole of {columns} the map does not show is the written row's ({why}): not known",
     "prints-read-whole-none-names": "the lines before the arm(s) at {lines} were read whole and none names the written row's {columns}: a search by the key cannot show a run absent",
     "prints-not-read-before": "the map did not read the lines before [{unread:rjoin=, }]",
     "line-hole": "{line}: {hole}",
@@ -958,7 +959,7 @@ TEMPLATES: dict[str, str] = {
     # the harness's rnd14 costs: a writer marking no run by the key, over a window holding the row's move
     "shared-logs-not-asked-bare": "  {func}: {logs:join=, } not asked by the key alone from {start} to {end} (the records do not answer it): its marks hold no key, and the window holds the row's move at {move}, where every call of the key's object and of the rows tied to it prints the key there (the logs most functions print into); not searched there",
     # P65: a guard on a parameter read with the one literal its ways hand
-    "it-copies-a-column-the-row-holds-apart": "{fn}:{line} writes {subject} as a copy of {copied}, and the rows file holds the two apart: it did not write last (P35 (e))",
+    "it-copies-a-column-the-row-holds-apart": "{fn}:{line} writes {subject} as a copy of {copied}, and the rows file holds the two apart: it did not write last (P35 (e); premises: no writer the map names rewrites {copied} after the copy; the copy is stored as assigned, no truncation or conversion between the two columns)",
     "its-callers-did-not-call-it": "{fn}:{line}: its function was not called on the row: every way in the map names runs under a guard read false ({ways:join=; })",
     "a-way-in-shut": "{caller}:{line} under {guard!r}, false by running {cls}.{method}() on {cls} {key}'s row (P43)",
     "guard-read-by-running-the-method": "{guard!r} read {got} by running {cls}.{method}() on {cls} {key}'s row ({fields:join=, } handed; the map's runnable, P43)",
