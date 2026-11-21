@@ -2067,6 +2067,13 @@ def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[
     return set.intersection(*sets) if sets else set()
 
 
+def _stay_site_said(history: list[dict], since: str) -> T.Said | str:
+    """P79: " at <site>" for the next question's stay, where the row's history says where it was (a job's
+    ``computingSite``); "" where it does not."""
+    site = HOP.stay_site(history, since)
+    return T.Said("h-stay-site", {"site": site}) if site else ""
+
+
 def _take_loop_own(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
     """S3's own walk for a dump that does not say the turns' ends (:func:`_take_loop`); to go when the map's train
     lands.  *fn*'s ``for`` loop over the rows' keys (its target binds one of *names*)
@@ -9878,7 +9885,7 @@ class Rerun:
                     "machine": host.split(".")[0] or "an unnamed host", "since": since[:19],
                     "later": T.Said("h-made-later", {"n": reading.made_later, "cls": cls}) if reading.made_later else "",
                     "next": T.Said("h-next-late", {"status": hist.subject, "cls": cls, "key": key, "held": stay[0], "since": stay[1],
-                                                   "until": stay[2],
+                                                   "until": stay[2], "site": _stay_site_said(history.get(key, []), stay[1]),
                                                    "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
                                                    if born is not None and born > start else ""})
                     if stay else T.Said("h-next-none", {"cls": cls, "key": key}),
@@ -10221,6 +10228,8 @@ class Rerun:
             via = next(e["via"] for e in entries if e.get("class") == other)
             reached: list[tuple[datetime.datetime, str, str, str, list[str]]] = []
             total = later = 0
+            states_by: dict[str, list[dict]] = {}
+            births: dict[str, datetime.datetime | None] = {}
             for e in entries:
                 if e.get("class") != other:
                     continue
@@ -10234,6 +10243,8 @@ class Rerun:
                         later += 1
                         continue
                     total += 1
+                    states_by[str(low[key_attr])] = HOP.states_of(log["by_key"].get(str(low[key_attr])))
+                    births[str(low[key_attr])] = W.when(str(born).replace("T", " ")) if born else None
                     values, open_ = self._counted_states(fragment, car, counted_attr, value, hist.subject, low)
                     for st in sorted(HOP.states_of(log["by_key"].get(str(low[key_attr]))), key=lambda x: str(x.get("time"))):
                         if st.get("status") in values:
@@ -10260,12 +10271,21 @@ class Rerun:
                         T.Said("h-rows-stand-for-the-count", {"cls": other, "via": said_via, "counted": counted_attr})]
             if open_:
                 premises.append(T.Said("h-count-ways-not-read", {"atoms": open_}))
+            # P79: the row that brought the count, hopped into -- its longest stay before it got there, and where
+            stay = HOP.longest_stay(states_by.get(key, []), start, at)
+            born = births.get(key)
+            nxt = (T.Said("h-next-late", {"status": hist.subject, "cls": other, "key": key, "held": stay[0], "since": stay[1],
+                                          "until": stay[2], "site": _stay_site_said(states_by.get(key, []), stay[1]),
+                                          "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
+                                          if born is not None and born > start else ""})
+                   if stay else T.Said("h-next-none", {"cls": other, "key": key}))
             self.end(T.Said("h-count-turned", {
                 "mover": func, "delta": f"{delta:.1f}", "where": where, "line": line, "test": test, "name": name, "k": k,
                 "less": k - 1, "printed": took.text, "n": total, "cls": other, "via": said_via, "counted": counted_attr,
                 "value": value, "key": key, "status": status, "at": f"{at:%Y-%m-%d %H:%M:%S.%f}"[:23],
                 "machine": host.split(".")[0] or "an unnamed host",
-                "later": T.Said("h-made-later", {"n": later, "cls": other}) if later else "", "premises": premises}))
+                "later": T.Said("h-made-later", {"n": later, "cls": other}) if later else "", "next": nxt,
+                "premises": premises}))
             return True
         self.say(f"H: {where}'s count at {line} ({test}) turned at the take's {name}={k}; the rows file links no rows with a "
                  f"history whose moves write {counted_attr}: when is not read")

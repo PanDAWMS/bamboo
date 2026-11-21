@@ -210,6 +210,14 @@ def current_stay(history: list[dict], until: datetime.datetime) -> tuple[str, st
     return str(value), f"{_when(rows[k]):%Y-%m-%d %H:%M:%S.%f}"[:23]
 
 
+def stay_site(history: list[dict], since: str) -> str:
+    """P79: the site the row was at as its stay from *since* began -- the ``computingSite`` of its history row at or
+    just before *since* (a job's statuslog rows carry it); "" where none is."""
+    at = _when({"time": since})
+    rows = [r for r in sorted(history, key=_when) if _when(r) <= at]
+    return str((rows[-1].get("computingSite") or "") if rows else "")
+
+
 def longest_stay(history: list[dict], start: datetime.datetime, at: datetime.datetime) -> tuple[str, str, str] | None:
     """The next question's (H-d): of the values a row held from *start* (or its first row, if later) to *at*, the one
     it held longest without a break, ``(value, since, until)``; None where it held none in that span.  The row's delay

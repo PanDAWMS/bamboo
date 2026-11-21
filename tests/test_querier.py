@@ -18924,6 +18924,10 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
             r2 = HOP.read_rows(hist, made, vals, t("2026-01-01 03:30:00"))
             got["open"] = [list(r2.open), r2.turn]
             got["longest"] = HOP.longest_stay(hist["2"], t("2026-01-01 00:00:00"), t("2026-01-01 04:00:00"))
+            # P79: where the stay was -- the history row's computingSite at its start, "" where the rows carry none
+            sited = [dict(r, computingSite=site) for r, site in zip(hist["2"], ["SITE_A", "SITE_B", "SITE_B", "SITE_B"])]
+            got["site"] = [HOP.stay_site(sited, "2026-01-01 00:05:00.000"), HOP.stay_site(sited, "2026-01-01 03:30:00.000"),
+                           HOP.stay_site(hist["2"], "2026-01-01 00:05:00.000"), HOP.stay_site(sited, "2026-01-01 00:01:00.000")]
             got["current"] = HOP.current_stay(hist["2"], t("2026-01-01 03:30:00"))
 
             class Stopped(Exception):
@@ -18995,6 +18999,7 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     assert got["open"] == [[["2", "running"]], None], got
     # activated 2 h 55 min, running 1 h: the longest is activated
     assert got["longest"] == ["activated", "2026-01-01 00:05:00.000", "2026-01-01 03:00:00.000"], got
+    assert got["site"] == ["SITE_A", "SITE_B", "", ""], got
     assert got["current"] == ["running", "2026-01-01 03:00:00.000"], got
     ok, ends, _ = got["late"]
     assert ok is True and len(ends) == 1, got

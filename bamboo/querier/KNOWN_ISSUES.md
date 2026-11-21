@@ -926,6 +926,17 @@ move by an input file whose attempts ran out (the database's values) or an outpu
 it out once the counted file's type is tied to the dataset's).  The reading of which row reached what when still uses
 every recorded value.
 
+*Changed (P79's first step, 2026-11-21, the investigator's u20 re-split of X, delegated design; tmaeno 2026-11-21: a
+stage waiting on another PanDA object is a hop to that object's stay):* the count END (P25 (i)'s rest,
+`h-count-turned`) now goes on to the row that brought the count, as the END on the rows it waited on does: its longest
+stay from the question's stay start to when it reached the counted status (`hop.longest_stay` over its statuslog rows
+in the rows file), with the site its history row gives at that stay's start (`hop.stay_site`, the job's
+`computingSite`), as the next question; the site is said on the other END's next question too.  MT-scouting-late: the
+scout job that brought the count to 5 held activated from 08:33:33 to 12:03:20 at BNL -- the investigator's hop to
+MJ-activated-late.  NT-running-late and NT-scouting-late gain the site (UNIBE-LHEP, Vega).  Why a job held a status at
+a site (the batch system, the site's queue) is outside PanDA and the next question is not run; MT-finishing-late,
+MT-scouting-stuck and NT-finishing-late, which P79 also names, stop before such an END and are not moved.
+
 ## Row values at a step's time (`held.py`)
 
 ### K49. A guard over a column the rows file holds is read in it, by the map's ways and the direction of their changes
