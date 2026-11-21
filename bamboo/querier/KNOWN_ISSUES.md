@@ -1370,6 +1370,20 @@ nothing read for it: NR-J-7423807701-cloud's doGeneratePrePro:2174, for an evgen
 are not read)": the branch still ends, and one left alone when the others are excluded is still the answer, as the
 K38 design reads it; an arm left by elimination or on the only way ends as before.
 
+*Changed (P43's first step, 2026-11-21, the investigator's u10/u11 NR-J cloud, delegated design; the map's SPX,
+codemap e704f2d):* a guard H3 leaves unread that calls a method of an object -- `taskSpec.cloud_as_vo()` or its
+negation -- at the test of the `if` around the arm, where the map's Runnable asked at that line says the method
+runnable, is read by running it (`rundef.run_definition`, `Rerun._guard_by_spec_row`) with the fields it reads from
+the row of its class the question's row names by that class's identity (the job's `jediTaskID`, a column set once as
+the job is made), as the rows file's `rows_by_key` holds it: false excludes the branch, as a guard read false does.
+A guard on the question's own class reads its own row in the rows file, as fetched.  A row the rows file does not
+hold is asked (place `row`), the branch stopping as before.  NR-T-53639338-mergeWalltime's `taskSpec.mergeOutput()`
+now reads true on the task's own row (other guards still unread); NR-J-7423807701-cloud asks its task's row; with a task row whose splitRule holds no CV (a synthetic check only) doGenerate:1248 is excluded and
+1250's `not (taskSpec.cloud_as_vo())` reads true.  Not read yet: a guard of the callers that made the arm's function
+run (runImpl's `taskSpec.useBuild()` at 1166 and `usePrePro()` at 1150 for doGenerateBuild:1992 and
+doGeneratePrePro:2174), and a method with arguments.  Where the map's rundef is not there (master's map before the
+train), nothing is read.
+
 ### K39. S1 names what a mover's rows wait on only where the map states it, and does not ask whether it ran
 
 A mover's statement can select its rows by another column too, one other functions write: ContentsFeeder's 130

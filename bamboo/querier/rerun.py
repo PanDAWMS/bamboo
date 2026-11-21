@@ -5825,6 +5825,14 @@ class Rerun:
                     read[g] = by[0]
                     self.say(T.text(T.Said("guard-read-by-the-handed-value", {"guard": g, "name": by[1], "value": by[2],
                                                                                 "got": by[0]})))
+            # P43: a guard calling a method of a spec object the map says runnable at the guard's line, run with the row
+            # of the object's class (codemap's rundef, SPX): JobGenerator's taskSpec.cloud_as_vo() on the task's splitRule
+            for g, got in list(read.items()):
+                if got is not True and got is not False and (spx := self._guard_by_spec_row(
+                        site_fn, chosen.line, g, q.subject)) is not None:
+                    read[g] = spx[0]
+                    self.say(T.text(T.Said("guard-read-by-running-the-method", {
+                        "guard": g, "method": spx[1], "cls": spx[2], "key": spx[4], "fields": spx[3], "got": spx[0]})))
             if branch and (false := [g for g, got in read.items() if got is False]):
                 # it did not write at this row: an older one it may have written at, else it is not among the arms
                 h = held.get(false[0])
@@ -17670,6 +17678,73 @@ class Rerun:
                     text += held[1] + after
                 out.add(text)
         return tuple(sorted(out)), used
+
+    def _guard_by_spec_row(self, fn: R.Function, line: int, guard: str, subject: str
+                           ) -> tuple[bool, str, str, list[str], str] | None:
+        """P43 (out/gm/qk-design.md, P43's querier side; the map's SPX, codemap e704f2d): *guard* calls a method of an
+        object -- ``taskSpec.cloud_as_vo()`` or its negation -- at the test of the ``if`` around the arm at *line*, and
+        the map's Runnable asked at that line says the method runnable: it is run (``rundef.run_definition``) with the
+        fields it reads from the row of its class the question's row references by that class's identity (the task of a
+        job: JobSpec.jediTaskID), as the rows file's ``rows_by_key`` holds it.  ``(the guard's truth, the method, the
+        class, the fields handed, the key)``; None where the map's part is not there, the call is not so, the method is
+        not runnable, or its value is unknown.  A row the rows file does not hold is asked (place ``row``) and None."""
+        try:
+            from bamboo.codemap.panda.rundef import Corpus, run_definition
+        except ImportError:
+            return None
+        try:
+            expr = ast.parse(E.strip_annotation(guard), mode="eval").body
+        except SyntaxError:
+            return None
+        negated = isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not)
+        call = expr.operand if isinstance(expr, ast.UnaryOp) and negated else expr
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                and not call.args and not call.keywords):
+            return None
+        method = call.func.attr
+        stmt = R.statement_at(fn.node, line)
+        held = guard_if(stmt, guard) if stmt is not None else None
+        if held is None:
+            return None
+        site = f"{fn.rel}:{held.test.lineno}"
+        record = next((r for r in getattr(mapdump.fragment(), "runnables", None) or []
+                       if site in (getattr(r, "asked_at", None) or []) and getattr(r, "runnable", False)
+                       and str(r.owner).rpartition("::")[2].rpartition(".")[2] == method), None)
+        if record is None:
+            return None
+        cls = Path(str(record.owner).partition("::")[0]).stem
+        ident = _identity_attrs(cls)
+        if not ident:
+            return None
+        attr = ident[0].partition(".")[2]
+        # the referencing column is set once, as the row is made (a job's task): read whenever the rows file read it
+        key = self._held_once(subject.partition(".")[0], attr)
+        if key is None:
+            return None
+        entry = ((self.data.get("rows_by_key") or {}).get(cls) or {}).get(str(key)) or {}
+        if cls == subject.partition(".")[0]:
+            # the question's own row (a task's guard on its own spec): the rows file's row, as it was fetched
+            entity = next((e for e, c in (self.data.get("classes") or {}).items() if c == cls), None)
+            own = (self.data.get("rows") or {}).get(entity or "", {})
+            entry = {"row": {c: (v.get("value") if isinstance(v, dict) else v) for c, v in own.items()}} if own else {}
+        if not entry.get("row"):
+            self.ask_rows({"kind": "row", "row": {"entity": cls, "key": {attr: int(key) if str(key).isdigit() else key}}},
+                          f"the {cls} whose {method}() the guard {guard!r} calls (P43): its row, to run the method", "row")
+            self.say(f"  {guard!r}: {cls} {key}'s row is not in the rows file: asked, to run {method}() (P43)")
+            return None
+        row = {str(k).lower(): v for k, v in entry["row"].items()}
+        fields = {}
+        for name in getattr(record, "reads", None) or []:
+            bare_name = name.partition(".")[2] if name.startswith("self.") else name
+            if bare_name.lower() in row:
+                fields[bare_name] = row[bare_name.lower()]
+        corpus = self.__dict__.get("_spx_corpus")
+        if corpus is None:
+            corpus = self.__dict__["_spx_corpus"] = Corpus(Path(os.environ.get("PANDA_PIN", "")))
+        ran = run_definition(corpus, record, fields, args=(), kwargs=None)
+        if not isinstance(ran.value, bool):
+            return None
+        return (not ran.value) if negated else ran.value, method, cls, sorted(fields), str(key)
 
     def _guard_by_handed(self, owner: str, guard: str) -> tuple[bool, str, str] | None:
         """P65: *guard* read with the value every way of a parameter of *owner*'s hands (:meth:`_handed_literal`), where

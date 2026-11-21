@@ -1340,6 +1340,76 @@ def test_p65_a_guard_on_a_parameter_is_read_with_the_one_literal_its_ways_hand(t
                    "f(simTasks)": None}, got
 
 
+def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row_and_an_absent_row_is_asked(tmp_path):
+    """P43 (the map's SPX): JobGenerator's ``if taskSpec.cloud_as_vo():`` -- the map's Runnable asked at the if's line
+    says cloud_as_vo runnable, reading splitRule -- is run with the task's row from the rows file's rows_by_key (the
+    task the job's jediTaskID names): false excludes the arm under it, true holds for the one in its else.  A row the
+    rows file does not hold is asked (place row); a guard not a method call, or no runnable at its line, is not read."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandajedi" / "jediorder").mkdir(parents=True, exist_ok=True)
+    (corpus / "pandajedi" / "jediorder" / "JG.py").write_text(
+        "class G:\n    def gen(self, taskSpec, job):\n        if taskSpec.cloud_as_vo():\n            job.cloud = 'VO'\n"
+        "        else:\n            job.cloud = 'WORLD'\n        if job.x:\n            job.cloud = 'X'\n")
+    out = _ok(_run(tmp_path, """
+        import json
+        import sys
+        import types
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import rows as R
+
+        R.ROWS_FROM = "walk"
+        fake = types.ModuleType("bamboo.codemap.panda.rundef")
+        runs = []
+        fake.Corpus = lambda path: "corpus"
+        def run_definition(corpus, record, fields, args=(), kwargs=None):
+            runs.append(sorted(fields.items()))
+            return N(value="CV=1" in str(fields.get("splitRule") or ""), reads=list(fields), why={})
+        fake.run_definition = run_definition
+        sys.modules["bamboo.codemap.panda.rundef"] = fake
+        record = N(owner="pandaserver/taskbuffer/JediTaskSpec.py::cloud_as_vo", asked_at=["pandajedi/jediorder/JG.py:3"],
+                   runnable=True, reads=["self.splitRule"])
+        RR.mapdump.fragment = lambda: N(runnables=[record])
+        RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"] if cls == "JediTaskSpec" else []
+        fn = R.function("pandajedi/jediorder/JG.py", "gen", [])
+
+        def rerun(rows_by_key):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.data = {"rows_by_key": rows_by_key}
+            r._held_once = lambda cls, attr: 77 if attr == "jediTaskID" else None
+            r.rows_asks, r.hop, said = {}, "H3", []
+            r.say = said.append
+            return r, said
+
+        got = {}
+        for label, split in (("no CV", "NG=1"), ("CV", "CV=1,NG=1")):
+            r, _ = rerun({"JediTaskSpec": {"77": {"row": {"jeditaskid": 77, "splitrule": split}}}})
+            got[label] = [r._guard_by_spec_row(fn, 4, "taskSpec.cloud_as_vo()", "JobSpec.cloud"),
+                          r._guard_by_spec_row(fn, 6, "not (taskSpec.cloud_as_vo())", "JobSpec.cloud")]
+        r, said = rerun({})
+        got["absent"] = [r._guard_by_spec_row(fn, 4, "taskSpec.cloud_as_vo()", "JobSpec.cloud"), list(r.rows_asks.values())]
+        r, _ = rerun({"JediTaskSpec": {"77": {"row": {"splitrule": "CV=1"}}}})
+        got["not a call"] = r._guard_by_spec_row(fn, 8, "job.x", "JobSpec.cloud")
+        # a task's own guard: its own row in the rows file, no ask
+        r, _ = rerun({})
+        r.data |= {"classes": {"task": "JediTaskSpec"}, "rows": {"task": {"splitRule": {"value": "CV=1"}}}}
+        got["own"] = [r._guard_by_spec_row(fn, 4, "taskSpec.cloud_as_vo()", "JediTaskSpec.mergeWalltime"), list(r.rows_asks)]
+        got["runs"] = runs
+        print(json.dumps(got, default=str))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["no CV"] == [[False, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"],
+                            [True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"]], got
+    assert got["CV"] == [[True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"],
+                         [False, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"]], got
+    assert got["absent"][0] is None, got
+    ask = got["absent"][1][0]
+    assert ask["rows"] == {"kind": "row", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 77}}} and ask["place"] == "row", got
+    assert got["not a call"] is None, got
+    assert got["own"] == [[True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"], []], got
+    assert got["runs"][0] == [["splitRule", "NG=1"]], got
+
+
 def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path):
     out = _ok(
         _run(
