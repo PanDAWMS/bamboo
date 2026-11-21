@@ -53,6 +53,7 @@ from bamboo.codemap.panda import (
     endpoints,
     entered,
     exitkeeps,
+    fieldsgiven,
     flow,
     handlermarks,
     heldfrom,
@@ -864,6 +865,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         sqlwrite.handed_births(
             fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms
         )
+        # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
+        fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)
+        logger.info("PandaCodeMapPlugin: %d function(s) give an object fields from one other object", len(fragment.fields_given))
         # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
         # set: an arm a reader asking who wrote that value finds.
         sqlwrite.unset_births(

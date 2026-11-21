@@ -453,6 +453,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: where each change a guard's ways list runs, read as a point -- see "
         "ChangePoint; a dump's section compare reads them"
     ),
+    "fields_given": (
+        "records beside the nodes, not nodes: the fields a function gives one object from one other object under "
+        "the same tests -- see FieldsGiven; a dump's section compare reads them"
+    ),
     "declaration_yields": _REPORT,
     "annotation_readings": _REPORT,
     "spec_annotation_forms": _REPORT,

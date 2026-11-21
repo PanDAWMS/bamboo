@@ -29,7 +29,7 @@ from bamboo.codemap.models import (
     SourceModule,
     WriteFrom,
 )
-from bamboo.codemap.panda import heldfrom, sql
+from bamboo.codemap.panda import fieldsgiven, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
 
@@ -101,6 +101,14 @@ SOURCES = {
                     self.recorder.note(taskSpec)  # C2
                     varMap[":status"] = "pending"  # Q1
 
+            def copy(self, taskSpec: JediTaskSpec) -> JobSpec:
+                jobSpec = JobSpec()  # COPY_MADE
+                jobSpec.jediTaskID = taskSpec.jediTaskID  # K1
+                jobSpec.attemptNr = taskSpec.status  # K2
+                if taskSpec.status == "x":
+                    jobSpec.attemptNr = taskSpec.jediTaskID  # K3
+                return jobSpec
+
             def generate(self, inputList: list) -> None:
                 for tmpInputItem in inputList:
                     taskSpec, cloudName, inputChunk = tmpInputItem
@@ -149,6 +157,9 @@ SOURCES = {
         """,
 }
 
+#: The path condition of an arm the build would read one for, by marker; the others have none here.
+CONDITIONS = {"K3": ['taskSpec.status == "x"']}
+
 #: (file, function, marker, subject, outcome) of each arm.
 ARMS = (
     (GEN, "doGenerate", "J1", "JobSpec.jediTaskID", "passthrough(JediTaskSpec.jediTaskID)"),
@@ -157,6 +168,9 @@ ARMS = (
     (GEN, "runImpl", "C1", "JediTaskSpec.status", "pending"),
     (GEN, "runImpl", "C2", "JediTaskSpec.status", "noted"),
     (GEN, "runImpl", "Q1", "JEDI_Tasks.status", "pending"),
+    (GEN, "copy", "K1", "JobSpec.jediTaskID", "passthrough(JediTaskSpec.jediTaskID)"),
+    (GEN, "copy", "K2", "JobSpec.attemptNr", "passthrough(JediTaskSpec.status)"),
+    (GEN, "copy", "K3", "JobSpec.attemptNr", "passthrough(JediTaskSpec.jediTaskID)"),
     (GEN, "generate", "C3", "JediTaskSpec.status", "pending"),
     (GEN, "generate", "C4", "JediTaskSpec.status", "pending"),
     (SPEC, "setPrePro", "S1", "JediTaskSpec.splitRule", "runtime(PP=1)"),
@@ -209,7 +223,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             subject=subject,
             owner=f"{rel}::{owner}",
             anchor=Anchor(package=rel.split("/", 1)[0], file=rel, line_start=_line(rel, marker)),
-            branches=[Branch(outcome=outcome, line=_line(rel, marker))],
+            branches=[Branch(outcome=outcome, line=_line(rel, marker), path_condition=CONDITIONS.get(marker, []))],
         )
         for rel, owner, marker, subject, outcome in ARMS
     ]
@@ -352,3 +366,21 @@ def test_an_arm_s_object_filled_from_a_row_says_which_rows_fill_it_and_nothing_e
     }
     ((first,),) = [change.value for one in job.sources if one.line == _line(ROWS, "ROW_MADE") for change in one.changes]
     assert (first.kind, first.name) == (KEY_PARAMETER, "res")
+
+
+
+def test_the_fields_a_function_gives_one_object_from_one_other_under_the_same_tests_are_one_record(
+    built: MapFragment,
+) -> None:
+    """``copy`` gives the job it makes ``jediTaskID`` and ``attemptNr`` from the task it is handed, under no test: one
+    record, the task's way without the field's step.  K3 gives ``attemptNr`` under another test, so it is not one
+    of them; doGenerate gives one field only, twice."""
+    (record,) = fieldsgiven.given(built.junctions, built.write_froms)
+    assert record.owner == f"{GEN}::copy"
+    assert [(one.field, one.line, one.source_field) for one in record.given] == [
+        ("JobSpec.jediTaskID", _line(GEN, "K1"), "JediTaskSpec.jediTaskID"),
+        ("JobSpec.attemptNr", _line(GEN, "K2"), "JediTaskSpec.status"),
+    ]
+    assert [(one.kind, one.name, one.line) for one in record.target] == [(KEY_OBJECT, "JobSpec", _line(GEN, "COPY_MADE"))]
+    assert (record.source.kind, record.source.name, record.source.steps) == (KEY_PARAMETER, "taskSpec", [])
+    assert record.path_condition == []

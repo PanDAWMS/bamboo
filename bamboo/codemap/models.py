@@ -5949,6 +5949,13 @@ class MapFragment(BaseModel):
             "the files and lines."
         ),
     )
+    fields_given: list["FieldsGiven"] = Field(
+        default_factory=list,
+        description=(
+            "The fields a function gives one object from one other object under the same tests "
+            "(:class:`FieldsGiven`), by owner and line."
+        ),
+    )
     declaration_yields: dict[str, int] = Field(
         default_factory=dict,
         description=(
@@ -8120,6 +8127,33 @@ class WriteFrom(BaseModel):
     expression: str = Field(description="The expression read, as written (``jobSpec``, ``self.taskSpec``).")
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+
+
+class GivenField(BaseModel):
+    """One field of :class:`FieldsGiven`: the field an arm gives the object, at its line, from the other object's."""
+
+    field: str = Field(description="The field given, as the junction's subject (``JediFileSpec.type``).")
+    line: int = Field(description="The arm's line.")
+    source_field: str = Field(description="The other object's field it is given, as the passthrough names it.")
+
+
+class FieldsGiven(BaseModel):
+    """The fields one function gives one object from one other object, under the same tests -- its passthrough arms
+    whose objects' ways (:class:`WriteFrom`, role ``object``) end alike and whose values' ways end alike but for the
+    field read.  ``insertFilesForDataset_JEDI`` gives the file it makes ``jediTaskID``, ``datasetID`` and ``type``
+    from the dataset it is handed, so the file's row's ``type`` is the type of the dataset row its ``jediTaskID`` and
+    ``datasetID`` name; ``getPreproLog_JEDI`` gives its file ``type = "log"`` in a dataset of type ``pp_log``, no
+    passthrough, and has none.  Which given fields are a row's key is the reader's (the schema's).  A way not read
+    to its end, or a value read through more than its field, gives none."""
+
+    owner: str = Field(description="The function's owner, as the junctions' (``file::name``).")
+    target: list[HeldSource] = Field(default_factory=list, description="Where the ways of the object given end.")
+    source: HeldSource = Field(description="Where the way of the object the fields are read off ends.")
+    path_condition: list[str] = Field(
+        default_factory=list, description="The arms' path condition, the same for each (:attr:`Branch.path_condition`)."
+    )
+    given: list[GivenField] = Field(default_factory=list, description="The fields given, two or more, by line.")
+
 
 #: How a write gives a column its value (:attr:`SetFrom.value`): as the statement's text says it -- the kinds
 #: ``sqltext.ColumnValue`` reads -- or an object's field, where the statement writes the object's map.
