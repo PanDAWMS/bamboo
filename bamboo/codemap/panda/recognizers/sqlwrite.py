@@ -3655,6 +3655,98 @@ def _route_constants(calls: Calls, target: Target, sites: tuple[CallSite, ...], 
     return {name: value for name in sorted(tested) if (value := calls.route_constant(name, target, sites)) is not UNSET}
 
 
+#: The most readings a route is read in, one per combination of the values stamped on the parameters it tests
+#: (:func:`_combinations`); a route with more is read without them.
+STAMPED_READINGS = 16
+
+
+def _route_stamped(
+    calls: Calls,
+    target: Target,
+    sites: tuple[CallSite, ...],
+    tested: set[str],
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]],
+) -> dict[str, list[str]]:
+    """For each of *target*'s parameters *tested* that the route *sites* hands an attribute *attributes* reads the
+    values of, those values (:attr:`CallReading.stamped`): followed out through each forwarder handing the parameter
+    on unchanged, as :meth:`Calls.route_constant` follows a constant.  ``releaseThrottledTasks_JEDI``'s
+    ``prodSourceLabel``, handed on by ``JediTaskBuffer`` from ``AtlasProdWatchDog``'s ``self.prodSourceLabel``:
+    ``["managed", "test"]``.  Empty where nothing is, or the combinations would exceed :data:`STAMPED_READINGS`."""
+    if attributes is None:
+        return {}
+    found: dict[str, list[str]] = {}
+    for name in sorted(tested):
+        held = _stamped_on_route(calls, name, target, sites, attributes)
+        if held:
+            found[name] = held
+    count = 1
+    for held in found.values():
+        count *= len(held)
+    return found if count <= STAMPED_READINGS else {}
+
+
+def _stamped_on_route(
+    calls: Calls,
+    name: str,
+    target: Target,
+    sites: tuple[CallSite, ...],
+    attributes: Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]],
+) -> Optional[list[str]]:
+    site = sites[0]
+    if name not in calls.filled(site, target):
+        return None
+    handed = calls.handed(site, target).get(name)
+    if isinstance(handed, ast.Attribute):
+        return attributes(site.file, site.func, handed)
+    arguments = getattr(site.func, "args", None)
+    own = {one.arg for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)} if arguments else set()
+    if not (isinstance(handed, ast.Name) and handed.id in own and len(sites) > 1):
+        return None
+    owned = calls.types.method_class(site.file, site.func)
+    outer = Target(site.file, site.func, owned[1] if owned else None)
+    if calls.bound_again(handed.id, outer, sites[1:]):
+        return None
+    return _stamped_on_route(calls, handed.id, outer, sites[1:], attributes)
+
+
+def _combinations(stamped: dict[str, list[str]]) -> list[dict[str, str]]:
+    """Every choice of one value per parameter of *stamped*, in order."""
+    found: list[dict[str, str]] = [{}]
+    for name, held in sorted(stamped.items()):
+        found = [{**one, name: value} for one in found for value in held]
+    return found
+
+
+def _joined_readings(readings: list[dict[int, CallReading]]) -> dict[int, CallReading]:
+    """One reading per line of the statements *readings* read, each read once per stamped value: a line no reading
+    runs is not run; otherwise what the readings that run it say, joined -- the tables, selects, excludes and
+    consults of any of them, what each of them refuses, the subjects each restricts to the values any of them
+    asks, and the condition trees all of them require."""
+    joined: dict[int, CallReading] = {}
+    for line in sorted({line for reading in readings for line in reading}):
+        running = [reading[line] for reading in readings if line in reading]
+        first = running[0]
+        restricted: Optional[dict[str, set[str]]] = None
+        for one in running:
+            asked: dict[str, set[str]] = {}
+            for pair in one.restricts:
+                subject, _sep, value = pair.partition("=")
+                asked.setdefault(subject, set()).add(value)
+            restricted = asked if restricted is None else _restricted_both(restricted, asked)
+        joined[line] = first.model_copy(
+            update={
+                "tables": sorted({table for one in running for table in one.tables}),
+                "selects": sorted({pair for one in running for pair in one.selects}),
+                "excludes": sorted({pair for one in running for pair in one.excludes}),
+                "consults": sorted({pair for one in running for pair in one.consults}),
+                "refuses": sorted(set.intersection(*(set(one.refuses) for one in running))),
+                "restricts": sorted(f"{subject}={value}" for subject, value in _restricted_pairs(restricted or {})),
+                "condition_trees": [tree for tree in first.condition_trees if all(tree in one.condition_trees for one in running)],
+            }
+        )
+    return joined
+
+
 def _flag_parameters(func: ast.AST) -> set[str]:
     """The parameters *func* tests in an ``if`` and never rebinds: the ones a call's constant can decide."""
     args = func.args  # type: ignore[attr-defined]
@@ -3732,6 +3824,7 @@ def read_side(
     modules: list[SourceModule],
     attributor: SpecAttributor,
     calls: Optional[Calls] = None,
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]] = None,
 ) -> ReadSide:
     """Return what the corpus's statements ask for: which values, and whose rows.
 
@@ -3785,7 +3878,9 @@ def read_side(
     not among the values reported as written-but-unselected for this subject,
     so nothing is hidden by it.
     """
-    handed = values.handed(values.resolver(sql._CALLS), calls)
+    # *attributes*: what an object's attribute holds by the way the object is made -- a factory's plugin's stamped
+    # vo and label (:func:`~bamboo.codemap.panda.recognizers.factories.stamped_reader`).
+    handed = values.handed(values.resolver(sql._CALLS), calls, attributes)
     # Every caller of a parameter is read now, however many: how long that
     # takes, and the function with the most routes, go to the build's report.
     watch: dict[str, object] = {"settle_seconds": 0.0, "most_routes": ("", 0)}
@@ -4178,9 +4273,18 @@ def read_side(
         records: dict[int, list[CallReading]] = {line: [] for line in lines}
         for route in found:
             constants = _route_constants(calls, target, route.sites, tested)
+            stamped = _route_stamped(calls, target, route.sites, tested - constants.keys(), attributes)
             routing.update(chain=route.chain, into=into, func=func, handed=_route_handed(target, route.sites, calls))
             try:
-                if constants:
+                if stamped:
+                    # One reading per stamped value, each a constant the way a call's is, joined: the value is
+                    # one of them on each run.
+                    readings = []
+                    for combination in _combinations(stamped):
+                        with sql.at_call(func, {**constants, **combination}):
+                            readings.append(route_reading(func, file))
+                    here = _joined_readings(readings)
+                elif constants:
                     with sql.at_call(func, constants):
                         here = route_reading(func, file)
                 else:
@@ -4191,12 +4295,18 @@ def read_side(
             opened = [f"{site.file}:{site.call.lineno} -- {why}" for site in route.sites if (why := calls.opened(site))]
             for line in lines:
                 if line not in here:
-                    records[line].append(CallReading(chain=list(route.chain), constants=named, not_run=True, open=opened))
+                    records[line].append(
+                        CallReading(chain=list(route.chain), constants=named, stamped=stamped, not_run=True, open=opened)
+                    )
                     continue
-                read = here[line].model_copy(update={"chain": list(route.chain), "constants": named, "open": opened})
+                read = here[line].model_copy(
+                    update={"chain": list(route.chain), "constants": named, "stamped": stamped, "open": opened}
+                )
                 if _reads_alike(read, own.get(line)):
                     as_statement.append(((owner, line), tuple(route.chain), read))
-                    read = CallReading(chain=list(route.chain), constants=named, as_statement=True, open=opened)
+                    read = CallReading(
+                        chain=list(route.chain), constants=named, stamped=stamped, as_statement=True, open=opened
+                    )
                 records[line].append(read)
         for line in lines:
             kept = statements[(owner, line)]

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import TYPE_CHECKING, NamedTuple, Optional, Union, cast
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union, cast
 
 from bamboo.codemap import callfacts, pathcond
 from bamboo.codemap.astwalk import walk
@@ -986,7 +986,11 @@ def _any_value(found: list[Handed]) -> bool:
     return any(not one.unknown for one in found)
 
 
-def handed(resolve, calls: Optional["Calls"]):
+def handed(
+    resolve,
+    calls: Optional["Calls"],
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]] = None,
+):
     """Widen *resolve* to the values a name is handed, in the function and by its callers.
 
     *resolve* settles what one expression states -- a constant, a declared
@@ -1008,7 +1012,12 @@ def handed(resolve, calls: Optional["Calls"]):
       ``d.keys()`` reads them, or what the iterable settles to -- kept where
       each ``if`` comparing that name with values the function itself states
       holds: ``[c for c in commandStatusMap if c not in
-      JediTaskSpec.internal_commands()]``, TaskCommando's external commands.
+      JediTaskSpec.internal_commands()]``, TaskCommando's external commands;
+    * an attribute of the object a method runs on, where *attributes* says
+      what it holds by the way the object is made -- ``(file, func,
+      attribute) -> values``, ``None`` where it does not say: a factory's
+      plugin holds the vo and label it was stamped with
+      (:func:`~bamboo.codemap.panda.recognizers.factories.stamped_reader`).
 
     Returns ``(expression, func, file) -> [Handed, ...]``.  Without *calls*
     only the function's own writes are read.
@@ -1147,6 +1156,9 @@ def handed(resolve, calls: Optional["Calls"]):
             return comprehended(expression, func, file, depth, seen)
         if isinstance(expression, ast.Call):
             return returned(expression, func, file, depth, seen)
+        if isinstance(expression, ast.Attribute) and attributes is not None:
+            made = attributes(file, func, expression)
+            return [Handed(value) for value in made] if made else []
         if not isinstance(expression, ast.Name):
             return []
         key = (file, getattr(func, "lineno", 0), expression.id)

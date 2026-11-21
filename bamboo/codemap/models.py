@@ -2767,6 +2767,16 @@ class CallReading(BaseModel):
         default_factory=dict,
         description="The constants the route hands the parameters the function tests, as Python spells them -- what names the call.",
     )
+    stamped: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "For a parameter the function tests that the route hands an attribute a factory stamped on the object "
+            "it starts in (``self.prodSourceLabel`` in ``AtlasProdWatchDog``), the values it may hold, sorted -- "
+            "one of them on each run.  The route is read once per value, as a constant, and the readings joined: "
+            "what any of them selects, what each of them restricts or refuses, the conditions all of them require.  "
+            "Empty where no tested parameter is handed one."
+        ),
+    )
     not_run: bool = Field(default=False, description="The route's constants rule the statement out: it never runs on this route.")
     open: list[str] = Field(
         default_factory=list,
@@ -2799,7 +2809,7 @@ class CallReading(BaseModel):
 
 
 #: :class:`CallReading`'s fields that say which route, not what it reads.
-CALL_READING_ROUTE = frozenset({"chain", "constants", "not_run", "as_statement", "open"})
+CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "as_statement", "open"})
 
 #: :attr:`ReadSiteNode.result`: rows of the statement's tables, values computed from them, or the one and the other.
 RESULT_ROWS = "rows"

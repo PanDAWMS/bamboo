@@ -38,6 +38,8 @@ from bamboo.codemap.models import (
     FunctionPrintsNode,
     JunctionNode,
     MapFragment,
+    PluginChoice,
+    PluginFactory,
     ReachNode,
     SetFrom,
     SourceModule,
@@ -507,7 +509,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # and whose rows it selects at all.  The rows become their own nodes, because a pair of class and attribute
         # can only describe a column.  Before the SQL slice, which reads none of it: the objects' records below are
         # read on its tables, and the SQL slice reads them.
-        side = sqlwrite.read_side(self._modules, attributor, self._calls)
+        # Which plugin each factory hands out for a vo and a label, as the instance's record configures them --
+        # empty without one.  Read before the read side: a plugin's method binds the vo and label the factory
+        # stamped on it (``self.prodSourceLabel``), and the read side reads them as the rows' values.
+        plugin_factories: list[PluginFactory] = []
+        plugin_choices: list[PluginChoice] = []
+        stamped = None
+        if self._calls is not None:
+            plugin_factories, plugin_choices = factories.plugin_factories(self._calls)
+            stamped = factories.stamped_reader(self._calls, plugin_choices)
+        side = sqlwrite.read_side(self._modules, attributor, self._calls, stamped)
         # The read side's denominator.  Without it a query form the slice
         # does not recognise can go missing without a single number moving.
         read_cov, self._unexplained_reads = sqlwrite.read_coverage(self._modules)
@@ -940,9 +951,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # their logger again in JEDI's processes.
         if self._calls is not None:
             fragment.log_file_services = logfile.file_services(self._modules, self._calls.types, self._declared_files)
-            # Which plugin each factory hands out for a vo and a label, and which processes the master starts, as
-            # the instance's record configures them -- empty without one.
-            fragment.plugin_factories, fragment.plugin_choices = factories.plugin_factories(self._calls)
+            # The factories' plugins (read before the read side), and which processes the master starts, as the
+            # instance's record configures them -- empty without one.
+            fragment.plugin_factories, fragment.plugin_choices = plugin_factories, plugin_choices
             fragment.process_items = factories.process_items(self._calls, self._modules)
 
         lap("dispatch and log files")

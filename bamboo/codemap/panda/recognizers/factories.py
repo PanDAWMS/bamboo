@@ -21,7 +21,7 @@ splits fields at ``:`` (the loop itself names the item separator).
 from __future__ import annotations
 
 import ast
-from typing import Optional
+from typing import Callable, Optional
 
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.calls import Calls, CallSite, Target
@@ -46,6 +46,9 @@ PROC_CONFIG = "procConfig"
 FIELD_SEPARATOR = ":"
 #: The sub type an item naming none is loaded under, and the key a lookup falls back to.
 ANY = "any"
+#: The fields of an item :func:`_choices` reads into a :class:`PluginChoice`, by index: ``initializeMods`` loops
+#: over ``items[0].split("|")`` for the vo and ``items[1].split("|")`` for the label.
+CHOICE_FIELDS = {0: "vo", 1: "label"}
 
 
 def recorded_string(calls: Calls, file: str, expression: Optional[ast.expr], attribute: str) -> Optional[tuple[str, str]]:
@@ -88,6 +91,225 @@ def plugin_factories(calls: Calls) -> tuple[list[PluginFactory], list[PluginChoi
     ]
     choices = [choice for config, string in sorted(strings.items()) for choice in _choices(calls, config, string)]
     return factories, choices
+
+
+def stamps(calls: Calls) -> dict[str, str]:
+    """``{attribute: PluginChoice field}`` for each attribute :data:`FACTORY`'s ``initializeMods`` sets on a plugin it
+    makes to a field of the item that names it.
+
+    ``impl = cls(*args)`` and then ``_stamp(impl, vo, sourceLabel)``, whose ``setattr(impl, "vo", vo)`` and
+    ``setattr(impl, "prodSourceLabel", sourceLabel)`` set the two attributes to the loops' values over
+    ``items[0].split("|")`` and ``items[1].split("|")``: ``{"vo": "vo", "prodSourceLabel": "label"}``.  Read off
+    the code: a call in ``initializeMods`` handed, first, a name bound there to a call, and landing at a function
+    whose ``setattr(<its first parameter>, "<name>", <one of its parameters>)`` sets *name* to what the call hands
+    that parameter -- a loop variable over one field (:data:`CHOICE_FIELDS`), bound nowhere else.  ``getImpl``
+    hands out these objects; ``instantiateImpl`` stamps a new one with the asked vo and label instead, which is
+    the item's own where it names one (:func:`stamped_reader` reads an ``any`` item's as not known).
+    """
+    loads = _method(calls, "initializeMods")
+    if loads is None:
+        return {}
+    file, func = loads.file, loads.func
+    fields = _loop_fields(func)
+    made = {
+        node.targets[0].id
+        for node in walk(func)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Call)
+    }
+    found: dict[str, str] = {}
+    for node in walk(func):
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name)):
+            continue
+        if node.args[0].id not in made:
+            continue
+        site = CallSite(file, func, node)
+        for target in calls.callees(file, func, node).targets:
+            handed = calls.handed(site, target)
+            for attribute, parameter in _setters(target.func):
+                argument = handed.get(parameter)
+                if isinstance(argument, ast.Name) and fields.get(argument.id) in CHOICE_FIELDS:
+                    found[attribute] = CHOICE_FIELDS[fields[argument.id]]
+    return found
+
+
+def stamped_reader(
+    calls: Calls, choices: list[PluginChoice]
+) -> Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]]:
+    """What ``self.<attribute>`` holds in a method, for an attribute the factory stamps (:func:`stamps`): read as
+    :func:`~bamboo.codemap.values.handed` reads a value an expression can take.  ``None`` where nothing is stamped.
+
+    In a method of class C, ``self`` is an object of C or of a subclass (:meth:`Calls.objects_of`).  Where every
+    such object is one a factory made, the attribute holds the item's field of one of the rows naming its class
+    (:class:`PluginChoice`): ``AtlasProdWatchDog``'s ``self.prodSourceLabel`` is ``managed`` or ``test``, and
+    ``TypicalWatchDogBase``'s is one of its two plugins' three.  A class no row names and nothing builds has no
+    object, so it adds nothing.  The reader returns no values (``None``) where:
+
+    * no class among them is named by a row -- the attribute is the class's own (``JumboWatchDog``, built with
+      its ``vo``);
+    * a row's field is ``any`` or empty: ``getImpl`` hands out an object stamped ``any``, while ``instantiateImpl``
+      stamps the vo or label it was asked, and which factory a call is made on is not read (:data:`MOD_CONFIG`);
+    * one of the classes is built by a call outside the factory base (:meth:`Calls.constructions`), or its
+      constructions cannot be listed: that object is not stamped;
+    * a method other than ``__init__`` of a class in one of their method resolution orders sets the attribute on
+      ``self``: it may run after the stamp.  ``__init__`` runs before it (``cls(*args)``, then the stamp).
+
+    A write to the attribute through another name than ``self`` is not looked for.
+    """
+    stamped = stamps(calls)
+    if not stamped or not choices:
+        return None
+    rows: dict[str, list[PluginChoice]] = {}
+    for choice in choices:
+        rows.setdefault(choice.plugin, []).append(choice)
+    held: dict[tuple[str, int, str], Optional[list[str]]] = {}
+
+    def read(file: str, func: ast.AST, node: ast.Attribute) -> Optional[list[str]]:
+        if node.attr not in stamped or not isinstance(node.value, ast.Name) or node.value.id != _self_name(func):
+            return None
+        owned = calls.types.method_class(file, func)
+        if owned is None:
+            return None
+        key = (owned[0], owned[1].lineno, node.attr)
+        if key not in held:
+            held[key] = _stamped(calls, owned, node.attr, stamped[node.attr], rows)
+        return held[key]
+
+    return read
+
+
+def _stamped(
+    calls: Calls,
+    owned: tuple[str, ast.ClassDef],
+    attribute: str,
+    field: str,
+    rows: dict[str, list[PluginChoice]],
+) -> Optional[list[str]]:
+    """:func:`stamped_reader`'s values for *attribute* in a method of *owned*."""
+    classes = calls.objects_of(owned)
+    values: set[str] = set()
+    named = False
+    for where, cls in classes:
+        for row in rows.get(f"{where}::{cls.name}", ()):
+            named = True
+            value = getattr(row, field)
+            if value in ("", ANY):
+                return None
+            values.add(value)
+    if not named:
+        return None
+    for one in classes:
+        built = calls.constructions(one)
+        if built is None or any(site.file != FACTORY[0] for site in built):
+            return None
+        if any(_sets_after_made(holder, attribute) for _where, holder in calls.types.mro(*one)):
+            return None
+    return sorted(values)
+
+
+def _loop_fields(func: ast.AST) -> dict[str, int]:
+    """``{v: i}`` for each loop ``for v in <x>`` in *func* where ``<x> = <items>[i].split(...)``, and *v* is bound by
+    that loop alone."""
+    split: dict[str, int] = {}
+    bound: dict[str, int] = {}
+    for node in walk(func):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound[node.id] = bound.get(node.id, 0) + 1
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            continue
+        value = node.value
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "split"
+            and isinstance(value.func.value, ast.Subscript)
+            and isinstance(value.func.value.slice, ast.Constant)
+            and isinstance(value.func.value.slice.value, int)
+        ):
+            split[node.targets[0].id] = value.func.value.slice.value
+    return {
+        node.target.id: split[node.iter.id]
+        for node in walk(func)
+        if isinstance(node, ast.For)
+        and isinstance(node.target, ast.Name)
+        and isinstance(node.iter, ast.Name)
+        and node.iter.id in split
+        and bound.get(node.target.id) == 1
+    }
+
+
+def _setters(func: ast.AST) -> list[tuple[str, str]]:
+    """``(attribute, parameter)`` for each ``setattr(<first parameter>, "<attribute>", <parameter>)`` *func* makes."""
+    arguments = getattr(func, "args", None)
+    if arguments is None:
+        return []
+    names = [one.arg for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)]
+    if not names:
+        return []
+    found: list[tuple[str, str]] = []
+    for node in walk(func):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and len(node.args) == 3
+            and not node.keywords
+        ):
+            continue
+        receiver, name, value = node.args
+        if (
+            isinstance(receiver, ast.Name)
+            and receiver.id == names[0]
+            and isinstance(name, ast.Constant)
+            and isinstance(name.value, str)
+            and isinstance(value, ast.Name)
+            and value.id in names[1:]
+        ):
+            found.append((name.value, value.id))
+    return found
+
+
+def _self_name(func: ast.AST) -> Optional[str]:
+    """The first parameter of *func*, the object a method runs on."""
+    arguments = getattr(func, "args", None)
+    every = [*arguments.posonlyargs, *arguments.args] if arguments is not None else []
+    return every[0].arg if every else None
+
+
+def _sets_after_made(cls: ast.ClassDef, attribute: str) -> bool:
+    """Whether a method of *cls* other than ``__init__`` sets *attribute* on its object."""
+    for item in cls.body:
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name == "__init__":
+            continue
+        own = _self_name(item)
+        for node in walk(item):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == own
+                and not (isinstance(node.args[1], ast.Constant) and node.args[1].value != attribute)
+            ):
+                return True
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            if any(
+                isinstance(one, ast.Attribute)
+                and one.attr == attribute
+                and isinstance(one.value, ast.Name)
+                and one.value.id == own
+                for target in targets
+                for one in walk(target)
+            ):
+                return True
+    return False
 
 
 def process_items(calls: Calls, modules: list[SourceModule]) -> list[ProcessItem]:

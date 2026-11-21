@@ -1016,6 +1016,21 @@ class Calls:
         """
         return [declared, *self.subclasses(*declared)]
 
+    def constructions(self, declared: tuple[str, ast.ClassDef]) -> Optional[list[CallSite]]:
+        """The calls that build an object of *declared* itself -- ``AtlasProdJobBroker(...)`` -- placed at the
+        ``__init__`` its class runs (:attr:`Placed.built`); not a subclass's ``super().__init__()``, which builds
+        an object of the subclass.  ``None`` where no ``__init__`` is found for it, so its constructions cannot be
+        listed."""
+        placed = self._method_of(declared, "__init__")
+        if not placed.targets:
+            return None
+        return [
+            site
+            for target in placed.targets
+            for site in self.callers(target)
+            if self.callees(site.file, site.func, site.call).built
+        ]
+
     def _place(
         self, file: str, func: ast.AST, call: ast.Call, bound: tuple[tuple[str, ast.ClassDef], ...] = ()
     ) -> Placed:
