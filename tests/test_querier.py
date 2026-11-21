@@ -23068,6 +23068,60 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
     assert got["by the key"] is None and got["a parameter"] is None, got
 
 
+def test_s1_a_take_s_process_replaced_before_it_handed_the_row_on(tmp_path):
+    """S1 (batch S, P17's rest; the investigator's NT-prepared-late 3): the selecting call's runs carry the agent
+    process's own mark in a hole of their mark, the hole the map says holds a field of the agent's class
+    (getTasksToBeFinished_JEDI's pid={}, PostProcessor.pid).  The machine's next selection read after the take running
+    under another process's mark, the take's not seen again, is the replacement; under the take's own, the process went
+    on; with no later selection in the key's records, the machine's selections are asked by the mark's head and the ask
+    is kept."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        hole = lambda *cols: N(columns=list(cols))
+        fp = N(owner="pandaserver/m.py::M.getX_JEDI", statements=[N(log_files=["a.log"], line=10)],
+               runs=[N(mark="vo={} label={} pid={}", key=[hole("T.vo"), hole("T.prodSourceLabel"), hole("Agent.pid")])])
+        rerun.mapdump.fragment = lambda: N(function_prints=[fp])
+        rec = lambda at, label, pid: N(token=f"getX_JEDI < vo=None label={label} pid={pid} >",
+                                       records=[N(machine="m1.x", stamp=f"2026-11-14 {at}")])
+        sel = N(agent_name="Agent.start", callee="getX_JEDI")
+        r = object.__new__(rerun.Rerun)
+        r.args = N(key="5")
+        r.files_of = lambda owner, today, lines: today
+        kept = []
+        r._keep_unanswered = kept.extend
+        got = {}
+        for name, by_key, by_head in (
+                ("replaced", [rec("07:09:15,700", "user", "A"), rec("07:19:27,062", "user", "B")], None),
+                ("went on", [rec("07:09:15,700", "user", "A"), rec("07:15:00,000", "user", "A")], None),
+                ("another label", [rec("07:09:15,700", "user", "A"), rec("07:15:00,000", "managed", "B")], "asked"),
+                ("asked", [rec("07:09:15,700", "user", "A")], "asked")):
+            def ask(key, names, asking, owners=None, whole=False, quiet=False, by_key=by_key):
+                if not asking.strings:
+                    return {"a.log": by_key}, [], {}
+                return {}, [("ask", "")], {}
+            r._ask = ask
+            r.logs = N(names=lambda files: list(files))
+            said = r._take_process(sel, "m1.x", "2026-11-14 07:09:15,636", "2026-11-14 07:09:15,809", "2026-11-14 07:21:14")
+            got[name] = rerun.T.text(said) if said else ""
+        got["kept"] = len(kept)
+        rerun.mapdump.fragment = lambda: N(function_prints=[])
+        got["no map"] = r._take_process(sel, "m1.x", "2026-11-14 07:09:15,636", "2026-11-14 07:09:15,809", "2026-11-14 07:21:14")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["replaced"] == ("m1's next selection read after the take, at 2026-11-14 07:19:27,062, ran under another "
+                               "process's mark than the take's (getX_JEDI's mark holds Agent.pid, one per Agent object; 1 such "
+                               "mark(s) after it, the take's none): the one process selecting there was replaced before it "
+                               "handed the row on"), got
+    assert got["went on"] == "the process that took it on m1 selected there again at 2026-11-14 07:15:00,000", got
+    assert got["another label"] == got["asked"] == ("m1's selections after the take, by 'getX_JEDI < vo=', are asked: whether "
+                                                    "its process went on is read next round"), got
+    assert got["kept"] == 2 and got["no map"] == "", got
+
+
 def test_w17_a_lock_another_function_wrote_in_the_span_is_no_take_s_lock(tmp_path):
     """W17 (the investigator's u18, NT-toabort-late): P17 read the selections passed over and the take as fitting the
     selecting function's own lock, set by one of its selections in the span the lock's width leaves; but the records

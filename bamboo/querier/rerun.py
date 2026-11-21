@@ -1970,6 +1970,28 @@ def _in_caller(term: str, passed: dict[str, str]) -> str:
 _GUARD_REASONS = ("step 5:", "rule 6:")
 
 
+def _callee_mark(callee: str, agent: str) -> tuple[Any, str, int, str] | None:
+    """S1 (out/gm/qk-design.md, batch S): the map's prints of the one function named *callee* that marks its runs (a DB
+    proxy method, not the facade that prints nothing), its run mark (``vo={} label={} pid={}``) and the index of the
+    mark's hole holding a field of the agent's class *agent* (``PostProcessor.pid``, made once per agent object): the
+    process's own mark, with that field.  None where the map names no one such function, mark or hole."""
+    found = [fp for fp in getattr(mapdump.fragment(), "function_prints", None) or []
+             if str(fp.owner).rpartition("::")[2].rpartition(".")[2] == callee and getattr(fp, "runs", None)]
+    if len(found) != 1:
+        return None
+    marks = {(str(r.mark), tuple(tuple(getattr(h, "columns", None) or []) for h in getattr(r, "key", None) or []))
+             for r in found[0].runs if "{}" in str(getattr(r, "mark", ""))}
+    if len(marks) != 1:
+        return None
+    mark, holes = next(iter(marks))
+    if len(holes) != mark.count("{}"):
+        return None
+    own = [i for i, cols in enumerate(holes) if any(c.partition(".")[0] == agent for c in cols)]
+    if len(own) != 1:
+        return None
+    return found[0], mark, own[0], next(c for c in holes[own[0]] if c.partition(".")[0] == agent)
+
+
 def _bare(owner: str) -> str:
     """A ``file::Class.function`` owner as H2's candidates and the map's records name it (:func:`rows.named`, D-1):
     ``file::function``, or with what encloses it where its module repeats the name."""
@@ -12162,7 +12184,14 @@ class Rerun:
                 "sets": lock.sets if lock is not None else "", "where": w.where}))
             if not absent:
                 premises.append(T.Said("no-pass-after-a-cycle-s-take", {"caller": func, "machine": w.machine}))
-            not_known.append(T.Said("why-a-cycle-left-it", {"machine": w.machine, "files": files, "at": pick.at[:19]}))
+            # S1: the take's process replaced before it handed the row on answers why the cycle left it
+            after = [p.first for p in moving if p.machine.split(".")[0] == w.machine and W.when(p.first) > w.at]
+            gone = self._take_process(sel, pick.machine, pick.after or pick.at, pick.at,
+                                      min(after) if after else (up.before or ""))
+            if isinstance(gone, T.Said):
+                premises.append(gone)
+            if not isinstance(gone, T.Said) or gone.kind != "the-take-s-process-replaced":
+                not_known.append(T.Said("why-a-cycle-left-it", {"machine": w.machine, "files": files, "at": pick.at[:19]}))
         # P47: a way in by a message is read in the map's message receivers: whether any send could hand it the parts
         unread = []
         for way_at in sel.others:
@@ -12234,9 +12263,11 @@ class Rerun:
                 after = (T.Said("its-worker-pass-after", {"worker": c.owner.split("::")[-1], "at": hits[0][:23]}) if hits
                          else T.Said("no-worker-pass-after", {"worker": c.owner.split("::")[-1]}) if files
                          else T.Said("its-worker-pass-after-not-read", {}))
+            # S1: whether the candidate's process was replaced before it could hand the row on
+            gone = self._take_process(sel, q.machine, q.after or q.at, q.at, first.at) if not missed else ""
             said.append(T.Said("a-selection-that-may-have-locked", {
                 "machine": q.machine.split(".")[0], "after": (q.after or q.at)[:23], "at": q.at[:23], "count": q.count,
-                "after_it": after}))
+                "after_it": after, "process": T.Said("then-said", {"what": gone}) if gone else ""}))
         return T.Said("kept-off-by-an-unprinted-lock", {
             "n": len(passed), "take": first.at[:23], "callee": sel.callee, "term": lock.term, "span": str(width),
             "lo": f"{lo:%Y-%m-%d %H:%M:%S}", "hi": f"{hi:%Y-%m-%d %H:%M:%S}", "selections": said})
@@ -12337,6 +12368,68 @@ class Rerun:
                     out.append((pick, w))
                     mine.add(id(pick))
         return out
+
+    def _take_process(self, sel, machine: str, start: str, at: str, until: str) -> T.Said | str:
+        """S1 (out/gm/qk-design.md, batch S; P17's rest, the investigator's NT-prepared-late 3 and NT-passed-late 4):
+        whether the agent's process that took the row on *machine* (its selection from *start* to *at*) was replaced
+        before it handed the row on.  The selecting call's runs carry the process's own mark in a hole of their mark
+        (:func:`_callee_mark`: getTasksToBeFinished_JEDI's ``pid={}``, PostProcessor.pid).  The take's run and the
+        machine's later selections to *until*, for the same other holes (vo, label), are read first in the key's
+        records, else asked by the mark's head (``getTasksToBeFinished_JEDI < vo=``) on that machine: a later one under
+        another process mark, the take's not seen again, is the replacement -- one process selects for a label on a
+        machine (the reading's premise); one under the take's mark is the process going on.  An ask no record answers
+        is kept for the next round; "" where nothing is read."""
+        agent = str(getattr(sel, "agent_name", "")).split(".")[0]
+        got = _callee_mark(sel.callee, agent) if agent else None
+        if got is None or W.when(until) <= W.when(at):
+            return ""
+        fp, mark, own, field_ = got
+        pattern = re.compile(re.escape(f"{sel.callee} < ") + re.escape(mark).replace(re.escape("{}"), "(.*?)") + r"\s*>")
+        rel, _, qual = str(fp.owner).partition("::")
+        statements = getattr(fp, "statements", None) or []
+        # the files a JEDI agent's call writes the method's lines to (files_of: a proxy mixin's panda-DBProxy.log is the
+        # server's; JEDI binds the logger again)
+        files = self.logs.names(self.files_of(f"{rel}::{qual.rpartition('.')[2]}",
+                                              sorted({f for st in statements for f in (st.log_files or [])}),
+                                              sorted({st.line for st in statements})))
+        head = f"{sel.callee} < {mark.split('{}')[0]}"
+
+        def read(strings: tuple[str, ...]) -> tuple[list, list] | None:
+            # the key's records over every machine first, as the column's writes were read; the mark's head on the
+            # take's machine after
+            asking = W.Asking((start[:19], until[:19]), machine if strings else None, T.Said("for-a-take-s-process", {
+                "machine": machine.split(".")[0], "head": head, "start": start[:23], "end": until[:23]}), strings=strings)
+            runs, unanswered, _ = self._ask(self.args.key, files, asking, {}, quiet=True) if files else ({}, [], {})
+            seen = []
+            for rs in runs.values():
+                for run in rs:
+                    if (m := pattern.search(run.token or "")) is None:
+                        continue
+                    vals = m.groups()
+                    seen += [(r.stamp[:23], vals[own], vals[:own] + vals[own + 1:]) for r in run.records if r.machine == machine]
+            return seen, unanswered
+
+        said: T.Said | str = ""
+        for strings in ((), (head,)):
+            found = read(strings)
+            if found is None:
+                continue
+            seen, unanswered = found
+            took = {(p, rest) for t, p, rest in seen if start[:23] <= t <= at[:23]}
+            if len(took) == 1:
+                mine, rest = next(iter(took))
+                later = sorted((t, p) for t, p, r in seen if at[:23] < t < until[:23] and r == rest)
+                if later and mine not in {p for _, p in later}:
+                    return T.Said("the-take-s-process-replaced", {
+                        "machine": machine.split(".")[0], "first": later[0][0], "callee": sel.callee, "field": field_,
+                        "agent": agent, "n": len({p for _, p in later})})
+                if later:
+                    return T.Said("the-take-s-process-went-on", {
+                        "machine": machine.split(".")[0], "first": next(t for t, p in later if p == mine)})
+            if strings and unanswered:
+                self._keep_unanswered(unanswered)
+                said = T.Said("the-take-s-process-asked", {"machine": machine.split(".")[0], "head": head})
+        return said
 
     def _unrun_said(self, sel, func: str, pick, w: TL.Write, moving: list, up: Callers) -> T.Said:
         """The words for a selection that took the row with no pass on it after (:meth:`_unrun_takes`): until the next

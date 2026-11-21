@@ -1853,6 +1853,18 @@ at the take.  P17 is now not read where L2's timeline of the lock column (`_time
 does not rule it out: that rests on the take's lock write, which prints no key, not having run -- P17's own question; a
 first build that ruled it out so dropped NT-passed-late's reading too.  Measured on the 6 of the 47 reaching P17
 (against b85423e): NT-toabort-late and NT-breaking-late say why P17 is not read; NT-passed-late keeps its reading.
+*Changed (S1, 2026-11-21, P17's rest; the investigator's NT-prepared-late 3 and NT-passed-late 4):* why a cycle that took
+the row did not hand it on is read where its process was replaced.  The selecting call's runs carry the agent process's
+own mark in a hole of their mark -- the hole the map's RunKey says holds a field of the agent's class
+(getTasksToBeFinished_JEDI's `pid={}`, PostProcessor.pid, made once per PostProcessor object; `_callee_mark`).  For a
+take with no pass after it (`_unrun_takes`), and for each selection P17's second form names as one that may have set
+the lock, the take's run and the machine's later selections to the next take (or the move), for the same other holes
+(vo, label), are read in the key's records first, else asked by the mark's head (`getTasksToBeFinished_JEDI < vo=`) on
+that machine (`_take_process`).  A later one under another process's mark, the take's not seen again, is the
+replacement, by the premise already said (one process selects for a label on a machine); one under the take's own mark
+is the process going on, and why it did not hand the row on stays unknown.  An ask no record answers is kept for the
+next round.  NT-prepared-late: aipanda088's next selection read, at 07:19:27,062 ("skip locked"), ran under another
+process's mark than the 07:09:15 take's.
 
 *Changed (A2, 2026-11-15, out/gm/qk-design.md, design A, tmaeno "OK" 2026-11-15):* where no pass of a late mover took
 the row before the one that moved it on, and the key each write of its arms takes the row by comes only from rows of
