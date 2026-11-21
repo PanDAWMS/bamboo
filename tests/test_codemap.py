@@ -16,11 +16,12 @@ from __future__ import annotations
 import ast
 import contextlib
 from collections import Counter
+from types import SimpleNamespace
 
 import click.testing
 import pytest
 
-from bamboo.codemap import diff, evidence, gates, pathcond, values
+from bamboo.codemap import diff, evidence, gates, pathcond, saves, values
 from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.models import (
     HOP_HANDED,
@@ -37,6 +38,8 @@ from bamboo.codemap.models import (
     RESULT_AGGREGATE,
     RESULT_ROWS,
     RESULT_VARIES,
+    TAKES_ALL,
+    TAKES_CHANGED,
     Anchor,
     AnnotationAudit,
     BoundaryNode,
@@ -20757,6 +20760,122 @@ def test_an_object_returned_or_handed_on_names_the_writes_persisting_it_up_and_d
     assert hops("hand", KEY_HANDED) == [
         (HOP_HANDED, [f"{rel}:{at['self.store(']}"], "store", ["spec"], flush),
     ]
+
+
+_SAVED_PROXY = _KEPT_PROXY.replace(
+    "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n",
+    "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n"
+    '        taskSpec.resetChangedAttr("jediTaskID")\n',
+)
+
+_SAVED = (
+    _KEPT
+    + '''
+
+class Writer:
+    def put(self, job: JobSpec):
+        job.jobStatus = "defined"
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsDefined4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID ", job.valuesMap())
+
+    def touch(self, job: JobSpec):
+        job.jobStatus = "running"
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID ", job.valuesMap(onlyChanged=True))
+
+    def hand(self):
+        job = JobSpec()
+        job.jobStatus = "sent"
+        note(job)
+'''
+)
+
+
+def test_an_arms_saves_are_the_writes_persisting_its_object_and_say_whether_each_takes_its_column(tmp_path):
+    """The writes saving an attribute arm's column on its row (``saves.row_saves``), joined from the records: a write
+    of the arm's own function persisting its object, by its ``valuesMap()`` -- every field -- or its
+    ``valuesMap(onlyChanged=True)`` -- the fields changed; a flush a hop reaches (``extract`` keeps the spec, ``run``
+    flushes it), which writes what changed less what the flushed method resets (``resetChangedAttr("jediTaskID")``:
+    the key field is never written there); and where none is named, the record the reading stopped at (``hand`` gives
+    the job to ``note``, which does not persist it).  A line no record lists has none."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path, _SAVED, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _SAVED_PROXY}
+    )
+    lines = _SAVED.split("\n")
+    at = {
+        text: next(n for n, line in enumerate(lines, 1) if text in line)
+        for text in (
+            "Refiner.extract(self",
+            "impl.extract(",
+            "(spec,",
+            "(other,",
+            "taskSpec.jediTaskID = ",
+            'taskSpec.status = "defined"',
+            'job.jobStatus = "defined"',
+            "jobsDefined4 SET",
+            'job.jobStatus = "running"',
+            "jobsActive4 SET",
+            'job.jobStatus = "sent"',
+            "note(job)",
+        )
+    }
+    assert {
+        (one.owner.rpartition("::")[2], one.statement, one.takes, tuple(one.drops)) for one in froms if one.table
+    } == {
+        ("run", at["(spec,"], TAKES_CHANGED, ("jediTaskID",)),
+        ("run", at["(other,"], TAKES_CHANGED, ("jediTaskID",)),
+        ("put", at["jobsDefined4 SET"], TAKES_ALL, ()),
+        ("touch", at["jobsActive4 SET"], TAKES_CHANGED, ()),
+    }
+
+    fragment = SimpleNamespace(key_froms=froms)
+
+    def read(subject: str, owner: str, text: str):
+        return saves.row_saves(fragment, subject, f"{rel}::{owner}", at[text])
+
+    flushed = {
+        "kind": saves.SAVE_HOP,
+        "owner": f"{rel}::run",
+        "statement": at["(spec,"],
+        "tables": ("JEDI_Tasks",),
+        "takes": TAKES_CHANGED,
+        "flushed_in": "pandaserver/taskbuffer/db_proxy_mods/status_module.py::setTaskStatus_JEDI",
+        "way": HOP_KEPT,
+        "via": (f"{rel}:{at['Refiner.extract(self']}", f"{rel}:{at['impl.extract(']}"),
+        "object": "spec",
+    }
+    assert read("JediTaskSpec.jediTaskID", "Refiner.extract", "taskSpec.jediTaskID = ") == (
+        [saves.RowSave(dropped=True, **flushed)],
+        [],
+    )
+    assert read("JediTaskSpec.status", "Refiner.extract", 'taskSpec.status = "defined"') == (
+        [saves.RowSave(dropped=False, **flushed)],
+        [],
+    )
+
+    def own(owner: str, text: str, table: str, takes: str) -> saves.RowSave:
+        return saves.RowSave(
+            kind=saves.SAVE_OWN,
+            owner=f"{rel}::{owner}",
+            statement=at[text],
+            tables=(table,),
+            takes=takes,
+            dropped=False,
+            object="job",
+        )
+
+    assert read("JobSpec.jobStatus", "put", 'job.jobStatus = "defined"') == (
+        [own("put", "jobsDefined4 SET", "jobsDefined4", TAKES_ALL)],
+        [],
+    )
+    assert read("JobSpec.jobStatus", "touch", 'job.jobStatus = "running"') == (
+        [own("touch", "jobsActive4 SET", "jobsActive4", TAKES_CHANGED)],
+        [],
+    )
+    assert read("JobSpec.jobStatus", "hand", 'job.jobStatus = "sent"') == (
+        [],
+        [saves.SaveOpen(owner=f"{rel}::hand", line=at["note(job)"], why=KEY_HANDED, handed_to=(f"{rel}::note",))],
+    )
+    assert read("JobSpec.PandaID", "hand", 'job.jobStatus = "sent"') == ([], [])
 
 
 _LOOPED_UNSAVED = '''

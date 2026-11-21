@@ -4129,6 +4129,12 @@ KEPT_DEPTH = 6
 HOP_KEPT = "kept"
 HOP_RETURNED = "returned"
 HOP_HANDED = "handed"
+#: Which of its object's fields a write persisting an object takes (:attr:`KeyFrom.takes`): every field (its
+#: ``valuesMap()``), only the fields changed on it (``valuesMap(onlyChanged=True)``, or a flush's
+#: ``bindUpdateChangesExpression()``), one or the other by the run (the statement runs with maps of both kinds).
+TAKES_ALL = "all"
+TAKES_CHANGED = "changed"
+TAKES_EITHER = "either"
 #: Why an ``INSERT`` makes a row or writes one that was a row of its class before (:attr:`KeyFrom.new_row_by`).
 #: New: a key column filled from a sequence, by ``RETURNING``, with a literal, with a value computed here, or with
 #: one carried from something not of the table's class (a scalar handed in, a parent's row).
@@ -4853,6 +4859,22 @@ class KeyFrom(BaseModel):
             "The object whose fields the write persists -- ``job`` of ``execute(sql, job.valuesMap())``, of "
             "``updateJob(job, ...)`` -- or none does; empty for a term of a bind map.  *writes* has the subjects the "
             "function assigns on it that reach the write (the map, the call), or the use *unread* names."
+        ),
+    )
+    takes: str = Field(
+        default="",
+        description=(
+            f"Where a write persists *object*: which of its fields it takes -- ``{TAKES_ALL}`` (``valuesMap()``), "
+            f"``{TAKES_CHANGED}`` (``valuesMap(onlyChanged=True)``, a flush's ``bindUpdateChangesExpression()``: a "
+            f"field is written only where it changed on the object), ``{TAKES_EITHER}`` (the statement runs with maps "
+            "of both kinds).  Empty for any other record, and where the map is not read."
+        ),
+    )
+    drops: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where a write persists *object*: the fields it takes back out before writing, whatever changed -- a "
+            "flushed method's ``resetChangedAttr(\"jediTaskID\")`` (``updateTask_JEDI``)."
         ),
     )
     handed_to: list[str] = Field(

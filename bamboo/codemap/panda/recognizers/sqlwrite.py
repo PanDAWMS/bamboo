@@ -133,6 +133,9 @@ from bamboo.codemap.models import (
     SET_BIND,
     SET_EXPRESSION,
     SET_OBJECT,
+    TAKES_ALL,
+    TAKES_CHANGED,
+    TAKES_EITHER,
     WRITE_OBJECT,
     AddedTerm,
     Anchor,
@@ -854,6 +857,15 @@ def _maps_of(found: list[tuple[ast.expr, ast.Call]]) -> list[ast.Call]:
     return [made for _obj, made in found]
 
 
+def _takes(mades: list[ast.Call]) -> str:
+    """:attr:`KeyFrom.takes` of a write run with *mades*' maps, as :func:`_reaching` reads each
+    (:func:`_changed_only`); both kinds among them, either.  Empty where there is none."""
+    kinds = {TAKES_CHANGED if _changed_only(made) else TAKES_ALL for made in mades}
+    if len(kinds) > 1:
+        return TAKES_EITHER
+    return next(iter(kinds), "")
+
+
 def _insert_from(
     keyed: dict[tuple[str, int, str, str], KeyFrom],
     key_froms: list[KeyFrom],
@@ -882,6 +894,7 @@ def _insert_from(
         record._insert = insert
         if obj:
             record._object = (obj, obj_class, mades or [], frozenset())
+            record.takes = _takes(mades or [])
         key_froms.append(record)
     else:
         cast(_Insert, record._insert).binds.extend(insert.binds)
@@ -1364,6 +1377,7 @@ def _mark_object(
             continue
         record.object = spelled_obj
         record._object = (spelled_obj, obj_class, _maps_of(found), frozenset())
+        record.takes = _takes(_maps_of(found))
         attribute = attributes.get(bind.lstrip(":").lower())
         if not cast(tuple, record._binds)[2] and attribute is not None:
             field = ast.copy_location(ast.Attribute(value=obj, attr=attribute, ctx=ast.Load()), obj)

@@ -63,6 +63,7 @@ from bamboo.codemap.calls import own_nodes
 from bamboo.codemap.models import (
     KEY_IN_CALLEE,
     KEY_NO_BIND,
+    TAKES_CHANGED,
     Branch,
     ConditionalGuard,
     Emit,
@@ -899,6 +900,9 @@ def _call_key_froms(
                 table=table,
                 term=term,
                 object=spelled,
+                # A flush writes what changed (``bindUpdateChangesExpression``), less what the method resets.
+                takes=TAKES_CHANGED,
+                drops=sorted(flush.excluded),
                 flushed_in=flush.owner,
                 each_element=each,
             )
