@@ -978,6 +978,32 @@ def _groups(pattern: str) -> list[tuple[int, int]]:
     return found
 
 
+def literal_capture(capture: str, holes: list[SkeletonHole]) -> str:
+    """*capture* with the group of each hole that holds it alone and prints only literals
+    (:attr:`SkeletonHole.literals`) matching those alone, longest first: ``JobBrokerBase.add_summary_message``'s
+    ``candidates\\ passed\\ (.*)`` takes one of the 49 texts its callers hand, not ``data check``.  Such a group is
+    no guess, so :func:`reads_literally` leaves it as it is; a group several holes share keeps its class."""
+    if not capture:
+        return capture
+    sharing = Counter(hole.group for hole in holes)
+    alternatives = {
+        hole.group: hole.literals for hole in holes if hole.literals and hole.group and sharing[hole.group] == 1
+    }
+    if not alternatives:
+        return capture
+    spans = _groups(capture)
+    out, at = [], 0
+    for number, (start, end) in enumerate(spans, 1):
+        texts = alternatives.get(number)
+        if texts is None:
+            continue
+        ordered = sorted(texts, key=lambda one: (-len(one), one))
+        out.append(capture[at:start] + "(" + "|".join(re.escape(one) for one in ordered) + ")")
+        at = end
+    out.append(capture[at:])
+    return "".join(out)
+
+
 def _loosened(pattern: str) -> str:
     """*pattern* with each hole whose class is guessed from the literal after it taking any characters:
     ``code=(.*?)\\ user=(.*?)`` for ``code=([^\\ ]*)\\ user=([^\\ ]*)``; every other group as it is."""

@@ -2514,6 +2514,57 @@ def test_a_message_hole_says_the_column_its_value_is_where_the_message_is_writte
     assert [stop.kind for stop in counted.stops] == ["value", "no_use"]
 
 
+LITERALS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = None
+
+
+class Broker:
+    def summary(self, tmp_log, n, message):
+        tmp_log.debug(f"{n} candidates passed {message}")  # L1
+
+    def check(self, candidates):
+        tmp_log = LogWrapper(_logger, "<check>")
+        self.summary(tmp_log, len(candidates), "status check")
+        self.summary(tmp_log, len(candidates), "input data check")
+
+    def retry(self):
+        tmp_log = LogWrapper(_logger, "<retry>")
+        n_tries = 3
+        tmp_log.debug(f"giving up after {n_tries}")  # L2
+
+    def named(self, name):
+        tmp_log = LogWrapper(_logger, "<named>")
+        tmp_log.debug(f"for {name}")  # L3
+"""
+
+
+def test_a_message_hole_every_way_of_which_is_a_literal_prints_those_alone(tmp_path: Path) -> None:
+    """``JobBrokerBase.add_summary_message`` prints ``f"{n} candidates passed {message}"`` with one of the texts its
+    callers hand: the hole's class is those texts, so a record of another row holding the same words -- the caller's
+    own ``"N candidates passed data check"`` -- is not this row's line.  A constant a name is bound to is a literal
+    too; a parameter no caller is read for, or a count, prints any text."""
+    fragment = _build(tmp_path, [], spec=SPEC, proxy=PROXY, literals=LITERALS)
+    rows = {
+        row.holes[-1].line: row
+        for node in fragment.function_prints
+        for st in node.statements
+        for row in st.rows
+        if row.holes
+    }
+    summary = rows[_line(LITERALS, "L1")]
+    counted, message = summary.holes
+    assert (counted.literals, message.literals) == ([], ["input data check", "status check"])
+    assert summary.capture.endswith("candidates\\ passed\\ (input\\ data\\ check|status\\ check)")
+    assert trace.reads_whole(summary, "<check>", "35 candidates passed status check")
+    assert trace.reads_whole(summary, "<check>", "35 candidates passed data check") is False
+    # The name bound to a constant is read as the constant where it is bound.
+    (retried,) = [row for row in rows.values() if row.capture.startswith("giving")]
+    assert (retried.holes[0].literals, retried.capture) == (["3"], "giving\\ up\\ after\\ (3)")
+    assert rows[_line(LITERALS, "L3")].holes[0].literals == []
+
+
 ROWS = """\
 from pandacommon.pandalogger.LogWrapper import LogWrapper
 

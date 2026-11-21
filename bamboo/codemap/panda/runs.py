@@ -161,6 +161,7 @@ from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, Unio
 
 from bamboo.codemap import callfacts, objects, pathcond, reach, values
 from bamboo.codemap import calls as C
+from bamboo.codemap import trace as trace_mod
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.models import (
     BIND_ALIAS,
@@ -408,6 +409,17 @@ def _method_name(owner: str) -> str:
     return owner.rpartition("::")[2].rpartition(".")[2]
 
 
+def _literal_class(key: RunKey, ended: list[object]) -> list[str]:
+    """What a hole prints, where every way of its value ends at a literal (*ended*, :meth:`_Reader._key`) and it reads
+    no column: each literal's text, sorted; none otherwise.  A way stopping anywhere else -- a name, a call, a
+    parameter no caller is read for -- leaves it any text."""
+    if key.columns or not ended:
+        return []
+    if not all(stop.kind == "no_use" or (stop.kind == "value" and stop.what == "a literal") for stop in key.stops):
+        return []
+    return sorted({str(one) for one in ended})
+
+
 class _Reader:
     def __init__(
         self,
@@ -636,11 +648,13 @@ class _Reader:
         file: str,
         func: ast.AST,
         states: int = objects.MAX_STATES,
+        literals: Optional[list[object]] = None,
     ) -> RunKey:
         """The columns one hole of a mark holds: ``JediTaskSpec.jediTaskID`` for ``taskSpec.jediTaskID`` declared so,
         else what the value's uses and bindings say (:mod:`bamboo.codemap.panda.keycolumns`), its uses followed
-        through at most *states* states; and where each reading stopped, whether a column is named or not."""
-        columns, stops = self.keys.read(file, func, expression, states)
+        through at most *states* states; and where each reading stopped, whether a column is named or not.  With
+        *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`)."""
+        columns, stops = self.keys.read(file, func, expression, states, literals)
         return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops)
 
     # -- the columns of the messages' holes -------------------------------------- #
@@ -655,15 +669,18 @@ class _Reader:
             if held is None:
                 continue
             file, func = held
-            read: dict[tuple[int, str], RunKey] = {}
+            read: dict[tuple[int, str], tuple[RunKey, list[str]]] = {}
             for statement in node.statements:
                 for row in statement.rows:
                     for hole in row.holes:
                         at = (hole.line or statement.line, hole.expression)
                         if at not in read:
-                            read[at] = self._hole_key(node.owner, file, func, *at)
-                        hole.columns = list(read[at].columns)
-                        hole.stops = list(read[at].stops)
+                            ended: list[object] = []
+                            key = self._hole_key(node.owner, file, func, *at, literals=ended)
+                            read[at] = (key, _literal_class(key, ended))
+                        hole.columns = list(read[at][0].columns)
+                        hole.stops = list(read[at][0].stops)
+                        hole.literals = list(read[at][1])
                         hole.listed = bool(hole.columns) and self._hole_listed(
                             file, func, *at
                         )
@@ -678,6 +695,7 @@ class _Reader:
                             else None
                         )
                         named += any(self.keys.holds_rows(one) for one in hole.columns)
+                    row.capture = trace_mod.literal_capture(row.capture, row.holes)
         return named
 
     def _hole_listed(
@@ -700,7 +718,13 @@ class _Reader:
         return False
 
     def _hole_key(
-        self, owner: str, file: str, func: ast.AST, line: int, expression: str
+        self,
+        owner: str,
+        file: str,
+        func: ast.AST,
+        line: int,
+        expression: str,
+        literals: Optional[list[object]] = None,
     ) -> RunKey:
         """:meth:`_key` of the expression spelled *expression* in a statement of *func* starting at *line*."""
         for site in walk(func):
@@ -714,7 +738,7 @@ class _Reader:
                     None,
                 )
                 if found is not None:
-                    return self._key(found, file, func, HOLE_STATES)
+                    return self._key(found, file, func, HOLE_STATES, literals)
         stop = KeyStop(
             kind="not_found",
             name=expression,

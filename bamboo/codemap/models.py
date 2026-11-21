@@ -7213,6 +7213,15 @@ class SkeletonHole(BaseModel):
             "a row by other values than its key (``doForPriorityMassage``'s ``prodUserName``)."
         ),
     )
+    literals: list[str] = Field(
+        default_factory=list,
+        description=(
+            "For a hole of the message every way of whose value ends at a literal -- a caller's, a default, a "
+            "constant a name is bound to -- and that reads no column: the text each prints, sorted.  Its group of "
+            "the row's ``capture`` is then these alone, where it holds no other hole: ``JobBrokerBase."
+            "add_summary_message``'s ``{message}``, one of the 49 its callers hand, not any text."
+        ),
+    )
     stops: list[KeyStop] = Field(
         default_factory=list,
         description=(

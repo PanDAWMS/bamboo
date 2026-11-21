@@ -139,6 +139,13 @@ class Reader:
         self._binds: dict[tuple[int, str], frozenset[str]] = {}
         #: The states each follow of the reading in progress reads (:meth:`read`'s *states*).
         self._states = objects.MAX_STATES
+        #: Where the reading in progress keeps the constants its ways end at (:meth:`read`'s *literals*).
+        self._literals: Optional[list[object]] = None
+
+    def _literal(self, node: Optional[ast.AST]) -> None:
+        """Keep *node*, a way's end, where it is a constant and the reading keeps them (:meth:`read`)."""
+        if self._literals is not None and isinstance(node, ast.Constant):
+            self._literals.append(node.value)
 
     def holds_rows(self, column: str) -> bool:
         """Whether ``Class.attribute`` *column* is a column of a class a table holds."""
@@ -150,14 +157,25 @@ class Reader:
         func: ast.AST,
         node: ast.expr,
         states: int = objects.MAX_STATES,
+        literals: Optional[list[object]] = None,
     ) -> tuple[list[str], list[KeyStop]]:
         """``(columns, stops)`` of the value *node* holds in *func*: the columns sorted; the stops where each reading
         ended without a row's column, what the value is bound to first, then its uses, each follow of them reading
-        at most *states* states.
+        at most *states* states.  With *literals*, the constants the ways a stop says ``a literal`` end at are put
+        in it: a caller's, a default, one a name is bound to.
 
         An attribute of a name declared as a class holding rows is that column
         and nothing else is read: the declaration says it.
         """
+        held, self._literals = self._literals, literals
+        try:
+            return self._read(file, func, node, states)
+        finally:
+            self._literals = held
+
+    def _read(
+        self, file: str, func: ast.AST, node: ast.expr, states: int
+    ) -> tuple[list[str], list[KeyStop]]:
         found: set[str] = set()
         bound: list[KeyStop] = []
         uses: list[KeyStop] = []
@@ -355,6 +373,7 @@ class Reader:
             return
         if not isinstance(node, ast.Name):
             stops.append(_stop("value", what=_kind(node), at=at))
+            self._literal(node)
             return
         if (owner, f"{node.id}@{id(node)}") in seen:
             return
@@ -560,6 +579,7 @@ class Reader:
                 # Left to its default: written in the function's own signature, not at the call.
                 at = f"{_short(owner)}:{getattr(handed, 'lineno', '?')}"
                 stops.append(_stop("value", what=_kind(handed), at=at))
+                self._literal(handed)
                 continue
             value = callfacts.unconverted(self.types, site.file, site.func, handed)
             self._backward(
