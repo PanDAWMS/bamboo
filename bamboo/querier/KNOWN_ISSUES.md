@@ -2120,6 +2120,17 @@ wakers as every writer of the rows the selection takes.
 waker enters from a function the map's endpoints say the server runs for a request (updateWorkers' harvester and
 pilot ways): `_entry_requests`.
 
+*Changed (P45's writer by the row's values, 2026-11-22, the investigator's u20 NJ-starting-late 2, delegated
+design):* where no waker's write prints a row a run would show it by (A2 not read), a late value's waker is named by
+the question's row itself (`Rerun._waker_by_row_values`): a column of the row's class one waker writes as a formatted
+text -- a branch's `runtime(f'...')` outcome with literal text -- whose format the rows file's value matches, the
+holes read off it; exactly one waker matching ends the branch, the waker named as the one that wrote the row the
+mover took, with two premises: that its pass writing the column also wrote that row (not read), and that the row's
+value is as the rows file fetched it.  NJ-starting-late: the mover's branch (parse_job_output_report) STOP U2 -> END,
+the job row's taskBufferErrorDiag holding updateWorkers' 983 'The worker was {status} while the job was
+{job_status} : {diag}' with failed, starting and the worker's diag -- the harvester's worker failed while the job was
+starting.  When the report row was written (no print) is not read.
+
 *Changed (P25 (i)'s rest, 2026-11-18, out/gm/qk-design.md, the section on P25 (i)'s rest, delegated design; the investigator's u11
 NT-scouting-late u3:4):* where F-4 reads a pass that took the row by the row's time-column value and that pass printed
 no key at its selection's print for a row it selects and keeps, the print's condition was false for the row then

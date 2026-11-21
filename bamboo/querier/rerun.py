@@ -9625,6 +9625,16 @@ class Rerun:
         self._stop_unanswered(missed)
         if unread is not None:
             self.say(unread)
+            # P45: no write of theirs prints, but the row's values may name the one that ran on it -- a column it writes
+            # holding its format (updateWorkers' 'The worker was {status} while the job was {job_status} : ...')
+            if before is not None and caller is None and (named := self._waker_by_row_values(wakers)) is not None:
+                owner, wline, attr, bline, template, holes = named
+                self.end(T.Said("a-waker-named-by-the-row-s-values", {
+                    "mover": func, "reader": where, "waker": owner.split("::")[-1], "line": wline, "attr": attr,
+                    "at": bline, "template": template, "holes": holes, "moved": before,
+                    "premises": [T.Said("the-waker-s-pass-wrote-both", {"line": wline, "at": bline}),
+                                 T.Said("the-row-s-value-as-fetched", {"attr": attr})]}))
+                return True
             return False
         start, end = W.when(since), W.when(until)
         # the move to the microsecond where its statuslog row has it, as BP' reads the edges
@@ -9703,6 +9713,40 @@ class Rerun:
                          *([T.Said("the-key-from-the-callers", {"reader": where, "callers": [c.split("::")[-1] for c in via]})]
                            if via else [])]}))
         return True
+
+    def _waker_by_row_values(self, wakers: list) -> tuple[str, int, str, int, str, list[str]] | None:
+        """P45 (out/gm/qk-design.md, the P45 walk section; the investigator's u20 NJ-starting-late 2): of *wakers* whose
+        writes print nothing, the one that ran on the row by the row's own values: a column of the question's class it
+        writes as a formatted text (a branch's ``runtime(f'...')`` outcome with literal text) whose format the rows
+        file's value matches, the holes read off it -- updateWorkers' JobSpec.taskBufferErrorDiag at 983, 'The worker
+        was failed while the job was starting : ...'.  ``(waker, its write's line, the column, the arm's line, the
+        format, the holes)`` where exactly one waker matches; None otherwise."""
+        cls = self.args.subject.partition(".")[0]
+        entity = next((e for e, c in (self.data.get("classes") or {}).items() if c == cls), None)
+        raw = (self.data.get("rows") or {}).get(entity or "", {})
+        row = {k: (v.get("value") if isinstance(v, dict) else v) for k, v in raw.items()}
+        lines = {LK.norm(w.owner): (w.owner, w.line) for w in wakers}
+        found: dict[str, tuple[str, int, str, int, str, list[str]]] = {}
+        for j in getattr(mapdump.fragment(), "junctions", None) or []:
+            key = LK.norm(j.owner)
+            if key not in lines or not str(j.subject).startswith(f"{cls}."):
+                continue
+            attr = str(j.subject).partition(".")[2]
+            value = row.get(attr)
+            if not isinstance(value, str):
+                continue
+            for b in j.branches:
+                m = re.fullmatch(r"runtime\(f(['\"])(.*)\1\)", str(b.outcome or ""), re.S)
+                if not m:
+                    continue
+                parts = re.split(r"\{[^{}]*\}", m.group(2))
+                if len(parts) < 2 or sum(len(p.strip()) for p in parts) < 8:
+                    continue
+                got = re.fullmatch("(.*?)".join(re.escape(p) for p in parts), value, re.S)
+                if got is not None and key not in found:
+                    found[key] = (lines[key][0], lines[key][1], attr, int(b.line or 0), m.group(2),
+                                  [g[:40] for g in got.groups()][:3])
+        return next(iter(found.values())) if len(found) == 1 else None
 
     def _waker_writes(self, wakers: list, key: str, since: str, until: str, where: str,
                       values: set, quiet: bool = False, why: T.Said | None = None) -> tuple[list, list, str | None]:

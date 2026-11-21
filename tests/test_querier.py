@@ -1427,6 +1427,50 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
     assert got["open"] == [] and got["a way open"] is None, got
 
 
+def test_p45_a_waker_whose_writes_print_nothing_is_named_by_the_row_s_value_in_its_format(tmp_path):
+    """P45 (the investigator's u20 NJ-starting-late 2): the job output report the adder took was inserted by
+    updateWorkers or insertJobOutputReport, neither printing its write; the job row's taskBufferErrorDiag holds
+    updateWorkers' 983 format 'The worker was {status} while the job was {job_status} : {diag}', so updateWorkers is
+    the one.  No waker's format matching, or two matching, names none; a format with no literal text to speak of is
+    not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        UW = "pandaserver/taskbuffer/db_proxy_mods/worker_module.py::updateWorkers"
+        IJ = "pandaserver/taskbuffer/db_proxy_mods/job_standalone_module.py::insertJobOutputReport"
+        fmt = "runtime(f'The worker was {worker_spec.status} while the job was {job_status} : {worker_spec.diagMessage}')"
+        def junction(owner, subject, line, outcome):
+            return N(owner=owner, subject=subject, branches=[N(line=line, outcome=outcome)])
+        wakers = [N(owner=UW, line=1016, value="failed"), N(owner=IJ, line=2078, value="failed")]
+
+        def read(diag, junctions):
+            RR.mapdump.fragment = lambda: N(junctions=junctions)
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args = N(subject="JobSpec.jobStatus")
+            r.data = {"classes": {"job": "JobSpec"}, "rows": {"job": {"taskBufferErrorDiag": {"value": diag}}}}
+            return r._waker_by_row_values(wakers)
+
+        base = [junction(UW, "JobSpec.taskBufferErrorDiag", 983, fmt),
+                junction(IJ, "JobSpec.jobStatus", 2070, "'failed'")]
+        got = {
+            "named": read("The worker was failed while the job was starting : pilot proxy invalid", base),
+            "other value": read("killed by the pilot", base),
+            "two match": read("The worker was failed while the job was starting : x",
+                              [*base, junction(IJ, "JobSpec.taskBufferErrorDiag", 2071, fmt)]),
+            "bare format": read("anything", [junction(UW, "JobSpec.taskBufferErrorDiag", 990, "runtime(f'{x}: {y}')")]),
+        }
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["named"] == ["pandaserver/taskbuffer/db_proxy_mods/worker_module.py::updateWorkers", 1016,
+                            "taskBufferErrorDiag", 983,
+                            "The worker was {worker_spec.status} while the job was {job_status} : {worker_spec.diagMessage}",
+                            ["failed", "starting", "pilot proxy invalid"]], got
+    assert got["other value"] is None and got["two match"] is None and got["bare format"] is None, got
+
+
 def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path):
     out = _ok(
         _run(
