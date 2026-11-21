@@ -9737,10 +9737,14 @@ def _down_hops(
     the function the object is in, what *carry* says it holds there, the calls handing it on (:func:`_handed_on`)
     reached by the calls *via* --, breadth first: each function a call lands in, given what the call hands it
     (:meth:`_Reading.given`), read once for the record, by the fewest calls; then the calls it hands it on to, up to
-    :data:`KEPT_DEPTH` calls down.  A function that neither persists the object nor hands it on is no hop (the
-    calling hop's *handed_to* names it).  *into* keeps each function's reading for a given across records."""
+    :data:`KEPT_DEPTH` calls down.  Each call handing it is a hop of its own, though another call landing in the same
+    function with the same given was read first: ``storeJobs`` starts its ``Setupper`` by ``thr.start()`` at 540 or
+    by ``Setupper(...).start()`` at 544, each a hop into ``run``, read once.  A function that neither persists the
+    object nor hands it on is no hop (the calling hop's *handed_to* names it).  *into* keeps each function's reading
+    for a given across records."""
     hops: list[KeptHop] = []
     seen: set[tuple] = set()
+    calls_seen: set[tuple] = set()
     queue = deque((via, file, carry, calls, KEPT_DEPTH) for via, file, carry, calls in starts)
     while queue:
         via, file, carry, calls, depth = queue.popleft()
@@ -9749,8 +9753,10 @@ def _down_hops(
             for target in placed.targets:
                 given = reading.given(carry, call, placed, target, False)
                 key = (target.file, getattr(target.func, "lineno", 0), frozenset(given.items()))
-                if key in seen:
+                if (id(call), key) in calls_seen:
                     continue
+                calls_seen.add((id(call), key))
+                first = key not in seen
                 seen.add(key)
                 if not given or depth <= 0:
                     hops.append(
@@ -9789,7 +9795,7 @@ def _down_hops(
                             handed_to=sorted({one.owner for _call, landed in onward for one in landed.targets}),
                         )
                     )
-                if onward:
+                if onward and first:
                     queue.append((at, target.file, inner, onward, depth - 1))
     return hops
 

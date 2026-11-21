@@ -69,6 +69,7 @@ from bamboo.codemap.models import (
     CHANGE_ESCAPED,
     CHANGE_INNER,
     CHANGE_METHOD,
+    CHANGE_ROW,
     CHANGE_STORE,
     CHANGE_UNREAD,
     FIELD_ANNOTATED,
@@ -3836,13 +3837,15 @@ def _written(
 def _object_ways(
     said: tuple[list[HeldSource], list[KeyStop]],
 ) -> tuple[list[HeldSource], list[KeyStop]]:
-    """A write's ways without what may change the object on them (*changes*): which object a name holds, not what it
-    holds -- a reader binding it to a guard's compares where the ways end; ways the same once bare are one."""
+    """A write's ways without what may change the object on them (*changes*) but a spec's row read (a change of kind
+    :data:`CHANGE_ROW`, ``job.pack(res)``): which object a name holds and which statement's rows fill it, not what
+    else it holds -- a reader binding it to a guard's compares where the ways end, or testing a row it saw against the
+    rows the object was filled from; ways the same once cut so are one, and ways filled from other rows stay apart."""
     sources: list[HeldSource] = []
     for one in said[0]:
-        bare = one.model_copy(update={"changes": []})
-        if bare not in sources:
-            sources.append(bare)
+        cut = one.model_copy(update={"changes": [change for change in one.changes if change.kind == CHANGE_ROW]})
+        if cut not in sources:
+            sources.append(cut)
     return sources, said[1]
 
 

@@ -4670,7 +4670,9 @@ class KeptHop(BaseModel):
     or a caller a hop reaches, hands to a call (:data:`KEY_HANDED`): each function the call lands in holds it in a
     parameter, its writes persisting it read as a caller's are, and a call it hands it to again one hop further
     down.  ``JobGenerator.doGenerate`` makes the jobs it sets ``prodSourceLabel`` on and returns them; its caller hands
-    them to ``TaskBuffer.storeJobs``, which hands each to ``insertNewJob``, whose ``INSERT`` persists it."""
+    them to ``TaskBuffer.storeJobs``, which hands each to ``insertNewJob``, whose ``INSERT`` persists it.  Each call
+    handing it is a hop: ``storeJobs`` starts its ``Setupper`` holding the jobs by ``thr.start()`` at 540 or by
+    ``Setupper(...).start()`` at 544, two hops into ``Setupper.run``."""
 
     way: str = Field(
         default="",
@@ -8106,7 +8108,9 @@ class WriteFrom(BaseModel):
     guard ``taskSpec.usePrePro()`` reads, so a reader holding both knows the guard reads the task whose ID the job is
     given.  ``setattr(o, "f", v)`` writes ``o``; a call of a method of the subject's class at the arm's line
     (``taskSpec.setOnHold()``) writes its receiver.  An SQL arm writes its statement's rows, and has none.  A way
-    says where it ends, not what may change the object on it (no *changes*): which object, not what it holds.
+    says where it ends and, of what may change the object on it (*changes*), only a spec's row read (kind ``row``):
+    which object, and which statement's rows fill it, not what else it holds.  ``finalizePendingJobs`` writes the
+    ``JobSpec()`` built at 4508, filled at 4509 by ``job.pack(res[0])`` from the rows its select read.
     """
 
     owner: str = Field(description="The function's owner, as the junction's (``file::name``).")

@@ -20762,6 +20762,64 @@ def test_an_object_returned_or_handed_on_names_the_writes_persisting_it_up_and_d
     ]
 
 
+_STARTED = '''
+import threading
+
+
+class Worker(threading.Thread):
+    def __init__(self, taskBufferIF, specs):
+        threading.Thread.__init__(self)
+        self.taskBufferIF = taskBufferIF
+        self.specs = specs
+
+    def run(self):
+        for spec in self.specs:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": spec.jediTaskID}, ["registered"])
+
+
+class Maker:
+    def hand(self, jediTaskID, joinThr):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        specs = []
+        specs.append(taskSpec)
+        if joinThr:
+            thr = Worker(self.taskBufferIF, specs)
+            thr.start()
+            thr.join()
+        else:
+            Worker(
+                self.taskBufferIF,
+                specs,
+            ).start()
+'''
+
+
+def test_each_call_handing_an_object_on_is_a_hop_though_another_lands_in_the_same_function_with_it(tmp_path):
+    """``storeJobs`` starts its ``Setupper`` holding the jobs by ``thr.start()`` or by ``Setupper(...).start()``,
+    either side of an if: both calls land in ``run`` with the same jobs, each a hop, and ``run`` is read once."""
+    rel = "pandajedi/jediorder/Maker.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _STARTED,
+        rel,
+        more={
+            "pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY,
+            "pandaserver/taskbuffer/db_proxy_mods/file_module.py": _FILE_PROXY,
+        },
+    )
+    lines = _STARTED.split("\n")
+    at = {text: next(n for n, line in enumerate(lines, 1) if line.strip().startswith(text)) for text in ("thr.start()", "Worker(", "self.taskBufferIF.setTaskStatus_JEDI(")}
+    (record,) = [one for one in froms if one.unread == KEY_HANDED and one.owner.endswith("::hand")]
+    assert [
+        (hop.way, hop.via, hop.owner.rpartition("::")[2], hop.held, [(w.statement, w.object) for w in hop.persisted])
+        for hop in record.kept_hops
+    ] == [
+        (HOP_HANDED, [f"{rel}:{line}"], "run", ["self.specs[*]"], [(at["self.taskBufferIF.setTaskStatus_JEDI("], "spec")])
+        for line in (at["thr.start()"], at["Worker("])
+    ]
+
+
 _SAVED_PROXY = _KEPT_PROXY.replace(
     "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n",
     "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n"

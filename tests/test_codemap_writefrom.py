@@ -37,6 +37,7 @@ SPEC = "pandaserver/taskbuffer/JediTaskSpec.py"
 JOB = "pandaserver/taskbuffer/JobSpec.py"
 GEN = "pandajedi/jediorder/JobGenerator.py"
 REFINER = "pandajedi/jedirefine/TaskRefinerBase.py"
+ROWS = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
 
 SOURCES = {
     SPEC: """\
@@ -122,6 +123,30 @@ SOURCES = {
                 else:
                     self.taskSpec.splitRule = self.taskSpec.splitRule.replace(rule_token, tmpStr)  # R2
         """,
+    ROWS: """\
+        class RowSpec(object):
+            _attributes = ("PandaID", "jobStatus")
+
+            def __init__(self):
+                for attr in self._attributes:
+                    object.__setattr__(self, attr, None)
+
+            def pack(self, values):
+                for i in range(len(self._attributes)):
+                    object.__setattr__(self, self._attributes[i], values[i])
+
+
+        class JobModule:
+            def finalize(self, res, other, pending: bool):
+                if pending:
+                    job = RowSpec()  # ROW_MADE
+                    job.pack(res[0])  # ROW_PACK
+                else:
+                    job = RowSpec()  # ROW_MADE2
+                    job.pack(other)  # ROW_OTHER
+                job.PandaID = 0
+                job.jobStatus = "failed"  # ROW_ARM
+        """,
 }
 
 #: (file, function, marker, subject, outcome) of each arm.
@@ -139,6 +164,7 @@ ARMS = (
     (SPEC, "setOnHold", "H1", "JediTaskSpec.status", "pending"),
     (REFINER, "setSplitRule", "R1", "JediTaskSpec.splitRule", "runtime(tmpStr)"),
     (REFINER, "setSplitRule", "R2", "JediTaskSpec.splitRule", "runtime(replace())"),
+    (ROWS, "finalize", "ROW_ARM", "RowSpec.jobStatus", "failed"),
 )
 
 
@@ -311,3 +337,18 @@ def test_every_way_of_a_write_ending_at_a_parameter_has_that_parameter_s_record(
     result = gates.guard_parameters_are_read(built)
     assert result.passed, result.failures
     assert result.checked >= 4
+
+
+def test_an_arm_s_object_filled_from_a_row_says_which_rows_fill_it_and_nothing_else_it_holds(built: MapFragment) -> None:
+    """``job.pack(res[0])`` fills the object ROW_ARM writes from the row it is handed (a spec's row read): its way keeps
+    that change, which names the rows -- finalizePendingJobs' ``JobSpec()`` filled from its select's row.  The
+    ``job.PandaID = 0`` between is not said, and the object filled from other rows is a way of its own."""
+    (job,) = _writes(built, ROWS, "ROW_ARM")
+    assert (job.role, job.expression) == (WRITE_OBJECT, "job")
+    rows = {one.line: [(change.at, change.kind, change.what) for change in one.changes] for one in job.sources}
+    assert rows == {
+        _line(ROWS, "ROW_MADE"): [(f"{ROWS}:{_line(ROWS, 'ROW_PACK')}", "row", "job.pack")],
+        _line(ROWS, "ROW_MADE2"): [(f"{ROWS}:{_line(ROWS, 'ROW_OTHER')}", "row", "job.pack")],
+    }
+    ((first,),) = [change.value for one in job.sources if one.line == _line(ROWS, "ROW_MADE") for change in one.changes]
+    assert (first.kind, first.name) == (KEY_PARAMETER, "res")
