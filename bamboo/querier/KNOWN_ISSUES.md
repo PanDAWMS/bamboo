@@ -1386,6 +1386,15 @@ way, was not reached: its branch is excluded -- doGenerate calls doGenerateBuild
 NR-J cloud's four arms leave doGenerate:1250 alone, the hand's WORLD branch, its other guards unread.  Not read: a
 method with arguments.  Where the map's rundef is not there (master's map before the train), nothing is read.
 
+*Changed (P35 (e), 2026-11-22, the investigator's u4 NR-J prodUserName, delegated design):* an arm left that writes
+its column as a copy of another column of the row's own class (the map's `passthrough(<Class>.<attr>)` outcome) did
+not write last where the rows file holds the two columns with different values: its branch is excluded
+(`Rerun._copies_another_value`).  The premise: the rows file's values are the row's as fetched, the copied column not
+rewritten after the copy (insertNewJob writes prodUserID before it, and nothing after the birth).
+NR-J-7424719827-prodUserName: insertNewJob's 3085 `job.prodUserName = job.prodUserID` is excluded and the answer is
+3082's `clean_user_id(job.prodUserID)`, shown in its run, in place of "one of 2 arms left, which the data does not
+decide".
+
 ### K39. S1 names what a mover's rows wait on only where the map states it, and does not ask whether it ran
 
 A mover's statement can select its rows by another column too, one other functions write: ContentsFeeder's 130

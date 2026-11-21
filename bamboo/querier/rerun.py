@@ -5748,6 +5748,11 @@ class Rerun:
             if question is not None and question.log.name in c.log_files:
                 self.touched.append((R.function(c.rel, c.func, c.lines), question))
         site_fn = R.function(chosen.candidate.rel, chosen.candidate.func, chosen.candidate.lines)
+        # P35 (e): an arm left that copies another column of the row (``passthrough(JobSpec.prodUserID)``) did not write
+        # last where the row holds the two columns apart -- insertNewJob's 3085 ``job.prodUserName = job.prodUserID``
+        if branch and (copied := self._copies_another_value(chosen.candidate.owner, chosen.line, q.subject)) is not None:
+            raise Excluded(T.at(self.hop, T.Said("it-copies-a-column-the-row-holds-apart", {
+                "fn": site_fn.shown, "line": chosen.line, "subject": q.subject, "copied": copied})))
         # an arm left by elimination with no pass of it at the window has no run to read up to (K47)
         at_fn = self._guard_at(w, site_fn) if question is not None else site_fn
         if w.via is not None and question is None:
@@ -17728,6 +17733,28 @@ class Rerun:
                     text += held[1] + after
                 out.add(text)
         return tuple(sorted(out)), used
+
+    def _copies_another_value(self, owner: str, line: int, subject: str) -> str | None:
+        """P35 (e) (the investigator's u4 NR-J prodUserName): the column of the row's own class the arm of *owner* at
+        *line* copies into *subject* (the map's ``passthrough(<Class>.<attr>)`` outcome), where the rows file holds the
+        two columns of the row with different values: a copy is equal to its source, so it was not the last write.  None
+        where the arm copies nothing, another class's column, or a value the rows file lacks."""
+        cls, _, attr = subject.partition(".")
+        outcome = next((str(b.outcome or "") for j in getattr(mapdump.fragment(), "junctions", None) or []
+                        if j.subject == subject and LK.norm(j.owner) == LK.norm(owner) for b in j.branches
+                        if b.line == line), "")
+        m = re.fullmatch(r"passthrough\((\w+)\.(\w+)\)", outcome)
+        if not m or m.group(1) != cls or m.group(2) == attr:
+            return None
+        entity = next((e for e, c in (self.data.get("classes") or {}).items() if c == cls), None)
+        raw = (self.data.get("rows") or {}).get(entity or "", {})
+
+        def value(name: str) -> object:
+            v = raw.get(name)
+            return v.get("value") if isinstance(v, dict) else v
+
+        mine, theirs = value(attr), value(m.group(2))
+        return f"{cls}.{m.group(2)}" if mine is not None and theirs is not None and str(mine) != str(theirs) else None
 
     def _callers_shut(self, owner: str, subject: str) -> list[T.Said] | None:
         """P43's second step: each way into *owner* the map names (its EnteredFrom, none open), a call whose path holds

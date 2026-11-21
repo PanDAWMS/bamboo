@@ -1471,6 +1471,35 @@ def test_p45_a_waker_whose_writes_print_nothing_is_named_by_the_row_s_value_in_i
     assert got["other value"] is None and got["two match"] is None and got["bare format"] is None, got
 
 
+def test_p35e_an_arm_copying_another_column_is_not_the_last_writer_where_the_row_holds_the_two_apart(tmp_path):
+    """P35 (e) (the investigator's u4 NR-J prodUserName): insertNewJob's 3085 copies prodUserID into prodUserName
+    (passthrough); the row holds the two columns with different values, so it did not write last.  The same value in
+    both, an arm that copies nothing, another class's column, or a value the rows file lacks: not read so."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        O = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::insertNewJob"
+        RR.mapdump.fragment = lambda: N(junctions=[N(owner=O, subject="JobSpec.prodUserName", branches=[
+            N(line=3082, outcome="runtime(CoreUtils.clean_user_id(job.prodUserID))"),
+            N(line=3085, outcome="passthrough(JobSpec.prodUserID)"),
+            N(line=3090, outcome="passthrough(JediTaskSpec.userName)")])])
+
+        def read(line, row):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.data = {"classes": {"job": "JobSpec"}, "rows": {"job": {k: {"value": v} for k, v in row.items()}}}
+            return r._copies_another_value(O, line, "JobSpec.prodUserName")
+
+        apart = {"prodUserName": "a", "prodUserID": "/x=b"}
+        print(json.dumps({"apart": read(3085, apart), "same": read(3085, {"prodUserName": "a", "prodUserID": "a"}),
+                          "no copy": read(3082, apart), "other class": read(3090, apart),
+                          "lacking": read(3085, {"prodUserName": "a"})}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"apart": "JobSpec.prodUserID", "same": None, "no copy": None, "other class": None, "lacking": None}, got
+
+
 def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path):
     out = _ok(
         _run(
