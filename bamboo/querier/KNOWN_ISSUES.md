@@ -1855,6 +1855,16 @@ after the turn's print (is_peeking), so a call taking it printed one.  A run nam
 lines, or in a turn row, is counted; one naming it once is said and not counted; a return before the loop read neither
 way leaves S3 unread, said.  NT-ready-late: the same 2245 calls, each naming the task in two or more lines.  Asking a
 single-line run's 'returning' line by its mark is not built.
+*Changed (S3c, 2026-11-21, P61's rest; the investigator's u19 NT-ready-late 2, the harness's shape):* which exit each
+call that left the loop before the row's turn took is read on the values it printed (`_left_exits`): for each `break`
+of the turn with a test, the rows that tell the test's names (`_exit_rows`) -- one outside the loop printing a name
+(3224 'start label=... nTasks=', 3532 'returning '), else the print just before the statement in the loop setting the
+name True (3508's 'memory limit exceeds ' before `memory_exceed = True`) -- asked by each call's exact mark and each
+row's message head (`_message_head`), one ask per machine over the stay, the strings sorted (the harness's
+read_asks wants them so; record.py splits a grep at 1000 strings).  A test the printed values make true names its
+break; a name no row prints, its setting print under the call's mark; a call that printed before the loop but nothing
+after it, a raise.  The counts are said; calls no record answers are asked and said.  NT-ready-late: 9 asks, 606 to
+882 strings each (3 a call), for the 2245 calls.
 
 *Changed (P17's second form, 2026-11-20, the investigator's u2 NT-passed-late 4):* where the selections passed over
 before the first take, and the take, fit the selecting function's own lock (`agents.lock_of`: `lockedTime < now - W`,

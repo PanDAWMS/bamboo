@@ -23296,6 +23296,63 @@ def test_s3b_a_call_that_may_have_returned_before_the_loop_is_not_counted(tmp_pa
     assert ", two or more times, so past its returns before the loop (" in said[1], said
 
 
+def test_s3c_each_left_call_s_exit_is_read_on_the_values_it_printed(tmp_path):
+    """S3c (P61's rest; the harness's shape): which exit each call that left the take loop before the row's turn took,
+    read on its own lines -- 'start nTasks=' before the loop and 'returning ' after it tell the break's test
+    (i_tasks >= nTasks) -- asked by the call's exact mark and each line's message head, one ask per machine, the strings
+    sorted.  A call with 'returning 2' after 'start nTasks=2' took the break; one with no line after the loop raised;
+    with no record the asks are kept and said."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_TAKE_LOOP)
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+
+    log("exits.log", ["pick < a 1 > start nTasks=2", "pick < a 1 > returning 2", "pick < a 2 > start nTasks=5"])
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log
+
+        R.ROWS_FROM = "walk"
+        fn = R.function("pandaserver/s.py", "pick", within=[])
+        loop = rerun._take_loop(fn, {"jediTaskID"})[0]
+        recs = read_log("exits.log").records
+        by_token = {}
+        for rec in recs:
+            by_token.setdefault(rec.token, []).append(rec)
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop, r.unanswered = [], "outside", [], {}, [], "U1", []
+        r.args = N(key="5")
+        asked = []
+        def ask(key, names, asking, owners, quiet=False, answer=True):
+            asked.append([asking.machine, list(asking.strings)])
+            if not answer:
+                return {}, [("ask", "")], {}
+            return {"a.log": [N(token=t, records=rs) for t, rs in by_token.items()]}, [], {}
+        r._ask = ask
+        left = [N(token="pick < a 1 >", machine="m1"), N(token="pick < a 2 >", machine="m1")]
+        got = {"read": T.text(r._left_exits(fn, loop, "pick", left, ["a.log"], "2026-01-01 00:00:00", "2026-01-01 00:01:00")),
+               "asks": asked[:]}
+        r._ask = lambda key, names, asking, owners, quiet=False: ask(key, names, asking, owners, quiet, answer=False)
+        got["asked"] = T.text(r._left_exits(fn, loop, "pick", left, ["a.log"], "2026-01-01 00:00:00", "2026-01-01 00:01:00"))
+        got["kept"] = len(r.unanswered)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    brk = next(i for i, line in enumerate(_TAKE_LOOP.splitlines(), 1) if line == "                break")
+    assert got["read"] == (f": by the values each call printed, 1 by break at {brk} (i_tasks >= nTasks), "
+                           "1 by a raise (no line after the loop)"), got
+    assert got["asks"] == [["m1", ["pick < a 1 > returning ", "pick < a 1 > start nTasks=", "pick < a 2 > returning ",
+                                    "pick < a 2 > start nTasks="]]], got
+    assert got["asked"] == ("; which exit each of them took is asked (2 call(s)), by each call's mark and the lines "
+                            "telling its exits, one ask on each of 1 machine(s)"), got
+    assert got["kept"] == 1, got
+
+
 def test_s3_calls_that_listed_the_row_and_left_the_loop_before_its_turn_end_the_branch(tmp_path):
     """S3: where the worker's list is made at several places, each of what one selecting function returned, that
     function's calls naming the row in the stay are read: a call whose records name it (listed) but hold none of the

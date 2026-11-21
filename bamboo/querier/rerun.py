@@ -2033,6 +2033,55 @@ def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[
     return None
 
 
+def _message_head(row: R.Row) -> str:
+    """The literal text *row*'s message begins with, before its first hole (``returning `` of ``f"returning {i_tasks}
+    tasks"``); "" where it begins with a hole or is not an f-string or a literal."""
+    call = getattr(row.stmt, "value", None)
+    arg = call.args[0] if isinstance(call, ast.Call) and call.args else None
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value
+    if isinstance(arg, ast.JoinedStr) and arg.values and isinstance(arg.values[0], ast.Constant):
+        return str(arg.values[0].value)
+    return ""
+
+
+def _exit_rows(fn: R.Function, loop: Any) -> list[tuple[int, str, list[R.Row], ast.expr]] | None:
+    """S3c (out/gm/qk-design.md, batch S; P61's rest): for each ``break`` of *loop*'s turn with a test, the rows a call
+    prints that tell the test's names: one outside the loop printing a name (3224 ``start ... nTasks={nTasks}`` before,
+    3532 ``returning {i_tasks} tasks`` after), else, for a name no row prints, the print just before the statement in
+    the loop that sets it ``True`` (3508's warning before ``memory_exceed = True``).  ``(break line, its test's text,
+    rows, the test)`` each; None where a test's name is told by none."""
+    inside = {id(n) for n in ast.walk(loop)}
+    out = []
+    for d, _ in _turn_exits(list(loop.body)):
+        if not isinstance(d, ast.Break):
+            continue
+        held = next((a for a in pathcond.ancestors(d) if isinstance(a, ast.If)), None)
+        if held is None:
+            return None
+        rows: list[R.Row] = []
+        for name in sorted({n.id for n in ast.walk(held.test) if isinstance(n, ast.Name)}):
+            printed = [r for r in fn.rows if id(r.stmt) not in inside and name in _row_names(r)]
+            if printed:
+                rows += printed
+                continue
+            setting = [a for a in ast.walk(loop) if isinstance(a, ast.Assign) and isinstance(a.value, ast.Constant)
+                       and a.value.value is True and any(isinstance(t, ast.Name) and t.id == name for t in a.targets)]
+            before = []
+            for a in setting:
+                block: list[ast.stmt] = next((getattr(b, f) for b in pathcond.ancestors(a) for f in ("body", "orelse")
+                              if a in (getattr(b, f, None) or [])), [])
+                i = block.index(a) if a in block else 0
+                row = fn.row_at(block[i - 1]) if i else None
+                if row is not None:
+                    before.append(row)
+            if not before:
+                return None
+            rows += before
+        out.append((d.lineno, ast.unparse(held.test), rows, held.test))
+    return out
+
+
 def _is_log_call(st: ast.stmt) -> bool:
     """Whether *st* is a logger's call (``tmp_log.debug(...)``): a print statement as the walk reads one."""
     return (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)
@@ -12582,6 +12631,7 @@ class Rerun:
             self.say(f"(S3) not read: each of {callee}'s {len(came)} call(s) naming the row in the stay came to its turn in "
                      f"the loop at {loop.lineno}; why each did not hand it on is not read here")
             return False
+        how = self._left_exits(sfn, loop, callee, left, files, since, before)
         self.end(T.Said("selections-left-before-the-row", {
             "caller": c.owner.split("::")[-1], "places": len(sels), "callee": callee, "n": len(left),
             "machines": len({r.machine for r in left}), "first": min(r.first for r in left)[:23],
@@ -12591,8 +12641,81 @@ class Rerun:
             "exits": [words for _, words in exits],
             "came": T.Said("calls-at-the-row-s-turn", {"items": [
                 T.Said("a-call-at-the-row-s-turn", {"machine": r.machine.split(".")[0], "at": r.first[:23]})
-                for r in sorted(came, key=lambda r: r.first)]}) if came else ""}))
+                for r in sorted(came, key=lambda r: r.first)]}) if came else "", "how": how}))
         return True
+
+    def _left_exits(self, sfn: R.Function, loop: Any, callee: str, left: list, files: list[str], since: str,
+                    before: str) -> T.Said | str:
+        """S3c (out/gm/qk-design.md, batch S; P61's rest, the investigator's NT-ready-late 2, the harness's shape): which
+        exit each call that left the loop before the row's turn took, read on the values it printed: each call's own
+        lines telling its breaks' tests (:func:`_exit_rows`), asked by the call's exact mark and the line's message head
+        (``getTasksToBeProcessed_JEDI < ... > returning ``), one ask per machine over the stay.  ``returning K`` with
+        ``start ... nTasks=N``, K >= N: the break at 3525; K < N with the warning before ``memory_exceed = True``: the
+        break at 3531; no ``returning`` line: a raise.  Counts said; calls whose lines no record holds are asked and
+        said so; "" where the exits' rows are not read."""
+        rows = _exit_rows(sfn, loop)
+        if not rows:
+            return ""
+        heads = {row.line: h for _, _, rs, _ in rows for row in rs if (h := _message_head(row))}
+        if not heads:
+            return ""
+        by_machine: dict[str, set[str]] = {}
+        for run in left:
+            by_machine.setdefault(run.machine, set()).update(f"{run.token} {h}" for h in heads.values())
+        found: dict[str, list] = {}
+        asked = 0
+        for machine, strings in sorted(by_machine.items()):
+            asking = W.Asking((since[:19], before[:19]), machine, T.Said("for-each-call-s-exit", {
+                "callee": callee, "machine": machine.split(".")[0], "n": len(strings) // max(len(heads), 1)}),
+                strings=tuple(sorted(strings)))
+            runs, missed, _ = self._ask(self.args.key, files, asking, {}, quiet=True)
+            if missed:
+                self._keep_unanswered(missed)
+                asked += 1
+                continue
+            for rs in runs.values():
+                for r in rs:
+                    found.setdefault(r.token, []).extend(r.records)
+        by_line = {line: next(r for _, _, rs, _ in rows for r in rs if r.line == line) for line in heads}
+        end = getattr(loop, "end_lineno", None) or loop.lineno
+        after = {line for line in by_line if line > end}
+        counts: dict[str, int] = {}
+        for run in left:
+            recs = found.get(run.token)
+            if recs is None:
+                continue
+            values: dict[str, str] = {}
+            seen_lines = set()
+            for rec in recs:
+                for line, row in by_line.items():
+                    if row.matches(rec, self.mode)[0]:
+                        seen_lines.add(line)
+                        values.update({k: str(v).strip() for k, v in row.capture(rec).items() if v is not None})
+            kind = "not read"
+            env = E.Env()
+            for name, text in values.items():
+                env.put_printed(name, text, "printed by the call")
+            for line, text, rs, test in rows:
+                if not any(r.line in seen_lines for r in rs):
+                    continue
+                names = {n.id for n in ast.walk(test) if isinstance(n, ast.Name)}
+                if names & set(values):
+                    if E.truth(test, {}, env) is True:
+                        kind = f"break at {line} ({text})"
+                        break
+                else:
+                    # a name no row prints: the print just before its setting was printed under the call's mark
+                    kind = f"break at {line} ({text})"
+                    break
+            if kind == "not read" and after and not seen_lines & after and seen_lines:
+                kind = "a raise (no line after the loop)"
+            counts[kind] = counts.get(kind, 0) + 1
+        unasked = sum(1 for run in left if run.token not in found)
+        if not counts:
+            return T.Said("exits-all-asked", {"n": unasked, "machines": asked}) if asked else ""
+        return T.Said("left-by-exits", {
+            "counts": [f"{n} by {k}" for k, n in sorted(counts.items(), key=lambda kv: -kv[1])],
+            "asked": T.Said("exits-asked", {"n": unasked, "machines": asked}) if asked else ""})
 
     def _take_process(self, sel, machine: str, start: str, at: str, until: str) -> T.Said | str:
         """S1 (out/gm/qk-design.md, batch S; P17's rest, the investigator's NT-prepared-late 3 and NT-passed-late 4):
