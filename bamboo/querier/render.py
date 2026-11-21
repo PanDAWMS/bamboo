@@ -730,6 +730,21 @@ TEMPLATES: dict[str, str] = {
     "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{counted}{clock}",
     # what an attribute's END leaves unread of its value reaching the row (KNOWN_ISSUES.md K41)
     "row-written-later-not-read": "; its row is written by a later statement or call, which is not read (KNOWN_ISSUES.md K41)",
+    "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "
+                                       "write saving it, {n} way(s) of the object not followed (as {first}) (KNOWN_ISSUES.md K41)"),
+    # P57: the map's saves of the arm's column (rerun._row_saves_said)
+    "row-saved-by": "; its row is written by {saves}{dropping}{open}",
+    "saves-several": "one of {saves:join=; } (which one this run took is not read)",
+    "a-row-save": "{func}:{lines:join=, } ({tables:join=, }){takes}{ways}",
+    "a-row-save-lines": "{func}:{lines:join=, } ({tables:join=, }; the lines this run passed are not read){takes}{ways}",
+    "save-takes-changed": ", where the arm's value changed the column (it writes the changed fields)",
+    "save-takes-either": ", all the fields or the changed ones by run",
+    "save-takes-unread": ", which fields it takes not read",
+    "save-by-a-way": ", the object {way} via {via}",
+    "save-by-ways": ", the object reaching it by {n} ways, the shortest {way} via {via}",
+    "saves-dropping": "; {saves:join=, } take(s) the field back out before writing",
+    "saves-all-drop": "; the writes persisting its object ({saves:join=, }) take the field back out: none writes its column (KNOWN_ISSUES.md K41)",
+    "saves-open": "; {n} way(s) of the object not followed (as {first})",
     "failure-caught-not-read": "; its statement's failure is caught in {fn} (except at {line}) and the call returns: that it "
                                "wrote is not read (KNOWN_ISSUES.md K41)",
     "the-answer-to-holding-the-column-s": "the answer to {ask!r} holding the column(s) {lacking} (it holds {held}; run the SQL above)",

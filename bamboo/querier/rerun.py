@@ -2444,11 +2444,70 @@ def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any) -> T.S
     if branch is None:
         return ""
     if not any(o.why == REWRITE_NOT_ATTRIBUTE for o in branch.rewrites_open or []):
-        return T.Said("row-written-later-not-read")
+        return _row_saves_said(subject, owner, line) or T.Said("row-written-later-not-read")
     if via is None:
         return ""
     handler = H.leave(fn.node, f"call at {line}")[2]
     return T.Said("failure-caught-not-read", {"fn": fn.shown, "line": handler.lineno}) if handler is not None else ""
+
+
+def _row_saves_said(subject: str, owner: str, line: int) -> T.Said | None:
+    """P57 (the map's RWP-1, ``bamboo.codemap.saves.row_saves``): the writes that save an attribute arm's column on its
+    row, said in place of K41's "not read" -- one of the arm's own function (``insertNewJob``'s 3082 -> its INSERT at
+    3200 into jobsDefined4) or of a caller or callee holding the object (``extractCommon``'s 127 -> ``runImpl``'s
+    flushes at 226, 263, ...), one per statement, with what it takes: a write of the changed fields saves the column
+    only where the arm's value changed it; one taking the field back out (``dropped``) saves it nowhere and is said
+    apart.  Which of several a run took is not read (its records would tell).  None where the map holds no such reading
+    (a tree before it) or names no save: K41's sentence stands."""
+    try:
+        saves = importlib.import_module("bamboo.codemap.saves")
+    except ImportError:
+        return None
+    fragment = mapdump.fragment()
+    if fragment is None or not hasattr(fragment, "key_froms"):
+        return None
+    found, opened = saves.row_saves(fragment, subject, _bare(owner), line)
+
+    def shown(o: str) -> str:
+        file, _, func = o.partition("::")
+        return f"{Path(file).name}::{func}"
+
+    first = f"{shown(opened[0].owner)}:{opened[0].line} ({opened[0].why})" if opened else ""
+    if not found:
+        # no save named: K41's sentence, with where the map's reading of the object stopped where it says so
+        return T.Said("row-written-later-not-followed", {"n": len(opened), "first": first}) if opened else None
+
+    by: dict[tuple[str, int], list[Any]] = {}
+    for save in found:
+        by.setdefault((save.owner, save.statement), []).append(save)
+    # statements of one function with the same tables, takes and ways are said once, their lines together
+    alike: dict[tuple, list[int]] = {}
+    dropping: list[str] = []
+    for (o, statement), group in by.items():
+        if all(save.dropped for save in group):
+            dropping.append(f"{shown(o)}:{statement}")
+            continue
+        takes = frozenset(save.takes for save in group if not save.dropped)
+        hops = sorted((save for save in group if save.kind == "hop"), key=lambda save: len(save.via))
+        via = " -> ".join(Path(site.rpartition(":")[0]).name + ":" + site.rpartition(":")[2] for site in hops[0].via) if hops else ""
+        tables = tuple(sorted({t for save in group for t in save.tables}))
+        alike.setdefault((o, tables, takes, len(hops), hops[0].way if hops else "", via), []).append(statement)
+    kept: list[T.Said] = []
+    for (o, tables, takes, n, way, via), statements in alike.items():
+        how: T.Said | str = ("" if takes == {"all"} else T.Said("save-takes-changed") if takes == {"changed"}
+                             else T.Said("save-takes-unread") if "" in takes else T.Said("save-takes-either"))
+        ways: T.Said | str = ("" if not n else T.Said("save-by-a-way", {"way": way, "via": via}) if n == 1
+                              else T.Said("save-by-ways", {"n": n, "way": way, "via": via}))
+        # several lines of one function: the run passed one or more of them, which is not read (each is a way out of it)
+        kept.append(T.Said("a-row-save" if len(statements) == 1 else "a-row-save-lines",
+                           {"func": shown(o), "lines": [str(s) for s in sorted(statements)], "tables": list(tables),
+                            "takes": how, "ways": ways}))
+    if not kept:
+        return T.Said("saves-all-drop", {"saves": dropping})
+    return T.Said("row-saved-by", {
+        "saves": kept[0] if len(kept) == 1 else T.Said("saves-several", {"saves": kept}),
+        "dropping": T.Said("saves-dropping", {"saves": dropping}) if dropping else "",
+        "open": T.Said("saves-open", {"n": len(opened), "first": first}) if opened else ""})
 
 
 def _clock_premise(chosen: Any) -> T.Said | str:

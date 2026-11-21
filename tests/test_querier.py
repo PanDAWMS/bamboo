@@ -12046,6 +12046,71 @@ def test_an_attribute_end_says_what_it_leaves_unread_of_its_value_reaching_the_r
     assert got["no branch"] == ""
 
 
+def test_an_attribute_end_names_the_writes_the_map_says_save_its_column(tmp_path):
+    """P57 (the map's RWP-1, saves.row_saves): K41's "not read" gives way to the writes saving the arm's column --
+    an own INSERT; a caller's flushes, one function's statements alike said once with their lines; a write of the
+    changed fields with that premise; one taking the field back out said apart, and alone as writing none; the ways not
+    followed counted.  Where the map names no save, or has no such reading, K41's sentence stands."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json, sys
+            from types import SimpleNamespace as N
+            from bamboo.querier import mapdump, rerun
+
+            def save(kind, owner, statement, tables, takes="all", dropped=False, way="", via=()):
+                return N(kind=kind, owner=owner, statement=statement, tables=tuple(tables), takes=takes, dropped=dropped,
+                         way=way, via=tuple(via))
+
+            got_saves = {
+                ("T.a", "p/j.py::insert", 5): ([save("own", "p/j.py::insert", 20, ["jobsDefined4"])], []),
+                ("T.b", "p/r.py::extract", 7): ([save("hop", "p/t.py::runImpl", s, ["JEDI_Tasks"], "changed", way="kept",
+                                                      via=["p/t.py:11"]) for s in (30, 40)]
+                                                + [save("hop", "p/t.py::runImpl", 50, ["JEDI_Tasks"], "changed", True, "kept", ["p/t.py:11"])],
+                                                [N(owner="p/r.py::extract", line=9, why="handed to a call", via=(), handed_to=("x",))]),
+                ("T.c", "p/r.py::extract", 8): ([save("hop", "p/t.py::runImpl", 30, ["JEDI_Tasks"], "changed", True, "kept", ["p/t.py:11"])], []),
+                ("T.d", "p/s.py::setup", 3): ([save("hop", "p/b.py::activateJobs", 60, ["jobsDefined4"], "either", way="handed",
+                                                    via=["p/s.py:4", "p/b.py:5"]),
+                                               save("hop", "p/b.py::activateJobs", 60, ["jobsDefined4"], "either", way="handed", via=["p/s.py:6"])], []),
+                ("T.f", "p/s.py::assign", 4): ([], [N(owner="p/s.py::assign", line=398, why="handed to a call", via=(), handed_to=("c",))]),
+            }
+            sys.modules["bamboo.codemap.saves"] = N(row_saves=lambda fragment, subject, owner, line: got_saves.get((subject, owner, line), ([], [])))
+            junctions = [N(subject=s, owner=o.replace("::", "::C."), branches=[N(line=l, rewrites_open=[N(why="row_key")])])
+                         for (s, o, l) in [*got_saves, ("T.e", "p/r.py::extract", 2)]]
+            mapdump._FRAGMENT[:] = [N(junctions=junctions, key_froms=[])]
+
+            def said(subject, owner, line):
+                got = rerun._store_unread(subject, owner.replace("::", "::C."), line, None, None)
+                return rerun.T.text(got) if got else ""
+
+            out = {"own": said("T.a", "p/j.py::insert", 5), "hops": said("T.b", "p/r.py::extract", 7),
+                   "dropped": said("T.c", "p/r.py::extract", 8), "either, two ways": said("T.d", "p/s.py::setup", 3),
+                   "no save": said("T.e", "p/r.py::extract", 2), "no save, a way open": said("T.f", "p/s.py::assign", 4)}
+            mapdump._FRAGMENT[:] = [N(junctions=junctions)]
+            out["no reading"] = said("T.a", "p/j.py::insert", 5)
+            print(json.dumps(out))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    k41 = "; its row is written by a later statement or call, which is not read (KNOWN_ISSUES.md K41)"
+    assert got["own"] == "; its row is written by j.py::insert:20 (jobsDefined4)", got
+    assert got["hops"] == ("; its row is written by t.py::runImpl:30, 40 (JEDI_Tasks; the lines this run passed are not read), "
+                           "where the arm's value changed the column "
+                           "(it writes the changed fields), the object kept via t.py:11; t.py::runImpl:50 take(s) the field back "
+                           "out before writing; 1 way(s) of the object not followed (as r.py::extract:9 (handed to a call))"), got
+    assert got["dropped"] == ("; the writes persisting its object (t.py::runImpl:30) take the field back out: none writes its "
+                              "column (KNOWN_ISSUES.md K41)"), got
+    assert got["either, two ways"] == ("; its row is written by b.py::activateJobs:60 (jobsDefined4), all the fields or the changed "
+                                       "ones by run, the object reaching it by 2 ways, the shortest handed via s.py:6"), got
+    assert got["no save"] == k41 and got["no reading"] == k41, got
+    # no save named, where the map says where its reading of the object stopped
+    assert got["no save, a way open"] == ("; its row is written by a later statement or call, which is not read: the map names no "
+                                          "write saving it, 1 way(s) of the object not followed (as s.py::assign:398 (handed to "
+                                          "a call)) (KNOWN_ISSUES.md K41)"), got
+
+
 _TURNS = """
 class Proxy:
     def __init__(self):

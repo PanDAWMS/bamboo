@@ -1655,10 +1655,36 @@ Measured as km1 (this on pm1's tree: codemap-xxiv bf88f71 + K60 + K61 + K62, dum
 - No outcome's kind, code or step moves, so the answers by question stay 31.  40 END lines take the attribute arm's
   phrase, an ended arm's inside a one-of among them; 4 take the caught statement's (superStatus, except at 942).
 
+*Changed (P57, 2026-11-21, the map's RWP-1 `bamboo.codemap.saves.row_saves`, codemap-xlvii a29fdbe):* an attribute
+arm's END names the writes the map says save its column on the row, in place of "a later statement or call, which is
+not read" (`_row_saves_said`): the arm's own function's statement (insertNewJob's INSERT at 3180 into jobsDefined4), or
+a caller's or callee's holding the object, with the way the object reaches it (kept, or handed along calls; the
+shortest said, and how many).  A write of the changed fields saves the column only where the arm's value changed it,
+said as a premise; one taking the field back out before writing is said apart, and where every write does, the END
+says none writes the column.  One function's several save lines are said together, and which of them the run passed
+is not read; several functions are said as one of them, which one the run took not read (the run's prints would tell:
+not asked yet).  The ways of the object the map does not follow (handed to a call, kept in what it was handed, too
+deep) are counted with the first; where the map names no save but such a way, K41's sentence says where its reading
+stopped.  A dump without the reading, or no save and no open way: K41's sentence as before.
+
+Measured as p57m (the 63 cases of T138 whose END is K41's attribute sentence; base: the map's tree-rwp with 10bffb1's
+querier, new: with this; dumps x18ad and x18as), then p57c and p57d on the reworded querier:
+- No run crashed; the asks and rows_asks files are the same; result.json moves in the END's store record and the
+  querier's inputs only.
+- 84 ENDs in 60 cases name saves: one function's for 64 (15 with every way of the object followed), one of 4 to 7
+  for 20 (JobGenerator's arms: TaskBuffer's activateJobs, keepJobs, ... reached through setupper).  69 leave ways
+  unfollowed, most "too deep" at JobGenerator doGeneratePrePro 2230 and "handed to a call" at TaskRefinerBase
+  extractCommon 139 (its JediTaskSpec setters).
+- 3 cases name no save: NR nInputDataFiles (correct_lfn 1350's `+=` on a loop element, which the map does not read
+  yet: RWP-2), NR computingSite (assign_dispatch_data_blocks 398 hands the job to checkJobDestinationSE) and MR
+  inputFileType (set_input_output_file_types 1137 keeps it in what it was handed); they say where the reading stopped.
+
 *Shows:* H2's verdicts: P's reason, and "read with the other verdicts: a call reaching no writer of '<value>' left
-standing does not write it" for a positive of the second P; an attribute's END, what it leaves unread of the row.
+standing does not write it" for a positive of the second P; an attribute's END, the writes saving its row or what it
+leaves unread of it.
 *Revisit:* when a pass's runs of a called function's log are read as the caller's (K21's join, inside the call); when
-the map holds a call's write conditions; when RD lands.
+the map holds a call's write conditions; when RD lands; when the map follows the saves' open ways, and when a run's
+prints are asked for which of several saves it took (P57).
 
 ### K42. A record two rows print alike proves neither, of one function or of two, and rule 6 reads a caller's guard on any object of the class
 
