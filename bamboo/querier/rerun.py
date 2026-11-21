@@ -9297,6 +9297,11 @@ class Rerun:
                     if not of_mover(run, owner):
                         continue
                     for p in passes_of(fn, run, self.mode)[0]:
+                        # W16 (the investigator's u18): a pass holding no record of the key is another call's -- a mark
+                        # the calls share glues them (insertTaskParamsPanda's other tasks' incexec writes at 16:16:38
+                        # and 16:16:43, read as NT-toincexec-late's): only a pass of the key writes for it
+                        if not p.found_by:
+                            continue
                         sn = R.claim([R.seen(fn, p, self.mode)])[0]
                         for line in wlines:
                             stmt = R.statement_at(fn.node, line)

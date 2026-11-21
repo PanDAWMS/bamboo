@@ -2140,6 +2140,14 @@ hand ("process_job_report moved it on 16 s after insertJobOutputReport:2106 wrot
 NT-toincexec-late asks one mark (insertTaskParamsPanda's) where it asked eight; the other A2 cases measured say only
 the door's notes otherwise.
 
+*Changed (W16, 2026-11-21, the investigator's u18):* that one mark is shared by insertTaskParamsPanda's calls, so its
+run glued other tasks' calls, and A2 read their incexec writes (16:16:38, 16:16:43 on aipanda095) as
+NT-toincexec-late's: its branch ended "retryTask_JEDI moved it on 2 s after insertTaskParamsPanda:3852 wrote a row for
+it ... at 16:16:43".  The records show the task's own write at 16:16:33,895, before the stay.  A pass of a waker's run
+holding no record of the key is another call's: only a pass of the key (its `found_by` not empty) writes for it.
+NT-toincexec-late's branch now stops on no write for the key in the stay (K55); the TaskCommando worker's order, the
+hand's step (P78), is not read.  Measured on the 8 of the 47 reaching A2's writes: only NT-toincexec-late moves.
+
 *Changed (P47, 2026-11-20, the investigator's u1 NT-toabort-late 8, delegated design; the map's MSG, bf49753):* where
 the worker an agent's cycles hand their parts to is handed parts another way too (`agents.Selection.others`), a way in
 a message processor's file is read in the map's message receivers (`message_ways`, `MapFragment.message_receivers`):

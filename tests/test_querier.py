@@ -22918,3 +22918,62 @@ def test_a_callee_behind_a_factory_runs_only_for_the_rows_its_choice_hands_it_ou
     assert got["anal for user"] is None and got["prod for managed"] is None, got
     assert got["no plugin"] is None and got["label unknown"] is None, got
     assert got["unread mark"] is True and got["read mark"] is False, got
+
+
+_WAKER_SHARED = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def insertCmd(self, taskID, cmd):
+        self.logger.debug("start")
+        sql = "INSERT INTO PRODSYS_COMM (comm_task, comm_cmd) VALUES (:id, :cmd)"
+        self.cur.execute(sql, {":id": taskID, ":cmd": cmd})
+        self.logger.debug(f"inserted {cmd} jediTaskID={taskID}")
+"""
+
+
+def test_w16_a_wakers_pass_holding_no_record_of_the_key_writes_nothing_for_it(tmp_path):
+    """W16 (the investigator's u18, NT-toincexec-late): A2 read a waker's writes off the passes of its runs asked by the
+    key; insertTaskParamsPanda's mark is shared by its calls, so the run glued other tasks' calls, and their incexec
+    writes (16:16:38, 16:16:43) were read as the key's.  A pass holding no record of the key is another call's: only a
+    pass of the key writes for it."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "w.py").write_text(_WAKER_SHARED)
+    lines = _WAKER_SHARED.splitlines()
+    write = lines.index('        self.cur.execute(sql, {":id": taskID, ":cmd": cmd})') + 1
+    (tmp_path / "w.log").write_text("".join(
+        f"2026-01-01 00:00:0{n},00{n} panda.log.X: DEBUG    <M> {t}\n" for n, t in enumerate(
+            ["start", "inserted incexec jediTaskID=7", "start", "inserted incexec jediTaskID=5"])))
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        run, = runs_for(read_log("w.log"), "5")
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.unanswered, r.mode = [], "A2", [], "outside"
+        r.files_of = lambda owner, files, lines: ["w.log"]
+        r.logs = N(names=lambda files: list(files))
+        prints_of = R._prints_of
+        R._prints_of = lambda owner, lines=(): N(statements=[N(log_files=["w.log"])]) if lines else prints_of(owner, lines)
+        r._ask = lambda key, names, asking, owners=None, quiet=False: ({"w.log": [run]}, [], {})
+        r._searched_whole = lambda *a, **k: {"held": True, "why": ""}
+        rerun.every_log_asked = lambda owner, lines, to_hand: {"held": True, "why": ""}
+        rerun.cut_runs = lambda runs, names, owner: []
+        rerun.of_mover = lambda run, owner: True
+        rerun.passes_of = lambda fn, run, mode: ([run.part(0, 2), run.part(2, 4)], "")
+        w = N(owner="pandaserver/w.py::Proxy.insertCmd", line=WRITE, value="")
+        writes, missed, why = r._waker_writes([w], "5", "2026-01-01 00:00:00", "2026-01-01 00:00:09", "sel@1", {"incexec"}, quiet=True)
+        print(json.dumps({"writes": [[str(t), p.records[0].stamp, line, shown] for t, p, _, line, shown in writes],
+                          "found": [len(p.found_by) for p in rerun.passes_of(None, run, "")[0]], "why": why}))
+        """.replace("WRITE", str(write))))
+    got = json.loads(out.splitlines()[-1])
+    # the run glues both calls; only the second pass holds the key's record
+    assert got["found"] == [0, 1], got
+    assert got["why"] is None and len(got["writes"]) == 1, got
+    assert got["writes"][0][1] == "2026-01-01 00:00:02,002" and got["writes"][0][2] == write, got
+    assert got["writes"][0][3] == ["incexec"], got
