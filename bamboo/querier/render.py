@@ -561,7 +561,11 @@ TEMPLATES: dict[str, str] = {
     # P45: the key handed in by the callers a selection's rows reach (rerun._waker_turn, agents.crossed_readers)
     "handed-on-by": "handed on by {callers:join=, }, which its rows reach",
     "the-key-from-the-callers": "its writes carry no key of their own (the object is handed in): that the key is a row {reader} selects is read from the map's crosses_to to {callers:join=, }",
-    "ran-on-a-row-its-wakers-wrote": "{mover} moved it on {after} s after {waker}:{line} wrote {what} at {at} on {machine}{through}: it takes the row only by the rows {reader} selects ({column}); {earlier}; premises: {premises:join=; }",
+    "ran-on-a-row-its-wakers-wrote": "{mover} moved it on {after} s after {waker}:{line} wrote {what} at {at} on {machine}{through}: it takes the row only by the rows {reader} selects ({column}); {earlier}{lock}; premises: {premises:join=; }",
+    "lock-not-given-back": "; it was not taken sooner: its pass comes only after {caller} takes the row's lock by {taker} (else {exit} under '{test}'), which takes a row only where {clock} (the clock less {per} s per {needs:join=, }); the first pass a take of the key went on to, {work} on {first_on} from {first_at}, printed {printed:join=, } and none of its ways' prints whole ({ways:join=; }): it reached no exit the map reads (cut, or left by an exception no handler of it caught), so none of the lock's releases ({releases:join=, }) ran; the next such pass, on {next_on} from {next_at}, came {gap} s after it (LKW)",
+    "a-way-with-its-prints": "{way}: {prints:join=, }",
+    "moved-after-a-lock-not-given-back": "{mover} moved it on at {moved}{lock}",
+    "over-the-stay-for-the-lock-s-work": "over the stay from {start} to {end}, for the passes of {work} the lock's take goes on to",
     "a-row-holding": "a row for it holding {subject}={value}",
     "a-row-for-it": "a row for it",
     "through-the-entry": ", entered from {entries:join=, }",

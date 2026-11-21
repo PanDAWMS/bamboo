@@ -23311,6 +23311,58 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
         assert got[name] is None, (name, got)
 
 
+def test_lkw_a_lock_take_on_the_way_in_and_the_works_ways_are_read_from_the_maps_records(tmp_path):
+    """LKW (P55's querier side; the map's 1ea7d95): add_main's turn leaves at continue@123 under 'not got_lock', a name
+    the map binds only to True / False, and calls lockJobOutputReport on every way; the turn's pass-through calls
+    AdderGen.run on every way; lockJobOutputReport's read has a clock term: that is the take on the way in to
+    AdderGen.run and process_job_report.  A guard bound to other values, a read with no clock term, or a turn not
+    calling the chain: no take.  AdderGen.run's ways are its returns, its uncaught raises and its body's fall-offs --
+    not a caught raise, not a continue."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import locks as LK
+
+        CALLER, TAKER = "p/add_main.py::run", "p/js.py::JobStandaloneModule.lockJobOutputReport"
+        WORK, UNLOCK, DELETE = "p/adder_gen.py::AdderGen.run", "p/js.py::JobStandaloneModule.unlockJobOutputReport", "p/js.py::JobStandaloneModule.deleteJobOutputReport"
+        clock = N(node="compare", subject="Job_Output_Report.lockedTime", items=[],
+                  values=[N(kind="bind", base="naive_utcnow", scale_seconds=-60.0, needs=["lockJobOutputReport.time_limit"])])
+        def fragment(guard=("False", "True"), tree=clock, work=WORK):
+            return N(
+                exit_keeps=[N(owner=CALLER, exit="continue@123", under=121, under_test="not got_lock", must_calls={TAKER: [115]},
+                              turns=[N(loop=106)]),
+                            N(owner=WORK, exit="return@140", under=0, before=[105], must_calls={}, may_calls={}, caught=0, turns=[]),
+                            N(owner=WORK, exit="raise@141", under=0, before=[105], must_calls={}, may_calls={}, caught=150, turns=[]),
+                            N(owner=WORK, exit="continue@142", under=0, before=[], must_calls={}, may_calls={}, caught=0, turns=[N(loop=139)])],
+                guard_froms=[N(owner="p/add_main.py::main.AdderThread.run", test_line=121,
+                               sources=[N(kind="constant", name=g) for g in guard])],
+                fall_offs=[N(owner=CALLER, loop=106, after=152, before=[], must_calls={work: [150], TAKER: [115]}, may_calls={}),
+                           N(owner=WORK, loop=0, after=125, before=[105, 115, 118], must_calls={"p/adder_gen.py::AdderGen.process_job_report": [114]},
+                             may_calls={DELETE: [122]}),
+                           N(owner=WORK, loop=0, after=132, before=[128, 130], must_calls={UNLOCK: [132]}, may_calls={}),
+                           N(owner=WORK, loop=139, after=143, before=[], must_calls={}, may_calls={})],
+                read_sites=[N(owner="panda:p/js.py::lockJobOutputReport", anchor=N(line_start=2244),
+                              condition_trees=[N(entry="lockedBy IS NULL OR lockedTime<:lockedTime", tree=N(node="any", values=[], items=[tree]))])])
+
+        chain = ["p/adder_gen.py::process_job_report", "p/adder_gen.py::run"]
+        got = {}
+        t = LK.lock_take(fragment(), chain)
+        got["take"] = [LK.shown(t.caller), LK.norm(t.taker), t.exit, t.test, LK.shown(t.work), t.site, t.column, t.per, list(t.needs)]
+        got["other guard"] = LK.lock_take(fragment(guard=("None", "True")), chain)
+        got["no clock"] = LK.lock_take(fragment(tree=N(node="null", subject="Job_Output_Report.lockedBy", values=[], items=[])), chain)
+        got["other work"] = LK.lock_take(fragment(work="p/other.py::Other.run"), chain)
+        got["ways"] = [[w.words, list(w.before), [LK.norm(c) for c in w.must], [LK.norm(c) for c in w.may]] for w in LK.ways_of(fragment(), WORK)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["take"] == ["add_main.py::run", "js.py::lockJobOutputReport", "continue@123", "not got_lock", "AdderGen.run", 2244,
+                           "Job_Output_Report.lockedTime", -60.0, ["lockJobOutputReport.time_limit"]], got
+    assert got["other guard"] is None and got["no clock"] is None and got["other work"] is None, got
+    assert got["ways"] == [["return@140", [105], [], []],
+                           ["the end after 125", [105, 115, 118], ["adder_gen.py::process_job_report"], ["js.py::deleteJobOutputReport"]],
+                           ["the end after 132", [128, 130], ["js.py::unlockJobOutputReport"], []]], got
+
+
 def test_s1_a_take_s_process_replaced_before_it_handed_the_row_on(tmp_path):
     """S1 (batch S, P17's rest; the investigator's NT-prepared-late 3): the selecting call's runs carry the agent
     process's own mark in a hole of their mark, the hole the map says holds a field of the agent's class

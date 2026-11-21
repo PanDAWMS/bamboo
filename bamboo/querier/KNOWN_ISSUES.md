@@ -1973,6 +1973,23 @@ reads is the table between the act and the mover (tmaeno, 2026-11-15).  A stuck 
 window's end, the statuslog's as_of: none in it stops the branch the same way (MT-exhausted-stuck: no command row for
 the task from 08:31:31 to 13:58:02); a write in it with the value not moved on is not read here (U1 as before).
 
+*Changed (LKW, 2026-11-21, out/gm/qk-design.md "LKW", delegated design; the map's ExitKeeps / FallOff / GuardFrom of
+codemap 1ea7d95):* where no pass of a late mover took the row before the one that moved it on, its way in is read for
+a take of a lock row (`locks.lock_take`): an exit of a caller's turn under a test the map binds only to True and False,
+that calls on every way a taker whose read of the row has a clock term, where the same turn's pass-through calls the
+mover or a caller the map enters it from (add_main's run: `lockJobOutputReport`, `continue` at 123, then
+`AdderGen.run`).  The work's runs of the key are asked over the stay on every machine (`Rerun._lock_story`); the first
+pass the take went on to that printed none of its ways' prints whole (`locks.ways_of`: its returns, its raises no
+handler of it catches, its body's fall-offs) reached no exit the map reads, so none of the lock's releases -- the ways'
+callees the lock table's entity names in `updated_by` / `deleted_by`, the taker aside -- ran.  The END (A2's, or its
+own where no waker reading ends the branch) names the take, the clock term, that pass, the next one and the gap, and
+drops A2's premise that the mover's first pass after the write took it.  VJ-holding-late-7434169533: AdderGen.run on
+aipanda097 from 09:53:29,700 printed 105 and none of its ways' prints whole; the next pass, on aipanda098 from
+10:03:40,515, came 611 s after it, the lock's ten minutes.  A first pass whose prints cover a way, fewer than two
+passes, a log not to hand, a stay not searched whole or an ask no record answers (kept for the next round) leaves the
+branch as before.  The ten minutes are not said: `time_limit` comes from a closure's local (add_main's
+`lock_interval = 10` at 57), which no ParameterFrom reads, so the END names the parameter only.
+
 *Changed (P45, 2026-11-18, out/gm/qk-design.md "P45", delegated design):* A2 also reads a mover whose writes carry no key
 of their own -- no KeyFrom of them has a source, and one keeps the object it was handed -- by the selections on another
 table whose rows the map's `crosses_to` hands to the mover or a caller of it within two calls (`agents.crossed_readers`;

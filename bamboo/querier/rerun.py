@@ -135,6 +135,7 @@ from bamboo.querier import held as HD
 from bamboo.querier import heldcol as HC
 from bamboo.querier import hop as HOP
 from bamboo.querier import key_holes as KH
+from bamboo.querier import locks as LK
 from bamboo.querier import map_reach as MR
 from bamboo.querier import mapdump
 from bamboo.querier import outbound as O
@@ -9323,7 +9324,9 @@ class Rerun:
                 moving = [p for p in found if p.last[:19] >= q.before]
                 found = [p for p in found if p.last[:19] < q.before]
                 self.say(f"{len(moving)} pass(es) ending at {q.before} or later, the one that moved it on among them, not read")
-            if not found and since is not None and (self._waker_turn(q, since, func) or self._hop_turn(
+            # LKW: why no pass took the row sooner, where its take is a lock a pass did not give back
+            self._lock_said = self._lock_story(q, since) if not found and since is not None else None
+            if not found and since is not None and (self._waker_turn(q, since, func) or self._lock_end(q, func) or self._hop_turn(
                     q.owner, q.subject or self.args.subject, since, q.before, None, func) or self._count_turn(
                     q.owner, q.subject or self.args.subject, since, q.before, func)):
                 return None
@@ -9387,6 +9390,79 @@ class Rerun:
         end = q.before or q.asking.window[1]
         self.say(f"no pass of {q.owner.split('::')[-1]} took the row from {since} to {end}: its callers' passes there are read (KNOWN_ISSUES.md K55)")
         return Callers(q.owner, q.arms, q.subject or self.args.subject, q.key, (since, end), kind, q.entries, before=q.before)
+
+    def _lock_story(self, q: Passes, since: str) -> T.Said | None:
+        """LKW, P55's querier side (locks.py; out/gm/qk-design.md, the LKW section): where the mover's pass comes only
+        after a take of a lock row its caller's turn makes (:func:`locks.lock_take`), why it was not taken sooner in a
+        late value's stay: the first pass of the work the take goes on to (in the stay, before the moving one) that
+        reached none of the work's ways' prints whole (:func:`locks.ways_of`) ran none of the lock's releases those ways
+        call -- the callees writing the lock's table -- so the row stayed locked until the taker's clock term let the
+        next take through.  The work's logs are asked by the key over the stay on every machine; None where the take,
+        the ways or two passes of the work are not read, where a premise of the search fails (a log not to hand, the
+        stay not searched whole), or where the first pass reached a way.  The VJ-holding-late-7434169533 lock: 097's
+        AdderGen.run printed 105 and then none of 118 (the try's end) or 128/130 (its except), and 098 took the row 611
+        s later."""
+        if q.before is None or not self.logs.needs_window:
+            return None
+        fragment = mapdump.fragment()
+        chain = [q.owner] + [s.owner for e in getattr(fragment, "entered_froms", None) or [] if LK.norm(e.owner) == LK.norm(q.owner)
+                             for s in e.sites]
+        take = LK.lock_take(fragment, chain)
+        if take is None or not (ways := LK.ways_of(fragment, take.work)):
+            return None
+        rel, wfunc = _bare(take.work).split("::", 1)
+        prints = R._prints_of(take.work, ())
+        files = self.files_of(take.work, sorted({f for st in prints.statements for f in st.log_files}) if prints else [], [])
+        to_hand = self.logs.names(files)
+        asking = W.Asking((since, q.before), None, T.Said("over-the-stay-for-the-lock-s-work", {
+            "work": wfunc.rpartition(".")[2], "start": since, "end": q.before}))
+        runs, missed, holes = self._ask(q.key, to_hand, asking, owners_of([take.work]), quiet=True)
+        if missed:
+            self._keep_unanswered(missed)
+            return None
+        if not self._searched_whole(to_hand, asking, asking, [], holes, None)["held"] or not every_log_asked(take.work, [], to_hand)["held"]:
+            return None
+        try:
+            fn = R.function(rel, wfunc, [])
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        passes: list[tuple[str, str, set[int]]] = []
+        for name in to_hand:
+            for run in runs.get(name, []):
+                if not of_mover(run, take.work):
+                    continue
+                for p in passes_of(fn, run, self.mode)[0]:
+                    if p.found_by:
+                        hits = R.seen(fn, p, self.mode).hits
+                        passes.append((p.first, run.machine.split(".")[0], {line for line, hs in hits.items() if hs}))
+        passes.sort()
+        if len(passes) < 2:
+            return None
+        first, nxt = passes[0], passes[1]
+        if any(set(w.before) <= first[2] for w in ways):
+            return None
+        # the releases: the ways' callees the map says update or delete the lock's table, the taker aside
+        table = take.column.partition(".")[0].lower()
+        entity = next((e for e in getattr(fragment, "entities", None) or [] if str(getattr(e, "name", "")).lower() == table), None)
+        writers = {LK.norm(x) for x in (*(getattr(entity, "updated_by", None) or []), *(getattr(entity, "deleted_by", None) or []))}
+        releases = sorted({LK.norm(c).partition("::")[2] for w in ways for c in (*w.must, *w.may)
+                           if LK.norm(c) in writers and LK.norm(c) != LK.norm(take.taker)})
+        gap = (W.when(nxt[0]) - W.when(first[0])).total_seconds()
+        return T.Said("lock-not-given-back", {
+            "caller": LK.shown(take.caller), "taker": LK.norm(take.taker).partition("::")[2],
+            "exit": take.exit, "test": take.test, "clock": take.clock, "per": f"{-take.per:.0f}",
+            "needs": [n.rpartition(".")[2] for n in take.needs], "first_on": first[1], "first_at": first[0][:23],
+            "work": LK.shown(take.work), "printed": sorted(first[2]),
+            "ways": [T.Said("a-way-with-its-prints", {"way": w.words, "prints": list(w.before)}) for w in ways],
+            "releases": releases or ["none read"], "next_on": nxt[1], "next_at": nxt[0][:23], "gap": f"{gap:.0f}"})
+
+    def _lock_end(self, q: Passes, func: str) -> bool:
+        """LKW's END where no waker reading ends the branch: the lock's story (:meth:`_lock_story`) alone."""
+        lock = getattr(self, "_lock_said", None)
+        if lock is None:
+            return False
+        self.end(T.Said("moved-after-a-lock-not-given-back", {"mover": func, "moved": q.before, "lock": lock}))
+        return True
 
     def _waker_turn(self, q: Passes, since: str, func: str) -> bool:
         """A2 (out/gm/qk-design.md, design A, tmaeno's OK 2026-11-15 10:42:25): where no pass of the mover *q* took
@@ -9520,11 +9596,13 @@ class Rerun:
                                  "caller": func, "name": handed[0], "reader": where,
                                  "outside": T.Said("and-an-api-s-request", {"ways": handed[1]}) if handed[1] else ""})]}))
             return True
+        lock = getattr(self, "_lock_said", None)
         self.end(T.Said("ran-on-a-row-its-wakers-wrote", {
             "mover": func, "after": f"{(moved - at).total_seconds():.0f}", "waker": owner.split("::")[-1].rpartition(".")[2],
             "line": line, "what": what, "at": f"{at:%Y-%m-%d %H:%M:%S}", "machine": p.machine.split(".")[0],
-            "through": through, "reader": where, "column": said_column, "earlier": earlier,
-            "premises": [*outside, T.Said("its-first-pass-after-the-write", {"mover": func}),
+            "through": through, "reader": where, "column": said_column, "earlier": earlier, "lock": lock or "",
+            # LKW: the lock's story says why the first pass after the write did not take it, in place of the premise
+            "premises": [*outside, *([] if lock else [T.Said("its-first-pass-after-the-write", {"mover": func})]),
                          *([T.Said("waker-writes-unshown", {"writes": unshown})] if unshown else []),
                          *([T.Said("the-key-from-the-callers", {"reader": where, "callers": [c.split("::")[-1] for c in via]})]
                            if via else [])]}))
