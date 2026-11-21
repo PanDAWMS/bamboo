@@ -2332,6 +2332,13 @@ NJ-pending-late's update_job.  Not so: a caller with a pass at the move -- the o
 before is the question (NJ-starting-late's run, NJ-merging-late's updateUnmergedJobs: a first build excluded them, and
 NJ-starting-late's whole run read as ended, its P45 stage hidden) -- nor a stuck value's caller, whose not running on
 the row is what kept the value (MT-scouting-stuck, MT-exhausted-stuck, NJ-transferring-stuck): those stop as before.
+*Changed (P78, 2026-11-21, the investigator's u18):* at hop 1 too, before U1 goes up to its callers: every way from a
+caller of it to the mover goes through its calls, so none of theirs took the row either.  NT-toincexec-late's and
+MT-toincexec-late's retryChildTasks_JEDI, whose one pass on the task began after the move, went up to retryTask_JEDI,
+the mover itself; there the pass that moved the task was read as calling retryChildTasks_JEDI to move it, and its
+wakers were asked (a stop, and on pin m an ask).  The stage (TaskCommando's worker ran four other tasks one after
+another before this one) is the other branch's reading, runImpl's (C) end.  A caller at hop 1 with a pass at the move
+goes up as before (NJ-merging-late's archiveJob, NJ-starting-late's process_job_report).
 
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
