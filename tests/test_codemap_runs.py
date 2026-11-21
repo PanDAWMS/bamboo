@@ -3388,3 +3388,76 @@ def test_a_write_of_a_table_with_no_class_is_not_a_later_write_on_the_object_s_r
     )
     assert "pkg/logged.py::Closer.close" in writers
     assert "pkg/logged.py::Log.record" not in writers
+
+
+MADE_STRINGS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.spec import JobSpec
+
+_logger = None
+
+
+class Broker:
+    def broker(self, job: JobSpec, dataset, c):
+        if c:
+            msg_tag = f"<PandaID={job.PandaID} datasetID={dataset}>"  # M1
+        else:
+            msg_tag = f"<PandaID={job.PandaID}>"  # M2
+        tmp_log = LogWrapper(_logger, msg_tag)  # M3
+        tmp_log.debug("start")  # M4
+
+    def joined(self, job: JobSpec):
+        tmp_log = LogWrapper(_logger, "<PandaID=" + str(job.PandaID) + ">")  # M5
+        tmp_log.debug("start")
+
+    def formatted(self, job: JobSpec, n):
+        tmp_log = LogWrapper(_logger, "<PandaID=%s n=%d%%>" % (job.PandaID, n))  # M6
+        tmp_log.debug("start")
+
+    def named(self, job: JobSpec):
+        tmp_log = LogWrapper(_logger, "<PandaID=%(id)s>" % {"id": job.PandaID})  # M7
+        tmp_log.debug("start")
+"""
+
+
+def test_a_mark_made_from_parts_says_each_way_s_text_and_values(tmp_path: Path) -> None:
+    """``AtlasAnalJobBroker.doBrokerage``'s mark is ``msg_tag``, an f-string bound one of two ways: the mark is no
+    column, and each way's parts say what a reader asks a log by -- ``<PandaID=`` and the job's ``PandaID``, then
+    `` datasetID=`` on one way, ``>`` on the other.  A ``%`` of text by a tuple reads the same way (``%%`` is a
+    percent sign); a ``%`` by a mapping is not read into parts; a ``+`` in the mark itself is the mark's pieces."""
+    fragment = _build(tmp_path, [], spec=SPEC, proxy=PROXY, made=MADE_STRINGS)
+    keys = {
+        run.line: run.key
+        for node in fragment.function_prints
+        if node.owner.endswith("Broker.broker") or node.owner.rpartition(".")[2] in ("joined", "formatted", "named")
+        for run in node.runs
+    }
+
+    def said(made):
+        return [
+            (one.at, [part.text or (part.expression, part.columns) for part in one.parts]) for one in made
+        ]
+
+    (tag,) = keys[_line(MADE_STRINGS, "M3")]
+    assert (tag.expression, tag.columns) == ("msg_tag", [])
+    assert any(stop.what == "a value made from parts" for stop in tag.stops)
+    assert said(tag.made) == [
+        (
+            f"Broker.broker:{_line(MADE_STRINGS, 'M1')}",
+            ["<PandaID=", ("job.PandaID", ["JobSpec.PandaID"]), " datasetID=", ("dataset", []), ">"],
+        ),
+        (f"Broker.broker:{_line(MADE_STRINGS, 'M2')}", ["<PandaID=", ("job.PandaID", ["JobSpec.PandaID"]), ">"]),
+    ]
+    # A ``+`` written in the mark itself is the mark's own pieces already; one bound to a name is read as made.
+    (joined,) = keys[_line(MADE_STRINGS, "M5")]
+    assert (joined.expression, joined.columns, joined.made) == ("str(job.PandaID)", ["JobSpec.PandaID"], [])
+    (formatted,) = keys[_line(MADE_STRINGS, "M6")]
+    assert said(formatted.made) == [
+        (
+            f"Broker.formatted:{_line(MADE_STRINGS, 'M6')}",
+            ["<PandaID=", ("job.PandaID", ["JobSpec.PandaID"]), " n=", ("n", []), "%>"],
+        )
+    ]
+    (named,) = keys[_line(MADE_STRINGS, "M7")]
+    assert named.made == [] and any(stop.what == "a value made from parts" for stop in named.stops)

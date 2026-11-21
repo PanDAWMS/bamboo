@@ -73,6 +73,7 @@ it where nothing else is named.
 from __future__ import annotations
 
 import ast
+import re
 from typing import TYPE_CHECKING, Callable, Optional, cast
 
 from bamboo.codemap import callfacts, objects, pathcond, reach
@@ -80,9 +81,11 @@ from bamboo.codemap import calls as C
 from bamboo.codemap.models import (
     MAP_KEY,
     KeyStop,
+    MadeString,
     MapFragment,
     RowAggregate,
     SourceModule,
+    StringPart,
 )
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda import sql, sqltext
@@ -141,11 +144,19 @@ class Reader:
         self._states = objects.MAX_STATES
         #: Where the reading in progress keeps the constants its ways end at (:meth:`read`'s *literals*).
         self._literals: Optional[list[object]] = None
+        #: Where the reading in progress keeps the strings made from parts its ways end at (:meth:`read`'s *made*).
+        self._made: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = None
 
     def _literal(self, node: Optional[ast.AST]) -> None:
         """Keep *node*, a way's end, where it is a constant and the reading keeps them (:meth:`read`)."""
         if self._literals is not None and isinstance(node, ast.Constant):
             self._literals.append(node.value)
+
+    def _made_at(self, file: str, func: ast.AST, node: Optional[ast.AST], at: str) -> None:
+        """Keep *node*, a way's end at *at* in *func*, where it is a string made from parts (:func:`made_parts`) and
+        the reading keeps them (:meth:`read`)."""
+        if self._made is not None and isinstance(node, ast.expr) and made_parts(node) is not None:
+            self._made.append((file, func, node, at))
 
     def holds_rows(self, column: str) -> bool:
         """Whether ``Class.attribute`` *column* is a column of a class a table holds."""
@@ -158,20 +169,48 @@ class Reader:
         node: ast.expr,
         states: int = objects.MAX_STATES,
         literals: Optional[list[object]] = None,
+        made: Optional[list[MadeString]] = None,
     ) -> tuple[list[str], list[KeyStop]]:
         """``(columns, stops)`` of the value *node* holds in *func*: the columns sorted; the stops where each reading
         ended without a row's column, what the value is bound to first, then its uses, each follow of them reading
         at most *states* states.  With *literals*, the constants the ways a stop says ``a literal`` end at are put
-        in it: a caller's, a default, one a name is bound to.
+        in it: a caller's, a default, one a name is bound to.  With *made*, each string made from parts a way ends
+        at is put in it, part by part, each value part read as a value is here, one level deep
+        (:class:`MadeString`).
 
         An attribute of a name declared as a class holding rows is that column
         and nothing else is read: the declaration says it.
         """
+        ended: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = [] if made is not None else None
         held, self._literals = self._literals, literals
+        held_made, self._made = self._made, ended
         try:
-            return self._read(file, func, node, states)
+            found = self._read(file, func, node, states)
         finally:
             self._literals = held
+            self._made = held_made
+        if made is not None and ended:
+            seen: set[int] = set()
+            for at_file, at_func, string, at in ended:
+                if id(string) in seen:
+                    continue
+                seen.add(id(string))
+                made.append(self._string(at_file, at_func, string, at, states))
+            # A part's own reading set the state count again.
+            self._states = states
+        return found
+
+    def _string(self, file: str, func: ast.AST, node: ast.expr, at: str, states: int) -> MadeString:
+        """*node*, a string made from parts at *at* in *func*, part by part: each value read as :meth:`read` reads
+        one, its own made strings left as stops."""
+        parts: list[StringPart] = []
+        for part in made_parts(node) or []:
+            if isinstance(part, str):
+                parts.append(StringPart(text=part))
+                continue
+            columns, stops = self.read(file, func, part, states)
+            parts.append(StringPart(expression=ast.unparse(part), columns=columns, stops=stops))
+        return MadeString(at=at, parts=parts)
 
     def _read(
         self, file: str, func: ast.AST, node: ast.expr, states: int
@@ -374,6 +413,7 @@ class Reader:
         if not isinstance(node, ast.Name):
             stops.append(_stop("value", what=_kind(node), at=at))
             self._literal(node)
+            self._made_at(file, func, node, at)
             return
         if (owner, f"{node.id}@{id(node)}") in seen:
             return
@@ -453,6 +493,8 @@ class Reader:
         at = f"{_short(owner)}:{getattr(value, 'lineno', '?')}"
         stop = _stop("bound", name=node.id, what=_kind(value), at=at)
         self._at_binding(file, func, node, site, stop, found, stops)
+        if any(one is stop for one in stops):
+            self._made_at(file, func, value, at)
 
     def _at_binding(
         self,
@@ -580,6 +622,7 @@ class Reader:
                 at = f"{_short(owner)}:{getattr(handed, 'lineno', '?')}"
                 stops.append(_stop("value", what=_kind(handed), at=at))
                 self._literal(handed)
+                self._made_at(file, func, handed, at)
                 continue
             value = callfacts.unconverted(self.types, site.file, site.func, handed)
             self._backward(
@@ -605,6 +648,7 @@ class Reader:
             return
         at = f"{_short(owner)}:{getattr(value, 'lineno', '?')}"
         stops.append(_stop("bound", name=name, what=_kind(value), at=at))
+        self._made_at(file, func, value, at)
 
     def _reaching(
         self, func: ast.AST, name: str, node: ast.expr
@@ -791,6 +835,87 @@ def _short(owner: str) -> str:
 def _cut(node: ast.AST) -> str:
     text = ast.unparse(node)
     return text if len(text) <= 60 else text[:57] + "..."
+
+
+#: One conversion of a ``%`` format: ``%s``, ``%-5d``, ``%.2f``; ``%%`` is a percent sign, ``%(name)s`` takes a
+#: mapping (not read).
+_CONVERSION = re.compile(r"%(\([^)]*\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?([diouxXeEfFgGcrsa%])")
+
+
+def made_parts(node: ast.AST) -> Optional[list[str | ast.expr]]:
+    """*node*'s parts in order -- text, or a value it puts in -- where it is a string made from parts, else ``None``:
+    an f-string with a value in it; a ``+`` chain one of whose operands is text (an f-string operand's parts taken in
+    place); a ``%`` of text by a tuple, or by one value, where the conversions can be counted against the values and
+    none takes a mapping.  Texts side by side are one."""
+    parts: list[str | ast.expr] = []
+    if isinstance(node, ast.JoinedStr):
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                parts.append(value.value)
+            else:
+                return None
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        operands: list[ast.expr] = []
+        todo: list[ast.expr] = [node]
+        while todo:
+            one = todo.pop()
+            if isinstance(one, ast.BinOp) and isinstance(one.op, ast.Add):
+                todo.extend([one.right, one.left])
+            else:
+                operands.append(one)
+        if not any(_texty(one) for one in operands):
+            return None
+        for one in operands:
+            if isinstance(one, ast.Constant) and isinstance(one.value, str):
+                parts.append(one.value)
+            elif isinstance(one, ast.JoinedStr):
+                inner = made_parts(one)
+                if inner is None:
+                    return None
+                parts.extend(inner)
+            else:
+                parts.append(one)
+    elif (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Mod)
+        and isinstance(node.left, ast.Constant)
+        and isinstance(node.left.value, str)
+    ):
+        template = node.left.value
+        values = list(node.right.elts) if isinstance(node.right, ast.Tuple) else [node.right]
+        at = 0
+        taken = 0
+        for match in _CONVERSION.finditer(template):
+            parts.append(template[at : match.start()])
+            at = match.end()
+            if match.group(2) == "%":
+                parts.append("%")
+                continue
+            if match.group(1) is not None or "*" in match.group(0) or taken >= len(values):
+                return None
+            parts.append(values[taken])
+            taken += 1
+        if taken != len(values) or any(isinstance(one, ast.Starred) for one in values):
+            return None
+        parts.append(template[at:])
+    else:
+        return None
+    joined: list[str | ast.expr] = []
+    for part in parts:
+        if isinstance(part, str):
+            if not part:
+                continue
+            if joined and isinstance(joined[-1], str):
+                joined[-1] += part
+                continue
+        joined.append(part)
+    return joined if any(not isinstance(one, str) for one in joined) else None
+
+
+def _texty(node: ast.expr) -> bool:
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)) or isinstance(node, ast.JoinedStr)
 
 
 def _kind(node: Optional[ast.AST]) -> str:

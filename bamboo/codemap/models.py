@@ -7248,6 +7248,13 @@ class SkeletonHole(BaseModel):
             "finds a row's value inside the printed list."
         ),
     )
+    made: list["MadeString"] = Field(
+        default_factory=list,
+        description=(
+            "For a hole of the message, each string a reading of its value ended at that the source makes from "
+            "parts, part by part (:attr:`RunKey.made`)."
+        ),
+    )
     aggregate: Optional[RowAggregate] = Field(
         default=None,
         description=(
@@ -7637,6 +7644,38 @@ class KeyStop(BaseModel):
 
     def said(self) -> str:
         return KEY_STOPS[self.kind].format(name=self.name, what=self.what, at=", ".join(self.at))
+
+
+class StringPart(BaseModel):
+    """One part of a string made from parts (:class:`MadeString`): text the source writes, or a value it puts in."""
+
+    text: str = Field(default="", description="The text, where the part is text; empty for a value.")
+    expression: str = Field(default="", description="The value, as the source spells it, where the part is one.")
+    columns: list[str] = Field(
+        default_factory=list,
+        description="For a value, ``Class.attribute`` for each column it is read to be, as :attr:`RunKey.columns`.",
+    )
+    stops: list[KeyStop] = Field(
+        default_factory=list,
+        description=(
+            "For a value, where each reading of it stopped, as :attr:`RunKey.stops`.  A value that is itself made "
+            "from parts stops so here: one level of parts is read."
+        ),
+    )
+
+
+class MadeString(BaseModel):
+    """A string the source makes from parts where a reading of a value ended (:attr:`RunKey.made`).
+
+    ``f"<jediTaskID={taskSpec.jediTaskID} datasetID={inputChunk.masterDataset.datasetID}>"`` is the text
+    ``<jediTaskID=``, the value ``taskSpec.jediTaskID`` (``JediTaskSpec.jediTaskID``), the text `` datasetID=``, ... --
+    what a reader asks a log by when only some parts are known: from the text before a key's value to the next value.
+    An f-string's ``{x!r}`` or ``{x:>5}`` is a value all the same; ``"a" + x + "b"`` and ``"a %s b" % (x,)`` are
+    read the same way, a ``%`` only where its conversions can be counted against the values.
+    """
+
+    at: str = Field(description="``owner:line`` of the string, as the stop at it says the site.")
+    parts: list[StringPart] = Field(default_factory=list, description="The parts, in the order the string has them.")
 
 
 class GuardFrom(BaseModel):
@@ -8116,6 +8155,17 @@ class RunKey(BaseModel):
             "uses.  Said whether ``columns`` names one or not.  Empty for a time "
             "stamp, and for an attribute of a name declared as a class holding "
             "rows: the declaration says it."
+        ),
+    )
+
+    made: list["MadeString"] = Field(
+        default_factory=list,
+        description=(
+            "Where a reading of the value ended at a string the source makes from parts -- an f-string, a ``+`` "
+            "with text, a ``%`` of text -- each such string, part by part, in the order the readings met them "
+            "(:class:`MadeString`).  The stop saying ``a value made from parts`` stays in *stops*: the value as a "
+            "whole is no column.  ``AtlasAnalJobBroker.doBrokerage``'s ``msg_tag`` is ``<jediTaskID=`` "
+            "``taskSpec.jediTaskID`` ``>`` on one way and has a ``datasetID=`` part on the other."
         ),
     )
 

@@ -182,6 +182,7 @@ from bamboo.codemap.models import (
     HistoryRekey,
     JunctionNode,
     KeyStop,
+    MadeString,
     MapFragment,
     PrintStatement,
     ReachCall,
@@ -653,9 +654,11 @@ class _Reader:
         """The columns one hole of a mark holds: ``JediTaskSpec.jediTaskID`` for ``taskSpec.jediTaskID`` declared so,
         else what the value's uses and bindings say (:mod:`bamboo.codemap.panda.keycolumns`), its uses followed
         through at most *states* states; and where each reading stopped, whether a column is named or not.  With
-        *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`)."""
-        columns, stops = self.keys.read(file, func, expression, states, literals)
-        return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops)
+        *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`).  The strings made
+        from parts the ways end at are read part by part (:attr:`RunKey.made`)."""
+        made: list[MadeString] = []
+        columns, stops = self.keys.read(file, func, expression, states, literals, made)
+        return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops, made=made)
 
     # -- the columns of the messages' holes -------------------------------------- #
 
@@ -681,6 +684,7 @@ class _Reader:
                         hole.columns = list(read[at][0].columns)
                         hole.stops = list(read[at][0].stops)
                         hole.literals = list(read[at][1])
+                        hole.made = list(read[at][0].made)
                         hole.listed = bool(hole.columns) and self._hole_listed(
                             file, func, *at
                         )
