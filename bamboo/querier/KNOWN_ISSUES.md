@@ -682,6 +682,20 @@ its runs bound to name the key.
   'endTime < timeOut' false.  One whose runs all fall outside the stay (in the window's SLACK before the row) is
   excluded: it did not take the row there.
 
+*Changed (P18's querier side, 2026-11-21, the map's AEX facts; qk-design.md, the section on an armed mover refused):* a mover each of whose
+arms writes the row by a key only its own select's rows give (every KeyFrom of the arm's statement on an identity
+column of the subject's class has only `rows` sources, of selects of the same function) is `refused`, its logs not
+asked, where each such select has a condition every build holds that is false for the row all the window
+(`Rerun._own_select_refuses`, read as P78b reads a caller's select) -- in L2's M2 for a late value and in S1's loop for
+a stuck one.  retryChildTasks_JEDI and killChildTasks_JEDI pick children by `parent_tid<>jediTaskID`, never a task that
+is its own parent; throttleUserJobs picks `maxCpuCount>:maxTime` with the map's 21600.  An arm whose key has any other
+source, or a select whose conditions are not read false, is read as before.
+- Measured as p18m / p18n over the 98 latest runs (Tef6, pv1, pv2) whose movers list one of the 16 movers the map
+  gives such keys (x18as): no outcome moves, the asks files are the same, no `ran` or `moved it` is touched; 101
+  verdicts go `refused`: retryChildTasks_JEDI 51 (39 `by key`, 12 `no run found`), killChildTasks_JEDI 49 (37, 12),
+  throttleUserJobs 1.  The other 13 movers' selects are not read false: their conditions every build holds
+  are none, or terms on another table's columns, a bind the map leaves open, or the clock.
+
 *Shows:* said ("by key -- ...; its logs are not asked: a run not found would not rule it out (...)", "ran -- ...; ran: a
 run of the key in [...] between ... and ..., and L1 names another mover: followed on its own, which way its passes in the
 stay went", "==== n of k: mover <owner>, which moved it on" and "mover <owner>" per branch, "no pass of <func> with the

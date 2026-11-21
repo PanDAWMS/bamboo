@@ -2188,6 +2188,20 @@ def _atom_text(text: str) -> str:
         return text.strip()
 
 
+def _window_question(subject: str, observed: str, window: Sequence[str]) -> Missed:
+    """A question made of a window alone, for reading the row's values over it where no L2 question is asked (a stuck
+    value's S1 and U2): its stay the window."""
+    return Missed(subject, observed, "", W.when(window[0]), W.when(window[1]), [], "", None,
+                  end="the window's end", start="the window")
+
+
+def _term_column(term: str) -> str:
+    """The column a KeyFrom's *term* names (``jediTaskID=:jediTaskID``, ``tabT.PandaID IN (:ids)``), lowered and
+    without ``_``, as identity attributes are compared; ``""`` for none."""
+    m = re.match(r"\s*(?:\w+\.)?(\w+)", term or "")
+    return m.group(1).lower().replace("_", "") if m else ""
+
+
 def _plain(owner: str) -> str:
     """:func:`_bare`, less a repository's ``panda:`` before the file: a read site's owner and a KeyFrom's compare."""
     rel, _, qual = owner.partition("::")
@@ -8804,6 +8818,13 @@ class Rerun:
                                                        "reader": w.reader, "term": w.term, "candidate": list(w.candidate)})
             if gaps.get(owner):
                 entry["reasons"].append({"code": "map-gap", "record": T.Said("map-could-not-read-all", {"gaps": entry["gaps"]})})
+            if arms and asking.window and (refusal := self._own_select_refuses(
+                    _window_question(q.subject, q.observed, asking.window), owner, arms)) is not None:
+                # P18, stuck side: no arm of it could write the row in the window, so its logs are not asked
+                self.say(f"  {owner.split('::')[-1]}: refused -- {T.text(refusal)}")
+                entry["verdict"] = "refused"
+                entry["reasons"].append({"code": "refused", "record": refusal})
+                continue
             passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
                                            asking, rest, way, owners)
             unanswered += missed
@@ -11830,9 +11851,7 @@ class Rerun:
         q = getattr(self, "_missed_q", None)
         if q is None or q.subject != up.subject:
             # a stuck value's U2 has no L2 question: the row's values over U2's window are read on one made of it
-            observed = str(getattr(getattr(self, "args", None), "observed", ""))
-            q = Missed(up.subject, observed, "", W.when(up.window[0]), W.when(up.window[1]), [], "", None,
-                       end="the window's end", start="the window")
+            q = _window_question(up.subject, str(getattr(getattr(self, "args", None), "observed", "")), up.window)
         false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e: e in (site.conditions or []))
         if false:
             raise Excluded(T.at(self.hop, T.Said("the-callers-select-cannot-pick-the-row", {
@@ -11840,6 +11859,43 @@ class Rerun:
                 "why": "; ".join(self._tree_words(entry, leaves) for entry, leaves in false)})))
         self.need(T.Said("a-run-of-the-caller-on-a-row-it-picked", {"caller": func, "line": line, "keys": ", ".join(keys) or "no key"}),
                   None, "K55")
+
+    def _own_select_refuses(self, q: Missed, owner: str, arms: dict) -> T.Said | None:
+        """P18's querier side (the map's AEX facts: a KeyFrom's ``rows`` sources and the read sites; qk-design.md,
+        the section on an armed mover refused): a mover each of whose arms writes the row by a key its own select's rows give -- every
+        KeyFrom of the arm's statement on an identity column of the subject's class has only ``rows`` sources, of
+        selects of the same function -- writes only rows those selects pick.  Where each such select has a condition
+        every build holds that is false for the row all the window (:meth:`_trees_false`, as P78b reads a caller's
+        select), no arm of it could write the row: retryChildTasks_JEDI and killChildTasks_JEDI write the children their
+        selects at 5471 / 1566 pick by ``parent_tid<>jediTaskID``, never a task that is its own parent.  None where an
+        arm's key comes from anywhere else (a parameter, a caller's rows, a field), a select is not in the map, or none
+        of its conditions is read false: the mover is read as before (K15)."""
+        cls = q.subject.partition(".")[0]
+        idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
+        here = _plain(owner)
+        selects: dict[int, list[int]] = {}
+        for line in sorted(arms):
+            keyed = [kf for kf in key_froms() if not getattr(kf, "reads", False) and _plain(kf.owner) == here
+                     and line in (kf.writes or {}).get(q.subject, []) and _term_column(kf.term) in idents]
+            if not keyed:
+                return None
+            for kf in keyed:
+                sources = list(kf.sources or [])
+                if not sources or any(s.kind != "rows" or _plain(s.site_owner) != here for s in sources):
+                    return None
+                for s in sources:
+                    selects.setdefault(int(s.site_line), []).append(line)
+        sites = {r.anchor.line_start: r for r in getattr(mapdump.fragment(), "read_sites", None) or [] if _plain(r.owner) == here}
+        said: list[T.Said] = []
+        for line, lines in sorted(selects.items()):
+            if (site := sites.get(line)) is None:
+                return None
+            false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e, s=site: e in (s.conditions or []))
+            if not false:
+                return None
+            said.append(T.Said("own-select-refuses", {"line": line, "arms": sorted(set(lines)),
+                                                      "why": "; ".join(self._tree_words(e, leaves) for e, leaves in false)}))
+        return T.Said("own-selects-cannot-pick-the-row", {"selects": said}) if said else None
 
     def _caller_absent(self, c: Caller, up: Callers, to_hand: list[str], asking: W.Asking, holes: dict, moving: list | None = None):
         """U2 where no pass of the caller *c* took the row in the window: judgement 3 for it -- it did not run on the row
@@ -14762,6 +14818,11 @@ class Rerun:
                     verdict = "could have" if spans else "undecided"
                     said.append(T.Said("no-arm-through-calls"))
                     reasons.append({"code": "K14", "record": said[-1]})
+            elif armed and (refusal := self._own_select_refuses(q, owner, armed)) is not None:
+                # P18: every arm writes by its own select's rows, and those selects cannot pick the row in the window
+                verdict = "refused"
+                said.append(refusal)
+                reasons.append({"code": "refused", "record": refusal})
             elif armed:
                 verdict, premises = self._late_absence(q, owner, armed, "could have" if spans else "by key", said, reasons,
                                                        asking, rest, owners)

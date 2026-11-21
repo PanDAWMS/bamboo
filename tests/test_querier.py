@@ -23227,6 +23227,62 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
     assert got["by the key"] is None and got["a parameter"] is None, got
 
 
+def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the_select_cannot_pick_the_row(tmp_path):
+    """P18's querier side (the map's AEX facts): retryChildTasks_JEDI's arm at 5499 writes the task by the jediTaskID
+    of the rows its own select at 5471 picks (every source of the identity term's KeyFrom is that select's rows); the
+    select's condition every build holds, parent_tid<>jediTaskID, is false for a task that is its own parent, so no
+    arm of it wrote the row: refused, not K15.  A child task, a key with any other source (a parameter, another
+    function's rows), a term on another column, or an arm with no KeyFrom: nothing said, read as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        M = "pandaserver/m.py"
+        mover = f"{M}::retryChildTasks_JEDI"
+        col = lambda s: N(kind="column", subject=s, base="", constant="", needs=[], said="")
+        leaf = N(node="unequal", items=[], text="parent_tid<>jediTaskID", subject="JediTaskSpec.parent_tid", op="<>",
+                 values=[col("JediTaskSpec.jediTaskID")], settled=True)
+        held = {"JediTaskSpec.jediTaskID": 7}
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.hand, r.hand_used, r.unanswered = [], "M2", {}, [], []
+        r.opened, r.ends, r.branches = [], [], []
+        r._history_rows = lambda subject, q: None
+        r._held = lambda subject, q: (subject in held, held.get(subject))
+        q = N(subject="JediTaskSpec.status", observed="ready")
+        rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        rerun._plain = lambda owner: owner
+
+        def fragment(sources, term="jediTaskID=:jediTaskID"):
+            kf = N(owner=mover, statement=5500, term=term, writes={"JediTaskSpec.status": [5499]}, sources=sources)
+            site = N(owner=mover, anchor=N(line_start=5471), keys=["JediTaskSpec.parent_tid"],
+                     conditions=["parent_tid<>jediTaskID"],
+                     condition_trees=[N(entry="parent_tid<>jediTaskID", tree=leaf)])
+            return N(key_froms=[kf], read_sites=[site])
+
+        rows = N(kind="rows", site_owner=mover, site_line=5471)
+        got = {}
+        for name, sources, term, parent, arms in (
+                ("own parent", [rows], "jediTaskID=:jediTaskID", 7, {5499: None}),
+                ("a child", [rows], "jediTaskID=:jediTaskID", 3, {5499: None}),
+                ("a parameter too", [rows, N(kind="parameter", site_owner=mover, site_line=None)], "jediTaskID=:jediTaskID", 7, {5499: None}),
+                ("another function's rows", [N(kind="rows", site_owner=f"{M}::other", site_line=5471)], "jediTaskID=:jediTaskID", 7, {5499: None}),
+                ("another column", [rows], "datasetID=:datasetID", 7, {5499: None}),
+                ("an arm with no KeyFrom", [rows], "jediTaskID=:jediTaskID", 7, {5499: None, 5600: None})):
+            rerun.mapdump.fragment = lambda sources=sources, term=term: fragment(sources, term)
+            held["JediTaskSpec.parent_tid"] = parent
+            said = r._own_select_refuses(q, mover, arms)
+            got[name] = rerun.T.text(said) if said else None
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["own parent"] == ("its arms write only rows its own select picks, and that select cannot pick the row: at "
+                                 "5471 (for 5499) parent_tid<>jediTaskID the row holds parent_tid=7 and jediTaskID=7; no "
+                                 "arm of it wrote the row (P18)"), got
+    for name in ("a child", "a parameter too", "another function's rows", "another column", "an arm with no KeyFrom"):
+        assert got[name] is None, (name, got)
+
+
 def test_s1_a_take_s_process_replaced_before_it_handed_the_row_on(tmp_path):
     """S1 (batch S, P17's rest; the investigator's NT-prepared-late 3): the selecting call's runs carry the agent
     process's own mark in a hole of their mark, the hole the map says holds a field of the agent's class
