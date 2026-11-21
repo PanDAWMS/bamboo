@@ -23049,9 +23049,19 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
             except rerun.Stop as e:
                 got[name] = ["excluded" if isinstance(e, rerun.Excluded) else "stop", str(e), e.code]
             got[name + ": said"] = r.lines[-1:]
+        # a stuck value's U2 has no L2 question: the select is read on one made of U2's window
+        del r._missed_q
+        rerun.mapdump.fragment = lambda: fragment(["JediTaskSpec.parent_tid"], "rows")
+        held["JediTaskSpec.parent_tid"] = 7
+        try:
+            r._caller_selected(c, up, *r._handed_from_select(c, up))
+            got["no L2"] = "none"
+        except rerun.Stop as e:
+            got["no L2"] = "excluded" if isinstance(e, rerun.Excluded) else "stop"
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
+    assert got["no L2"] == "excluded", got
     assert got["<> same"] == "the row holds parent_tid=7 and jediTaskID=7", got
     assert got["= differ"] == "the row holds parent_tid=3 and jediTaskID=7", got
     assert got["= same"] is None and got["<> differ"] is None and got["another class"] is None, got
@@ -23190,6 +23200,100 @@ def test_s3_a_selection_s_loop_every_turn_of_which_names_the_row_before_it_can_e
                            [[at('raise RuntimeError'), "raise at %d (not self.commit())" % at('raise RuntimeError')],
                             [outer, "break at %d (i_tasks >= nTasks)" % outer]]], got
     assert got["silent"] is None, got
+
+
+_PEEKING_SELECT = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def pick(self, resList, nTasks, isPeeking):
+        if not resList and isPeeking:
+            return 0
+        if isPeeking:
+            return self._listing(resList, True)
+        self._listing(resList, False)
+        for idx, jediTaskID in enumerate(resList):
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+            if idx >= nTasks:
+                break
+
+    def _listing(self, resList, is_peeking):
+        for row in resList:
+            self.logger.debug(f"jediTaskID={row} listed")
+            if is_peeking:
+                return row
+        return None
+
+    def opaque(self, resList, how):
+        if how:
+            return self._listing(resList, how)
+        for idx, jediTaskID in enumerate(resList):
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+"""
+
+
+def test_s3b_a_call_that_may_have_returned_before_the_loop_is_not_counted(tmp_path):
+    """S3b (the harness's review of 894970e): a run of the selecting function's mark may be a call that returned before
+    its loop -- a peek: getTasksToBeProcessed_JEDI's 3283 returns _make_dicts_tasks_datasets_with_unprocessed_inputs'
+    answer, called with is_peeking True, which returns in the first turn of its listing loop after one listing line;
+    3279's return 0 comes before any listing.  Such a call prints at most one listing line of the row, so only a run
+    naming it in two or more counts as a call that left the loop before the row's turn; one naming it once is said and
+    not counted.  A return before the loop read neither way leaves S3 unread, said."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "p.py").write_text(_PEEKING_SELECT)
+    def log(name, texts):
+        (tmp_path / name).write_text("".join(
+            f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+
+    log("peek.log", ["pick < a 1 > jediTaskID=5 listed", "pick < a 2 > jediTaskID=5 listed",
+                     "pick < a 2 > jediTaskID=5 listed"])
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+
+        R.ROWS_FROM = "walk"
+        got = {}
+        for name in ("pick", "opaque"):
+            fn = R.function("pandaserver/p.py", name, within=[])
+            loop = rerun._take_loop(fn, {"jediTaskID"})[0]
+            got[name] = list(rerun._returns_before(fn, loop))
+        fn = R.function("pandaserver/p.py", "pick", within=[])
+        runs = runs_for(read_log("peek.log"), "5")
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {}, [], "U1"
+        r.args = N(key="5", subject="JediTaskSpec.status")
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda files: list(files))
+        r.end = lambda said: r.lines.append("END " + T.text(said))
+        r._ask = lambda key, names, asking, owners, quiet=False: ({"a.log": runs}, [], {})
+        rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        rerun.AG.selections_of = lambda owner, line: ([N(callee="pick"), N(callee="pick")], "")
+        rerun.mapdump.fragment = lambda: N(function_prints=[N(owner="pandaserver/p.py::Proxy.pick", runs=[N()],
+                                                              statements=[N(line=12, log_files=["a.log"])])])
+        c = rerun.Caller("pandajedi/w.py::runImpl", [9], 0, "none")
+        up = rerun.Callers("pandajedi/w.py::runImpl", [], "JediTaskSpec.status", "5",
+                           ("2026-01-01 00:00:00", "2026-01-01 00:01:00"), "before", [], before="2026-01-01 00:01:00")
+        got["read"] = [r._selections_left_row(c, up, fn), [x for x in r.lines if x.startswith(("END", "(S3)"))]]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    text = _PEEKING_SELECT.splitlines()
+    at = [i for i, line in enumerate(text, 1) if "return 0" in line or "return self._listing(resList, True)" in line]
+    assert got["pick"] == [[f"{at[0]} before any listing",
+                            f"{at[1]} after one listing line (_listing returns in its first turn for is_peeking=True)"], ""], got
+    assert got["opaque"][0] == [] and got["opaque"][1].startswith("its return at "), got
+    done, said = got["read"]
+    assert done and said[0] == ("(S3) 1 call(s) of pick name the row in one line only and may have returned before the loop "
+                                f"({at[0]} before any listing; {at[1]} after one listing line (_listing returns in its first "
+                                "turn for is_peeking=True)): not counted"), said
+    assert said[1].startswith("END runImpl was handed no part holding the row before the move: its list is made at 2 "
+                              "place(s), each of what pick returned, and pick's 1 call(s) naming the row on 1 machine(s)"), said
+    assert ", two or more times, so past its returns before the loop (" in said[1], said
 
 
 def test_s3_calls_that_listed_the_row_and_left_the_loop_before_its_turn_end_the_branch(tmp_path):

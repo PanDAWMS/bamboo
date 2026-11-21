@@ -1844,6 +1844,17 @@ not read.  NT-ready-late: 2245 calls on 9 machines in the stay listed the task a
 aipanda084's 13:54:51 call came to it (the hand's take).  MT-ready-late: each of the 25 calls naming the row came to
 its turn, said and not read so (why each did not hand it on is another question).  A loop with a way out of a turn
 that names nothing, or places handing what two functions returned, are not read, said.
+*Changed (S3b, 2026-11-21, the harness's review of S3):* a run of the selecting function's mark may be a call that
+returned before the loop -- a peek: JobThrottlerBase's checkWaitingTaskPrio_JEDI runs getTasksToBeProcessed_JEDI with
+isPeeking under the same mark, prints the first row of res_list (1945) and returns at 1955, never entering 3297.  A
+run is now counted as a call that left the loop before the row's turn only where it went past the function's returns
+before the loop, read from the code (`_returns_before`): 3279's `return 0` comes before any call into the listing def
+(the def printing its rows in a loop that may return in a turn, `_peek_returns`), so a call taking it printed no
+listing line; 3283 returns that def's answer called with a constant True for the parameter whose `if` returns right
+after the turn's print (is_peeking), so a call taking it printed one.  A run naming the row in two or more listing
+lines, or in a turn row, is counted; one naming it once is said and not counted; a return before the loop read neither
+way leaves S3 unread, said.  NT-ready-late: the same 2245 calls, each naming the task in two or more lines.  Asking a
+single-line run's 'returning' line by its mark is not built.
 
 *Changed (P17's second form, 2026-11-20, the investigator's u2 NT-passed-late 4):* where the selections passed over
 before the first take, and the take, fit the selecting function's own lock (`agents.lock_of`: `lockedTime < now - W`,
@@ -2376,7 +2387,11 @@ picking by another column than that key (the map's `parameter_froms` of the move
 the caller's through the call; the select's `keys`) is not asked by its mark: the select's conditions every build holds
 are read on the row -- false all the window (retryChildTasks_JEDI's `parent_tid<>jediTaskID` on a task that is its own
 parent: both toincexec cases' rows), the branch is excluded, no way through it took the row; else it stops, its run on
-the row as a child (the parent's mark, through parent_tid) not asked.  A select picking by the key itself
+the row as a child (the parent's mark, through parent_tid) not asked.  It applies wherever U2 reads such a caller, not where P78 alone
+does: on T138 also MT-exhausted-stuck, whose retryChildTasks_JEDI branch stopped on S3 over the passes its mark found
+-- the task's own passes as a parent.  A stuck value's U2 has no L2 question, so the select's conditions are read on
+one made of U2's window and the observed value (the first build read none there and stopped, not asked); the task is
+its own parent, so that branch is excluded as in the toincexec cases.  A select picking by the key itself
 (getTaskWithID_JEDI's) or a call handing its own parameter is read as before.  Two columns of the row's own class
 compared in a condition (`=`, `<>`) are read on the rows file's values.  In the map 12 calls on each pin hand a key
 column from a select of the caller's that is not marked as the same rows, the caller having a parameter of that name;

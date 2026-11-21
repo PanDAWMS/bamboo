@@ -2033,6 +2033,75 @@ def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[
     return None
 
 
+def _is_log_call(st: ast.stmt) -> bool:
+    """Whether *st* is a logger's call (``tmp_log.debug(...)``): a print statement as the walk reads one."""
+    return (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute)
+            and st.value.func.attr in ("debug", "info", "warning", "error", "critical", "exception"))
+
+
+def _peek_returns(module: ast.AST, name: str) -> list[tuple[str, int]]:
+    """The parameters of the def *name* in *module* that, true, make it return in the first turn of a ``for`` loop
+    right after that turn's print -- ``_make_dicts_tasks_datasets_with_unprocessed_inputs``'s ``is_peeking``: its loop
+    over res_list prints the row (1945) and, under ``if is_peeking:``, returns (1955).  ``(parameter, its position
+    after self)`` each; the def with a body (an overload's stub has none) is read."""
+    out: list[tuple[str, int]] = []
+    for fn in ast.walk(module):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name != name:
+            continue
+        params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args) if a.arg not in ("self", "cls")]
+        for loop in ast.walk(fn):
+            if not isinstance(loop, (ast.For, ast.AsyncFor)):
+                continue
+            body = list(loop.body)
+            for i, st in enumerate(body):
+                if not _is_log_call(st):
+                    continue
+                for later in body[i + 1:]:
+                    if (isinstance(later, ast.If) and isinstance(later.test, ast.Name) and later.test.id in params
+                            and any(isinstance(x, ast.Return) for x in later.body)):
+                        out.append((later.test.id, params.index(later.test.id)))
+                    if R.may_divert(later) and not isinstance(later, ast.If):
+                        break
+    return sorted(set(out))
+
+
+def _returns_before(fn: R.Function, loop: Any) -> tuple[list[str], str]:
+    """S3b (the harness's review of 894970e): *fn*'s returns before *loop*, each read for what a call taking it printed
+    of its rows' listing: one before every call of *fn* into its module's listing def (a def that prints its rows in a
+    loop and may return in a turn, :func:`_peek_returns`) returns before any listing (getTasksToBeProcessed_JEDI's 3279
+    ``return 0``, before 3283's and 3287's calls); one returning that def's answer, called with a constant true for
+    a parameter that makes it return in its listing loop's first turn (:func:`_peek_returns`; 3283's peek, ``True``
+    for ``is_peeking``), after one listing line.  ``(words for each, "")``, or ``([], why)`` where one is read neither
+    way."""
+    try:
+        module = R.tree(fn.rel)
+    except (OSError, SyntaxError, ValueError):
+        return [], "its module is not read"
+    own = {n.name for n in ast.walk(module) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    # the calls into a def of its module that lists rows in a loop and may return there (the listing)
+    listing = {name for name in own if _peek_returns(module, name)}
+    calls = sorted(n.lineno for n in ast.walk(fn.node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr in listing and n.lineno < loop.lineno)
+    words: list[str] = []
+    for ret in ast.walk(fn.node):
+        if not isinstance(ret, ast.Return) or ret.lineno >= loop.lineno:
+            continue
+        value = ret.value
+        if calls and ret.lineno < calls[0] and not (isinstance(value, ast.Call)):
+            words.append(f"{ret.lineno} before any listing")
+            continue
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in own:
+            peeks = _peek_returns(module, value.func.attr)
+            hit = [(p, i) for p, i in peeks if i < len(value.args)
+                   and isinstance(arg := value.args[i], ast.Constant) and arg.value is True]
+            if hit:
+                words.append(f"{ret.lineno} after one listing line ({value.func.attr} returns in its first turn for "
+                             f"{hit[0][0]}=True)")
+                continue
+        return [], f"its return at {ret.lineno}, before the loop, is not read"
+    return words, ""
+
+
 def _callee_mark(callee: str, agent: str) -> tuple[Any, str, int, str] | None:
     """S1 (out/gm/qk-design.md, batch S): the map's prints of the one function named *callee* that marks its runs (a DB
     proxy method, not the facade that prints nothing), its run mark (``vo={} label={} pid={}``) and the index of the
@@ -11651,7 +11720,12 @@ class Rerun:
         self.say(f"{func}'s calls at {c.lines} hand {mover} the {handed} of the rows its select at {line} picks by "
                  f"{', '.join(keys) or 'no key'}: its run's mark holds its own parameter, not the row's key (P78b)")
         q = getattr(self, "_missed_q", None)
-        false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e: e in (site.conditions or [])) if q is not None else []
+        if q is None or q.subject != up.subject:
+            # a stuck value's U2 has no L2 question: the row's values over U2's window are read on one made of it
+            observed = str(getattr(getattr(self, "args", None), "observed", ""))
+            q = Missed(up.subject, observed, "", W.when(up.window[0]), W.when(up.window[1]), [], "", None,
+                       end="the window's end", start="the window")
+        false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e: e in (site.conditions or []))
         if false:
             raise Excluded(T.at(self.hop, T.Said("the-callers-select-cannot-pick-the-row", {
                 "caller": func, "line": line, "mover": mover,
@@ -12446,9 +12520,11 @@ class Rerun:
         and True; False, said why, where it does not read so."""
         sels, why = AG.selections_of(c.owner, fn.node.lineno)
         callees = {s.callee for s in sels}
-        if len(sels) < 2 or len(callees) != 1 or up.before is None:
-            if len(sels) != 1:
-                self.say(f"(S3) not read: {why or f'its {len(sels)} place(s) hand what {sorted(callees)} returned'}")
+        # C1's own why was said; only places of several functions are S3's to say
+        if why or len(sels) < 2 or up.before is None:
+            return False
+        if len(callees) != 1:
+            self.say(f"(S3) not read: its {len(sels)} place(s) hand what {sorted(callees)} returned")
             return False
         callee = next(iter(callees))
         found = [fp for fp in getattr(mapdump.fragment(), "function_prints", None) or []
@@ -12491,7 +12567,17 @@ class Rerun:
                      "print")
             return False
         came = [r for r in calls if any(row.matches(rec, self.mode)[0] for rec in r.records for row in turn_rows)]
-        left = [r for r in calls if r not in came]
+        # S3b: a call that returned before the loop (a peek) printed at most one listing line of the row; one naming it
+        # in two or more went past those returns and into the loop
+        early, why = _returns_before(sfn, loop)
+        if why:
+            self.say(f"(S3) not read: {why}")
+            return False
+        left = [r for r in calls if r not in came and (not early or len(r.records) >= 2)]
+        unsure = [r for r in calls if r not in came and r not in left]
+        if unsure:
+            self.say(f"(S3) {len(unsure)} call(s) of {callee} name the row in one line only and may have returned before the "
+                     f"loop ({'; '.join(early)}): not counted")
         if not left:
             self.say(f"(S3) not read: each of {callee}'s {len(came)} call(s) naming the row in the stay came to its turn in "
                      f"the loop at {loop.lineno}; why each did not hand it on is not read here")
@@ -12501,6 +12587,7 @@ class Rerun:
             "machines": len({r.machine for r in left}), "first": min(r.first for r in left)[:23],
             "last": max(r.last for r in left)[:23], "loop": loop.lineno, "over": ast.unparse(loop.iter),
             "rows": sorted(r.line for r in turn_rows), "names": sorted(names & set(_target_names(loop.target))),
+            "early": T.Said("past-the-returns-before", {"returns": early}) if early else "",
             "exits": [words for _, words in exits],
             "came": T.Said("calls-at-the-row-s-turn", {"items": [
                 T.Said("a-call-at-the-row-s-turn", {"machine": r.machine.split(".")[0], "at": r.first[:23]})
