@@ -1277,7 +1277,8 @@ def test_p56_a_writer_of_the_observed_value_alone_moves_no_row_off_it(tmp_path):
 
 def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_write(tmp_path):
     """lockJobsForActivator@946's rows key 941's prodDBUpdateTime=CURRENT_DATE: the row's value 13:20:49, last written
-    by 941, says the selection returned the row then (MJ-assigned-late)."""
+    by 941, says the selection returned the row then (MJ-assigned-late).  A statement the map calls an aggregate is read
+    the same where a KeyFrom keys a write by its rows (W18: sqlEA's 3741 by 3744)."""
     out = _ok(
         _run(
             tmp_path,
@@ -1305,6 +1306,17 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
                 said = r._took_by_its_writes(st, q)
                 got[name] = None if said is None else T.text(said)
             got["other statement"] = r._took_by_its_writes(N(owner="j.py::lockJobsForActivator", line=999, result=""), q)
+            # W18: a statement the map calls an aggregate, whose rows a KeyFrom keys a write by (sqlEA's GROUP BY task)
+            r._timeline = lambda column, q: N(writes=(N(at=D("10:00:00"), arms=("lockJobsForActivator:941",)),), row_value=None)
+            said = r._took_by_its_writes(N(owner="j.py::lockJobsForActivator", line=946, result=RR.RESULT_AGGREGATE), q)
+            got["aggregate"] = None if said is None else T.text(said)
+            # the row's value names two arms writing the clock; the records show a write in that second by the other
+            # (NT-running-late's 14:20:46: 3744's, not getAchievedTasks_JEDI:3283's): not this statement's take
+            both = (D("13:20:49"), "x", ("lockJobsForActivator:941", "other:7"), None)
+            for name, arm in (("same second, another's", "other:7"), ("same second, its own", "lockJobsForActivator:941")):
+                r._timeline = lambda column, q, arm=arm: N(writes=(N(at=D("13:20:49.709"), arms=(arm,)),), row_value=both)
+                said = r._took_by_its_writes(st, q)
+                got[name] = None if said is None else T.text(said)
             # P24's interval: the term each call reading settles (the clock less 1 h, datasetManager.py:896 and 996) on
             # the column the statement stamps, beside its IS NULL; every arm of the column writing the clock
             def cmp(text, subject, op, base, off):
@@ -1342,6 +1354,9 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
     assert got["value"].startswith("took it at 2026-10-29 13:20:49: lockJobsForActivator:941 writes JobSpec.prodDBUpdateTime"), got
     assert got["a write"].startswith("took it at 2026-10-29 10:00:00"), got
     assert got["before"] is None and got["none"] is None and got["other statement"] is None, got
+    assert got["aggregate"] is not None and got["aggregate"].startswith("took it at 2026-10-29 10:00:00"), got
+    assert got["same second, another's"] is None, got
+    assert got["same second, its own"].startswith("took it at 2026-10-29 13:20:49: lockJobsForActivator:941"), got
     # it takes the row at most once an hour: from 10:05:55, an hour after the row was made, to 13:20:49, its last take
     assert got["interval"] == (
         "took it at 2026-10-29 13:20:49: lockJobsForActivator:941 writes JobSpec.prodDBUpdateTime on each row it returns, "
@@ -23899,11 +23914,13 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
 def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_linked_row_s_value_is(tmp_path):
     """P14 (the investigator's u21 NJ-defined-late 10): activateJob keys the job by peekJob@511's rows, whose PandaID
     comes from updateInFilesReturnPandaIDs@1448's rows by FileSpec.dispatchDBlock on the Activator's route; the
-    job's lib input row holds dispatchDBlock, which doGenerateBuild 2132 writes as lib_file_spec.dataset, and 2074 /
-    2075 write that object's dataset and destinationDBlock from one value; another arm writes dispatchDBlock too, so
-    that 2132 wrote the row's value is said as a premise.  Not answered: the FileSpec rows holding it
-    in both columns are asked.  Answered: another job's row's owner read in its history (its longest stay the next
-    question), or its row asked; only the job's own rows: said.  A second-hop way sharing one call with the arm's
+    job's lib input row holds dispatchDBlock, which doGenerateBuild 2132 writes as lib_file_spec.dataset; another arm
+    writes dispatchDBlock too, so that 2132 wrote the row's value is said as a premise.  Not answered: the FileSpec rows
+    holding it in dataset alone are asked (not with 2075's destinationDBlock, which other functions rewrite).
+    Answered: of the other jobs' rows, the one holding type 'output' (2071 on lib_file_spec, where 2134 writes 'input'
+    on the copy) is the producer's, its owner read in its history (its longest stay the next question), or its row
+    asked, the copies counted; with no constant telling the two apart, every other job's row is read; only the job's
+    own rows: said.  A second-hop way sharing one call with the arm's
     own way (another caller's peekJobs) is not a key site."""
     out = _ok(_run(tmp_path, """
         import datetime, json
@@ -23922,10 +23939,12 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
                wf("FileSpec.dataset", 2074, "value", "jobSpec.destinationDBlock", [N(kind="object", name="JobSpec")]),
                wf("FileSpec.destinationDBlock", 2075, "object", "lib_file_spec", obj()),
                wf("FileSpec.destinationDBlock", 2075, "value", "jobSpec.destinationDBlock", [N(kind="object", name="JobSpec")]),
-               wf("FileSpec.type", 2071, "object", "lib_file_spec", obj())]
+               wf("FileSpec.type", 2071, "object", "lib_file_spec", obj()),
+               wf("FileSpec.type", 2134, "object", "runFileSpec", obj())]
         # the map's arms of dispatchDBlock: 2132 and another (a dispatch block's), so which wrote the row's value is a premise
+        typed = N(owner=G, subject="FileSpec.type", branches=[N(line=2071, outcome="output"), N(line=2134, outcome="input")])
         junctions = [N(owner=G, subject="FileSpec.dispatchDBlock", branches=[N(line=2132)]),
-                     N(owner="p/setupper.py::setup", subject="FileSpec.dispatchDBlock", branches=[N(line=88)])]
+                     N(owner="p/setupper.py::setup", subject="FileSpec.dispatchDBlock", branches=[N(line=88)]), typed]
         RR.mapdump.fragment = lambda: N(read_sites=[N(name=S2, keys=["FileSpec.dispatchDBlock", "FileSpec.lfn"])], write_froms=wfs,
                                         junctions=junctions)
         RR._identity_attrs = lambda cls: {"FileSpec": ["FileSpec.row_ID"], "JobSpec": ["JobSpec.PandaID"]}[cls]
@@ -23936,8 +23955,7 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         mine = {"class": "FileSpec", "via": via, "asked": [7], "rows": [
             {"row_ID": 11, "PandaID": 7, "type": "input", "dispatchDBlock": "D1", "dataset": "", "destinationDBlock": ""},
             {"row_ID": 12, "PandaID": 7, "type": "input", "dispatchDBlock": None, "dataset": "x", "destinationDBlock": ""}]}
-        pairs = [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"},
-                 {"from": "FileSpec.dispatchDBlock", "to": "FileSpec.destinationDBlock"}]
+        pairs = [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}]
 
         def rerun(linked, statuslogs=None):
             r = object.__new__(RR.Rerun)
@@ -23951,8 +23969,9 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         r = rerun([mine])
         got["asked"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
         got["asks"] = [a["rows"] for a in r.rows_asks.values()]
-        answer = {"class": "FileSpec", "via": pairs[1], "asked": ["D1"], "rows": [
-            {"row_ID": 31, "PandaID": 9, "type": "output", "destinationDBlock": "D1"}]}
+        answer = {"class": "FileSpec", "via": pairs[0], "asked": ["D1"], "rows": [
+            {"row_ID": 31, "PandaID": 9, "type": "output", "dataset": "D1"},
+            {"row_ID": 41, "PandaID": 8, "type": "input", "dataset": "D1"}]}
         history = {"by_key": {"9": [{"status": "defined", "time": "2026-11-14 08:13:50"},
                                     {"status": "running", "time": "2026-11-14 09:00:00"},
                                     {"status": "failed", "time": "2026-11-14 20:00:00"}]}}
@@ -23964,6 +23983,11 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         got["owner_asks"] = [a["rows"] for a in r.rows_asks.values()]
         own = dict(answer, rows=[{"row_ID": 11, "PandaID": 7}])
         got["own"] = rerun([mine, own])._producer_reads(q, "p/js.py::activateJob", {72: None})
+        # no constant tells the producer's object from the copy (2134 not in the map): every other job's row is read
+        junctions[:] = [j for j in junctions if j is not typed]
+        r = rerun([mine, answer])
+        got["untold"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
+        junctions.append(typed)
 
         # the key sites: the arm's rows, and the second hop's way only where it shares two calls with the arm's own way
         S1 = "panda:p/js.py::peekJob@511"
@@ -23986,21 +24010,22 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
     got = json.loads(out.splitlines()[-1])
     came = ("activateJob's key comes on the route activator.py:70, activator.py:74 from updateInFilesReturnPandaIDs@1448's "
             "rows by FileSpec.dispatchDBlock; the row's FileSpec row (row_ID 11) holds dispatchDBlock, which doGenerateBuild:2132 "
-            "writes as another FileSpec's dataset, whose dataset, destinationDBlock one value writes -- if it wrote this one: 1 "
-            "other arm(s) write dispatchDBlock too")
+            "writes as another FileSpec's dataset -- if it wrote this one: 1 other arm(s) write dispatchDBlock too")
     assert got["asked"] == [f"{came}: the FileSpec rows holding it asked (P14)"], got
     assert got["asks"] == [{"kind": "collection", "row": {"entity": "FileSpec", "key": {"row_ID": 11}}, "attr": None,
-                            "entity": "FileSpec", "where": {"dataset": "D1", "destinationDBlock": "D1"},
-                            "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"},
-                                    {"from": "FileSpec.dispatchDBlock", "to": "FileSpec.destinationDBlock"}]}], got
-    assert got["read"] == [f"{came}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move -- next: why "
+                            "entity": "FileSpec", "where": {"dataset": "D1"},
+                            "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}]}], got
+    copies = " (of the other JobSpecs' 2 row(s), 1 not holding type 'output': copies)"
+    assert got["read"] == [f"{came}{copies}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move -- next: why "
                            "JobSpec 9 held running from 2026-11-14 09:00:00.000 to 2026-11-14 20:00:00.000, the longest of its "
                            "JobSpec.jobStatus stays in that span (P14)"], got
     assert got["next"] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
                             "since": "2026-11-14 09:00:00.000000"}], got
-    assert got["owner_asked"] == [f"{came}: it is JobSpec 9's; its row and history asked (P14)"], got
+    assert got["owner_asked"] == [f"{came}{copies}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["owner_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}}], got
-    assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's"], got
+    assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's holding type 'output'"], got
+    assert got["untold"] == [f"{came}: it is JobSpec 8's; its row and history asked (P14)",
+                             f"{came}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["sites"] == ["panda:p/js.py::peekJob@511", "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"], got
     assert got["sites_one_call"] == ["panda:p/js.py::peekJob@511"], got
 

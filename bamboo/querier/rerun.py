@@ -2272,6 +2272,12 @@ def _bare(owner: str) -> str:
     return R.named(owner)
 
 
+def _same_second(a: datetime.datetime, b: datetime.datetime) -> bool:
+    """*a* and *b* in one second: a row's value read back (a DATE column, no fraction) and the write the records show
+    at 14:20:46.709 are one write."""
+    return a.replace(microsecond=0) == b.replace(microsecond=0)
+
+
 def _atom_text(text: str) -> str:
     """An atom's text as the map's evaluator keys it (``ast.unparse``), so the map's ``ConditionAtom.text`` and the
     atoms :func:`evaluate.truth` meets in a path condition's entry match whatever their spacing and quotes."""
@@ -12425,11 +12431,14 @@ class Rerun:
         mover's key comes from (:meth:`_key_sites`) picks its rows by a column of another class (@1448 by
         FileSpec.dispatchDBlock), and a row of that class the rows file links to the asked row holds a value of that
         column which an arm of the map writes as a field of another object of the class (the map's WriteFrom role
-        ``value``, ``lib_file_spec.dataset`` at doGenerateBuild 2132), the row waits on the object that field is of.  Asked: the rows of the class holding that value in that field, and in each column the map writes
-        from the same value on the same object in the same function (2074 dataset and 2075 destinationDBlock, both
-        ``jobSpec.destinationDBlock``) -- the harness's collection, ``via`` each pair (to-harness-p14-ask.txt's form).
-        Answered (the rows file's ``linked``), the rows of other owners than the asked row: each owner (by the linked
-        pair, FileSpec.PandaID -> JobSpec.PandaID) read in its history to the move, or asked as a row.  Lines to say;
+        ``value``, ``lib_file_spec.dataset`` at doGenerateBuild 2132), the row waits on the object that field is of.
+        Asked: the rows of the class holding that value in that field alone -- the harness's collection, ``via`` the
+        pair (to-harness-p14-ask.txt's form).  Not with a column the same function writes from the same value (2075's
+        destinationDBlock): the map has other functions write it after (setup_destination, resetJob), so an AND of the
+        two could miss the producer's row.  Answered (the rows file's ``linked``), the rows of other owners than the
+        asked row, of them those holding the constants that tell the producer's object apart from the waiting row's copy
+        (:meth:`_told_apart`: type 'output', not 'input'): each owner (by the linked pair, FileSpec.PandaID ->
+        JobSpec.PandaID) read in its history to the move, or asked as a row.  Lines to say;
         none where no such site, row or write is read.  The value is not said (a dataset name may hold a person's)."""
         fragment = mapdump.fragment()
         if fragment is None:
@@ -12483,53 +12492,69 @@ class Rerun:
             obj, field = m[1], m[2]
             if field.lower() not in low:
                 continue
-            columns = [field, *self._same_value_columns(wfs, w.owner, kc, obj, field, low)]
-            pairs = [{"from": f"{kc}.{x}", "to": f"{kc}.{c}"} for c in columns]
+            pairs = [{"from": f"{kc}.{x}", "to": f"{kc}.{field}"}]
+            copy = next((str(o.expression) for o in wfs if o.owner == w.owner and o.line == w.line and o.subject == w.subject
+                         and o.role == "object"), "")
+            told = self._told_apart(wfs, w.owner, kc, obj, copy, low)
             wrote = f"{w.owner.split('::')[-1]}:{w.line}"
             others = len(writers - {(w.owner, w.line)})
-            head = (f"{came}; the row's {kc} row ({said_key}) holds {x}, which {wrote} writes as another {kc}'s {field}, "
-                    f"whose {', '.join(columns)} one value writes"
+            head = (f"{came}; the row's {kc} row ({said_key}) holds {x}, which {wrote} writes as another {kc}'s {field}"
                     + (f" -- if it wrote this one: {others} other arm(s) write {x} too" if others else ""))
             answer = next((e for e in self.data.get("linked") or [] if e.get("class") == kc and e.get("via") in pairs
                            and str(value) in {str(a) for a in e.get("asked") or []}), None)
             if answer is None:
                 self.ask_rows({"kind": "collection", "row": {"entity": kc, "key": key}, "attr": None, "entity": kc,
-                               "where": dict.fromkeys(columns, value), "via": pairs},
+                               "where": {field: value}, "via": pairs},
                               f"{came}: the {kc} rows whose {field} is the row's {x} (P14)", "producer")
                 out.append(f"{head}: the {kc} rows holding it asked (P14)")
                 continue
-            out += self._producer_owners(q, kc, via, answer, head)
+            out += self._producer_owners(q, kc, via, answer, head, told)
         return out
 
     @staticmethod
-    def _same_value_columns(wfs: list, owner: str, kc: str, obj: str, field: str, low: dict) -> list[str]:
-        """The other columns of *kc* that *owner*'s arms write on the object *obj* from the one expression its arm writing
-        *field* reads (doGenerateBuild's 2074 dataset and 2075 destinationDBlock, both ``jobSpec.destinationDBlock`` on
-        ``lib_file_spec``), held by the linked rows (*low*'s columns)."""
-        def written(subject: str) -> set[str]:
-            on = {(w.line) for w in wfs if w.owner == owner and w.subject == subject and w.role == "object" and w.expression == obj}
-            return {str(w.expression) for w in wfs if w.owner == owner and w.subject == subject and w.role == "value" and w.line in on}
-        source = written(f"{kc}.{field}")
-        if len(source) != 1:
-            return []
-        out = set()
-        for w in wfs:
-            sub = str(w.subject)
-            if (w.owner == owner and sub.partition(".")[0] == kc and sub != f"{kc}.{field}" and sub.partition(".")[2].lower() in low
-                    and written(sub) == source):
-                out.add(sub.partition(".")[2])
-        return sorted(out)
+    def _told_apart(wfs: list, owner: str, kc: str, obj: str, copy: str, low: dict) -> dict[str, str]:
+        """P14: the columns of *kc* on which *owner*'s own writes tell the object *obj* apart from the object *copy* its
+        arm hands *obj*'s field to -- one constant on each, not the same (doGenerateBuild's 2071 type 'output' on
+        lib_file_spec, 2134 type 'input' on runFileSpec; the map's junction outcomes at the lines its WriteFrom role
+        ``object`` places on each) -- held by the linked rows (*low*'s columns): {column: *obj*'s constant}.  So the
+        producer's row is the answered row holding them, not another waiting row's copy.  A column written on one of the
+        two only (2072's attemptNr on lib_file_spec) tells nothing: a later write may have moved it."""
+        def constants(expression: str) -> dict[str, set[str]]:
+            on = {(str(w.subject), w.line) for w in wfs if w.owner == owner and w.role == "object" and w.expression == expression}
+            got: dict[str, set[str]] = {}
+            for j in getattr(mapdump.fragment(), "junctions", None) or []:
+                sub = str(j.subject)
+                if str(j.owner) != owner or sub.partition(".")[0] != kc or sub.partition(".")[2].lower() not in low:
+                    continue
+                for b in getattr(j, "branches", None) or []:
+                    v = str(getattr(b, "outcome", "") or "")
+                    if (sub, b.line) in on and v and not v.startswith(SV.RUN_TIME) and v not in ("NO_TRANSITION", "None"):
+                        got.setdefault(sub.partition(".")[2], set()).add(v.strip("'\""))
+            return got
+        if not copy or copy == obj:
+            return {}
+        mine, theirs = constants(obj), constants(copy)
+        return {c: next(iter(v)) for c, v in sorted(mine.items())
+                if len(v) == 1 and len(theirs.get(c, ())) == 1 and theirs[c] != v}
 
-    def _producer_owners(self, q: Missed, kc: str, via: dict, answer: dict, head: str) -> list[str]:
+    def _producer_owners(self, q: Missed, kc: str, via: dict, answer: dict, head: str, told: dict | None = None) -> list[str]:
         """The answered rows of *kc* (*answer*, a ``linked`` entry) of other owners than the asked row, by the linked
-        pair *via* (FileSpec.PandaID -> JobSpec.PandaID): each owner's history to the move, or its row asked."""
+        pair *via* (FileSpec.PandaID -> JobSpec.PandaID): each owner's history to the move, or its row asked.  Where
+        *told* (:meth:`_told_apart`) names columns, only the rows holding its constants are the producer's; the other
+        owners' rows are copies, counted."""
         owner_cls, _, owner_attr = str(via.get("from", "")).partition(".")
         to_attr = str(via.get("to", "")).partition(".")[2].lower()
         mine = str(self._row_value(str(via.get("from", "")), q))
-        others = sorted({str(low[to_attr]) for r in answer.get("rows") or [] if (low := {str(k).lower(): v for k, v in r.items()}).get(to_attr)
-                         is not None and str(low[to_attr]) != mine})
+        rows = [low for r in answer.get("rows") or [] if (low := {str(k).lower(): v for k, v in r.items()}).get(to_attr) is not None
+                and str(low[to_attr]) != mine]
+        held = [low for low in rows if all(str(low.get(c.lower())) == v for c, v in (told or {}).items())]
+        others = sorted({str(low[to_attr]) for low in held})
+        said_told = " and ".join(f"{c} {v!r}" for c, v in (told or {}).items())
+        if told and len(held) < len(rows):
+            head += f" (of the other {owner_cls}s' {len(rows)} row(s), {len(rows) - len(held)} not holding {said_told}: copies)"
         if not others:
-            return [f"{head}: of the {len(answer.get('rows') or [])} {kc} row(s) holding it, none is another {owner_cls}'s"]
+            return [f"{head}: of the {len(answer.get('rows') or [])} {kc} row(s) holding it, none is another {owner_cls}'s"
+                    + (f" holding {said_told}" if told else "")]
         out = []
         hist = PT.history_of_class(owner_cls)
         for other in others[:4]:
@@ -15303,8 +15328,12 @@ class Rerun:
             # the call that moved the value on returned the row: a term the row fails was not in that build
             took = st.owner == q.mover and (took_by is None or st is took_by.statement)
             kind, said = self._passed_over(st, q, took)
-            if not took and kind == "not settled" and (taken := self._took_by_its_writes(st, q) or self._took_by_its_loop(st, q)) is not None:
-                # P24: a write keyed by the rows it returned shows it returned the row then
+            if not took and kind in ("not settled", "refused") and (
+                    taken := self._took_by_its_writes(st, q) or self._took_by_its_loop(st, q)) is not None:
+                # P24: a write keyed by the rows it returned shows it returned the row then; W18 (the investigator's u22,
+                # P84): where L2's reading refused it, a premise of that reading does not hold here -- the run wins
+                if kind == "refused":
+                    said.insert(0, T.text(T.Said("refusal-contradicted-by-a-take")))
                 kind = T.text(taken)
             if took and took_by is not None and took_by.line is None:
                 # the P25 reader: the others handed no row on in that pass (their hand-ons' sure prints are absent)
@@ -15446,10 +15475,12 @@ class Rerun:
         rows key a write of a time column of the row's class in its own function (the map's KeyFrom, a source of kind
         rows at the statement) -- lockJobsForActivator@946, each row of which 941 stamps prodDBUpdateTime=CURRENT_DATE
         -- returned the row at each write of it the column's timeline reads in the stay: one the records show, or the
-        row's value where every arm writes the clock (``Timeline.row_value``: 13:20:49).  None where none is read."""
+        row's value where every arm writes the clock (``Timeline.row_value``: 13:20:49).  None where none is read.  A
+        statement the map calls an aggregate is read too where a KeyFrom keys a write by its rows: prepareTasksToBeFinished_
+        JEDI's sqlEA at 3741 groups by the task and returns its key, which 3744's assessmentTime write takes (W18, the
+        investigator's u22; L2 had read it refused on routes whose label restricts the task does not hold: P84, asked of
+        the map)."""
         cls = q.subject.partition(".")[0]
-        if st.result == RESULT_AGGREGATE:
-            return None  # a statement that takes no row, by the map
         for kf in key_froms():
             if _bare(kf.owner) != _bare(st.owner) or not any(
                     getattr(src, "kind", "") == "rows" and _bare(getattr(src, "site_owner", "") or "") == _bare(st.owner)
@@ -15461,8 +15492,13 @@ class Rerun:
                     continue
                 arms = {f"{func}:{line}" for line in lines}
                 takes = {w.at for w in tl.writes if set(w.arms) & arms and q.since <= w.at <= q.moved}
-                if tl.row_value is not None and set(tl.row_value[2]) & arms and q.since <= tl.row_value[0] <= q.moved:
-                    takes.add(tl.row_value[0])
+                # the row's value names every arm that may have written it; where the records show a write in that
+                # second it is that write, whose own arms say whose it was (NT-running-late: 3744's at 14:20:46.709,
+                # not getAchievedTasks_JEDI:3283's, which writes the clock too)
+                rv = tl.row_value
+                if rv is not None and set(rv[2]) & arms and q.since <= rv[0] <= q.moved and not any(
+                        _same_second(w.at, rv[0]) for w in tl.writes):
+                    takes.add(rv[0])
                 if takes:
                     return T.Said("took-it-by-its-writes", {"at": list(dict.fromkeys(f"{t:%Y-%m-%d %H:%M:%S}" for t in sorted(takes))),
                                                             "arms": sorted(arms), "column": column,
@@ -15532,7 +15568,7 @@ class Rerun:
             "prior": T.Said("take-interval-from", {"at": f"{prior.at:%Y-%m-%d %H:%M:%S}", "arms": list(prior.arms),
                                                    "first": f"{prior.at + span:%Y-%m-%d %H:%M:%S}"}) if prior else "",
             "last": T.Said("take-interval-last", {"at": f"{tl.row_value[0]:%Y-%m-%d %H:%M:%S}"})
-            if tl.row_value[0] == max(takes) else ""})
+            if _same_second(tl.row_value[0], max(takes)) else ""})
 
     def _took_by_its_loop(self, st, q: Missed) -> T.Said | None:
         """P56 (the investigator's u4 NT-defined-late 3): a statement L2 leaves not settled whose rows a loop of its

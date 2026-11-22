@@ -918,9 +918,10 @@ run found" and went no further.  Two parts, read from the map's records alone.
 - `Rerun._producer_reads`: the site picks its rows by a column of another class (FileSpec.dispatchDBlock).  A linked
   row of that class holds a value the map writes as another object's field: doGenerateBuild 2132 writes
   `lib_file_spec.dataset`.  The rows holding that value are then asked as a collection (place `producer`, no stop).
-  The where names that field and each column the same function writes on the same object from one expression: 2074
-  dataset and 2075 destinationDBlock, both `jobSpec.destinationDBlock`.  When the answer is in `linked`, the other
-  owners' rows are read.  For each owner (by the linked pair, FileSpec.PandaID -> JobSpec.PandaID), its state at the
+  The where names that field alone.  When the answer is in `linked`, the other owners' rows are read, and of them only
+  those holding the constants that tell the producer's object apart from the waiting row's copy (`_told_apart`: the
+  same function writes type 'output' on lib_file_spec at 2071 and 'input' on runFileSpec at 2134).  The others are the
+  other waiting jobs' copies and are counted.  For each owner (by the linked pair, FileSpec.PandaID -> JobSpec.PandaID), its state at the
   move is said, and its longest stay over the window becomes the next question, as O1 reads it.  An owner whose history
   is not there is asked as a row.
 The value itself is not said, since a dataset name may hold a person's.  *Not read:* a second-hop key with no route
@@ -932,6 +933,17 @@ cases plus NJ-merging-late, the line and its ask appear in the six cases where a
 NJ-holding-late, NJ-pending-late, NJ-starting-late, MJ-starting-late and NJ-merging-late.  Outside NJ-defined-late the
 value is likely a dispatch block, so the answer is expected to hold no other job's row, and the line then says so.  No
 END or STOP moved.
+*Changed (the harness's reading, 2026-11-22):* the where first also named 2075's destinationDBlock, which the same
+function writes from the same expression.  The harness pointed out that setupper rewrites an output file's
+destinationDBlock to a sub dataset, so the AND could miss the producer's row and an empty answer would read as "no
+producer".  The map's junctions agree: setup_destination and resetJob write FileSpec.destinationDBlock too.  The column
+is dropped, not filtered on other writers (other functions write dataset as well, at births), and the producer's row is
+told apart in the answer instead.  The harness also noted that a db_read over filesTable_ARCH by dataset may be
+refused whole, together with the live table's rows.  It will split the live and archive tables in its next fieldtest
+change; the querier's ask does not change.  The harness's other way in, through the JEDI file row's outPandaID, is not
+built.  It rests on facts the querier reads from no map record today (the job file's JEDI ids copied from the lib
+file, and insertNewJob setting outPandaID to the inserting job), and the dataset tie is expected to reach the same
+build job.  It stays a second way if the dataset tie's answer is refused or holds no producer's row.
 
 *Changed (A and C, the r10 miss, 2026-11-19):* A2's and P14's reading of a waker's writes (`_waker_writes`) counted a
 write only where a row prints on a path through its line alone (`implying_rows`).  updateUnmergedDatasets' 1971
@@ -2527,6 +2539,22 @@ row at most once every width, from the write before its first take plus the widt
 take (`_take_interval`): MJ-assigned-late's "after the write at 09:05:55 (insertNewJob:3053, ppEventServiceJob:5509),
 from 10:05:55 on; 13:20:49, the row's value, its last take".  How many takes there were between is not read (the
 records show none of 941's writes in the stay).
+*Changed (W18, 2026-11-22, the investigator's u22; the map's P84):* a selection L2 reads refused is read as taking the
+row too, where its rows key a write that the column's timeline shows in the stay, and the contradiction is said ("the
+reading below refuses it, yet a run shows it returned the row in the stay").  The run wins, since a premise of the
+refusing reading does not hold.  A selection the map reads as an aggregate is read the same, where a KeyFrom keys a write
+by its rows.  The case is prepareTasksToBeFinished_JEDI@3741 (sqlEA, GROUP BY the task).  Its two call readings
+restricted JediTaskSpec.prodSourceLabel to ['managed'] (PostProcessor.py:75, jedi_post_processor_msg_processor.py:73).
+Yet in NT-running-late, a user task, 3744 wrote assessmentTime keyed by 3741's rows at 14:20:46.709, with 3768 printed
+on aipanda091; NT-scouting-late shows the same at 19:53:41.  6b14df1 had made the label decide L2's verdicts (I-4's
+birth arm).  The map found the cause: its route reading of a bind drops the unknown value on a route (each route hands
+a run-time label) and keeps the else literal 'managed'.  It is fixing that rule; the gate stays as a guard.
+With the gate, NT-running-late's getAchievedTasks_JEDI@3303 also read as taking at 14:20:46, from the row's value,
+which names every arm writing the clock (3283 and 3744).  The record names 3744.  So a row's value read back in the
+same second as a write the records show is now read as that write, and its arms say whose take it was (`_same_second`;
+a DATE column holds no fraction).  This also lets the interval say the row's value is the last take there.  Measured as
+q84a, then q84b (the 46 cases and NJ-merging-late): only NT-running-late and NT-scouting-late move; 3303 is refused
+again; no END, STOP or ask moved.
 
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at
