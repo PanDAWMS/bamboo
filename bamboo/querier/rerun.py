@@ -1085,8 +1085,37 @@ def is_birth(kf) -> bool:
     sequence's, RETURNING's, a value made in the function, or one not carried from a row or object of the table's own
     class -- not the same entity moved within its class (an archive) or rewritten (DELETE and INSERT of the whole
     key).  The one place S1 reads the mark; an INSERT the map did not read, or a call that updates the table too, says
-    None, and is no birth."""
-    return getattr(kf, "new_row", None) is True
+    None, and is no birth.  A flush (a write at a call, ``flushed_in``) is one where every statement it flushes the
+    object into is (:func:`flushed_births`): TaskBuffer.storeJobs' call at 455 is insertNewJob's INSERT at 3200."""
+    return getattr(kf, "new_row", None) is True or bool(flushed_births(kf))
+
+
+#: ``[the key_froms list indexed, {(function, statement): [KeyFrom, ...]}]``
+_STATEMENTS: list = [None, {}]
+
+
+def flushed_births(kf) -> tuple[tuple[str, int], ...]:
+    """The statements ``(function, line)`` a flush *kf* persists its object by (the map's ``flushed_in`` and
+    ``flushed_lines``), where each makes a new row (its KeyFroms' ``new_row``); ``()`` where any does not, or for a
+    record that is no flush.  The map's P57R (A) ends a kept hop at such a call: storeJobs' 455 hands the job to
+    insertNewJob, whose INSERT at 3200 makes it."""
+    flushed, lines = getattr(kf, "flushed_in", "") or "", getattr(kf, "flushed_lines", None) or []
+    if not flushed or not lines:
+        return ()
+    kfs = key_froms()
+    if _STATEMENTS[0] is not kfs:
+        index: dict[tuple[str, int], list] = {}
+        for k in kfs:
+            if getattr(k, "statement", None) is not None:
+                index.setdefault((_bare(k.owner), int(k.statement)), []).append(k)
+        _STATEMENTS[:] = [kfs, index]
+    got = []
+    for line in lines:
+        at = _STATEMENTS[1].get((_bare(flushed), int(line))) or []
+        if not at or not all(getattr(k, "new_row", None) is True for k in at):
+            return ()
+        got.append((_bare(flushed), int(line)))
+    return tuple(sorted(got, key=str))
 
 
 #: ``[the key_froms list indexed, its index]`` -- the list is held so that its id is never another list's
@@ -1152,20 +1181,27 @@ def _made_births_read(owner: str, branch, subject: str, kfs: list) -> tuple[tupl
     births = {key for key, kf in by_statement.items() if is_birth(kf) and any(c.partition(".")[0] == cls for c in kf.writes)}
     hops = [h for kf in mine for h in getattr(kf, "kept_hops", None) or []]
     persisted = [(h, (_bare(h.owner), w.statement)) for h in hops for w in getattr(h, "persisted", None) or []]
-    born_ways = [list(getattr(h, "via", None) or []) for h, key in persisted if key in births]
+
+    def way(h, key: tuple) -> list[str]:
+        # the calls up to the hop's function, then the persisting write's own line there (a flush's is its call)
+        return [*(getattr(h, "via", None) or []), f"{h.owner.partition('::')[0]}:{key[1]}"]
+
+    born_ways = [way(h, key) for h, key in persisted if key in births]
     # the object is handed to helpers too (doGenerate's 1277, 'handed to a call'): one way reaching the birth is enough
     if not born_ways:
         return ()
     # the map's caution (2026-11-18): a way persisting the object by a write of a row of the class that is no birth may
-    # write a row that existed -- unless that way leaves the birth's way, in the function both pass, at a later call
-    # line (setupper's activateJobs/keepJobs/updateJobs/archiveJob from storeJobs' 540, after its INSERT at 455/510)
+    # write a row that existed -- unless that way leaves the birth's way, in the function both pass, at a later line
+    # (setupper's activateJobs/keepJobs/updateJobs/archiveJob from storeJobs' 540, after its INSERT at 455/510)
     for h, key in persisted:
         kf = by_statement.get(key)
         if key in births or kf is None or not any(c.partition(".")[0] == cls for c in kf.writes):
             continue
-        if not any(_after_on_its_way(list(getattr(h, "via", None) or []), way) for way in born_ways):
+        if not any(_after_on_its_way(way(h, key), born) for born in born_ways):
             return ()
-    return tuple(sorted({key for _, key in persisted if key in births}, key=str))
+    # a flush's births are the statements it flushes into, as an INSERT's own is itself
+    return tuple(sorted({s for _, key in persisted if key in births for s in flushed_births(by_statement[key]) or (key,)},
+                        key=str))
 
 
 def birth_arm(owner: str, branch, subject: str) -> bool:

@@ -1193,6 +1193,17 @@ updateJobs and archiveJob from storeJobs' 540, after its INSERT at 455/510) -- r
 Those later writes persist the value the row was born with, no other arm writing the column; hops the map leaves open
 (too deep) are not read.
 
+*Changed (the map's P57R (A), x19d, 2026-11-22):* the map ends a kept hop at a call that persists the handed object, a
+flush (`KeyFrom.flushed_in`, `flushed_lines`): the job's way through storeJobs' 455 ends there, not at insertNewJob's
+INSERT at 3200.  A flush is a birth where every statement it flushes the object into is (`flushed_births`, the INSERT's
+`new_row`; `is_birth` reads both), and its births are those statements.  The ways are compared with the persisting
+write's own line appended (a flush's is its call), so a write in the function the birth's way passes is read by its
+line against the birth's: storeJobs' 455 before setupper's ways from 540.  Without it x19d lost the reading in 8 cases
+(NJ-defined-late's main@749 not settled, its branch 3 a STOP).  A flush names only the callee's writes of the handed
+object's row (the map, 2026-11-22): updateJobs' 663 into archiveJob names 1697, not archiveJob's hand-ons at 1547 and
+1634, whose ppEventServiceJob 5327 and makeFakeCoJumbo 4610 INSERT copies with a sequence's PandaID -- new rows, not the
+job's.  x19c's hops listed them as the job's writers, and as births of JobGenerator's arms; both were wrong.
+
 *Changed (P24, 2026-11-19, the investigator's u11 MJ-assigned-late 4, delegated design):* M3(a)-1 leaves a writer of
 the time column out where its statement takes the rows of a selection restricting another column of the row to values
 the row did not hold all the stay (`stay_value._other_off`, by `held`): getCoJumboJobsToBeFinished's 1489 writes

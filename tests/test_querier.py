@@ -22196,6 +22196,46 @@ def test_p10_an_arm_writing_on_an_object_a_birth_persists_counts_as_a_birth(tmp_
     assert json.loads(out.splitlines()[-1]) == [True, False, False, False]
 
 
+def test_p10_a_flush_into_a_birth_persists_the_object_as_the_birth_does(tmp_path):
+    """The map's P57R (A) (x19d) ends a kept hop at a call persisting the handed object, a flush (``flushed_in``,
+    ``flushed_lines``): doGenerate's job reaches storeJobs, whose call at 455 flushes it into insertNewJob's INSERT at
+    3200, not to insertNewJob itself.  The flush is a birth where every statement it flushes into is, and its births are
+    those statements; a flush into an UPDATE is none.  A write persisting the object in the same function is read by
+    its own line against the birth's: storeJobs' at 600 is after the call at 455, its 400 before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        hop = lambda owner, *stmts, via=(): N(owner=owner, persisted=[N(statement=s, object="job") for s in stmts], via=list(via))
+        made = lambda owner, line, *hops: N(owner=owner, writes={"J.prodSourceLabel": [line]}, unread="returned", kept_hops=list(hops))
+        RR.key_froms = lambda: [
+            made("j.py::doGenerate", 1227, hop("t.py::storeJobs", 455, via=["j.py:771"]),
+                 hop("d.py::activateJobs", 803, via=["j.py:771", "t.py:540", "s.py:187"])),
+            made("j.py::doLater", 40, hop("t.py::storeJobs", 455, 600, via=["j.py:771"])),
+            made("j.py::doBefore", 50, hop("t.py::storeJobs", 455, 400, via=["j.py:771"])),
+            made("j.py::doUpdate", 60, hop("t.py::storeJobs", 700, via=["j.py:771"])),
+            N(owner="t.py::storeJobs", statement=455, writes={"J.PandaID": [358]}, new_row=None,
+              flushed_in="d.py::insertNewJob", flushed_lines=[3200]),
+            N(owner="t.py::storeJobs", statement=600, writes={"J.jobStatus": [590]}, new_row=None),
+            N(owner="t.py::storeJobs", statement=400, writes={"J.jobStatus": [390]}, new_row=None),
+            N(owner="t.py::storeJobs", statement=700, writes={"J.jobStatus": [690]}, new_row=None,
+              flushed_in="d.py::updateJob", flushed_lines=[539]),
+            N(owner="d.py::activateJobs", statement=803, writes={"J.jobStatus": [790]}, new_row=None),
+            N(owner="d.py::insertNewJob", statement=3200, writes={"J.PandaID": [3190]}, new_row=True),
+            N(owner="d.py::updateJob", statement=539, writes={"J.jobStatus": [530]}, new_row=None)]
+        arm = lambda owner, line: RR.made_then_born(owner, N(line=line), "J.prodSourceLabel")
+        print(json.dumps({"made": [arm("j.py::doGenerate", 1227), arm("j.py::doLater", 40), arm("j.py::doBefore", 50),
+                                   arm("j.py::doUpdate", 60)],
+                          "births": RR.birth_statements("j.py::doGenerate", N(line=1227), "J.prodSourceLabel"),
+                          "flush": [RR.is_birth(kf) for kf in RR.key_froms()[4:8]]}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["made"] == [True, True, False, False], got
+    assert got["births"] == [["d.py::insertNewJob", 3200]], got
+    assert got["flush"] == [True, False, False, False], got
+
+
 def test_p43_an_arm_writing_as_the_row_is_made_is_read_at_the_birth_with_the_run_that_made_it(tmp_path):
     """P43 (the investigator's u10): JobGenerator's doGenerate sets cloud on the job insertNewJob's INSERT at 3200 then
     makes (P10's made then born); a value its rows hold beside the status (NR-J cloud) is not written at the statuslog
