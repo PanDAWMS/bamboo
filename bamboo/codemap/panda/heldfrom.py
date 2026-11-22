@@ -2705,7 +2705,9 @@ class _Reader:
             held = self._printed_at[key] = self._read_printed(target, returned, named.id)
         return held
 
-    def _read_printed(self, target: Target, returned: ast.Return, name: str) -> tuple[_Printed, ...]:
+    def _read_printed(
+        self, target: Target, returned: ast.stmt, name: str, unchanging: bool = False
+    ) -> tuple[_Printed, ...]:
         func, file = target.func, target.file
         found: list[_Printed] = []
         sites: Optional[list[ast.AST]] = None
@@ -2724,7 +2726,9 @@ class _Reader:
             # On every way to the return, the print printed last of the name's bindings and it.
             if reaching(returned, [*sites, statement]) != [statement]:
                 continue
-            if changes_mod.object_changes(self.calls, file, func, name, statement, returned, target.bound):
+            if not unchanging and changes_mod.object_changes(
+                self.calls, file, func, name, statement, returned, target.bound
+            ):
                 continue
             for number, read in held:
                 if read is not None:
@@ -3372,6 +3376,7 @@ class _Reader:
             file, func, pathcond.class_of(tree, func) if tree is not None else None
         )
         ways: list[_Way] = []
+        printed: list[HeldPrinted] = []
         sites: list[CallSite] = self.calls.callers(target)
         for site in sites:
             here = f"{site.file}:{site.call.lineno}"
@@ -3388,10 +3393,13 @@ class _Reader:
             if given is None:
                 ways.append(_stop("handed_spread", name, at=here))
                 continue
-            ways += [
-                one._replace(route=(here,) + one.route)
-                for one in self._safely(given, *_where_read(given, site.call, site.file, site.func, file, func))
-            ]
+            read_at, read_file, read_func = _where_read(given, site.call, site.file, site.func, file, func)
+            ways += [one._replace(route=(here,) + one.route) for one in self._safely(given, read_at, read_file, read_func)]
+            if read_func is site.func:
+                printed += [
+                    _printed_said(one._replace(at=here))
+                    for one in self._handed_printed(site, given, callfacts.immutable_annotation(_annotation(func, name)))
+                ]
         if not sites:
             ways.append(_stop("no_caller", name, at=f"{owner}:{line}"))
         ways += self._sent(file, func, name)
@@ -3405,7 +3413,32 @@ class _Reader:
             sources=sources,
             stops=stops,
             declared=values.declared(func, name),
+            printed=printed,
         )
+
+    def _handed_printed(self, site: CallSite, given: ast.expr, unchanging: bool = False) -> tuple[_Printed, ...]:
+        """The prints of the function holding the call *site* whose hole holds the name *given* the call hands -- or
+        a part of it, as :meth:`_hole_of` reads one --, printed last of the name's bindings and it on every way to the
+        call, with no change in place of what it holds between (:meth:`_read_printed`, read at the call as at a
+        ``return``) -- none to look for where the parameter is declared of values no change in place can touch
+        (*unchanging*, :func:`callfacts.immutable_annotation`).  ``JobGeneratorThread.runImpl`` binds ``cloudName`` at
+        614 only, prints ``cloud={cloudName}`` at 627 and hands it to ``doGenerate``'s ``cloudName: str | None`` at
+        771, past a call handing it to ``doBrokerage`` at 690: a run's record of 627 says the value the call handed.
+        None where *given* is no name, or the call is the print's own."""
+        statement = _statement_of(site.call)
+        if not isinstance(given, ast.Name) or statement is None:
+            return ()
+        key = (id(statement), None, ("handed", given.id, unchanging))
+        held = self._printed_at.get(key)
+        if held is None:
+            tree = self.trees.get(site.file)
+            caller = Target(site.file, site.func, pathcond.class_of(tree, site.func) if tree is not None else None)
+            held = self._printed_at[key] = tuple(
+                one
+                for one in self._read_printed(caller, statement, given.id, unchanging)
+                if one.statement != f"{site.file}:{statement.lineno}"
+            )
+        return held
 
     def _sent(self, file: str, func: ast.AST, name: str) -> list[_Way]:
         """The ways of what the corpus's client sends an endpoint's parameter *name* (not ``req``), from each send to

@@ -302,3 +302,71 @@ def test_a_part_the_carry_names_is_kept_beside_the_value_read_by_its_form(tmp_pa
     found = _handed(tmp_path, "setID", "pandaID")
 
     assert [one.kind for one in found.sources if one.kind == "sequence"] == ["sequence"]
+
+
+#: JobGeneratorThread.runImpl's shape: one binding of the cloud per input, a print of it and of a part of the task,
+#: then the call handing both on; and the other shapes: a print on one arm only, the name bound again after the print.
+_PRINTS_CALLER = """
+class Generator:
+    def runImpl(self, inputs):
+        for taskSpec, cloudName, inputChunk in inputs:
+            tmpLog.info(f"start to generate with VO={taskSpec.vo} cloud={cloudName}")
+            self.doGenerate(taskSpec, cloudName)
+
+    def oneArm(self, inputs):
+        for taskSpec, cloudName, inputChunk in inputs:
+            if taskSpec.vo == "atlas":
+                tmpLog.info(f"cloud={cloudName}")
+            self.doGenerate(taskSpec, cloudName)
+
+    def boundAgain(self, inputs):
+        for taskSpec, cloudName, inputChunk in inputs:
+            tmpLog.info(f"cloud={cloudName}")
+            cloudName = "WORLD"
+            self.doGenerate(taskSpec, cloudName)
+
+    def brokered(self, inputs):
+        for taskSpec, cloudName, inputChunk in inputs:
+            tmpLog.info(f"VO={taskSpec.vo} cloud={cloudName}")
+            self.broker.doBrokerage(taskSpec, cloudName)
+            self.doGenerate(taskSpec, cloudName)
+
+    def doGenerate(self, taskSpec, cloudName: str | None):
+        pass
+"""
+
+
+def _handed_prints(tmp_path, parameter: str):
+    rel = "pandajedi/jediorder/Generator.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: _PRINTS_CALLER})
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(
+        node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "doGenerate"
+    )
+    with sql.across_calls(calls):
+        _guards, parameters, *_rest = heldfrom.guard_froms([], [], trees, calls, record, parameters=[(rel, target, parameter)])
+    (found,) = [one for one in parameters if one.parameter == parameter]
+    return found
+
+
+def test_a_callers_print_holds_the_value_its_call_hands(tmp_path):
+    """The print is the last of the name's bindings and it on every way to the call: its record says the value the
+    call handed.  Not a print on one arm only, nor one before the name is bound again.  A call between handing the
+    value on changes nothing in place where the parameter is declared ``str | None``."""
+    found = _handed_prints(tmp_path, "cloudName")
+
+    rel = "pandajedi/jediorder/Generator.py"
+    assert sorted((one.at, one.statement, one.hole, one.expression, one.steps) for one in found.printed) == [
+        (f"{rel}:24", f"{rel}:22", 1, "cloudName", []),
+        (f"{rel}:6", f"{rel}:5", 1, "cloudName", []),
+    ]
+
+
+def test_a_callers_print_of_a_part_of_the_value_says_the_part(tmp_path):
+    """And not past a call that may change the object in place, the parameter declared nothing."""
+    found = _handed_prints(tmp_path, "taskSpec")
+
+    rel = "pandajedi/jediorder/Generator.py"
+    assert [(one.at, one.hole, one.expression, one.steps) for one in found.printed] == [
+        (f"{rel}:6", 0, "taskSpec.vo", [".vo"])
+    ]

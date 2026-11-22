@@ -4430,7 +4430,9 @@ class HeldThrough(BaseModel):
 
 class HeldPrinted(BaseModel):
     """A print of a function a :class:`HeldSource`'s way comes back from through a call of the corpus (one of
-    *route*), whose hole holds the value the call gives: what a reader of the run's records reads that value off.
+    *route*), whose hole holds the value the call gives: what a reader of the run's records reads that value off.  On
+    a :class:`ParameterFrom` (:attr:`ParameterFrom.printed`), a print of the caller whose hole holds the value the call
+    hands, read the same way with the call in the ``return``'s place.
 
     The function's ``return`` gives the value as a name, and the print is on every way from the function's entry to
     the ``return`` -- passed once it has printed --, with no binding of the name and no change in place of what it
@@ -8119,6 +8121,15 @@ class ParameterFrom(BaseModel):
             "(:func:`bamboo.codemap.values.declared`): ``ContentsFeederThread.__init__``'s ``pid: str`` excludes it, "
             "so a way through it holds no ``None`` as far as the annotation goes.  ``None`` for a ``*`` or ``**`` "
             "parameter."
+        ),
+    )
+    printed: list[HeldPrinted] = Field(
+        default_factory=list,
+        description=(
+            "Each print of a caller holding the value its call hands the parameter (:class:`HeldPrinted`, *at* the "
+            "call): a run's record of the print says what that call handed.  ``JobGeneratorThread.runImpl`` prints "
+            "``cloud={cloudName}`` at 627, after its one binding of ``cloudName`` at 614 on every way to the call of "
+            "``doGenerate`` at 771."
         ),
     )
 
