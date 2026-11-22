@@ -21284,6 +21284,42 @@ def test_a_call_names_the_callee_s_whole_write_of_what_it_hands(tmp_path):
     assert closed.writes.get("JobSpec.jobStatus") == [next(n for n, line in enumerate(buffer, 1) if '"closed"' in line)]
 
 
+def test_a_key_the_callee_makes_is_filled_in_the_callee_at_the_call():
+    """``insert_workflow``'s INSERT takes ``workflow_spec`` whole, its key ``workflow_id`` a sequence's: nothing the
+    call hands fills it, so the call's record says it is filled in the callee, not that no bind was found; a callee
+    record saying why its key is not read says so at the call too."""
+    from bamboo.codemap.models import KEY_IN_CALLEE, KEY_NO_MAP
+    from bamboo.codemap.panda.recognizers import flush as flush_mod
+
+    tree = ast.parse("def caller(spec):\n    insert(spec)\n\n\ndef insert(spec):\n    pass\n")
+    pathcond.attach_parents(tree)
+    caller, callee = tree.body
+    statement = caller.body[0]
+    call = statement.value
+
+    class _Placing:
+        def class_of(self, value, func, owner):
+            return "WorkflowSpec"
+
+    def at_call(unread: str) -> str:
+        record = KeyFrom(
+            owner="m::insert", statement=5, table="workflows", term="workflow_id=spec.workflow_id", object="spec",
+            takes=TAKES_ALL, unread=unread,
+        )
+        record._object = ("spec", "WorkflowSpec", [], frozenset())
+        record._runs = (callee, [callee.body[0]])
+        record._binds = (callee, "m", [])
+        made = flush_mod._handed_whole(
+            call, statement, caller, None, "m", "m::caller", (callee, None, "m", "m::insert"), {"spec": call.args[0]},
+            record, _Placing(),
+        )
+        assert made is not None
+        return made.unread
+
+    assert at_call("") == KEY_IN_CALLEE
+    assert at_call(KEY_NO_MAP) == KEY_NO_MAP
+
+
 def test_an_object_kept_in_what_it_was_handed_names_the_writes_persisting_it_in_the_callers(tmp_path):
     """``extractCommon`` keeps the ``taskSpec`` it made as ``self.taskSpec``; after ``impl.extractCommon(...)``
     ``impl.taskSpec`` holds it, and ``runImpl``'s flush of it persists it -- read by the carry from the call, so a

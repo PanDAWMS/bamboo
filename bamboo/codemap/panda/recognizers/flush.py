@@ -1296,7 +1296,9 @@ def _handed_whole(
     made._binds = (func, rel_path, binds)
     made._object = (spelled, spec, [call], frozenset(record.drops))
     made._runs = (func, [call])
-    made.unread = "" if binds else (KEY_IN_CALLEE if own else record.unread or KEY_NO_BIND)
+    # Nothing of what the call hands fills the key: the callee fills it (a sequence's, a bind of its own), unless the
+    # callee's own record says why it is not read.
+    made.unread = "" if binds else (KEY_IN_CALLEE if own or not record.unread else record.unread)
     return made
 
 
