@@ -62,6 +62,12 @@ class RowSave:
     via: tuple[str, ...] = ()
     #: The object as the write's function spells it.
     object: str = ""
+    #: A hop's: the first call of *via* that the constants the calls before it hand rule out in its function
+    #: (:attr:`KeptHop.ruled_out_at`) -- the save does not run on that way; empty where none is.
+    ruled_out_at: str = ""
+    #: A hop's: the constants *via* hands rule the write itself out (:attr:`KeptWrite.ruled_out`):
+    #: ``insertNewJob``'s write under ``if no_late_bulk_exec:`` on ``bulk_insert_new_jobs``' way.
+    ruled_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,7 +107,15 @@ def _index(fragment: Any) -> tuple[dict, dict]:
 
 
 def _save(
-    kind: str, owner: str, statement: int, records: list[KeyFrom], field: str, way: str = "", via: tuple[str, ...] = ()
+    kind: str,
+    owner: str,
+    statement: int,
+    records: list[KeyFrom],
+    field: str,
+    way: str = "",
+    via: tuple[str, ...] = (),
+    ruled_out_at: str = "",
+    ruled_out: bool = False,
 ) -> RowSave:
     """A save of *records*, one statement's: a record of a bind map (no object) takes the value it lists in *writes*
     as it is."""
@@ -117,6 +131,8 @@ def _save(
         way=way,
         via=via,
         object=next((record.object for record in records if record.object), ""),
+        ruled_out_at=ruled_out_at,
+        ruled_out=ruled_out,
     )
 
 
@@ -154,7 +170,15 @@ def row_saves(fragment: Any, subject: str, owner: str, line: int) -> tuple[list[
                 named = True
                 via = tuple(hop.via)
                 saves[(SAVE_HOP, hop.owner, write.statement, via)] = _save(
-                    SAVE_HOP, hop.owner, write.statement, persisting, field, way=hop.way, via=via
+                    SAVE_HOP,
+                    hop.owner,
+                    write.statement,
+                    persisting,
+                    field,
+                    way=hop.way,
+                    via=via,
+                    ruled_out_at=hop.ruled_out_at,
+                    ruled_out=write.ruled_out,
                 )
         if not named:
             opened[(record.statement, record.unread, ())] = SaveOpen(

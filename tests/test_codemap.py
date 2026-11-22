@@ -25435,3 +25435,28 @@ def test_a_delete_names_the_rows_it_removes_as_a_write_names_its_row(tmp_path):
         (at("# PLAIN"), "jobsArchived4", "PandaID=:PandaID", {}),
     ]
     assert not [j for j in junctions if j.owner.endswith("::kill_unused")]
+
+
+def test_an_arms_save_says_where_the_constants_its_way_hands_rule_it_out(tmp_path):
+    """A save a hop down reaches says what Y1's records say of its way: the write the constants handed rule out
+    (``store``'s one-by-one write on the bulk way, ``late_store``'s on every way, ``now=False`` handed through
+    ``**extra``), and the call of the way they shut (the single way never calls ``bulk_store``)."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path, _GATED_HOPS, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY}
+    )
+    lines = _GATED_HOPS.split("\n")
+    at = {
+        text: next(n for n, line in enumerate(lines, 1) if text in line)
+        for text in ('taskSpec.status = "ready"', "# one by one", "# late", "self.bulk_store(", "# gen bulk", "# gen single")
+    }
+    found, _opened = saves.row_saves(
+        SimpleNamespace(key_froms=froms), "JediTaskSpec.status", f"{rel}::gen", at['taskSpec.status = "ready"']
+    )
+    bulk, single, shut = (f"{rel}:{at[text]}" for text in ("# gen bulk", "# gen single", "self.bulk_store("))
+    assert sorted((one.via[0], one.statement, one.ruled_out_at, one.ruled_out) for one in found) == [
+        (bulk, at["# one by one"], "", True),
+        (bulk, at["# late"], "", True),
+        (single, at["# one by one"], "", False),
+        (single, at["# late"], shut, True),
+    ]
