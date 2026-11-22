@@ -575,7 +575,9 @@ class AfterPrint(BaseModel):
 
 
 #: :attr:`HistoryPair.row` where the history row is the arm's row: the writer
-#: is handed an attribute of the object the arm writes, bound alike at both.
+#: is handed an attribute of the object the arm writes, bound alike at both; for
+#: an SQL arm, the very name its statement keys the row by, bound again on no way
+#: between the statement and the call.
 HISTORY_ROW_SAME = "same"
 #: :attr:`HistoryPair.row` where the history row can be the arm's row: the
 #: arm's object, or its key, followed into the call reaches the writer's key.
@@ -688,7 +690,9 @@ class HistoryPair(BaseModel):
     row: str = Field(
         default="",
         description=(
-            f"{HISTORY_ROW_SAME!r} read in place; {HISTORY_ROW_CAN!r} where the "
+            f"{HISTORY_ROW_SAME!r} read in place -- an SQL arm's where the call is handed "
+            "the name its statement keys the row by, ``record_task_status_change(jediTaskID)`` "
+            f"after ``varMap[\":jediTaskID\"] = jediTaskID``; {HISTORY_ROW_CAN!r} where the "
             "arm's object followed into the call reaches the writer's key by a "
             "way that runs in one pass (``object``, ``row_via``) -- each "
             "interval of it, between two events of the walk, held by a run "

@@ -214,6 +214,44 @@ class DBProxy:
             if nRow > 0:
                 self.note_change(panda_id, "holding")  # TK_H10
 
+    def reactivate(self, rows):
+        sqlTU = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newStatus WHERE PandaID=:PandaID AND jobStatus=:oldStatus"
+        nRow = 0
+        for panda_id, frozen_time in rows:
+            varMap = {}
+            varMap[":PandaID"] = panda_id
+            varMap[":oldStatus"] = "pending"
+            varMap[":newStatus"] = "activated"  # TK_ARM9
+            self.cur.execute(sqlTU, varMap)
+            tmpRow = self.cur.rowcount
+            nRow += tmpRow
+            if tmpRow > 0:
+                self.note_change(panda_id, "activated")  # TK_H11
+        return nRow
+
+    def reactivate_next(self, rows):
+        sqlTU = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newStatus WHERE PandaID=:PandaID AND jobStatus=:oldStatus"
+        for panda_id, next_id in rows:
+            varMap = {}
+            varMap[":PandaID"] = panda_id
+            varMap[":oldStatus"] = "pending"
+            varMap[":newStatus"] = "activated"  # TK_ARM10
+            self.cur.execute(sqlTU, varMap)
+            panda_id = next_id
+            self.note_change(panda_id, "activated")  # TK_H12
+
+    def dispatch(self, rows):
+        ids = []
+        for panda_id, label in rows:
+            ids.append(panda_id)
+        sqlJ = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newJobStatus WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus"
+        for index, panda_id in enumerate(ids):
+            varMap = {":PandaID": panda_id, ":newJobStatus": "sent", ":oldJobStatus": "activated"}  # TK_ARM11
+            self.cur.execute(sqlJ, varMap)
+            retU = self.cur.rowcount
+            if retU != 0:
+                self.note_change(panda_id, "sent")  # TK_H13
+
     def kill_noted(self, job):
         job.jobStatus = "killed"  # TK_ARM7
         self.gated_note(job.PandaID, job.jobStatus, info=job)  # TK_H8
@@ -569,6 +607,29 @@ def test_a_pair_under_a_test_of_its_arm_s_statement_s_row_count_is_taken_where_t
     assert (pair.call, pair.taken, pair.taken_if_landed, pair.writes_taken) == (_line(PROXY, "TK_H7"), False, True, True)
 
 
+def test_an_sql_arm_s_row_is_the_history_call_s_where_the_call_is_handed_the_name_the_statement_keys_it_by(
+    tmp_path: Path,
+) -> None:
+    """reactivatePendingTasks_JEDI's shape: each turn binds ``varMap[":PandaID"] = panda_id`` for the ``UPDATE`` and
+    hands ``note_change`` the same ``panda_id``, bound again on no way between them in the turn: the history row is the
+    row the statement wrote ('same'), not only one it can write.  ``reactivate_next`` binds ``panda_id`` anew between
+    the two: no longer the statement's row.  ``dispatch`` is getJobs' shape: ``panda_id`` is bound by two loops, so
+    the statement's key names its binding (``panda_id@<line>``); the call names the variable, the same binding."""
+    fragment = _proxy(
+        tmp_path,
+        ("DBProxy.reactivate", "TK_ARM9"),
+        ("DBProxy.reactivate_next", "TK_ARM10"),
+        ("DBProxy.dispatch", "TK_ARM11"),
+    )
+    (pair,) = _branch(fragment, "TK_ARM9").history or []
+    assert (pair.call, pair.row, pair.taken_if_landed) == (_line(PROXY, "TK_H11"), HISTORY_ROW_SAME, True)
+    (moved,) = _branch(fragment, "TK_ARM10").history or []
+    assert moved.call == _line(PROXY, "TK_H12")
+    assert moved.row != HISTORY_ROW_SAME
+    (sent,) = _branch(fragment, "TK_ARM11").history or []
+    assert (sent.call, sent.row, sent.object.partition("@")[0]) == (_line(PROXY, "TK_H13"), HISTORY_ROW_SAME, "panda_id")
+
+
 def test_a_pair_is_taken_where_the_write_landed_though_the_arm_s_text_comes_before_the_loop_running_it(
     tmp_path: Path,
 ) -> None:
@@ -692,7 +753,7 @@ def test_a_column_named_by_a_mapping_s_key_is_on_the_row_its_statement_keys(
 ) -> None:
     """``updateJobStatus``' ``,{key}=:{key}`` writes ``transExitCode`` from the put at K1 (sql.with_keyed_columns):
     the statement's row is the one ``WHERE PandaID=:PandaID`` names, and the history call after it, on
-    ``panda_id``, can be that row's -- as for a column the statement spells."""
+    ``panda_id``, is that row's -- as for a column the statement spells."""
     spec = SPEC.replace(
         '("PandaID", "jobStatus")', '("PandaID", "jobStatus", "transExitCode")'
     )
@@ -702,7 +763,7 @@ def test_a_column_named_by_a_mapping_s_key_is_on_the_row_its_statement_keys(
     assert branch.history is not None, branch.history_hole
     (pair,) = branch.history
     assert (pair.call, pair.order) == (_line(KEYED, "K2"), HISTORY_AFTER)
-    assert (pair.row, pair.row_why, pair.object) == (HISTORY_ROW_CAN, "", "panda_id")
+    assert (pair.row, pair.row_why, pair.object) == (HISTORY_ROW_SAME, "", "panda_id")
 
 
 def test_a_fragment_the_build_read_through_the_callers_keys_is_named_in_the_census(tmp_path: Path) -> None:
@@ -892,7 +953,7 @@ def test_an_sql_arm_is_the_row_its_statement_keys(tmp_path: Path) -> None:
     (pair,) = _branch(fragment, "A10").history or []
     assert (pair.call, pair.row, pair.object) == (
         _line(PROXY, "H7"),
-        HISTORY_ROW_CAN,
+        HISTORY_ROW_SAME,
         "panda_id",
     )
 
@@ -1503,11 +1564,11 @@ def test_an_sql_arm_is_the_row_of_the_calls_it_gives_its_value_to(
         return pair.row, pair.row_why
 
     assert row("L1") == (f"{runs.ROW_ANOTHER}{second}", "")
-    assert row("L2") == (HISTORY_ROW_CAN, "")
+    assert row("L2") == (HISTORY_ROW_SAME, "")
     # None is assigned again on every way to the bind: no call writes it.
     assert row("L4") == ("", runs.ROW_NO_START)
-    assert row("L5") == (HISTORY_ROW_CAN, "")
-    assert row("L7") == (HISTORY_ROW_CAN, "")
+    assert row("L5") == (HISTORY_ROW_SAME, "")
+    assert row("L7") == (HISTORY_ROW_SAME, "")
 
 
 ONEPASS = """\
@@ -1605,7 +1666,7 @@ def test_a_way_is_one_that_runs_in_one_pass(tmp_path: Path) -> None:
     assert checked.row == HISTORY_ROW_CAN
 
     rows = {pair.call: pair.row for pair in pairs("R1")}
-    assert rows == {_line(LOOPS, "R2"): HISTORY_ROW_CAN, _line(LOOPS, "R3"): ""}
+    assert rows == {_line(LOOPS, "R2"): HISTORY_ROW_SAME, _line(LOOPS, "R3"): ""}
 
 
 def _flags(tmp_path: Path, *markers: str) -> MapFragment:

@@ -1499,7 +1499,65 @@ class _Reader:
                 return row, why, "", "", [], {}
             found = self._followed(level, owner, point, line, subject, arm, writes)
             return found if found[0] == HISTORY_ROW_CAN else (row, why, "", "", [], {})
-        return self._followed(level, owner, point, line, subject, arm, writes)
+        found = self._followed(level, owner, point, line, subject, arm, writes)
+        if (
+            level == 0
+            and direct
+            and written is None
+            and owner == arm.owner
+            and found[0] == HISTORY_ROW_CAN
+            and self._keyed_in_place(func, site, line, direct, subject, arm)
+        ):
+            return (HISTORY_ROW_SAME, "", *found[2:])
+        return found
+
+    def _keyed_in_place(
+        self,
+        func: ast.AST,
+        site: ast.stmt,
+        line: int,
+        direct: list[ReachCall],
+        subject: str,
+        arm: "_Arm",
+    ) -> bool:
+        """Whether an SQL arm's row is the history call's, the two in one function: the call names its row by the very
+        name (or one object's attribute) the statements the arm hands its value to name theirs by, and the name is
+        bound again on no way between each statement and the call, in the order they run (as :meth:`_in_place` reads
+        an object arm's).  ``kickExhaustedTasks_JEDI``'s ``varMap[":jediTaskID"] = jediTaskID`` for 1983's ``UPDATE``
+        and ``record_task_status_change(jediTaskID)`` at 1989, in one turn of ``for jediTaskID, splitRule in resTL``.
+        An element of a list the statement keys its rows by is no such name: one row among others."""
+        landed = [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
+        if not landed:
+            return False
+        named = self.rows[direct[0].to].function if direct[0].to in self.rows else ""
+        call = next(
+            (
+                node
+                for node in walk(site)
+                if isinstance(node, ast.Call) and node.lineno == line and _called(node) == named
+            ),
+            None,
+        )
+        first = call.args[0] if call is not None and call.args else None
+        if first is None or isinstance(first, ast.Starred):
+            return False
+        base = _root(first)
+        recorded = self.writers[direct[0].to].rpartition(".")[0]
+        # A key path names its root's binding where several are (``tmpPandaID@2438``, getJobs' loop); the call names
+        # the variable, and no binding between the two is checked below.
+        keys = {_unversioned(one) for one in arm.keys}
+        if not isinstance(base, ast.Name) or ast.unparse(first) not in keys or recorded != subject.rpartition(".")[0]:
+            return False
+        sites: list[ast.AST] = [
+            one
+            for binding in pathcond.bindings(func, base.id)
+            if not binding.nested and (one := _site_statement(binding.site)) is not None
+        ]
+        return not any(
+            (self._after(func, one, site) and _bound_between(one, site, sites))
+            or (self._after(func, site, one) and _bound_between(site, one, sites))
+            for one in landed
+        )
 
     def _in_place(
         self,
@@ -3112,6 +3170,13 @@ def _passes(ask: Callable[..., bool], point: ast.stmt, site: object) -> bool:
         return ask(point, site)
     except ValueError:
         return False
+
+
+def _unversioned(path: str) -> str:
+    """*path* with its root's version left out: ``tmpPandaID`` of ``tmpPandaID@2438``, ``impl.taskSpec`` of
+    ``impl@166.taskSpec``; a call's result (``<result@12:4>``) as it is."""
+    head = objects._root(path)
+    return path if head.startswith("<") else objects.root_name(path) + path[len(head) :]
 
 
 def _bound_between(first: ast.stmt, then: ast.stmt, sites: Sequence[ast.AST]) -> bool:
