@@ -57,6 +57,7 @@ from bamboo.codemap import callfacts
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.calls import def_name
 from bamboo.codemap.models import Anchor, LoopCutNode, SourceModule
+from bamboo.codemap.panda import flow
 from bamboo.codemap.panda.recognizers.selection import _TAG, _identifiers, _rendered
 from bamboo.codemap.pathcond import (
     attach_parents,
@@ -130,6 +131,16 @@ def _logging_calls(statement: ast.stmt) -> Iterator[ast.Call]:
             and node.func.attr in callfacts.LOG_LEVELS
         ):
             yield node
+
+
+def _prints(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    """The statements of *func*'s own body that are a logging call, in source order."""
+    found = [
+        node
+        for node in walk(func)
+        if isinstance(node, ast.Expr) and enclosing_function(node) is func and any(_logging_calls(node))
+    ]
+    return sorted(found, key=lambda statement: (statement.lineno, statement.col_offset))
 
 
 def _last_assignment(
@@ -292,6 +303,7 @@ def extract(
             # the honest reading -- any of those conditions drops a candidate
             # onto this line.
             found: dict[str, _Cut] = {}
+            prints: Optional[list[ast.stmt]] = None
             for node in walk(func):
                 if not isinstance(node, ast.Continue):
                     continue
@@ -307,26 +319,40 @@ def extract(
                     for statement in _preceding(node)
                     for call in _logging_calls(statement)
                 ]
-                if not calls:
-                    silent += 1
-                    continue
                 # The last one: a block that logs twice states the reason on the
                 # line nearest the exit, and the earlier one is context.
-                call = calls[-1]
-                message = _message(call, func)
-                if message is None or _TAG.search(message):
-                    # A tagged rejection outside a brokerage chain is still the
-                    # tag slice's to record, keyed on the tag that production
-                    # carries.  Recording it again here would give one cut two
-                    # identities.
+                sayings = [(calls[-1], path_condition(node))] if calls else []
+                if not calls:
+                    # Silent here, the reason can still be printed where a flag
+                    # the guard tests was given the value that takes this exit:
+                    # ``allOK = False`` and the sentence in the inner loop, the
+                    # ``continue`` under ``if not allOK:`` after it.
+                    if prints is None:
+                        prints = _prints(func)
+                    for way in flow.carried(node, prints):
+                        if way.prints:
+                            said = way.prints[-1]
+                            sayings.append(
+                                (list(_logging_calls(said))[-1], path_condition(said) + path_condition(node))
+                            )
+                named = False
+                for call, conditions in sayings:
+                    message = _message(call, func)
+                    if message is None or _TAG.search(message):
+                        # A tagged rejection outside a brokerage chain is still the
+                        # tag slice's to record, keyed on the tag that production
+                        # carries.  Recording it again here would give one cut two
+                        # identities.
+                        continue
+                    cut = found.get(message)
+                    if cut is None:
+                        level = callfacts.LOG_LEVELS[cast(ast.Attribute, call.func).attr]  # a logging call's (_logging_calls)
+                        cut = _Cut(message, node.lineno, loop.lineno, level)
+                        found[message] = cut
+                    cut.add(conditions, _scope_prefix(call, func))
+                    named = True
+                if not named:
                     silent += 1
-                    continue
-                cut = found.get(message)
-                if cut is None:
-                    level = callfacts.LOG_LEVELS[cast(ast.Attribute, call.func).attr]  # a logging call's (_logging_calls)
-                    cut = _Cut(message, node.lineno, loop.lineno, level)
-                    found[message] = cut
-                cut.add(path_condition(node), _scope_prefix(call, func))
 
             for order, cut in enumerate(sorted(found.values(), key=lambda c: c.line)):
                 cuts.append(_node(map_id, derived_from, module, owner, order, cut))

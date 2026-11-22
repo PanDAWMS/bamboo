@@ -39,7 +39,7 @@ The statements asked of must be of one function, on a tree with parent links
 from __future__ import annotations
 
 import ast
-from typing import Iterable, Iterator, Optional, Sequence
+from typing import Iterable, Iterator, NamedTuple, Optional, Sequence
 
 from bamboo.codemap import pathcond
 from bamboo.codemap.models import SwallowingManager
@@ -264,6 +264,112 @@ def ruled_out_after(first: ast.stmt, then: ast.stmt) -> bool:
         if pathcond.ruled_out_at(then, func, name, held.value):
             return True
     return False
+
+
+class Carried(NamedTuple):
+    """One binding of a flag that sends an exit's guard to the exit (:func:`carried`), and the prints of the question
+    that say the way through it, in source order: none where the exit is silent on that way."""
+
+    binding: ast.stmt
+    prints: list[ast.stmt]
+
+
+def carried(exit_: ast.stmt, prints: Sequence[ast.stmt]) -> list[Carried]:
+    """The bindings of a flag that carry a run to *exit_*, each with the prints of *prints* that say why.
+
+    The exit's guard is the innermost ``if`` holding it in its loop, or in its function outside one.  A name the
+    guard tests is a flag the call carries when every binding of it reaching the test gives it a literal; each
+    binding whose literal sends the test to the exit is one way the exit is taken.  A print says that way when (i) a
+    call passing the binding on to the exit has printed it: it stands before the binding in the binding's own
+    block, or every way from the binding to the exit, the flag not bound again, passes it; and (ii) no binding whose
+    literal keeps the run from the exit can run after it and before the test in the turn of each loop holding both
+    -- a print beside a flag's default, ``is_ok = False`` before a retry loop that sets it ``True``, says nothing of
+    why the flag stayed.  ``ActivatorWithRuleThr.run`` binds ``allOK = False`` at 962 and prints ``... is missing
+    with rule`` at 963 before leaving its loop over the job's files; ``if not allOK: continue`` at 965 drops the job
+    from the turn of the loop over the jobs, which binds ``allOK = True`` at 937 before 962 on every way.
+
+    Empty where the guard tests no such flag: a name a computed value reaches, a test the literals do not settle."""
+    _one_function(exit_, *prints)
+    func = _scope(exit_)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    guard, taken = _guard(exit_)
+    if guard is None:
+        return []
+    for name in sorted({node.id for node in ast.walk(guard.test) if isinstance(node, ast.Name)}):
+        bound = [one for one in pathcond.bindings(func, name) if not one.nested]
+        sites = [one.site for one in bound]
+        reached = sorted(reaching(guard, sites), key=lambda site: (site.lineno, site.col_offset))  # type: ignore[attr-defined]
+        literals: list[tuple[ast.stmt, object]] = []
+        for site in reached:
+            binding = next(one for one in bound if one.site is site)
+            if (
+                binding.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED)
+                or binding.slot is not None
+                or not isinstance(binding.value, ast.Constant)
+                or not isinstance(site, ast.stmt)
+            ):
+                break
+            literals.append((site, binding.value.value))
+        else:
+            if not literals:
+                continue
+            sends = [(site, pathcond.decided(guard.test, {name: value})) for site, value in literals]
+            if any(result is pathcond.UNDECIDED for _, result in sends):
+                return []
+            keeps = [site for site, result in sends if result is not taken]
+            return [
+                Carried(site, _saying(site, exit_, guard, prints, [one for one in sites if one is not site], keeps))
+                for site, result in sends
+                if result is taken
+            ]
+    return []
+
+
+def _guard(exit_: ast.stmt) -> tuple[Optional[ast.If], bool]:
+    """The innermost ``if`` holding *exit_* below its loop or function, and whether *exit_* is in its body."""
+    child: ast.AST = exit_
+    current = getattr(exit_, "parent", None)
+    while current is not None and not isinstance(current, (ast.For, ast.AsyncFor, ast.While, *_SCOPES)):
+        if isinstance(current, ast.If):
+            return current, any(one is child for one in current.body)
+        child, current = current, getattr(current, "parent", None)
+    return None, False
+
+
+def _saying(
+    binding: ast.stmt,
+    exit_: ast.stmt,
+    guard: ast.If,
+    prints: Sequence[ast.stmt],
+    others: Sequence[ast.AST],
+    keeps: Sequence[ast.stmt],
+) -> list[ast.stmt]:
+    """Of *prints*, those that say the way through the flag's *binding* to *exit_* (:func:`carried`'s (i) and (ii))."""
+    block = _block_of(binding)
+    earlier = block[: next(index for index, one in enumerate(block) if one is binding)]
+    once = turn_loops(binding, exit_)
+    said = []
+    for printed in prints:
+        if not any(printed is one for one in earlier) and reaching(
+            exit_, [binding], [printed, *others], once=once
+        ):
+            continue
+        turn = turn_loops(printed, guard)
+        if any(reaching(keep, [printed], once=turn) and reaching(guard, [keep], once=turn) for keep in keeps):
+            continue
+        said.append(printed)
+    return said
+
+
+def _block_of(statement: ast.stmt) -> list[ast.stmt]:
+    """The statement list holding *statement*: a body, an ``else``, a ``finally``, a handler's body."""
+    parent = getattr(statement, "parent", None)
+    for field in ("body", "orelse", "finalbody"):
+        block = getattr(parent, field, None)
+        if isinstance(block, list) and any(one is statement for one in block):
+            return block
+    return [statement]
 
 
 def printed_before(
