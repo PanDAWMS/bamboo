@@ -1077,14 +1077,21 @@ def _guards(
     return preconditions, keys, spans_of, key_holes, key_lists
 
 
-def where_terms(sql: str) -> Optional[dict[str, tuple[str, list[tuple[int, int]]]]]:
+def where_terms(sql: str, deletes: bool = False) -> Optional[dict[str, tuple[str, list[tuple[int, int]]]]]:
     """``{column: (its test, where in *sql* its conjuncts are)}`` for each column the ``WHERE`` of the ``UPDATE`` in
     *sql* tests, read as :func:`writes` reads a statement's preconditions -- a conjunct kept whole, every test of one
     column joined, a subquery's columns not the row's -- with every column taken as one the statement may write: a
     ``SET {}`` (a spec's ``bindUpdateChangesExpression()``) writes what its caller changed, which only the caller
-    says.  ``None`` where the statement is no ``UPDATE`` this reads so."""
+    says.  With *deletes*, a ``DELETE``'s too: the row it removes met every term (``activateJob``'s gate,
+    :mod:`bamboo.codemap.panda.rowgates`).  ``None`` where the statement is no ``UPDATE`` (or ``DELETE``) this reads so."""
     read = _statement(sql)
-    if read is None or not isinstance(read[0], exp.Update):
+    if deletes and read is None:
+        tree = parsed(sql).tree
+        while isinstance(tree, exp.Subquery):
+            tree = tree.this
+        if isinstance(tree, exp.Delete):
+            read = tree, _tokens(_source(sql)[0])
+    if read is None or not isinstance(read[0], (exp.Update, exp.Delete) if deletes else exp.Update):
         return None
     node, tokens = read
     where = node.args.get("where")

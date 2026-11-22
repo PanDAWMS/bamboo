@@ -62,6 +62,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     promotion,
+    rowgates,
     runnable,
     runs,
     sql,
@@ -869,6 +870,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
         fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)
         logger.info("PandaCodeMapPlugin: %d function(s) give an object fields from one other object", len(fragment.fields_given))
+        # An arm whose write runs only where an earlier statement changed its object's row: the row held that
+        # statement's terms (activateJob's INSERT after its DELETE of the 'assigned' or 'defined' row) -- read after the
+        # write records, which say which statement's rows filled an object.
+        gated_arms = rowgates.attach(fragment.junctions, self._modules, audited, fragment.write_froms)
+        logger.info(
+            "PandaCodeMapPlugin: %d branch(es) told the row an earlier statement's count gates them on", gated_arms
+        )
         # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
         # set: an arm a reader asking who wrote that value finds.
         sqlwrite.unset_births(

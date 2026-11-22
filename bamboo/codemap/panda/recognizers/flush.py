@@ -125,6 +125,10 @@ class Flush(NamedTuple):
     method: Optional[ast.AST] = None
     #: the parameters the method tests and never binds again: the ones what a call hands decides
     flags: frozenset[str] = frozenset()
+    #: ``(class, the execute call, the flush calls its SET came from)`` of each statement flushing a spec of the class:
+    #: the method's own assignments a flush call takes write the row only where the statement's guards hold
+    #: (:func:`_own_arms`)
+    made_at: tuple[tuple[str, ast.Call, tuple[ast.Call, ...]], ...] = ()
 
 
 def _parameters(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
@@ -324,6 +328,7 @@ def flush_methods(
             guards: dict[tuple[str, str], tuple[str, tuple[tuple[ast.stmt, tuple[ast.stmt, ...]], ...]]] = {}
             guard_binds: dict[tuple[str, str], tuple] = {}
             flushed: set[tuple[str, int, str]] = set()
+            made_at: list[tuple[str, ast.Call, tuple[ast.Call, ...]]] = []
             criteria = ""
             dicts = sqlwrite._dict_names(func)
             for run in sql.executions(func):
@@ -335,6 +340,9 @@ def flush_methods(
                     table = match.group(1).split(".")[-1]
                     here = _flushed_classes(run, match, func, owner, attributor)
                     flushed |= {(spec, run.call.lineno, table) for spec in here}
+                    made_at.extend(
+                        (spec, run.call, calls) for spec, calls in _made_calls(run, match, func, owner, attributor).items()
+                    )
                     criteria = criteria or _criteria(run, match, parameters, dicts)
                     for column, (raw, spans) in sorted(_where_terms(run, match).items()):
                         ways = _ways(func, run, spans)
@@ -383,8 +391,46 @@ def flush_methods(
                 guard_binds=guard_binds,
                 method=func,
                 flags=frozenset(sqlwrite._flag_parameters(func)),
+                made_at=tuple(made_at),
             )
     return found
+
+
+def _made_calls(
+    run: sql.Execution,
+    match: re.Match,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner: Optional[str],
+    attributor: SpecAttributor,
+) -> dict[str, tuple[ast.Call, ...]]:
+    """By class, the ``bindUpdateChangesExpression()`` calls of *func* the ``SET`` of *match* came from: on the way of
+    a piece the run gave it, or, where the run left a hole for the call, the call of *func* spelled as the hole, before
+    the statement -- keepJob's ``job.bindUpdateChangesExpression()`` at 172 for its ``UPDATE`` run at 189."""
+    start = run.sql.upper().rfind("SET", match.start(), match.start(2))
+    end = match.end(2)
+    made: list[ast.Call] = [
+        node
+        for begin, finish, way in run.pieces
+        if begin < end and start < finish
+        for node in way
+        if _is_flush_call(node) and isinstance(node, ast.Call)
+    ]
+    spelled = {hole.source for at, hole in run.holes if start <= at < end and _names_flush_call(hole.source)}
+    if spelled:
+        made += [
+            node
+            for node in walk(func)
+            if _is_flush_call(node)
+            and isinstance(node, ast.Call)
+            and ast.unparse(node) in spelled
+            and node.lineno <= run.call.lineno
+        ]
+    found: dict[str, list[ast.Call]] = {}
+    for call in dict.fromkeys(made):
+        spec = attributor.class_of(cast(ast.Attribute, call.func).value, func, owner)
+        if spec:
+            found.setdefault(spec, []).append(call)
+    return {spec: tuple(calls) for spec, calls in found.items()}
 
 
 class _Built:
@@ -572,6 +618,10 @@ def attach(
             here = by_owner.get(f"{module.rel_path}::{calls_mod.def_name(func)}")
             if not here:
                 continue
+            # The flush method's own arms first: what it assigns and flushes itself is guarded as a caller's is.
+            own = next((one for one in flushes.values() if one.method is func), None)
+            if own is not None:
+                annotated += _own_arms(own, func, owner, here, attributor)
             uses = []
             for node in walk(func):
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -685,6 +735,81 @@ def attach(
                     )
                     if unchanged is not None:
                         branch.unchanged = unchanged
+    return annotated
+
+
+def _own_arms(
+    flush: Flush,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner: Optional[str],
+    here: list[JunctionNode],
+    attributor: SpecAttributor,
+) -> int:
+    """Give a flush method's own arms the guards of the statement flushing what they assign, as a caller's arms are
+    given them.  keepJob sets ``job.jobStatus = "waiting"`` (171) and flushes it by ``UPDATE jobsDefined4 SET
+    {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR
+    jobStatus=:oldJobStatus2)`` (189): the arm writes the row only where it holds 'assigned' or 'defined'.  An
+    assignment counts where the statement's ``SET`` takes it (:func:`sqlwrite._fields_at` from the flush call making
+    the clause, :attr:`Flush.made_at`); a guard whose text is written under a test the statement is not run under,
+    and the arm is not either, holds when that test does (:attr:`Branch.row_precondition_when`).  Returns the branches
+    given any."""
+    statements: dict[int, ast.stmt] = {}
+    for node in walk(func):
+        if isinstance(node, ast.stmt) and node is not func:
+            statements.setdefault(node.lineno, node)
+    annotated = 0
+    for junction in here:
+        spec, _, column = junction.subject.rpartition(".")
+        held = flush.guards.get((spec, column))
+        if held is None or column in flush.excluded:
+            continue
+        term, ways = held
+        for branch in junction.branches:
+            statement = statements.get(branch.line or 0)
+            target = (
+                next((one for one in targets_of(statement) if isinstance(one, ast.Attribute) and one.attr == column), None)
+                if statement is not None
+                else None
+            )
+            if target is None or attributor.class_of(target.value, func, owner) != spec:
+                continue
+            open_tests: list[list[str]] = []
+            for execute, way in ways:
+                # Read as a call handing the flushed object to the write: the execute, the object as the flush call
+                # spells it -- the build's records place the object on the execute's line, not on the clause's.
+                takes = any(
+                    statement
+                    in sqlwrite._fields_at(func, cast(ast.Attribute, made.func).value, column, [call], spec)
+                    for one, call, calls in flush.made_at
+                    if one == spec and site_of(call) is execute
+                    for made in calls
+                )
+                if not takes:
+                    continue
+                running = set(path_condition(execute))
+                open_tests.append(
+                    [
+                        test
+                        for test in sqlwrite._tests_on_way(func, way) or []
+                        if test not in running and test not in branch.path_condition
+                    ]
+                )
+            if not open_tests:
+                continue
+            told = False
+            if any(not tests for tests in open_tests):
+                if term not in branch.row_precondition:
+                    branch.row_precondition = sorted([*branch.row_precondition, term])
+                    told = True
+            elif term not in branch.row_precondition:
+                for tests in open_tests:
+                    guard = ConditionalGuard(term=term, when=tests)
+                    if guard not in branch.row_precondition_when:
+                        branch.row_precondition_when = sorted(
+                            [*branch.row_precondition_when, guard], key=lambda one: (one.term, one.when)
+                        )
+                        told = True
+            annotated += told
     return annotated
 
 

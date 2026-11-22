@@ -4455,6 +4455,173 @@ class TaskBuffer:
     assert status["holdJobs"].row_precondition_when == []
 
 
+_OWN_FLUSH_PROXY = '''
+class JobModule:
+    def keepJob(self, job: JobSpec):
+        job.jobStatus = "waiting"
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        varMap[":oldJobStatus1"] = "assigned"
+        varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+
+    def parkJob(self, job: JobSpec, inJobsDefined):
+        job.jobStatus = "holding"
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        job.jobStatus = "failed"
+'''
+
+
+def test_a_flush_method_s_own_arm_is_guarded_as_a_caller_s_is(tmp_path):
+    """``keepJob`` sets ``job.jobStatus = "waiting"`` and flushes it itself by an ``UPDATE`` whose ``WHERE`` asks
+    ``assigned`` or ``defined``: the arm writes the row only where it holds one of them, as a caller's arm flushed by
+    the method would.  A guard written under the method's flag holds when the flag does; an assignment after the
+    flush is in no ``SET`` the method makes, and gets nothing."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/task_module.py": _FLUSH_PROXY,
+            rel: _OWN_FLUSH_PROXY,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        flush.attach(arms, modules, attributor)
+    status = {
+        (j.owner.rpartition("::")[2], branch.outcome): branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status[("keepJob", "waiting")].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status[("keepJob", "waiting")].row_precondition_when == []
+    assert status[("parkJob", "holding")].row_precondition == []
+    assert [(g.term, g.when) for g in status[("parkJob", "holding")].row_precondition_when] == [
+        ("jobStatus IN (assigned,defined)", ["inJobsDefined"])
+    ]
+    assert (status[("parkJob", "failed")].row_precondition, status[("parkJob", "failed")].row_precondition_when) == (
+        [],
+        [],
+    )
+
+
+_GATED_PROXY = '''
+class JobModule:
+    def activateJob(self, job: JobSpec):
+        job.jobStatus = "activated"
+        sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsActive4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {}
+        varMap[":PandaID"] = job.PandaID
+        varMap[":oldJobStatus1"] = "assigned"
+        varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            tmp_log.debug("not found")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+
+    def closeJob(self, job: JobSpec, pandaID):
+        job.jobStatus = "closed"
+        varMap = {":PandaID": pandaID, ":oldJobStatus1": "running"}
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus1", varMap)
+        n = self.cur.rowcount
+        if n:
+            self.cur.execute("INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID) VALUES (:PandaID)", job.valuesMap())
+
+    def resetJob(self, pandaID):
+        varMap = {":PandaID": pandaID}
+        self.cur.execute("SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", varMap)  # READ
+        res = self.cur.fetchone()
+        job = JobSpec()
+        job.pack(res)
+        varMap = {":PandaID": pandaID, ":oldJobStatus1": "waiting", ":oldJobStatus2": "activated"}
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)", varMap)
+        retD = self.cur.rowcount
+        if retD != 1:
+            return None
+        job.jobStatus = "defined"  # RESET
+        self.cur.execute("INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)", job.valuesMap())
+'''
+
+
+def test_a_write_an_earlier_statement_s_row_count_gates_holds_that_statement_s_terms(tmp_path):
+    """``activateJob`` inserts the job into ``jobsActive4`` only where its ``DELETE`` of the job's row -- named by
+    ``job.PandaID``, ``assigned`` or ``defined`` -- removed one: the arm writes the job only where its row held one of
+    them.  ``resetJob`` makes its job from the row it selects by ``pandaID``, deletes by ``pandaID`` and leaves where
+    that removed no row: the same.  A gate naming its row by a value the object's row was not read by (``closeJob``'s
+    ``pandaID``, its job handed in) says nothing of the arm's object."""
+    from bamboo.codemap.models import HeldChange, WriteFrom
+    from bamboo.codemap.panda import rowgates
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+
+    def line(marker: str) -> int:
+        (found,) = [n for n, text in enumerate(_GATED_PROXY.splitlines(), 1) if text.rstrip().endswith(f"# {marker}")]
+        return found
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _GATED_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    # The object write's record, as heldfrom gives it: the job resetJob writes is filled by the rows of its select.
+    filled = WriteFrom(
+        owner=f"{rel}::resetJob",
+        line=line("RESET"),
+        subject="JobSpec.jobStatus",
+        role="object",
+        expression="job",
+        sources=[
+            HeldSource(
+                kind="object",
+                name="JobSpec",
+                changes=[
+                    HeldChange(
+                        at=f"{rel}:{line('READ') + 3}",
+                        kind="row",
+                        key="*",
+                        value=[HeldSource(kind="rows", name=f"panda:{rel}::resetJob@{line('READ')}")],
+                    )
+                ],
+            )
+        ],
+    )
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert rowgates.attach(arms, modules, attributor, [filled]) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["activated"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status["defined"].row_precondition == ["jobStatus IN (activated,waiting)"]
+    assert status["closed"].row_precondition == []
+
+
 def test_a_value_an_expression_makes_is_not_none_at_the_call():
     """``JobGenerator.runImpl`` hands ``oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"]``: never ``None``.
 
