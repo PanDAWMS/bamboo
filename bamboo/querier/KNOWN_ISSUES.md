@@ -1223,6 +1223,39 @@ TaskRefiner's pass from registered, rerefine and staged.  Telling those from a w
 outside (updateJobStatus, the pilot's PandaID) needs the key's source of the pass's status write (step 2, not built:
 S1's census lists TaskRefiner.runImpl as a writer by key at 31 task values, and updateJobStatus as a kept mover at
 activated and waiting, so neither its kept movers nor its writers by key tell them apart).
+*Changed (P42, the investigator's u4 B16 stage 2, 2026-11-22):* a history call's recorded statuses are read with its
+way past every arm of the status (`HistoryCall.passed`) and its unread values (`hole`): either lets its row record
+any status (`attr_time.recorded_values`, `ANY_RECORDED`).  Before, a pair reaching updateTask_JEDI's 1570 (no value
+of its own, passed) and killChildTasks_JEDI's 1581 ('aborting') was read as writing 'aborting' rows alone, and
+AtlasAnalPostProcessor's lock refresh (updateTaskLock_JEDI 142, its pass writing the 'done' row through
+doBasicPostProcess) was asked at none of NR-T-53653480-lockedTime's six rows.  In the dump x18ls, 10 history calls
+record values and a passed way, 4 a passed way alone.  NR-T-53639338-modificationTime, which ended on updateTask_JEDI's
+1443 at the 15:29:16 row, now stops on two asks there and at 15:02:57 (the shared-mark records of one machine at one
+second): prepareTasksToBeFinished_JEDI's 3839 and getTasksToRefine_JEDI's 1200 reach record_task_status_change calls
+the map marks passed (4080's and 1337's), so their passes can write those rows too, which they were not asked at.
+And a writer whose write is its clock plus a settled offset is read as Q3 reads one on no history row, asking
+nothing, where its pass writes a history row too (`_clock_out`, `_no_run_at_hand`): it ran at the value less the
+offset if it wrote the value, so it is out where that is outside the object's life, where the selection its key comes
+from returns no row of the object then, or where the write persisting it takes the row in other states then
+(`_persisted_false`, as the stay-value reader pairs the two; Q3 reads this for an unplaced writer now too); and, its
+runs marked by the object's key (`key_marks`), where its logs are in the records over that time, SLACK either way, and
+searched whole there, and hold no run of it.  Else it is asked at the rows its pass writes, as before: a row its pass
+writes at the value's own time tells its run on one machine, where the window would ask every machine.
+NR-T-53653480-lockedTime's updateTaskLock_JEDI is out so: panda-JediDBProxy.log over 00:55:11..01:15:11 on every
+machine, asked for getTasksToBeFinished_JEDI's 1628, holds no run of it.  (Asking every such writer over the window
+instead, not at its rows, was measured: NR-T-53639338-modificationTime stopped on two new asks and
+NR-T-53655760-modificationTime's END lost the 'done' row its pass wrote, updateTask_JEDI's 1443 writing the clock in
+the pass that writes the row; and runImpl 947's lock, `taskSpec.lockedTime = naive_utcnow()`, asked JobGenerator.log
+over 00:55:11..01:15:11, which no record holds.)
+*Revisit:* the hand's reason for the lock refresh is its guard -- `naive_utcnow() - lock_update_time >
+timedelta(minutes=5)` after `lock_update_time = naive_utcnow()` (AtlasAnalPostProcessor 79, 177), so it writes only
+in a post-process lasting five minutes, and this one lasted five seconds.  Reading it needs the test read as "five
+minutes after the stamp" (the map's GuardFrom names the stamp, naive_utcnow at 79 and 178, but not the comparison)
+and the time the pass took the key: its way stops at the objects getTasksToBeFinished_JEDI builds (`object`) and at
+the message processor's call (`missed`, PostProcessor.py 132), so `_selection_false` reads no selection.  The hand
+puts JobGenerator out by its selection's statuses; runImpl 947's write is persisted by updateTask_JEDI with
+`oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"]`, which `_persisted_false` does not read (no kept hop
+for 947).  A writer its key does not mark is still asked at the rows its pass writes.
 
 The pass H2 answers with is when the attribute took the value (attr-time-shape.md 6, P5; tmaeno: "OK", 10-30 15:03):
 result.json's `wrote` names the arm, whether its run shows the line ran (`shown`; else H2 left it by elimination: the

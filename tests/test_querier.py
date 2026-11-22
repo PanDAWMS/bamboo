@@ -6500,6 +6500,65 @@ def test_a_writer_of_a_parameter_every_call_into_which_hands_another_literal_is_
                for s in got["said"])
 
 
+def test_p42_a_key_marked_clock_writer_with_no_run_in_the_records_at_the_values_time_did_not_write(tmp_path):
+    """updateTaskLock_JEDI's 142 (NR-T-53653480-lockedTime) writes CURRENT_DATE, its runs marked by the task's key:
+    panda-JediDBProxy.log over 00:55:11..01:15:11, already in the records and searched whole, holds no run of it.  Asked
+    nothing: a log not in the records, or not searched whole, or a run of it there, leaves it to the rows."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime, json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+            from bamboo.querier import windows as W
+
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args = N(key="53")
+            r.logs = N(names=lambda logs: list(logs))
+            r.hop, r.windows_said = "H2", set()
+            r._h2_candidates = lambda subject, readings: [N(log_files=["panda-JediDBProxy.log"])]
+            RR.owners_of = lambda ids: {}
+            a = N(owner="t.py::TaskStandaloneModule.updateTaskLock_JEDI", line=142)
+            around = W.near_ran("lockedTime", "2026-11-15 01:05:11", datetime.timedelta(0))
+            ran = datetime.datetime(2026, 11, 15, 1, 5, 11)
+            seen = []
+
+            def answer(runs, unanswered=(), holes=None):
+                def ask(key, logs, asking, owners=None, whole=False, quiet=False):
+                    seen.append((key, logs, asking.window, whole, r.__dict__.get("_no_asks")))
+                    return runs, list(unanswered), holes or {}
+                return ask
+
+            other = N(token="getTasksToBeFinished_JEDI < vo=None >")
+            mine = N(token="updateTaskLock_JEDI < jediTaskID=53 >")
+            got = {}
+            for name, ask in (("none of it", answer({"panda-JediDBProxy.log": [other]})),
+                              ("one of it", answer({"panda-JediDBProxy.log": [other, mine]})),
+                              ("not recorded", answer({}, unanswered=[("ask", "why")])),
+                              ("not whole", answer({"panda-JediDBProxy.log": [other]}, holes={"panda-JediDBProxy.log": ["x"]}))):
+                r._ask = ask
+                got[name] = r._no_run_at_hand(a, "JediTaskSpec.lockedTime", "2026-11-15 01:05:11", datetime.timedelta(0),
+                                              ran, [], around)
+            got["asked"] = [list(s[:2]) + [list(s[2]), s[3], s[4]] for s in seen[:1]]
+            got["after"] = r.__dict__.get("_no_asks")
+            got["window marked after"] = len(r.windows_said)
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["none of it"] == ("and its runs are marked by the object's key: panda-JediDBProxy.log, in the records from "
+                                 "2026-11-15 00:55:11 to 2026-11-15 01:15:11 and searched whole there, hold no run of "
+                                 "updateTaskLock_JEDI"), got
+    assert got["one of it"] is None and got["not recorded"] is None and got["not whole"] is None, got
+    # the key's records over the value's time, whole, read with nothing asked
+    assert got["asked"] == [["53", ["panda-JediDBProxy.log"], ["2026-11-15 00:55:11", "2026-11-15 01:15:11"], True, True]]
+    assert got["after"] is None
+    # the window is not said for a reading that settles nothing, nor kept as said for a later ask
+    assert got["window marked after"] == 0
+
+
 def test_a_writer_whose_selection_returns_no_row_of_the_object_when_it_would_have_run_did_not_write(tmp_path):
     # Q3 (P42, P39): getTasksToAssign_JEDI's write of modificationTime is its clock, its key from 4150's rows, which
     # restrict the task's status to 'assigning'; at 15:29:16 the statuslog has the task 'prepared'
@@ -8303,10 +8362,21 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
                     N(subject="JediTaskSpec.lockedTime", owner="pandajedi/r.py::Refiner.extract", branches=[branch(212, "runtime(f)", pair("can", [upd]))]),
                     N(subject="JediTaskSpec.lockedTime", owner="pandaserver/m.py::initialize_cpu_time_task", branches=[branch(409, "runtime(naive_utcnow())", pair("", why="not followed"))]),
                     N(subject="JediTaskSpec.lockedTime", owner="pandaserver/m.py::changeTaskSplitRulePanda", branches=[branch(31, "runtime(l)", pair("", why="not followed"))]),
+                    # a pass reaching a history write that records no value of its own (passed) and one recording
+                    # 'aborting': it can write any row, not the 'aborting' ones alone
+                    N(subject="JediTaskSpec.ramUnit", owner="pandajedi/r.py::Refiner.extract", branches=[
+                        branch(230, "runtime(r)", pair("can", ["pandaserver/t.py::TaskModule.kick:7", "pandaserver/t.py::TaskModule.kill:8"]))]),
+                    # writing the time they run, their passes writing history rows: one marking its runs by the task's
+                    # key (33), one not (240); and a writer of no time (241)
+                    N(subject="JediTaskSpec.frozenTime", owner="pandaserver/m.py::changeTaskSplitRulePanda", branches=[branch(33, "runtime(CURRENT_DATE)", pair("can", [upd]))]),
+                    N(subject="JediTaskSpec.frozenTime", owner="pandajedi/r.py::Refiner.extract", branches=[
+                        branch(240, "runtime(CURRENT_DATE)", pair("can", [upd])), branch(241, "runtime(f)", pair("can", [upd]))]),
                 ],
                 reach_graph=[N(owner="pandaserver/t.py::TaskModule.updateTask_JEDI", history=[N(line=1570, values=["runtime(taskSpec.status)"])]),
                              N(owner="pandaserver/t.py::TaskModule.mark", history=[N(line=9, values=["defined"])]),
-                             N(owner="pandaserver/t.py::TaskModule.ready", history=[N(line=5, values=["ready"])])],
+                             N(owner="pandaserver/t.py::TaskModule.ready", history=[N(line=5, values=["ready"])]),
+                             N(owner="pandaserver/t.py::TaskModule.kick", history=[N(line=7, values=[], passed=True, hole="")]),
+                             N(owner="pandaserver/t.py::TaskModule.kill", history=[N(line=8, values=["aborting"], passed=False, hole="")])],
                 key_froms=[N(owner="pandaserver/s.py::getTasksToRefine_JEDI", writes={"JediTaskSpec.taskName": [1188]}, new_row=True)],
                 tables=[N(spec_class="JediTaskSpec", rows_of="JediTaskSpec", identity_attrs=["JediTaskSpec.jediTaskID"],
                           creation=["JediTaskSpec.creationDate"]),
@@ -8370,7 +8440,10 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
                 "marked, one timed, not a time": ("JediTaskSpec.lockedTime", "soon", [
                     reading("pandajedi/r.py::extract", 212), reading("pandaserver/m.py::initialize_cpu_time_task", 409),
                     reading("pandaserver/m.py::changeTaskSplitRulePanda", 31)]),
+                "passed any row": ("JediTaskSpec.ramUnit", "MB", [reading("pandajedi/r.py::extract", 230)]),
             }
+            frozen = ("JediTaskSpec.frozenTime", "2026-10-29 09:00:00", [
+                reading("pandaserver/m.py::changeTaskSplitRulePanda", 33), reading("pandajedi/r.py::extract", 240, 241)])
             got = {}
 
             def tries_of(name, subject, value, readings):
@@ -8385,6 +8458,17 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
 
             for name, (subject, value, readings) in asks.items():
                 tries_of(name, subject, value, readings)
+            # a writer of the time it runs whose pass writes a history row, its runs marked by the key: out where its
+            # logs at hand over the value's time hold no run of it; else asked at the rows, as before
+            r._no_run_at_hand = lambda *a: "NO RUN AT HAND"
+            n = len(r.lines)
+            tries_of("placed, marked, no run", *frozen)
+            got["placed, marked, no run said"] = [x for x in r.lines[n:] if "changeTaskSplitRulePanda:33:" in x]
+            r._no_run_at_hand = lambda *a: None
+            n = len(r.lines)
+            tries_of("placed, marked, not told", *frozen)
+            got["placed, marked, not told said"] = [x for x in r.lines[n:] if "row(s)" in x]
+            del r._no_run_at_hand
             got["F3 said"] = [x for x in r.lines if (x.startswith("F3") or "408 is on no" in x) and "lockedTime" not in x
                               and "409" not in x and "Panda:31" not in x]
             got["F3 said, timed"] = [x for x in r.lines if x.startswith("F3") and ("409" in x or "Panda:31" in x)]
@@ -8471,6 +8555,20 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
                                   ["defined", [["extract", [182]], ["scout", [1187]]]]]
     assert got["said"] == ["  extract:182: 3 row(s)", "  scout:1187: 1 row(s)", "  scout:1188: 1 row(s)"]
     assert got["once"] == [1, 1, 1]
+    # a pass reaching a history write with a way past every arm of the status (passed) can write any row, though
+    # another write it reaches records 'aborting' alone
+    assert got["passed any row"] == got["any row"]
+    # one writing the time it runs, whose pass writes history rows and whose runs its key marks, is out where its logs
+    # at hand over the value's time hold no run of it (P42), asked at no row; else at the rows, as before
+    assert got["placed, marked, no run"] == got["any row"]
+    assert got["placed, marked, no run said"] == [
+        "  changeTaskSplitRulePanda:33: its write is its clock plus 0 s, so it ran at 2026-10-29 09:00:00 if it wrote "
+        "'2026-10-29 09:00:00', NO RUN AT HAND (P42)"], got["placed, marked, no run said"]
+    assert got["placed, marked, not told"] == got["any row"]
+    assert got["placed, marked, not told said"] == [
+        "the writers' passes can write 3 of the 3 statuslog row(s): asked newest first, each of the logs of the writers "
+        "that can write it", "  changeTaskSplitRulePanda:33: 3 row(s)", "  extract:240: 3 row(s)",
+        "  extract:241: 3 row(s)"], got["placed, marked, not told said"]
 
 
 def test_h2_stops_on_no_log_for_its_writers_and_not_on_no_run_in_logs_it_never_asked(tmp_path):

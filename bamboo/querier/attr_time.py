@@ -103,9 +103,18 @@ def now_valued(found: list[Arm]) -> bool:
     return bool(found) and all(a.outcome in NOW for a in found)
 
 
+#: What :func:`recorded_values` gives for a history write whose row can record a value no arm of it names.
+ANY_RECORDED = "runtime(?)"
+
+
 def recorded_values(fragment) -> dict[str, list[str]]:
-    """``owner:line`` of each history write -> the values its row can record (:class:`HistoryCall`)."""
-    return {f"{n.owner}:{h.line}": list(h.values) for n in (fragment.reach_graph if fragment else []) for h in (n.history or [])}
+    """``owner:line`` of each history write -> the values its row can record (:class:`HistoryCall`): its ``values``,
+    and :data:`ANY_RECORDED` besides where a way to the call passes no arm of the subject (``passed``: the row records
+    what the object came in with or was given elsewhere) or the values are not read (``hole``).  updateTask_JEDI's 1570
+    records no value of its own (``[]``, passed): a pass reaching it and killChildTasks_JEDI's 1581 ('aborting') can
+    write any row, not the 'aborting' ones alone."""
+    return {f"{n.owner}:{h.line}": list(h.values) + ([ANY_RECORDED] if getattr(h, "passed", False) or getattr(h, "hole", "") else [])
+            for n in (fragment.reach_graph if fragment else []) for h in (n.history or [])}
 
 
 def row_writers(found: list[Arm], states: list[dict], values: dict[str, list[str]]) -> list[tuple[dict, list[Arm]]]:
@@ -116,7 +125,7 @@ def row_writers(found: list[Arm], states: list[dict], values: dict[str, list[str
     by_row: dict[int, list[Arm]] = {}
     for a in found:
         for p in a.placed:
-            recorded = [v for w in p.writes for v in values.get(w, ["runtime(?)"])]
+            recorded = [v for w in p.writes for v in values.get(w, [ANY_RECORDED])]
             literal = bool(recorded) and not any(v.startswith("runtime(") for v in recorded)
             for i, s in enumerate(states):
                 if (not literal or s["status"] in recorded) and a not in by_row.get(i, []):
@@ -132,7 +141,7 @@ def after_on_row(found: list[Arm], state: dict, values: dict[str, list[str]]) ->
     after: dict[str, bool] = {}
     for a in found:
         for p in a.placed:
-            recorded = [v for w in p.writes for v in values.get(w, ["runtime(?)"])]
+            recorded = [v for w in p.writes for v in values.get(w, [ANY_RECORDED])]
             if recorded and not any(v.startswith("runtime(") for v in recorded) and state.get("status") not in recorded:
                 continue
             after[a.owner] = after.get(a.owner, True) and getattr(p, "order", "") == "after"

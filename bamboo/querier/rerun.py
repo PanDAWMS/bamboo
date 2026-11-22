@@ -7880,32 +7880,39 @@ class Rerun:
         # Q3 (P42): one whose write is its clock plus a settled offset ran at the value less the offset, if it wrote it:
         # none where that is outside the object's life (before its row was made, after the value was read, by more than
         # SLACK either way: the clocks are the database's and the machines'), or the selection its key comes from
-        # returns no row of the object then; else asked around then
+        # returns no row of the object then, or the write persisting it takes the row in other states then; else asked
+        # around then.  One whose pass writes a history row is read so too, asking nothing: out where the same holds,
+        # or where its runs are marked by the object's key and its logs, already in the records over that window and
+        # searched whole, hold no run of it (NR-T-53653480-lockedTime's updateTaskLock_JEDI, its pass writing the
+        # 'done' row after its write); else asked at the rows its pass writes, as before -- a row the pass writes at the
+        # value's own time tells its run on one machine, the window on every one
         clocked: list[tuple[AT.Arm, W.Asking]] = []
-        for a in list(unplaced):
+        off_rows: set[int] = set()
+        for a in unplaced + [a for a in found if not a.unplaced]:
             off = _written_offset(a)
             around = W.near_ran(attr, value, off) if off is not None else None
             if off is None or around is None:
                 continue
-            unplaced.remove(a)
             ran = W.when(value) - off
-            if outside := self._outside_life(ran, subject):
+            why = self._clock_out(a, subject, value, off, ran)
+            if a.unplaced:
+                unplaced.remove(a)
+            elif why is None and key_marks(a.owner, a.line, cls, self.args.key):
+                why = self._no_run_at_hand(a, subject, value, off, ran, readings, around)
+            if why is not None:
                 self.say(f"  {a.owner.split('::')[-1]}:{a.line}: its write is its clock plus {int(off.total_seconds())} s, so it "
-                         f"ran at {ran} if it wrote {value!r}, {outside}: it did not write it (P42)")
-                continue
-            if (why := self._selection_false(a.owner, a.line, subject, ran)) is not None:
-                self.say(f"  {a.owner.split('::')[-1]}:{a.line}: its write is its clock plus {int(off.total_seconds())} s, so it "
-                         f"ran at {ran} if it wrote {value!r}, when the selection its key comes from returns no row of the "
-                         f"object: {why} (P42)")
-                continue
-            clocked.append((a, around))
+                         f"ran at {ran} if it wrote {value!r}, {why} (P42)")
+                off_rows.add(id(a))
+            elif a.unplaced:
+                clocked.append((a, around))
         self.need(T.Said("every-writer-of-on-a-history-row", {"subject": subject, "value": value, "n_unplaced": len(unplaced), "n_found": len(found)}), not unplaced)
         states = self.data["statuslog"]["states"]
-        rows = AT.row_writers(found, states, AT.recorded_values(fragment))
+        on_rows = [a for a in found if id(a) not in off_rows]
+        rows = AT.row_writers(on_rows, states, AT.recorded_values(fragment))
         self.say(f"the writers' passes can write {len(rows)} of the {len(states)} statuslog row(s): asked newest first, "
                  "each of the logs of the writers that can write it")
-        if len(found) > 1:
-            for a in found:
+        if len(on_rows) > 1:
+            for a in on_rows:
                 self.say(f"  {a.owner.split('::')[-1]}:{a.line}: {sum(a in arms for _, arms in rows)} row(s)")
         tries: list[tuple[dict | None, W.Asking | None, list | None]] = [
             (s, W.at_transition(s), AT.readings_of(readings, arms)) for s, arms in rows]
@@ -8151,6 +8158,53 @@ class Rerun:
                     self.say(f"{c.func}: no run of the key in {name} at the row; the map has its history call after its "
                              f"write, so its runs from {stretch[0]} to the row are read (P37)")
         return out
+
+    def _clock_out(self, a, subject: str, value: str, off: datetime.timedelta, ran: datetime.datetime) -> str | None:
+        """Q3 (P42): why the arm *a*, whose write of *subject* is its clock plus *off*, did not write *value*, which it
+        would have at *ran*: that is outside the object's life, the selection its key comes from returns no row of the
+        object then, or the write persisting it takes the row in other states then -- the words after "it ran at ...
+        if it wrote ...", or None.  Nothing is asked."""
+        if outside := self._outside_life(ran, subject):
+            return f"{outside}: it did not write it"
+        if (why := self._selection_false(a.owner, a.line, subject, ran)) is not None:
+            return f"when the selection its key comes from returns no row of the object: {why}"
+        if (why := self._persisted_false(a.owner, a.line, subject, ran)) is not None:
+            return f"when {why}"
+        return None
+
+    def _no_run_at_hand(self, a, subject: str, value: str, off: datetime.timedelta, ran: datetime.datetime,
+                        readings: list, around: W.Asking) -> str | None:
+        """Q3 (P42) for an arm whose pass writes a history row, its runs marked by the object's key: where its logs are
+        in the records over *around* (the value less *off*, SLACK either way) and searched whole there, asking nothing,
+        and hold no run of its function -- the words, else None (a log not in the records, or not searched whole: the
+        arm is asked at the rows its pass writes, as before).  updateTaskLock_JEDI's 142 at NR-T-53653480-lockedTime:
+        panda-JediDBProxy.log over 00:55:11..01:15:11 on every machine, asked for getTasksToBeFinished_JEDI's 1628,
+        holds no run of it."""
+        cands = self._h2_candidates(subject, AT.readings_of(readings, [a]))
+        logs = list(dict.fromkeys(f for c in cands for f in c.log_files))
+        if not cands or not logs:
+            return None
+        kept = self.__dict__.get("_no_asks")
+        self.__dict__["_no_asks"] = True
+        # the window is said with the words where it puts the arm out, not on its own where it settles nothing
+        said: set = self.windows_said
+        mark = (self.hop, around.window, around.machine)
+        fresh = mark not in said
+        said.add(mark)
+        try:
+            runs, unanswered, holes = self._ask(self.args.key, logs, around, owners_of([a.owner]), whole=True, quiet=True)
+        finally:
+            self.__dict__["_no_asks"] = kept
+            if fresh:
+                said.discard(mark)
+        if unanswered or holes or set(runs) != set(self.logs.names(logs)):
+            return None
+        func = a.owner.split("::")[-1].rpartition(".")[2]
+        if any(r.token.split(" ", 1)[0] == func for rs in runs.values() for r in rs):
+            return None
+        lo, hi = cast("tuple[str, str]", around.window)
+        return (f"and its runs are marked by the object's key: {', '.join(sorted(runs))}, in the records from {lo} to {hi} "
+                f"and searched whole there, hold no run of {func}")
 
     def _selection_false(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
         """Q3 (P39, P42): why the selections *owner*'s write of *subject* at *line* draws its key from return no row of
