@@ -1,13 +1,14 @@
-"""Map lane 2's parts: loop cuts a flag carries (the querier's ask A)."""
+"""Map lane 2's parts: loop cuts a flag carries (the querier's ask A); rows a value holds only at a part of it
+(ask H)."""
 
 from __future__ import annotations
 
 import ast
 
-from bamboo.codemap.panda import flow
-from bamboo.codemap.panda.recognizers import loopcut
+from bamboo.codemap.panda import attribution, flow, heldfrom, sql
+from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
 from bamboo.codemap.pathcond import attach_parents
-from tests.test_codemap import MAP_ID, VERSION, _module
+from tests.test_codemap import _SPECS, MAP_ID, VERSION, _keyed_corpus, _module
 
 _REL = "pandaserver/daemons/scripts/datasetManager.py"
 
@@ -200,3 +201,104 @@ def run(self):
     prints = [node for node in _statements(func, ast.Expr) if isinstance(node.value, ast.Call)]
 
     assert flow.carried(exit_, prints) == []
+
+
+#: getTasksToBeProcessed_JEDI's shape: each task's template is fetched into the task, the task put with the cloud in a
+#: tuple appended to a list a map holds per task, and the map's items returned as a list; the generator hands each
+#: tuple's cloud on.  And bulk_fetch_panda_ids': a sequence's values appended to a list returned sorted.
+_TASKS_PROXY = """
+from pandaserver.taskbuffer.Specs import JediTaskSpec
+
+
+class TaskModule:
+    def getTasks_JEDI(self, cloudName, jediTaskIDs):
+        return_map = {}
+        for jediTaskID in jediTaskIDs:
+            task_spec = JediTaskSpec()
+            self.cur.execute("SELECT jobParamsTemplate FROM ATLAS_PANDA.JEDI_JobParams_Template WHERE jediTaskID=:jediTaskID ", {":jediTaskID": jediTaskID})
+            for (clobJobP,) in self.cur:
+                task_spec.jobParamsTemplate = clobJobP
+                break
+            if jediTaskID not in return_map:
+                return_map[jediTaskID] = []
+            return_map[jediTaskID].append((task_spec, cloudName, None))
+        return_list = []
+        for tmpJediTaskID, tmpTaskDsList in return_map.items():
+            return_list.append((tmpJediTaskID, tmpTaskDsList))
+        return return_list
+
+    def fetch_ids(self, n):
+        new_ids = []
+        var_map = {":nIDs": n}
+        sqlFID = "SELECT ATLAS_PANDA.JOBSDEFINED4_PANDAID_SEQ.nextval FROM "
+        sqlFID += "(SELECT level FROM dual CONNECT BY level<=:nIDs) "
+        self.cur.execute(sqlFID, var_map)
+        resFID = self.cur.fetchall()
+        for (id,) in resFID:
+            new_ids.append(id)
+        return sorted(new_ids)
+"""
+
+_TASKS_CALLER = """
+from pandaserver.taskbuffer.Specs import JediTaskSpec
+from pandaserver.taskbuffer.db_proxy_mods.task_module import TaskModule
+
+
+class Generator:
+    def __init__(self, proxy: TaskModule):
+        self.proxy = proxy
+
+    def run(self, cloud, ids):
+        tmpList = self.proxy.getTasks_JEDI(cloud, ids)
+        for tmpJediTaskID, inputList in tmpList:
+            for taskSpec, cloudName, inputChunk in inputList:
+                self.doGenerate(taskSpec, cloudName)
+        new_ids = self.proxy.fetch_ids(3)
+        self.setID(new_ids[0])
+
+    def doGenerate(self, taskSpec: JediTaskSpec, cloudName):
+        pass
+
+    def setID(self, pandaID):
+        pass
+"""
+
+
+def _handed(tmp_path, function: str, parameter: str):
+    """The ParameterFrom of *function*'s *parameter* in the generator, over the proxy and the generator above."""
+    proxy, caller = "pandaserver/taskbuffer/db_proxy_mods/task_module.py", "pandajedi/jediorder/Generator.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, proxy: _TASKS_PROXY, caller: _TASKS_CALLER}
+    )
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(
+        node for node in ast.walk(trees[caller]) if isinstance(node, ast.FunctionDef) and node.name == function
+    )
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms(
+            junctions, sites, trees, calls, record, parameters=[(caller, target, parameter)]
+        )
+    (found,) = [one for one in parameters if one.owner.endswith(f"::{function}") and one.parameter == parameter]
+    return found
+
+
+def test_rows_a_value_holds_only_at_a_part_of_it_are_not_the_value(tmp_path):
+    """The template fetched into each tuple's task is no item of the tuple's cloud: the loop over the map's items is
+    read by its binding, through the map, not ended at the template's rows."""
+    found = _handed(tmp_path, "doGenerate", "cloudName")
+
+    assert found.sources
+    assert not [one for one in found.sources if one.kind == "rows"]
+    assert not [one for one in found.sources if one.name.endswith("[1]")]
+
+
+def test_a_part_the_carry_names_is_kept_beside_the_value_read_by_its_form(tmp_path):
+    """``sorted(new_ids)`` holds the sequence's values at its elements: read by its form too, its element is still
+    the sequence's value."""
+    found = _handed(tmp_path, "setID", "pandaID")
+
+    assert [one.kind for one in found.sources if one.kind == "sequence"] == ["sequence"]

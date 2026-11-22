@@ -1587,7 +1587,6 @@ class _Reader:
     def _read(
         self, expr: ast.expr, at: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
     ) -> list[_Way]:
-        line = getattr(expr, "lineno", None)
         if isinstance(expr, ast.Name):
             return self._name(expr, at, file, func, selves=selves)
         # A literal is read by its elements before the carry is asked whether it is rows: ``return retVal, retMsg``,
@@ -1596,8 +1595,20 @@ class _Reader:
         if placed is not None:
             return placed
         rows = self._rows(expr, at, file, func)
-        if rows:
+        if any(not one.paths for one in rows):
             return rows
+        # Rows the carry says sit only at parts of the value are not the value -- a task a tuple in a map's list holds,
+        # its template fetched: the value is read by its form, and the parts' ways are kept beside it, so a step past
+        # them takes the part (``sorted(new_ids)``'s ``[*]`` is the sequence's value).
+        formed = self._formed(expr, at, file, func, selves=selves)
+        return formed + [one for one in rows if one not in formed]
+
+    def _formed(
+        self, expr: ast.expr, at: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
+    ) -> list[_Way]:
+        """The ways of *expr*, not a name or a literal holding values, read by its form: a call's, an element's or
+        an attribute's, a comprehension's, an operator's, an f-string's; what the carry says of another."""
+        line = getattr(expr, "lineno", None)
         if isinstance(expr, ast.Call):
             return self._call(expr, file, func, selves=selves)
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
@@ -2001,9 +2012,11 @@ class _Reader:
         self.ppEventServiceJob(job, ...)`` read the new job's ``PandaID`` as ``job``.  Where the carry says the value is
         a statement's rows alone -- a fetch unpacked, a loop over fetched rows -- its ways are kept, a loop's slot
         given its select item's column (``for jediTaskID, commandStr, ... in resList``).  Where its answer holds rows
-        and other ways, the binding is read as any other: the carry says only that the other ways' sources sit
-        somewhere in the value (``for fileSpec in jobSpec.Files``, refilled with files packed from rows, is not
-        ``job``, which ``jobSpec`` copies).  An augmented assignment is its operator's value of what the name held and
+        and other ways, or rows only at parts of the value, the binding is read as any other: the carry says only that
+        those sources sit somewhere in the value (``for fileSpec in jobSpec.Files``, refilled with files packed from
+        rows, is not ``job``, which ``jobSpec`` copies; ``getTasksToBeProcessed_JEDI``'s ``for tmpJediTaskID,
+        tmpTaskDsList in return_map.items()`` holds a row's ``jobParamsTemplate`` only in each tuple's task, its
+        ``cloudName`` the parameter).  An augmented assignment is its operator's value of what the name held and
         its value (:meth:`_accumulated`).  A ``:=`` is its value, read as an ``=``'s is -- also where the read is in its
         own statement (:func:`_walrus_before`).  An ``except X as e`` is an object of X where the corpus has the class
         (:meth:`_caught`); another ``except ... as`` keeps what the carry says."""
@@ -2030,7 +2043,7 @@ class _Reader:
             if isinstance(site, ast.AugAssign):
                 return self._accumulated(expr, site, file, func, set(), selves=selves)
             return carried
-        if all(one.kind in (KEY_ROWS, KEY_SEQUENCE) for one in carried):
+        if all(one.kind in (KEY_ROWS, KEY_SEQUENCE) for one in carried) and any(not one.paths for one in carried):
             if binding.kind == pathcond.BIND_FOR and binding.unpacked and binding.slot is not None:
                 return [self._slot_column(one, binding.slot, expr, file, func) for one in carried]
             return carried
