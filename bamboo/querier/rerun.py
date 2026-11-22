@@ -12970,7 +12970,10 @@ class Rerun:
         print whose holes of columns the row held all the stay (:meth:`_born_only`: jediTaskID, jobDefinitionID) hold
         the row's values, and each turn's other lines follow it in its file, by offset, up to the next turn's line of
         any combination, however long they took (the harness: the queries before 1146 may take seconds; reading the
-        day files whole costs the same either way, the record is longer).  Each turn is said with
+        day files whole costs the same either way, the record is longer), or up to the next pass's start -- the print
+        on every way from the function's entry to a turn nearest before the loop (1090 'total combinations = N'),
+        asked too: a turn an exception ended (the except at 1181, out of the loop) is not read as ended by the next
+        pass's first turn.  Each turn is said with
         what it printed and the way the map says a turn ends after those prints (:func:`_loop_ways`), and an aggregate
         hole's value against the row's own (1133's maxModificationTime, MAX of creationTime over the combination: later
         than the row's, a row made later was in it).  An END where every turn in the window is read, the last went on to
@@ -13029,6 +13032,19 @@ class Rerun:
                     return False
                 patterns.append((line, px, rw))
                 texts.add(text)
+        # a pass's start: the print on every way from the function's entry to a turn, the nearest before the loop
+        # (1090 'total combinations = N').  It ends the last turn of the pass before it, so a turn the loop left by a
+        # way the map does not list (copyArchive's except at 1181, out of the loop) is not read as ended by the next
+        # pass's first turn
+        firsts = [set(getattr(ek, "before", None) or []) for ek in getattr(fragment, "exit_keeps", None) or []
+                  if LK.norm(ek.owner) == key and any(tk.loop == lt.line for tk in ek.turns or [])]
+        before_loop = sorted(x for x in set.intersection(*firsts) if x < lt.line) if firsts else []
+        opener = before_loop[-1] if before_loop else None
+        for rw in getattr(statements.get(opener), "rows", None) or [] if opener is not None else []:
+            px, text = _lead_free(rw.capture or ""), _lead_text(rw)
+            if px is not None and text is not None:
+                patterns.append((opener, px, rw))
+                texts.add(text)
         names = self.logs.names(list(getattr(st, "log_files", None) or []))
         if not names:
             self.say(f"{where}: no log of {head} to hand (P9)")
@@ -13073,12 +13089,14 @@ class Rerun:
                 if hit[0] == head:
                     ended = True
                     break
+                if hit[0] == opener:
+                    break
                 seq.append((hit[0], x, hit[1], hit[2]))
             printed = {head, *(s[0] for s in seq)}
             named = [name for name, before, _ in ways if before == printed]
             reached = any(before == printed and cs & set(calls) for _, before, cs in ways)
             # read: the next turn's line came, or one way ends after these prints and none prints more on every way
-            # (1111 alone, the last line of its file, may be a turn whose 1133 is in the next)
+            # (1111 alone, the last line of its file or of a pass an exception ended, may be a turn whose 1133 never came)
             read = ended or (len(named) == 1 and not any(before > printed for _, before, _ in ways))
             turns.append((h, seq, read, named, reached))
         own = {col: v for _, col, v in held}

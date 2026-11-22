@@ -21857,7 +21857,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
     5 s after).  Two turns waited at 1133 (continue@1134), MAX(creationTime) later than the row's own; the last went on
     to killJobs at 1179: an END, the first turn within the longest gap after the selection began to return the row.
     The ask unanswered is a stop with it; a stuck question with a turn that reached the call, or a first turn long
-    after the selection's turn, is no END."""
+    after the selection's turn, is no END; nor a last turn that printed 1111 alone before the next pass's start (1090,
+    asked too): an exception may have ended that pass, so the next pass's 1111 does not end the turn."""
     out = _ok(_run(tmp_path, """
         import datetime
         import json
@@ -21876,11 +21877,13 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
                            hole(6, "computingSite", ["JobSpec.computingSite"])]),
             1133: N(capture=E("    -> skip wait for normal timelimit=") + "([^<]*)<maxModTime=(.*)",
                     holes=[hole(1, "limit"), hole(2, "maxModificationTime", agg=N(fn="MAX", column="JobSpec.creationTime"))]),
-            1157: N(capture=E("    -> rebro for JEDI task"), holes=[])}
+            1157: N(capture=E("    -> rebro for JEDI task"), holes=[]),
+            1090: N(capture=E("total combinations = ") + "([0-9]+)", holes=[hole(1, "len(resList)")])}
         statements = [N(line=k, rows=[v], log_files=["panda-copyArchive.log"]) for k, v in rows.items()]
         RR.R._prints_of = lambda owner, lines=(): N(statements=statements)
         tnames = [N(line=1111, target=t) for t in ("jobDefinitionID", "jediTaskID", "computingSite")]
-        ek = lambda exit, before: N(owner="c.py::main", exit=exit, turns=[N(loop=1091, ends="turn", before=before, names=tnames)])
+        ek = lambda exit, before: N(owner="c.py::main", exit=exit, before=[990, 1090, *before],
+                                    turns=[N(loop=1091, ends="turn", before=before, names=tnames)])
         RR.mapdump.fragment = lambda: N(
             loop_targets=[N(owner="c.py::main", line=1091, targets=["jobDefinitionID", "jediTaskID", "computingSite"], last=1179)],
             exit_keeps=[ek("continue@1134", [1111, 1133]), ek("continue@1152", [1111])],
@@ -21898,7 +21901,9 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
                 head(900, "2026-01-01 06:00:00,000", "18"), wait(910, "2026-01-01 06:00:00,100", "y")]
         asked = []
 
-        def run(lines=True, before="defined", first="2026-01-01 02:59:00"):
+        broken = [rec(600, "2026-01-01 04:40:00,000", "total combinations = 3"), head(610, "2026-01-01 04:40:00,100", "18")]
+
+        def run(lines=True, before="defined", first="2026-01-01 02:59:00", cut=False):
             r = RR.Rerun.__new__(RR.Rerun)
             r._missed_q = N(subject="JobSpec.jobStatus", statements=[N(owner="c.py::main", result=RR.RESULT_AGGREGATE, line=1056)])
             born = {"JobSpec.jediTaskID": "7", "JobSpec.jobDefinitionID": "17", "JobSpec.creationTime": "2026-01-01 00:00:00"}
@@ -21911,7 +21916,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
 
             def records(names, asking, key):
                 asked.append([asking.machine, list(asking.strings)])
-                return (rest + heads, []) if lines else ([], [("ask", "why")])
+                got = [x for x in rest if x.offset != 510] + broken if cut else rest
+                return (got + heads, []) if lines else ([], [("ask", "why")])
 
             def stop(missed):
                 raise RuntimeError(f"stop with {len(missed)} ask(s)")
@@ -21930,6 +21936,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
         stuck = run(before=None)
         out["stuck"] = [stuck[0], stuck[2]]
         out["first turn late"] = run(first="2026-01-01 01:00:00")[0]
+        cut = run(cut=True)
+        out["pass cut"] = [cut[0], any("the rest is not read" in s for s in cut[1])]
         print(json.dumps(out))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -21948,7 +21956,9 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
         turns + "; each turn left before the call at 1179 until the one at 2026-01-01 04:20:00, which went on to it; the "
         "selection at 1056 returns the row from 2026-01-01 02:59:00, and the first turn on it came 1 min after (P9)"]], got
     # one ask, every machine: the text each of the loop's prints begins with
-    assert got["asks"] == [[None, ["-> rebro for JEDI task", "-> skip wait for normal timelimit=", "rebro:"]]], got
+    assert got["asks"] == [[None, ["-> rebro for JEDI task", "-> skip wait for normal timelimit=", "rebro:",
+                                   "total combinations ="]]], got
+    assert got["pass cut"] == [False, True], got
     assert got["lines not recorded"] == "stop with 1 ask(s)", got
     assert got["stuck"] == [False, []] and got["first turn late"] is False, got
 

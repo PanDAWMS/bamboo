@@ -2737,6 +2737,12 @@ within the longest gap between turns after the caller's one selection of aggrega
 (`_turn`).  Its premise, said: one run of the caller at a time on a machine, its lines in the file's order (not read).
 NJ-defined-late's branch 3 stops with the first ask until a round answers it.
 
+*Changed (P9's rest, 2026-11-22 12:2x):* a turn's lines end at the next pass's start too: the print on every way from
+the function's entry to a turn of the loop (`ExitKeeps.before` of each exit with a turn of it), the nearest before the
+loop -- copyArchive's 1090 'total combinations = N' -- asked with the loop's prints.  A pass an exception ended (the
+except at 1181 is out of the loop, no way of its turns) left its last turn after 1111 alone; read up to the next pass's
+first 1111 line, that turn was "ended (continue@1152, raise@1142)", ways it did not take.  Now it is not read.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
