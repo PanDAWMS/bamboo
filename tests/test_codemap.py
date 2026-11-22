@@ -4914,6 +4914,87 @@ def test_a_flush_callee_carries_what_its_gate_and_its_flush_on_a_tested_object_g
     assert status["closed"].row_precondition == ["jobStatus IN (assigned,defined)"]
 
 
+def test_a_flush_s_own_guard_through_a_door_of_its_name_is_left_to_the_flush_reader(tmp_path):
+    """``TaskBuffer.updateJob`` is a door onto the proxy's flush of the same name: :func:`flush.attach` reads a call
+    of that name as the flush's and settles its guard with what the call hands (``jobStatus=:oldStatus`` with
+    ``"assigned"``).  The guard the door carries is the same one, its bind the door's parameter (its callers hand two
+    values, so it is not settled there); :mod:`handedguards` gives it nothing more (``JobGenerator.runImpl``'s ``taskBufferIF.updateTask_JEDI`` had it twice, once
+    unsettled)."""
+    from bamboo.codemap.panda import handedguards
+    from bamboo.codemap.panda.recognizers import flush
+
+    proxy = '''
+class JobModule:
+    def updateJob(self, job: JobSpec, oldStatus=None):
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if oldStatus is not None:
+            sql1 += "AND jobStatus=:oldStatus "
+            varMap[":oldStatus"] = oldStatus
+        self.cur.execute(sql1 + comment, varMap)
+'''
+    door = """
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def updateJob(self, job: JobSpec, oldStatus=None):
+        proxy = JobModule()
+        return proxy.updateJob(job, oldStatus=oldStatus)
+"""
+    caller = """
+from pandaserver.taskbuffer.Specs import JobSpec
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class Setupper:
+    def finish(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "finished"
+        task_buffer.updateJob(job, oldStatus="assigned")
+
+    def hold(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "holding"
+        task_buffer.updateJob(job, oldStatus="running")
+"""
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": proxy,
+            "pandaserver/taskbuffer/TaskBuffer.py": door,
+            "pandaserver/dataservice/setupper.py": caller,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert flush.attach(arms, modules, attributor) >= 1
+        settled = [
+            branch.row_precondition
+            for j in arms
+            if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+            for branch in j.branches
+        ]
+        assert handedguards.attach(arms, modules, attributor) == 0
+    branches = [
+        branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    ]
+
+    assert settled == [branch.row_precondition for branch in branches]
+    status = {branch.outcome: branch for branch in branches}
+    assert status["finished"].row_precondition == ["jobStatus=assigned"]
+    assert status["holding"].row_precondition == ["jobStatus=running"]
+    assert all(branch.row_precondition_when == [] for branch in branches)
+
 def test_a_value_an_expression_makes_is_not_none_at_the_call():
     """``JobGenerator.runImpl`` hands ``oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"]``: never ``None``.
 

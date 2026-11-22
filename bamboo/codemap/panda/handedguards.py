@@ -53,12 +53,15 @@ Ways = tuple[tuple[str, ...], ...]
 
 
 class Guard(NamedTuple):
-    """A term a function's writes of a parameter's row hold, and on which ways."""
+    """A term a function's writes of a parameter's row hold, and on which ways; *flush*, the name of the flush method
+    whose own guard it is, where every way it comes by is that flush's: :func:`flush.attach` gives it at a call of
+    that name, a door's (``taskBufferIF.updateTask_JEDI``) too."""
 
     spec: str
     column: str
     term: str
     when: Ways
+    flush: str = ""
 
 
 class Held(NamedTuple):
@@ -183,6 +186,8 @@ def _forwarded(
     conjunction (a flush's and a gate's alike), the calls -- and the functions one may land at -- alternatives:
     none on a column where they say different sets."""
     carried: dict[tuple[str, bool, str, str], list[frozenset[tuple[str, Ways]]]] = {}
+    # The flush each (column, term, ways) came from, by every alternative giving it.
+    origins: dict[tuple[tuple[str, bool, str, str], str, Ways], set[str]] = {}
     for node in _calls_of(one):
         statement = site_of(node)
         around = tuple(test for test in path_condition(statement) if _reads_only(test, one.flags)) if statement else ()
@@ -192,18 +197,23 @@ def _forwarded(
                 passed = _parameter(handed.get(name), one, guard.spec, each, attributor)
                 if passed is None:
                     continue
-                guards = per_callee.setdefault((passed[0], passed[1], guard.spec, guard.column), set())
+                key = (passed[0], passed[1], guard.spec, guard.column)
+                guards = per_callee.setdefault(key, set())
                 ways = _joined(left, around)
                 if ways is not None:
                     guards.add((guard.term, ways))
+                    origins.setdefault((key, guard.term, ways), set()).add(guard.flush)
             for key, guards in per_callee.items():
                 carried.setdefault(key, []).append(frozenset(guards))
     found: list[Held] = []
     for (parameter, each, spec, column), outcomes in sorted(carried.items()):
         if any(outcome != outcomes[0] for outcome in outcomes):
             continue
+        key = (parameter, each, spec, column)
         for term, ways in sorted(outcomes[0]):
-            found.append(Held(parameter, each, Guard(spec, column, term, ways)))
+            came = origins.get((key, term, ways), set())
+            flush = next(iter(came)) if len(came) == 1 else ""
+            found.append(Held(parameter, each, Guard(spec, column, term, ways, flush)))
     return found
 
 
@@ -224,12 +234,13 @@ def _guards_at(
     flush = flushes.get(id(callee.func))
     if flush is not None:
         objects = [name for name in flush.parameters[1:] if handed.get(name) is not None and name != flush.criteria]
+        own = getattr(flush.method, "name", "")
         for (spec, column), (term, ways) in sorted(flush.guards.items()):
             left = flush_mod._carried_at(node, flush, ways)
             settled = flush_mod._guard_at(node, one.func, flush, (spec, column), term, settle)
             ways_left: Optional[Ways] = None if left is None else (tuple(tuple(way) for way in left) or ((),))
             for name in objects:
-                found.append((name, False, Guard(spec, column, settled, ()), ways_left))
+                found.append((name, False, Guard(spec, column, settled, (), own), ways_left))
     for held in said.get(id(callee.func), []):
         found.append((held.parameter, held.each, held.guard, _settled(held.guard.when, callee, handed)))
     return found
@@ -367,7 +378,9 @@ def _arms(
     attributor: SpecAttributor,
 ) -> int:
     """Give *one*'s arms the guards the calls their assignments reach leave, where every such call -- and every
-    function one may land at -- leaves the same.  A flush callee's own guards are :func:`flush.attach`'s to give."""
+    function one may land at -- leaves the same.  A flush's own guards are :func:`flush.attach`'s to give at a call
+    of its name: a flush callee's, and one a door of the same name carries (``JobGenerator.runImpl``'s
+    ``taskBufferIF.updateTask_JEDI``, whose guard flush.attach settles)."""
     # The attributes the arms assign, by the column a guard spells (its case may differ).
     attributes = {junction.subject.lower(): junction.subject.rpartition(".")[2] for junction in here}
     # (subject, the assignment's line) -> for each call it reaches, the (term, open tests) the call leaves
@@ -378,6 +391,8 @@ def _arms(
         for callee, handed in placed(one, node):
             per_callee: dict[tuple[str, int], set[tuple[str, tuple[str, ...]]]] = {}
             for held in said.get(id(callee.func), []):
+                if held.guard.flush and isinstance(node.func, ast.Attribute) and node.func.attr == held.guard.flush:
+                    continue
                 subject = f"{held.guard.spec}.{held.guard.column}".lower()
                 attribute = attributes.get(subject)
                 if attribute is None:
