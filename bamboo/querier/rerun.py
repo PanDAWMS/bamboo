@@ -5436,7 +5436,8 @@ class Rerun:
         """Keep *rows*, what the rows file does not have said as a fetch can answer it -- a collection of a row, the
         rows a call returned, or an SQL question -- for --rows-asks (the harness's rows ask, stage 1), with the *place*
         that asks it (K36's four: ``loop``, ``call``, ``answers``, ``linked``; and ``row``, another object of a class by
-        its identity, P14 on H-4's row: the harness's ask kind ``row``)."""
+        its identity, P14 on H-4's row: the harness's ask kind ``row``; ``producer``, P14's rows of the object a linked
+        row's value was read from, and its owner's row)."""
         self.rows_asks.setdefault(json.dumps(rows, sort_keys=True, default=str),
                                   {"rows": rows, "step": self.hop, "why": why, "place": place})
 
@@ -5445,8 +5446,8 @@ class Rerun:
         Not for the 4th place's alone (``ask_linked``): its statement stays not settled whatever the rows, so a stop
         beside it is not one for them (KNOWN_ISSUES.md K36); nor for ``row``'s, which no step stops for (P14 on H-4's
         row: what it adds is said after the step's own reading), nor ``hop``'s (P80: the rows of the object a waker's
-        pass ran on, asked after the step's END)."""
-        return "rows" if any(a["place"] not in ("linked", "row", "hop") for a in self.rows_asks.values()) else None
+        pass ran on, asked after the step's END), nor ``producer``'s (P14: said beside a mover's verdict)."""
+        return "rows" if any(a["place"] not in ("linked", "row", "hop", "producer") for a in self.rows_asks.values()) else None
 
     def ask_collection(self, iterable: str, step, env: E.Env) -> None:
         """A row's collection a walk's loop runs over and the rows file does not have (``Walk.elements``): the row by
@@ -12378,6 +12379,183 @@ class Rerun:
         self.need(T.Said("a-run-of-the-caller-on-a-row-it-picked", {"caller": func, "line": line, "keys": ", ".join(keys) or "no key"}),
                   None, "K55")
 
+    def _key_sites(self, q: Missed, owner: str, arms: dict) -> dict[str, tuple[str, ...]]:
+        """P14 (out/gm/qk-design.md, the P14 walk on NJ-defined-late 10): the read sites whose rows *owner*'s arms take
+        the row's key from, two hops up the map's records: the rows each arm's statement keys the row by (its KeyFrom's
+        ``rows`` sources), and the ways the key of those rows' own statement comes in (its KeyFrom's parameters read
+        with :func:`sources.param_ways` to the database).  activateJob's 113 keys the job by peekJob@511's rows, whose
+        PandaID comes, on the Activator's route (activator.py:70), from updateInFilesReturnPandaIDs@1448's rows.  A way of
+        the second hop is kept only where it shares two calls or more with a way the arm's own parameter comes in by: the
+        key went into the rows' function and the object came out on one caller's path -- activateJob's job comes back
+        from peekJobs at activator.py:74 (TaskBuffer.py:982) as peekJob's PandaID goes in there, while archiveJob's job
+        shares TaskBuffer.py:982 alone with that way (another caller's peekJobs).  The second hop's ``rows`` sources
+        carry no route, and are not read.  By the site's name, with the route of calls it is reached by."""
+        cls = q.subject.partition(".")[0]
+        idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
+        here = _plain(owner)
+        kfs = key_froms()
+        first: dict[str, tuple[str, ...]] = {}
+        arm_routes: list[set[str]] = []
+        for line in sorted(arms):
+            for kf in kfs:
+                if (getattr(kf, "reads", False) or _plain(kf.owner) != here or line not in (kf.writes or {}).get(q.subject, [])
+                        or _term_column(kf.term) not in idents):
+                    continue
+                for s in kf.sources or []:
+                    if s.kind == "rows" and s.name:
+                        first.setdefault(str(s.name), ())
+                    elif s.kind == "parameter" and s.name:
+                        arm_routes += [set(w.route) for w in SR.param_ways(kf.owner, str(s.name)) if w.route]
+        out = dict(first)
+        for name in first:
+            o, _, line = name.rpartition("@")
+            for kf in kfs:
+                if not getattr(kf, "reads", False) or _plain(kf.owner) != _plain(o) or str(kf.statement) != line:
+                    continue
+                for s in kf.sources or []:
+                    if s.kind != "parameter" or not s.name:
+                        continue
+                    for w in SR.param_ways(kf.owner, str(s.name)):
+                        if w.end == SR.DATABASE and w.site and any(len(set(w.route) & r) >= 2 for r in arm_routes):
+                            out.setdefault(w.site, w.route)
+        return out
+
+    def _producer_reads(self, q: Missed, owner: str, arms: dict) -> list[str]:
+        """P14 (the investigator's u21 NJ-defined-late 10; out/gm/qk-design.md, the P14 walk): where a read site the
+        mover's key comes from (:meth:`_key_sites`) picks its rows by a column of another class (@1448 by
+        FileSpec.dispatchDBlock), and a row of that class the rows file links to the asked row holds a value of that
+        column which an arm of the map writes as a field of another object of the class (the map's WriteFrom role
+        ``value``, ``lib_file_spec.dataset`` at doGenerateBuild 2132), the row waits on the object that field is of.  Asked: the rows of the class holding that value in that field, and in each column the map writes
+        from the same value on the same object in the same function (2074 dataset and 2075 destinationDBlock, both
+        ``jobSpec.destinationDBlock``) -- the harness's collection, ``via`` each pair (to-harness-p14-ask.txt's form).
+        Answered (the rows file's ``linked``), the rows of other owners than the asked row: each owner (by the linked
+        pair, FileSpec.PandaID -> JobSpec.PandaID) read in its history to the move, or asked as a row.  Lines to say;
+        none where no such site, row or write is read.  The value is not said (a dataset name may hold a person's)."""
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return []
+        cls = q.subject.partition(".")[0]
+        sites = {rs.name: rs for rs in getattr(fragment, "read_sites", None) or []}
+        wfs = list(getattr(fragment, "write_froms", None) or [])
+        lines: list[str] = []
+        func = owner.split("::")[-1]
+        for name, route in self._key_sites(q, owner, arms).items():
+            rs = sites.get(name)
+            if rs is None:
+                continue
+            where = f"{name.rpartition('::')[2]}"
+            on = " on the route " + ", ".join(r.split("/")[-1] for r in route) if route else ""
+            for key_col in getattr(rs, "keys", None) or []:
+                kc, _, x = str(key_col).partition(".")
+                if kc == cls or not x:
+                    continue
+                for entry in self.data.get("linked") or []:
+                    if entry.get("class") != kc:
+                        continue
+                    via = entry.get("via") or {}
+                    mine = str(via.get("from", ""))
+                    if mine.partition(".")[0] != cls or str(self._row_value(mine, q)) not in {str(a) for a in entry.get("asked") or []}:
+                        continue
+                    for row in entry.get("rows") or []:
+                        lines += self._producer_row(q, kc, x, row, via, wfs, f"{func}'s key comes{on} from {where}'s rows by {key_col}")
+        return list(dict.fromkeys(lines))
+
+    def _producer_row(self, q: Missed, kc: str, x: str, row: dict, via: dict, wfs: list, came: str) -> list[str]:
+        """:meth:`_producer_reads` for one linked *row* of class *kc*, its column *x*: the asks or the answer's reading."""
+        low = {str(k).lower(): v for k, v in row.items()}
+        value = low.get(x.lower())
+        if value in (None, "", "NULL"):
+            return []
+        ident = [a.partition(".")[2] for a in _identity_attrs(kc)]
+        key = {a: low[a.lower()] for a in ident if low.get(a.lower()) is not None}
+        if not key:
+            return []
+        said_key = ", ".join(f"{a} {v}" for a, v in key.items())
+        # which arm wrote the row's value is not read: the line names how many write the column (P14's premise)
+        writers = {(j.owner, b.line) for j in getattr(mapdump.fragment(), "junctions", None) or [] if j.subject == f"{kc}.{x}"
+                   for b in j.branches}
+        out: list[str] = []
+        for w in wfs:
+            m = re.fullmatch(r"(\w+)\.(\w+)", str(getattr(w, "expression", "")))
+            if (w.subject != f"{kc}.{x}" or w.role != "value" or m is None
+                    or not any(getattr(s, "kind", "") == "object" and getattr(s, "name", "") == kc for s in w.sources or [])):
+                continue
+            obj, field = m[1], m[2]
+            if field.lower() not in low:
+                continue
+            columns = [field, *self._same_value_columns(wfs, w.owner, kc, obj, field, low)]
+            pairs = [{"from": f"{kc}.{x}", "to": f"{kc}.{c}"} for c in columns]
+            wrote = f"{w.owner.split('::')[-1]}:{w.line}"
+            others = len(writers - {(w.owner, w.line)})
+            head = (f"{came}; the row's {kc} row ({said_key}) holds {x}, which {wrote} writes as another {kc}'s {field}, "
+                    f"whose {', '.join(columns)} one value writes"
+                    + (f" -- if it wrote this one: {others} other arm(s) write {x} too" if others else ""))
+            answer = next((e for e in self.data.get("linked") or [] if e.get("class") == kc and e.get("via") in pairs
+                           and str(value) in {str(a) for a in e.get("asked") or []}), None)
+            if answer is None:
+                self.ask_rows({"kind": "collection", "row": {"entity": kc, "key": key}, "attr": None, "entity": kc,
+                               "where": dict.fromkeys(columns, value), "via": pairs},
+                              f"{came}: the {kc} rows whose {field} is the row's {x} (P14)", "producer")
+                out.append(f"{head}: the {kc} rows holding it asked (P14)")
+                continue
+            out += self._producer_owners(q, kc, via, answer, head)
+        return out
+
+    @staticmethod
+    def _same_value_columns(wfs: list, owner: str, kc: str, obj: str, field: str, low: dict) -> list[str]:
+        """The other columns of *kc* that *owner*'s arms write on the object *obj* from the one expression its arm writing
+        *field* reads (doGenerateBuild's 2074 dataset and 2075 destinationDBlock, both ``jobSpec.destinationDBlock`` on
+        ``lib_file_spec``), held by the linked rows (*low*'s columns)."""
+        def written(subject: str) -> set[str]:
+            on = {(w.line) for w in wfs if w.owner == owner and w.subject == subject and w.role == "object" and w.expression == obj}
+            return {str(w.expression) for w in wfs if w.owner == owner and w.subject == subject and w.role == "value" and w.line in on}
+        source = written(f"{kc}.{field}")
+        if len(source) != 1:
+            return []
+        out = set()
+        for w in wfs:
+            sub = str(w.subject)
+            if (w.owner == owner and sub.partition(".")[0] == kc and sub != f"{kc}.{field}" and sub.partition(".")[2].lower() in low
+                    and written(sub) == source):
+                out.add(sub.partition(".")[2])
+        return sorted(out)
+
+    def _producer_owners(self, q: Missed, kc: str, via: dict, answer: dict, head: str) -> list[str]:
+        """The answered rows of *kc* (*answer*, a ``linked`` entry) of other owners than the asked row, by the linked
+        pair *via* (FileSpec.PandaID -> JobSpec.PandaID): each owner's history to the move, or its row asked."""
+        owner_cls, _, owner_attr = str(via.get("from", "")).partition(".")
+        to_attr = str(via.get("to", "")).partition(".")[2].lower()
+        mine = str(self._row_value(str(via.get("from", "")), q))
+        others = sorted({str(low[to_attr]) for r in answer.get("rows") or [] if (low := {str(k).lower(): v for k, v in r.items()}).get(to_attr)
+                         is not None and str(low[to_attr]) != mine})
+        if not others:
+            return [f"{head}: of the {len(answer.get('rows') or [])} {kc} row(s) holding it, none is another {owner_cls}'s"]
+        out = []
+        hist = PT.history_of_class(owner_cls)
+        for other in others[:4]:
+            states = HOP.states_of(((self.data.get("statuslogs") or {}).get(owner_cls) or {}).get("by_key", {}).get(other))
+            if not states or hist is None:
+                self.ask_rows({"kind": "row", "row": {"entity": owner_cls, "key": {owner_attr: int(other) if other.isdigit() else other}}},
+                              f"the {owner_cls} whose {kc} row holds the value the row's waits on (P14)", "producer")
+                out.append(f"{head}: it is {owner_cls} {other}'s; its row and history asked (P14)")
+                continue
+            now = HOP.current_stay(states, q.moved)
+            if now is None:
+                out.append(f"{head}: it is {owner_cls} {other}'s, which has no {hist.subject} row by {q.moved} (P14)")
+                continue
+            # as O1 reads a row the stay waited on: the longest of its stays over the window is where the question goes on
+            stay = HOP.longest_stay(states, q.since, q.moved)
+            said = (T.Said("h-next-late", {"status": hist.subject, "cls": owner_cls, "key": other, "held": stay[0], "since": stay[1],
+                                           "until": stay[2], "site": _stay_site_said(states, stay[1]), "made": ""})
+                    if stay else T.Said("h-next-none", {"cls": owner_cls, "key": other}))
+            if stay:
+                self._note_next(hist.subject, other, states, stay[1], said)
+            out.append(f"{head}: it is {owner_cls} {other}'s, which held {now[0]} from {now[1]} at the move -- next: "
+                       f"{T.text(said)} (P14)")
+        if len(others) > 4:
+            out.append(f"{head}: {len(others) - 4} more {owner_cls}(s) hold it, not read")
+        return out
+
     def _own_select_refuses(self, q: Missed, owner: str, arms: dict, kinds: dict | None = None) -> T.Said | None:
         """P18's querier side (the map's AEX facts: a KeyFrom's ``rows`` sources and the read sites; qk-design.md,
         the section on an armed mover refused): a mover each of whose arms writes the row by a key its own select's rows give -- every
@@ -15536,6 +15714,11 @@ class Rerun:
                     if kinds.get((st.owner, st.line)) != "refused":
                         said += [f"{where}: {note}" for note in self.ask_linked(st, lacked, q)]
             self.say(f"  {name}: {verdict} -- {'; '.join(map(T.text, said)) if said else q.movers.get(owner, 'a writer of another value')}")
+            if armed and verdict not in ("moved it", "write refuses", "refused", "not reached", "writes only it", "reaches no write"):
+                # P14: an arm keyed through another class's rows, whose linked row's value is another object's field
+                for line in self._producer_reads(q, owner, armed):
+                    self.say(f"  {name}: {line}")
+                    reasons.append({"code": "P14", "record": line})
             out.append((owner, verdict))
             entries.append({"owner": owner, "reached": "select" if paths else "guard" if owner in guarded else "key",
                             "statements": [f"{st.owner.split('::')[-1]}@{st.line}" for st in paths],

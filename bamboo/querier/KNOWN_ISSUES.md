@@ -905,6 +905,34 @@ rows.answered), NJ-merging-late says the merge job was made inside the stay, lin
 history (pending 03:28:27 .. finished 05:05:13.904), and asks its birth (1) and its maker's selection's wakers' writes
 over the 10 minutes before (8).
 
+*Changed (P14 on a producer's rows, 2026-11-22, the investigator's u21 NJ-defined-late 10, delegated design;
+qk-design.md, the P14 walk):* the job waited 21 hours at defined for its lib dataset, and no record says whether the
+build job making it finished (Closer, then Activator) or failed (the downstream cancel).  L2 read activateJob as "no
+run found" and went no further.  Two parts, read from the map's records alone.
+- `Rerun._key_sites`: the read sites a mover's arm takes the row's key from, two hops up.  activateJob's 113 keys the
+  job by peekJob@511's rows.  peekJob's PandaID comes, through param_ways, from updateInFilesReturnPandaIDs@1448's rows
+  on the Activator's route.  A second-hop way counts only where it shares two calls or more with a way the arm's own
+  parameter comes in by: the key goes into the rows' function and the object comes out on one caller's path.
+  activateJob's job comes back from peekJobs at activator.py:74 (TaskBuffer.py:982).  archiveJob shares only
+  TaskBuffer.py:982 with that way (another caller's peekJobs), so it was a false link and is dropped.
+- `Rerun._producer_reads`: the site picks its rows by a column of another class (FileSpec.dispatchDBlock).  A linked
+  row of that class holds a value the map writes as another object's field: doGenerateBuild 2132 writes
+  `lib_file_spec.dataset`.  The rows holding that value are then asked as a collection (place `producer`, no stop).
+  The where names that field and each column the same function writes on the same object from one expression: 2074
+  dataset and 2075 destinationDBlock, both `jobSpec.destinationDBlock`.  When the answer is in `linked`, the other
+  owners' rows are read.  For each owner (by the linked pair, FileSpec.PandaID -> JobSpec.PandaID), its state at the
+  move is said, and its longest stay over the window becomes the next question, as O1 reads it.  An owner whose history
+  is not there is asked as a row.
+The value itself is not said, since a dataset name may hold a person's.  *Not read:* a second-hop key with no route
+(a `rows` source), a field read from an object of another class, the build job's own reasons.  The collection ask
+needs the harness's Tables fix before it can be planned (filesTable_ARCH's spellings).
+Which arm wrote the linked row's value is not read.  Other arms write dispatchDBlock too (a dispatch block's), so the
+line counts them and says that the field's arm wrote the value only as a premise ("if it wrote this one").  On the 46
+cases plus NJ-merging-late, the line and its ask appear in the six cases where activateJob is a mover: NJ-defined-late,
+NJ-holding-late, NJ-pending-late, NJ-starting-late, MJ-starting-late and NJ-merging-late.  Outside NJ-defined-late the
+value is likely a dispatch block, so the answer is expected to hold no other job's row, and the line then says so.  No
+END or STOP moved.
+
 *Changed (A and C, the r10 miss, 2026-11-19):* A2's and P14's reading of a waker's writes (`_waker_writes`) counted a
 write only where a row prints on a path through its line alone (`implying_rows`).  updateUnmergedDatasets' 1971
 (`varMap[":status"] = "ready"`) and 1973 ('done') have none: 1975 prints `str(varMap)` after the if/else.  (A) A

@@ -23896,6 +23896,115 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
     assert got["by the key"] is None and got["a parameter"] is None, got
 
 
+def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_linked_row_s_value_is(tmp_path):
+    """P14 (the investigator's u21 NJ-defined-late 10): activateJob keys the job by peekJob@511's rows, whose PandaID
+    comes from updateInFilesReturnPandaIDs@1448's rows by FileSpec.dispatchDBlock on the Activator's route; the
+    job's lib input row holds dispatchDBlock, which doGenerateBuild 2132 writes as lib_file_spec.dataset, and 2074 /
+    2075 write that object's dataset and destinationDBlock from one value; another arm writes dispatchDBlock too, so
+    that 2132 wrote the row's value is said as a premise.  Not answered: the FileSpec rows holding it
+    in both columns are asked.  Answered: another job's row's owner read in its history (its longest stay the next
+    question), or its row asked; only the job's own rows: said.  A second-hop way sharing one call with the arm's
+    own way (another caller's peekJobs) is not a key site."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import sources as SR
+
+        G = "p/jg.py::doGenerateBuild"
+        S2 = "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"
+        obj = lambda: [N(kind="object", name="FileSpec")]
+        wf = lambda subject, line, role, expression, sources=(): N(owner=G, subject=subject, line=line, role=role,
+                                                                   expression=expression, sources=list(sources))
+        wfs = [wf("FileSpec.dispatchDBlock", 2132, "object", "runFileSpec", obj()),
+               wf("FileSpec.dispatchDBlock", 2132, "value", "lib_file_spec.dataset", obj()),
+               wf("FileSpec.dataset", 2074, "object", "lib_file_spec", obj()),
+               wf("FileSpec.dataset", 2074, "value", "jobSpec.destinationDBlock", [N(kind="object", name="JobSpec")]),
+               wf("FileSpec.destinationDBlock", 2075, "object", "lib_file_spec", obj()),
+               wf("FileSpec.destinationDBlock", 2075, "value", "jobSpec.destinationDBlock", [N(kind="object", name="JobSpec")]),
+               wf("FileSpec.type", 2071, "object", "lib_file_spec", obj())]
+        # the map's arms of dispatchDBlock: 2132 and another (a dispatch block's), so which wrote the row's value is a premise
+        junctions = [N(owner=G, subject="FileSpec.dispatchDBlock", branches=[N(line=2132)]),
+                     N(owner="p/setupper.py::setup", subject="FileSpec.dispatchDBlock", branches=[N(line=88)])]
+        RR.mapdump.fragment = lambda: N(read_sites=[N(name=S2, keys=["FileSpec.dispatchDBlock", "FileSpec.lfn"])], write_froms=wfs,
+                                        junctions=junctions)
+        RR._identity_attrs = lambda cls: {"FileSpec": ["FileSpec.row_ID"], "JobSpec": ["JobSpec.PandaID"]}[cls]
+        RR.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus") if cls == "JobSpec" else None
+        t = datetime.datetime.fromisoformat
+        q = N(subject="JobSpec.jobStatus", since=t("2026-11-14 08:13:58"), moved=t("2026-11-15 05:16:36"))
+        via = {"from": "JobSpec.PandaID", "to": "FileSpec.PandaID"}
+        mine = {"class": "FileSpec", "via": via, "asked": [7], "rows": [
+            {"row_ID": 11, "PandaID": 7, "type": "input", "dispatchDBlock": "D1", "dataset": "", "destinationDBlock": ""},
+            {"row_ID": 12, "PandaID": 7, "type": "input", "dispatchDBlock": None, "dataset": "x", "destinationDBlock": ""}]}
+        pairs = [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"},
+                 {"from": "FileSpec.dispatchDBlock", "to": "FileSpec.destinationDBlock"}]
+
+        def rerun(linked, statuslogs=None):
+            r = object.__new__(RR.Rerun)
+            r.hop, r.result, r.rows_asks = "L2", {}, {}
+            r.data = {"linked": linked, "statuslogs": statuslogs or {}}
+            r._row_value = lambda subject, q=None: 7 if subject == "JobSpec.PandaID" else None
+            r._key_sites = lambda q, owner, arms: {S2: ("p/activator.py:70", "p/activator.py:74")}
+            return r
+
+        got = {}
+        r = rerun([mine])
+        got["asked"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
+        got["asks"] = [a["rows"] for a in r.rows_asks.values()]
+        answer = {"class": "FileSpec", "via": pairs[1], "asked": ["D1"], "rows": [
+            {"row_ID": 31, "PandaID": 9, "type": "output", "destinationDBlock": "D1"}]}
+        history = {"by_key": {"9": [{"status": "defined", "time": "2026-11-14 08:13:50"},
+                                    {"status": "running", "time": "2026-11-14 09:00:00"},
+                                    {"status": "failed", "time": "2026-11-14 20:00:00"}]}}
+        r = rerun([mine, answer], {"JobSpec": history})
+        got["read"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
+        got["next"] = [e["question"] for e in r.result.get("next", [])]
+        r = rerun([mine, answer])
+        got["owner_asked"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
+        got["owner_asks"] = [a["rows"] for a in r.rows_asks.values()]
+        own = dict(answer, rows=[{"row_ID": 11, "PandaID": 7}])
+        got["own"] = rerun([mine, own])._producer_reads(q, "p/js.py::activateJob", {72: None})
+
+        # the key sites: the arm's rows, and the second hop's way only where it shares two calls with the arm's own way
+        S1 = "panda:p/js.py::peekJob@511"
+        arm = N(owner="p/js.py::activateJob", reads=False, term="PandaID=:PandaID", statement=113,
+                writes={"JobSpec.jobStatus": [72]}, sources=[N(kind="parameter", name="job"), N(kind="rows", name=S1)])
+        peek = N(owner="p/js.py::peekJob", reads=True, term="PandaID=:PandaID", statement=511, writes={},
+                 sources=[N(kind="parameter", name="pandaID"), N(kind="rows", name="panda:p/ca.py::main@96")])
+        RR.key_froms = lambda: [arm, peek]
+        def ways(owner, p, shared):
+            if p == "job":
+                return [SR.Way(SR.STOP, "", "object", ("p/tb.py:982", "p/activator.py:74", "p/activator.py:81"))]
+            return [SR.Way(SR.DATABASE, "", "rows", ("p/tb.py:1236", "p/activator.py:70") + shared, site=S2)]
+        r = object.__new__(RR.Rerun)
+        SR.param_ways = lambda owner, p: ways(owner, p, ("p/activator.py:74", "p/tb.py:982"))
+        got["sites"] = sorted(r._key_sites(q, "p/js.py::activateJob", {72: None}))
+        SR.param_ways = lambda owner, p: ways(owner, p, ("p/other.py:5", "p/tb.py:982"))
+        got["sites_one_call"] = sorted(r._key_sites(q, "p/js.py::activateJob", {72: None}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    came = ("activateJob's key comes on the route activator.py:70, activator.py:74 from updateInFilesReturnPandaIDs@1448's "
+            "rows by FileSpec.dispatchDBlock; the row's FileSpec row (row_ID 11) holds dispatchDBlock, which doGenerateBuild:2132 "
+            "writes as another FileSpec's dataset, whose dataset, destinationDBlock one value writes -- if it wrote this one: 1 "
+            "other arm(s) write dispatchDBlock too")
+    assert got["asked"] == [f"{came}: the FileSpec rows holding it asked (P14)"], got
+    assert got["asks"] == [{"kind": "collection", "row": {"entity": "FileSpec", "key": {"row_ID": 11}}, "attr": None,
+                            "entity": "FileSpec", "where": {"dataset": "D1", "destinationDBlock": "D1"},
+                            "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"},
+                                    {"from": "FileSpec.dispatchDBlock", "to": "FileSpec.destinationDBlock"}]}], got
+    assert got["read"] == [f"{came}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move -- next: why "
+                           "JobSpec 9 held running from 2026-11-14 09:00:00.000 to 2026-11-14 20:00:00.000, the longest of its "
+                           "JobSpec.jobStatus stays in that span (P14)"], got
+    assert got["next"] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
+                            "since": "2026-11-14 09:00:00.000000"}], got
+    assert got["owner_asked"] == [f"{came}: it is JobSpec 9's; its row and history asked (P14)"], got
+    assert got["owner_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}}], got
+    assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's"], got
+    assert got["sites"] == ["panda:p/js.py::peekJob@511", "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"], got
+    assert got["sites_one_call"] == ["panda:p/js.py::peekJob@511"], got
+
+
 def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the_select_cannot_pick_the_row(tmp_path):
     """P18's querier side (the map's AEX facts): retryChildTasks_JEDI's arm at 5499 writes the task by the jediTaskID
     of the rows its own select at 5471 picks (every source of the identity term's KeyFrom is that select's rows); the
