@@ -6007,6 +6007,7 @@ class MapFragment(BaseModel):
     set_froms: list["SetFrom"] = Field(default_factory=list)
     runnables: list["Runnable"] = Field(default_factory=list)
     entered_froms: list["EnteredFrom"] = Field(default_factory=list)
+    transactions: list["FunctionTransactions"] = Field(default_factory=list)
     write_froms: list["WriteFrom"] = Field(default_factory=list)
     field_froms: list["FieldFrom"] = Field(default_factory=list)
     tables: list[TableRecord] = Field(default_factory=list)
@@ -8849,6 +8850,60 @@ class FunctionPrintsNode(BaseNode):
     @staticmethod
     def make_name(map_id: str, owner: str) -> str:
         return f"{map_id}:{owner}"
+
+
+#: How a statement takes the rows it locks (:attr:`LockedRun.lock`).  ``UPDATE``, ``DELETE`` and ``MERGE`` lock the
+#: rows they change and ``SELECT ... FOR UPDATE`` the rows it picks; each waits while another transaction holds one
+#: (``LOCK_WAIT``, ``WAIT n`` for at most n seconds), unless ``NOWAIT`` makes it fail at once (ORA-00054) or ``SKIP
+#: LOCKED`` passes the rows another holds.  An ``INSERT`` or a plain ``SELECT`` takes none it waits for: ``""``.
+LOCK_WAIT = "wait"
+LOCK_NOWAIT = "nowait"
+LOCK_SKIP_LOCKED = "skip locked"
+
+
+class LockedRun(BaseModel):
+    """One statement a function runs, the row locks it takes, and the transaction it holds them in.
+
+    ``reactivatePendingTasks_JEDI`` begins a transaction at 4694, runs its select's rows one by one, each ``UPDATE``
+    at 4729 locking the task's row, and commits at 4749 after the last row: a second pass over the same rows waits
+    at its ``UPDATE`` until the first pass commits.
+    """
+
+    line: int = Field(description="The call running it (:attr:`bamboo.codemap.panda.sql.Execution.call`).")
+    verb: str = Field(description="``select``, ``insert``, ``update``, ``delete`` or ``merge``.")
+    tables: list[str] = Field(default_factory=list, description="The tables it locks rows of; empty where it locks none.")
+    lock: str = Field(
+        default="",
+        description=f"``{LOCK_WAIT}``, ``{LOCK_NOWAIT}``, ``{LOCK_SKIP_LOCKED}``, or empty for none.",
+    )
+    seconds: Optional[int] = Field(default=None, description="``FOR UPDATE WAIT n``'s n: how long it waits at most.")
+    begins: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The ``begin()`` calls of the function it can run after with no commit, rollback or other begin "
+            "between; empty where the transaction is the caller's."
+        ),
+    )
+    ends: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The commit and rollback calls of the function it can run before with no other between: its locks are "
+            "held until one of them; empty where the caller ends the transaction."
+        ),
+    )
+
+
+class FunctionTransactions(BaseModel):
+    """A function's transactions: where it begins and ends them, and the statements it runs with their locks.
+
+    For every function that begins, commits or rolls back a transaction, or runs a statement taking locks.
+    """
+
+    owner: str = Field(description="``file::Class.method``, as :attr:`ReachNode.owner` spells it.")
+    begins: list[int] = Field(default_factory=list, description="The lines of its ``conn.begin()`` calls.")
+    commits: list[int] = Field(default_factory=list, description="The lines of its commit calls (``_commit()``).")
+    rollbacks: list[int] = Field(default_factory=list, description="The lines of its rollback calls (``_rollback()``).")
+    runs: list[LockedRun] = Field(default_factory=list, description="Each statement it runs, in line order.")
 
 
 class CallWay(BaseModel):

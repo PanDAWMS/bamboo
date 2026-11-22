@@ -408,6 +408,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: where each function holding arms is entered from, under what tests -- "
         "see EnteredFrom; a dump's section compare reads them"
     ),
+    "transactions": (
+        "records beside the nodes, not nodes: where each function begins and ends its transactions and the locks "
+        "its statements take -- see FunctionTransactions; a dump's section compare reads them"
+    ),
     "print_calls": "the second reading prints-are-counted checks the stored rows against",
     "tables": (
         "records beside the nodes, not nodes: what the schema and the corpus say of each table named -- see "

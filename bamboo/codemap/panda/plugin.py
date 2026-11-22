@@ -68,6 +68,7 @@ from bamboo.codemap.panda import (
     runs,
     sql,
     sqltext,
+    transactions,
     wakers,
 )
 from bamboo.codemap.panda.attribution import (
@@ -824,6 +825,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             endpoints.handlers(self._modules),
         )
         lap("ways in")
+        # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
+        # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
+        # rows, one transaction from 4694 to 4749).
+        fragment.transactions = transactions.read(
+            self._modules, reach._Names(self._calls.types).of if self._calls is not None else None
+        )
+        lap("transactions")
         # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
         # places calls, ending at the read sites' rows as theirs do -- and the tests of the ways in too.
         # And what the object each arm writes, and the value each passthrough arm hands on, hold: a reader binds a
