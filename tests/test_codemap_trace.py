@@ -3831,6 +3831,35 @@ def h(self, job):
 
 
 
+def test_a_print_starting_with_blanks_reads_whole_as_a_reader_splits_it(tmp_path):
+    """copyArchive's ``"    -> skip due to recent activity {} to {}"`` and ``" rebro: {}"``, a logger writing no
+    mark: a reader's split drops the blanks the text starts with and takes its first word, ``->``, as the token.  The
+    capture keeps the blanks; read whole, they are the split's, as those after a mark are."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def f(job, a, b):
+    _logger.debug(f"    -> skip due to recent activity {a} to {b}")
+    _logger.debug(f" rebro: {a}")
+    job.status = "done"
+''',
+    )
+
+    skip, rebro = _printed(roots, file="m", owner="f", lines=[9])
+
+    assert skip.pattern.startswith("\\ \\ \\ \\ ") and rebro.pattern.startswith("\\ rebro:")
+    assert trace_mod.reads_whole(skip, "->", "skip due to recent activity x to y")
+    assert trace_mod.hole_values(skip, "skip due to recent activity x to y", "->", whole=True) == (["x", "y"], [])
+    assert trace_mod.reads_whole(skip, "->", "skip due to other activity x to y") is False
+    assert trace_mod.reads_whole(rebro, "rebro:", "z")
+    assert trace_mod.reads_literally(rebro, "rebro:", "two words")
+
+
 def test_a_record_only_its_literals_read_whole_is_said_neither_way(tmp_path):
     """``killJob`` prints ``f"code={code} user={user} wg={wg}"``, and its capture closes ``user`` at the blank before
     ``wg=``: a guess from that literal, which a DN holding blanks breaks.  ``Freezer.run``'s ``end {name} `` reads

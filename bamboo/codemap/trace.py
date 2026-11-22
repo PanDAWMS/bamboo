@@ -940,7 +940,7 @@ def reads_literally(row: PrintRow | SkeletonLine, token: Optional[str], message:
     :func:`reads_whole` is."""
     if not _reads_whole_at_all(row):
         return None
-    capture, prefix = _loosened(row.capture), _loosened(row.prefix_capture)
+    capture, prefix = loosened(row.capture), loosened(row.prefix_capture)
     literals = _literals(prefix) + _literals(capture)
     lines = [message, f"{token} {message}", f"{token}{message}"] if token else [message]
     if not any(_in_order(line, literals) for line in lines):
@@ -1004,9 +1004,10 @@ def literal_capture(capture: str, holes: list[SkeletonHole]) -> str:
     return "".join(out)
 
 
-def _loosened(pattern: str) -> str:
+def loosened(pattern: str) -> str:
     """*pattern* with each hole whose class is guessed from the literal after it taking any characters:
-    ``code=(.*?)\\ user=(.*?)`` for ``code=([^\\ ]*)\\ user=([^\\ ]*)``; every other group as it is."""
+    ``code=(.*?)\\ user=(.*?)`` for ``code=([^\\ ]*)\\ user=([^\\ ]*)``; every other group as it is.  A reader
+    reading a row as :func:`reads_literally` does (copyArchive 1111's ``{prodUserName}`` takes a name of two words)."""
     out: list[str] = []
     at = 0
     for start, end in _groups(pattern):
@@ -1016,6 +1017,10 @@ def _loosened(pattern: str) -> str:
         at = end
     out.append(pattern[at:])
     return "".join(out)
+
+
+#: The name a reader called it by first; :func:`loosened` is the one to call.
+_loosened = loosened
 
 
 def _literals(pattern: str) -> list[str]:
@@ -1060,6 +1065,10 @@ def _reads_whole_at_all(row: PrintRow | SkeletonLine) -> bool:
     return bool(row.capture) and (bool(row.prefix) or not row.prefix_hole)
 
 
+#: The blanks a capture starts with, escaped or not.
+_LEADING_BLANKS = re.compile(r"^(?:\\?[ \t])+")
+
+
 def _whole_match(
     row: PrintRow | SkeletonLine, token: Optional[str], message: str
 ) -> Optional[tuple[re.Match[str], int]]:
@@ -1071,7 +1080,9 @@ def _whole_match(
         # The logger writes a blank after a mark whose pattern ends with one.
         head = row.prefix_capture + (r"\s+" if row.prefix.endswith("\\ ") and row.capture else r"\s*")
         before = re.compile(row.prefix_capture).groups
-    pattern = re.compile(r"\s*" + head + row.capture + r"\s*", re.S)
+    # The blanks a print's text starts with are the reader's split's to drop, as those after the mark are: a logger
+    # with no mark writes copyArchive's "    -> skip ..." and the split's token is "->".
+    pattern = re.compile(r"\s*" + head + _LEADING_BLANKS.sub("", row.capture) + r"\s*", re.S)
     # A record with no message after its mark is the mark alone: no blank after it for a last hole to take.
     lines = [message] if not token else [f"{token} {message}" if message else token]
     if token and token.endswith(">"):
