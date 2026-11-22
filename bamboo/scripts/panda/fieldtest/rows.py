@@ -13,8 +13,11 @@ rows, one entry per link and table: its ``class``, ``via`` (``{"from":
 ``to`` column holds an asked value, or every row of the answer where the rows
 do not carry that column (a task's jobs, read by the task's key).  The rows
 step's answer to an ask naming its join (``via``, :func:`answered`) is laid
-there too, an entry per table asked, those with no row as well: the querier
-asks no rows ``linked`` holds by the ask's pair for the row's value.
+there too, one entry per ask (:func:`joined`): every table read in
+``tables``, those with no row as well, each row with its ``table``, and a
+table not read in ``not_read`` with why; it replaces the fetch's entries of
+the same pair and values, whatever their table.  The querier asks no rows
+``linked`` holds by the ask's pair for the row's value.
 ``statuslogs`` holds each class's status histories by the key of the row each
 belongs to, each with the source and bounds of the call that read it, the rows
 step's laid over the fetch's.  Both say again what the sections above say, so a reader can move
@@ -202,12 +205,14 @@ class Laid:
     The endpoints that replace R (:data:`~bamboo.scripts.panda.fieldtest.fetch.TASK_JOB_ROWS`,
     :data:`~bamboo.scripts.panda.fieldtest.fetch.TASK_DATASET_ROWS`) are laid as R's answers of the roles
     they fill, in R's row form; ``via`` names the endpoint by role (R's roles have none), and a table it does
-    not name is None.
+    not name is None.  ``not_read`` names, by role, each table whose answer is not whole and why (None for a
+    failed query that names no table): a query refused, failed or past its deadline, or truncated.
     """
 
     def __init__(self, record: dict) -> None:
         self.rows: dict[str, list[tuple[str | None, dict]]] = {}
         self.incomplete: dict[str, list[str]] = {}
+        self.not_read: dict[str, dict[str | None, str]] = {}
         self.as_of: dict[str, str] = {}
         self.via: dict[str, str] = {}
         self.responses: dict[str, dict] = {}
@@ -230,25 +235,34 @@ class Laid:
                 if isinstance(data, dict) and "answers" in data
                 else [None] * len(step["roles"])
             )
-            for role, answer in zip(step["roles"], answers, strict=True):
+            queries = (step.get("request") or {}).get("queries") or [{}] * len(
+                step["roles"]
+            )
+            for role, answer, asked in zip(
+                step["roles"], answers, queries, strict=True
+            ):
                 self.rows.setdefault(role, [])
                 if data is not None:
                     self.as_of[role] = text(data["as_of"])
                 got = rows_of(answer)
+                why = None
                 if got is None:
-                    why = (
+                    why = str(
                         (answer or {}).get("rule")
                         or (answer or {}).get("code")
                         or (answer or {}).get("status")
                         or response.get("message")
                         or "no answer"
                     )
-                    self.incomplete.setdefault(role, []).append(str(why))
                 elif answer.get("truncated"):
-                    self.incomplete.setdefault(role, []).append("truncated")
+                    why = "truncated"
                     self.rows[role] += got
                 else:
                     self.rows[role] += got
+                if why is not None:
+                    self.incomplete.setdefault(role, []).append(why)
+                    for t in asked.get("tables") or [None]:
+                        self.not_read.setdefault(role, {})[t] = why
 
     def _job_rows(self, response: dict) -> None:
         """task/get_job_rows' pages as R's ``job_rows`` and ``job_counts``, no table: the counts are the first
@@ -283,17 +297,23 @@ class Laid:
         data = response.get("data") if response.get("success") else None
         if not isinstance(data, dict) or "rows" not in data:
             self.incomplete.setdefault("collection", []).append(_why(response))
+            self.not_read.setdefault("collection", {})[TASK_DATASET_TABLE] = _why(
+                response
+            )
             return
         pages = [c["data"] for c in response.get("calls") or [response]]
         first, last = text(pages[0]["as_of"]), text(pages[-1]["as_of"])
         if len(pages) > 1:
-            self.via["collection"] = f"task/get_dataset_rows in {len(pages)} pages from {first}"
+            self.via["collection"] = (
+                f"task/get_dataset_rows in {len(pages)} pages from {first}"
+            )
         self.as_of["collection"] = last
         self.rows["collection"] += [
             (TASK_DATASET_TABLE, _lowered(r)) for r in data["rows"]
         ]
         if data.get("truncated"):
             self.incomplete.setdefault("collection", []).append("truncated")
+            self.not_read.setdefault("collection", {})[TASK_DATASET_TABLE] = "truncated"
 
     def read_by(self, role: str) -> str:
         """What read *role*'s rows, for a source line: R, or the endpoint that replaced it."""
@@ -568,7 +588,7 @@ def answered(
                 if raw is not None:
                     _job_files(out, raw, read, spellings, set())
                 elif ask.get("via"):
-                    entries, why = joined(ask, a["steps"], spellings)
+                    entries, why = joined(ask, a["steps"], spellings, tables)
                     if why:
                         left_out.append(f"{name}: {why}")
                     for e in entries:
@@ -633,40 +653,58 @@ def hand_answers(docs: list[dict]) -> dict:
 
 
 def joined(
-    ask: dict, steps: list[dict], spellings: dict[str, dict[str, str]]
+    ask: dict, steps: list[dict], spellings: dict[str, dict[str, str]], tables: Tables
 ) -> tuple[list[dict], str]:
-    """A joined class's rows the rows step read for *ask*, as ``linked`` entries -- one per table asked, with no row
-    too, so the querier sees each was read -- or why none."""
+    """A joined class's rows the rows step read for *ask*, as one ``linked`` entry, or why none.
+
+    The entry's ``rows`` are those of every table read, each row with the ``table`` it came from; ``tables`` names
+    the tables read, those with no row too, so the querier sees each was read.  A row two tables hold is kept
+    once, by the class's identity, as the first table read holds it (the live one: a file's row stays in
+    filesTable4 for 30 days after it is copied to the archive).  ``not_read`` names each table whose answer is not
+    whole and why (refused, failed, truncated), and is absent where every table was read: the entry's rows are
+    the read tables' only, never the whole.  No table read, or a failure naming no table: no entry, and why."""
     via, element = ask["via"], ask["entity"]
     if len(via) != 1:
         return [], f"a linked entry names one pair, and the ask {len(via)}: {via}"
     laid = Laid({"steps": steps})
-    if not laid.complete("collection"):
+    skipped = laid.not_read.get("collection", {})
+    read_tables = [
+        t
+        for t in dict.fromkeys(tables_answered(steps, "collection"))
+        if t not in skipped
+    ]
+    if "collection" not in laid.rows or None in skipped or not read_tables:
         return [], "; ".join(laid.incomplete.get("collection", ["not asked"]))
     if element not in spellings:
         return [], f"no column list of {element} was read from the pin"
     (pair,) = via
-    read = {
-        "source": f"{laid.read_by('collection')} as of {laid.as_of.get('collection')}, where {ask['where']}",
-        "as_of": down_to_second(laid.as_of.get("collection")),
-        "clock": DATABASE,
-    }
-    by_table: dict[str | None, list[dict]] = {
-        t: [] for t in tables_answered(steps, "collection")
-    }
+    identity = tables.identity.get(element, ())
+    seen: set[tuple] = set()
+    rows = []
     for table, r in laid.rows["collection"]:
-        by_table.setdefault(table, []).append(columns(r, spellings[element], set()))
-    asked = [ask["where"][pair["to"].partition(".")[2]]]
+        if table in skipped:
+            continue
+        row = columns(r, spellings[element], set())
+        ident = tuple(row.get(a) for a in identity)
+        if identity and None not in ident:
+            if ident in seen:
+                continue
+            seen.add(ident)
+        rows.append({**row, "table": table})
     return [
         {
             "class": element,
             "via": pair,
-            "asked": asked,
-            "table": t,
-            **read,
+            "asked": [ask["where"][pair["to"].partition(".")[2]]],
+            "tables": read_tables,
+            "source": f"{laid.read_by('collection')} as of {laid.as_of.get('collection')}, where {ask['where']}",
+            "as_of": down_to_second(laid.as_of.get("collection")),
+            "clock": DATABASE,
             "rows": rows,
+            **(
+                {"not_read": {str(t): w for t, w in skipped.items()}} if skipped else {}
+            ),
         }
-        for t, rows in by_table.items()
     ], ""
 
 
@@ -699,16 +737,23 @@ def _linked_key(entry: dict) -> tuple:
         entry["via"]["from"],
         entry["via"]["to"],
         tuple(map(str, entry["asked"])),
-        entry.get("table"),
     )
 
 
 def lay_linked(built: list[dict], entries: list[dict]) -> list[dict]:
-    """The fetch's ``linked`` with the rows step's *entries* laid over it: an entry of the same class, pair, asked
-    values and table is replaced by the later."""
-    by = {_linked_key(e): e for e in built}
-    by.update((_linked_key(e), e) for e in entries)
-    return list(by.values())
+    """The fetch's ``linked`` with the rows step's *entries* laid over it: a rows step's entry (one per ask, every
+    table's rows) replaces the fetch's entries of the same class, pair and asked values, whatever their table,
+    where the first of them stood."""
+    over = {_linked_key(e): e for e in entries}
+    out, placed = [], set()
+    for e in built:
+        k = _linked_key(e)
+        if k not in over:
+            out.append(e)
+        elif k not in placed:
+            out.append(over[k])
+            placed.add(k)
+    return out + [e for k, e in over.items() if k not in placed]
 
 
 #: what a task's jobs read through task/get_job_rows say of the table each is in, which the endpoint does not name

@@ -14,8 +14,8 @@ writes the round's answers to ``rows-r<n>.json`` there, ``n`` one past the direc
   value}`` and ``"via": [{"from": "<row's class>.<column>", "to": "<class>.<column>"}]``, querier-nr).  Rows
   the row's own answer holds (:data:`~bamboo.scripts.panda.fieldtest.fetch.LINKS` ``held``: a job's
   ``Files``, asked by the attribute or by the link's pair) are read by the call reading the row by its key.
-  Else the ask names the element class: a joined class is read by ``db_read`` on its tables where the
-  joins' ``to`` columns hold the row's values; an attribute's, where its tables name a row by the row's key
+  Else the ask names the element class: a joined class is read by ``db_read`` on its tables, a query per
+  table, where the joins' ``to`` columns hold the row's values; an attribute's, where its tables name a row by the row's key
   among others (a task's datasets: ``JEDI_Datasets`` by ``datasetID`` and ``jediTaskID``), where that
   column holds the key.  An ask may name the attributes it reads (``"columns"``); the read asks them with
   the columns it selects by and, where histories follow, the class's key and creation column, and every
@@ -217,8 +217,13 @@ def _joined(
 def _read(
     ask: dict, element: str, by: dict, tables: Tables, way: str = DEFAULT_VIA
 ) -> Plan:
-    """The rows of *element* where the columns of *by* hold its values, in every table of the class: the ask's
-    ``columns`` with the ones it selects by, or every column; then their histories where a call reads a class's.
+    """The rows of *element* where the columns of *by* hold its values, in every table of the class, each table in
+    its own query (live tables first): the ask's ``columns`` with the ones it selects by, or every column; then
+    their histories where a call reads a class's.
+
+    db_read refuses a query whole when one of its tables cannot be read (no index on the columns asked, or past
+    the probe budget), so a query per table keeps the others' rows, and the table refused is laid as not read
+    (:func:`~bamboo.scripts.panda.fieldtest.rows.joined`).
 
     Read *way* ``endpoint``, a class whose one table is the one task/get_dataset_rows reads, asked by
     ``jediTaskID`` alone, is read by that endpoint (every column, whatever the ask names)."""
@@ -239,10 +244,10 @@ def _read(
     if named:
         follow = [tables.key[element], tables.created[element]] if histories else []
         named = list(dict.fromkeys([*named, *sorted(by), *follow]))
-    request = query(read, terms, **({"columns": named} if named else {}))
+    rest = {"columns": named} if named else {}
     return Plan(
         ask,
-        [Call("db_read", "collection", request)],
+        [Call("db_read", "collection", query((t,), terms, **rest)) for t in read],
         histories=histories,
         rows_role="collection" if histories else "",
     )

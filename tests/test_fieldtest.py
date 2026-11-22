@@ -1186,9 +1186,19 @@ def test_rows_built_from_answers_lay_the_rows_steps_rounds_over_them(
         and "a hand's answers" in built["about"]
         and "hand-r2.json" in built["about"]
     )
-    # the joined rows go to linked, spelled as their class -- asked of the pin with the fetch's classes
-    assert [(e["class"], e["via"], e["asked"], e["rows"]) for e in built["linked"]] == [
-        ("JediDatasetSpec", via, [5], [{"datasetID": 11}])
+    # the joined rows go to linked, spelled as their class, each with its table -- asked of the pin with the
+    # fetch's classes
+    assert [
+        (e["class"], e["via"], e["asked"], e["tables"], e["rows"])
+        for e in built["linked"]
+    ] == [
+        (
+            "JediDatasetSpec",
+            via,
+            [5],
+            ["JEDI_Datasets"],
+            [{"datasetID": 11, "table": "JEDI_Datasets"}],
+        )
     ]
     assert asked_for == [*RB.ENTITY, "JediDatasetSpec"]
     alone = json.loads(F.build_rows(answers, pair, tmp_path / "plain.json").read_text())
