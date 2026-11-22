@@ -36,6 +36,29 @@ class Term:
     correlation: tuple[tuple[str, str], ...]  # (inner, outer) pairs, ``Class.attr`` each
     text: str
     tested: frozenset[str] = frozenset()  # the inner tree's subjects alone: what moving rows on changes
+    #: P19: the columns whose growth closes a NOT EXISTS term's compare -- ``L > R``'s right side (the map's
+    #: ``ValueTerm.columns``: nFilesFinished + nFilesFailed), ``L < R``'s left -- empty where none is read
+    closing: frozenset[str] = frozenset()
+
+
+def closing_columns(polarity: str, tree) -> frozenset[str]:
+    """P19 (walk w4's W4-a): of a ``NOT EXISTS`` term, the columns whose growth makes its inner compare false for every
+    row -- ``nFilesToBeUsed > nFilesFinished + nFilesFailed`` closes as the right side grows: the value's columns the
+    map gives (``ValueTerm.columns``, or a column value's subject); ``L < R`` (or ``<=``) by its left side.  Empty for
+    another polarity, or where no compare's sides are read."""
+    if polarity.upper() != "NOT EXISTS":
+        return frozenset()
+    out: set[str] = set()
+    for n in _walk(tree):
+        if getattr(n, "node", "") != "compare":
+            continue
+        op = str(getattr(n, "op", ""))
+        if op in (">", ">="):
+            for v in getattr(n, "values", None) or []:
+                out |= set(getattr(v, "columns", None) or ([v.subject] if getattr(v, "kind", "") == "column" and v.subject else []))
+        elif op in ("<", "<=") and (subject := str(getattr(n, "subject", None) or "")):
+            out.add(subject)
+    return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -115,7 +138,9 @@ def subquery_terms(read_sites: Iterable, owner: str, subject: str, observed: str
                 pairs = _pairs(getattr(rows, "correlated", None) or [])
                 tested = frozenset(_subjects(getattr(rows, "tree", None)))
                 inner = tested | {i for i, _ in pairs}
-                out.setdefault((where, n.text), Term(where, VR.bare(site.owner), str(rows.op).upper(), inner, pairs, n.text, tested))
+                polarity = str(rows.op).upper()
+                out.setdefault((where, n.text), Term(where, VR.bare(site.owner), polarity, inner, pairs, n.text, tested,
+                                                     closing_columns(polarity, getattr(rows, "tree", None))))
     return list(out.values())
 
 

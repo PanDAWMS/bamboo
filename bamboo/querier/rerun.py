@@ -10548,12 +10548,16 @@ class Rerun:
                         made[str(low[key_attr])] = W.when(str(born).replace("T", " ")) if born else None
                         own_rows[str(low[key_attr])] = low
                 history = {k: HOP.states_of(log["by_key"].get(k)) for k in made}
-                reading = HOP.read_rows(history, made, car.values, moved)
                 carriers = [f"{o.split('::')[-1]} ({', '.join(sorted(vs))})" for o, vs in car.carriers]
-                values = sorted(car.values)
                 # P19: column by column, the carriers' values under which the writers' accumulations move it, over the
                 # linked rows (a fine-grained job's 'fg_done' moves nFilesFinished whatever its status); said where fewer
                 by_column = []
+                # P19 (walk w4's W4-a): the rows the term waits on are read by the values that close it -- moving a
+                # column of the closing side (hop.closing_columns: nFilesFinished + nFilesFailed) with no premise but
+                # those every such value has -- not by every value the carriers record: a merging scout's inputs move
+                # nFilesFailed only where its attempts ran out, its count closing when its merge job ends, so a merging
+                # row is waited on, the premise said (MT-scouting-stuck's 8 beside the 2 running)
+                on_side: dict[str, tuple[frozenset[str], set[str], dict[str, set[str]]]] = {}
                 for col in sorted(term.tested):
                     results = [self._carried_values(fragment, car, {col}, hist.subject, own_rows.get(k)) for k in made]
                     col_moving = frozenset().union(*(r[0] for r in results)) if made else frozenset(car.values)
@@ -10568,16 +10572,36 @@ class Rerun:
                     # 'not (oldFileStatus in ['cancelled'])', read at 3960, is on every accumulation); each value's others after it
                     shared = set.intersection(*premised.values()) if premised and set(premised) == set(col_moving) else set()
                     own = {v: ps - shared for v, ps in premised.items() if ps - shared}
+                    if col in term.closing and self._counter_writes(fragment, car, {col}):
+                        on_side[col] = (col_moving, free, premised)
                     if col_moving < frozenset(car.values) or own:
                         under = "".join(f"; by {v} only where {'; '.join(sorted(ps))}" for v, ps in sorted(own.items()))
                         others = frozenset(car.values) - col_moving
                         by_column.append(f"{col.partition('.')[2]} by {', '.join(sorted(col_moving)) or 'none of them'}"
                                          + (f", not by {', '.join(sorted(others))}" if others else "")
                                          + (f" (each only where {'; '.join(sorted(shared))})" if shared else "") + under)
+                closes = frozenset(car.values)
+                waits_under: dict[str, set[str]] = {}
+                if on_side:
+                    every = [set() if v in free_ else prem.get(v, set()) for moving, free_, prem in on_side.values() for v in moving]
+                    common = set.intersection(*every) if every else set()
+                    closing = {v for moving, free_, prem in on_side.values() for v in moving
+                               if v in free_ or prem.get(v, set()) <= common}
+                    if closing:
+                        closes = frozenset(closing)
+                        for moving, _free, prem in on_side.values():
+                            for v in moving:
+                                if v not in closing:
+                                    waits_under.setdefault(v, set()).update(prem.get(v, set()) - common)
+                reading = HOP.read_rows(history, made, closes, moved)
+                values = sorted(closes)
                 said_via = f"{via['from']} -> {via['to']}"
                 premises = [T.Said("h-carried-by", {"inner": sorted(term.tested), "writers": [w.split("::")[-1] for w in car.writers],
                                                     "carriers": carriers, "status": hist.subject}),
                             *([T.Said("h-moved-by-column", {"columns": by_column})] if by_column else []),
+                            *([T.Said("h-closes-only-under", {"closing": sorted(term.closing), "values": sorted(waits_under),
+                                                              "under": sorted({p for ps in waits_under.values() for p in ps})})]
+                              if waits_under else []),
                             T.Said("h-rows-stand-for-the-term-s", {"cls": cls, "via": said_via, "inner": ", ".join(inner_cls)})]
                 if before is None:
                     if not reading.open:
@@ -11094,6 +11118,15 @@ class Rerun:
         attrs = {str(j.subject) for j in getattr(fragment, "junctions", None) or []
                  if str(j.subject).partition(".")[0] in classes and str(j.subject).partition(".")[2].lower() == col}
         return next(iter(attrs)) if len(attrs) == 1 else ""
+
+    @staticmethod
+    def _counter_writes(fragment, car, tested: set[str]) -> bool:
+        """Whether a writer of the carriers writes a *tested* column by an accumulation (``Branch.accumulated``): the
+        columns :meth:`_carried_values` reads value by value; another column it gives every value for."""
+        writers = {_bare(str(w)) for w in car.writers}
+        return any(getattr(b, "accumulated", None) for j in getattr(fragment, "junctions", None) or []
+                   if str(getattr(j, "subject", "")) in tested and _bare(str(getattr(j, "owner", ""))) in writers
+                   for b in getattr(j, "branches", None) or [])
 
     @staticmethod
     def _carried_values(fragment, car, tested: set[str], status: str,

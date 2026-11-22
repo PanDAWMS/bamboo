@@ -1029,6 +1029,19 @@ not (maxAttempt > newAttemptNr and ...) (read at ...)".  A premise every moving 
 column moving by every value with only such a premise gets no line, as before.  Measured on x18ts (no record carries
 either field yet) as q19a: no output moved.
 
+*Changed (P19's rest, 2026-11-22, walk w4's W4-a; the investigator's u24 P19):* the rows a term waits on are read by
+the values that close it, not by every value the carriers record.  A NOT EXISTS term's compare closes as one side grows
+(`hop.closing_columns`: `L > R`'s right side by the map's `ValueTerm.columns` -- nFilesToBeUsed > nFilesFinished +
+nFilesFailed closes by nFilesFinished and nFilesFailed; `L < R`'s left); of its counted columns on that side, a value
+closes it where it moves one with no premise but those every moving value there has (`not (oldFileStatus in
+['cancelled'])`).  merging, failed, closed and cancelled move nFilesFailed only where the attempts ran out, so their rows
+are waited on, the premise said ("... move the closing side ... only where ...: their rows are read as waited on"):
+MT-scouting-stuck waits on 10 rows, its 8 merging scouts beside the 2 running (the hand: their counts close when their
+merge job ends); NT-scouting-late's and NT-running-late's ENDs name the last row to reach finished.  A term with no
+closing column read, or no value closing it, reads every value as before.  Not read yet: whether a carrier's arm
+reaches the count writer's call under that call's condition (the map's L: archiveJob's 1764 runs under to_propagate,
+whose False at 1759 / 1762 the map does not tie to the tests giving it -- asked as T's class).
+
 *Changed (P79's first step, 2026-11-21, the investigator's u20 re-split of X, delegated design; tmaeno 2026-11-21: a
 stage waiting on another PanDA object is a hop to that object's stay):* the count END (P25 (i)'s rest,
 `h-count-turned`) now goes on to the row that brought the count, as the END on the rows it waited on does: its longest

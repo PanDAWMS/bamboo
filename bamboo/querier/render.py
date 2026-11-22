@@ -675,6 +675,9 @@ TEMPLATES: dict[str, str] = {
     "h-rows-stand-for-the-count": "the rows the count is over are the row's; its {cls} rows by {via} stand for them, one per {cls} row (which of them hold {counted} rows is not read)",
     "h-count-ways-not-read": "the writing arm's other atoms ({atoms:join=; }) are not read: a way through them may write it at another status",
     "h-moved-by-column": "by the writers' accumulations, row by row, a column moves only under some of those values: {columns:join=; } (the map's Branch.accumulated; the others as recorded)",
+    # P19 (walk w4's W4-a): values moving the closing side only under a premise of their own
+    "h-closes-only-under": ("{values:join=, } move the closing side ({closing:join=, }) only where {under:join=; }: their rows "
+                            "are read as waited on, not as closing it (P19)"),
     "h-carried-by": "the term's columns ({inner:join=, }) are written by {writers:join=, }, which {carriers:join=, } reach as they record {status} (the map's calls; read by function, not by its arms)",
     "h-rows-stand-for-the-term-s": "the {inner} rows the term counts are the row's; its {cls} rows by {via} stand for them (which of them hold those rows is not read)",
     "h-a-later-write-not-read": "a write of the term's columns later than its row's move (a queued update) is not read: the move came {delta} s after it",

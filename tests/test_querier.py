@@ -22758,6 +22758,33 @@ def test_p24_a_writers_selection_restricting_another_column_the_row_never_held_r
     assert got["since birth"] == [True, None] and got["run time"] == [False, None], got
 
 
+def test_p19_a_not_exists_term_closes_by_its_compare_s_growing_side(tmp_path):
+    """P19's rest (walk w4's W4-a): prepareTasksToBeFinished_JEDI's NOT EXISTS term holds where no dataset has
+    ``nFilesToBeUsed > nFilesFinished + nFilesFailed``: it closes as the right side grows, its columns the map's
+    ValueTerm.columns; ``L < R`` closes by its left; an EXISTS term, or a compare with a constant, has none."""
+    out = _ok(_run(tmp_path, '''
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import hop
+
+        def tree(op, subject, *values):
+            return N(node="all", items=[N(node="compare", op=op, subject=subject, values=list(values), items=[])])
+
+        cols = N(kind="other", columns=["J.nFilesFinished", "J.nFilesFailed"], subject="")
+        col = N(kind="column", subject="J.nFilesUsed", columns=None)
+        const = N(kind="constant", subject="", columns=None, constant="0")
+        print(json.dumps({
+            "gt": sorted(hop.closing_columns("NOT EXISTS", tree(">", "J.nFilesToBeUsed", cols))),
+            "lt": sorted(hop.closing_columns("NOT EXISTS", tree("<", "J.nFilesFinished", col))),
+            "column value": sorted(hop.closing_columns("not exists", tree(">=", "J.nFilesToBeUsed", col))),
+            "exists": sorted(hop.closing_columns("EXISTS", tree(">", "J.nFilesToBeUsed", cols))),
+            "constant": sorted(hop.closing_columns("NOT EXISTS", tree(">", "J.nFilesToBeUsed", const)))}))
+        '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"gt": ["J.nFilesFailed", "J.nFilesFinished"], "lt": ["J.nFilesFinished"], "column value": ["J.nFilesUsed"],
+                   "exists": [], "constant": []}, got
+
+
 def test_p19_a_counter_column_moves_only_under_the_values_its_accumulations_take(tmp_path):
     """P19 (the investigator's u11 NT-scouting-late 3; the map's ACC): propagateResultToJEDI's nFilesFinished counter
     takes its increment from an accumulation (4174) under the written file status in (finished, lost); the file's
