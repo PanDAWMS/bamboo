@@ -2759,6 +2759,17 @@ gave; one the activated select gave (1025, kept before 1056's by the overlap rem
 jobs_statuslog's modificationtime, which the map holds as the hole's no_class stop.  "A row of the combination held a
 later one" alone would be wrong for such a combination.
 
+*Changed (P9's rest, 2026-11-22 14:0x, on the harness's cr1 records):* the loop's prints are read in a record as every
+reader of a row's values reads them (`trace.hole_values` whole, by `_print_values`), not by the capture matched on the
+message alone.  copyArchive's logger has no mark, so the reader's split takes a line's first word as the token: 1111's
+line is the token `rebro:<i>/<n>:ID=<id>:<the name's first word>` and the rest, a decision line the token `->`; and
+the blanks a print begins with go with the split after the level, so the capture's leading blanks are left out.  A
+row read so is tried as it is first, then with its guessed holes taking any characters (`trace._loosened`, as
+`reads_literally` reads): a name of two words in 1111's `{prodUserName}`.  On cr1's records NJ-defined-late's 172298
+lines held none of the combination before; now its 29 turns are read and the branch ends (14 waiting for the normal
+time limit, 14 skipped for another job's recent activity, the last going on to 1179).  The test's records are split by
+`records.PREFIX` now; they were whole messages, which hid this.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
@@ -3955,6 +3966,17 @@ the task running.  A column of the rows file is read only as `_held` takes it: t
 at 02:06:38, so walltimeUnit, lockedBy and assessmentTime stay not read there, and the entry they are in with them.
 `_truth` says false only (true decides nothing there); this reader says what holds too, for the words alone -- no
 writer is put in or out by it.
+
+*Changed (P25, the take, the investigator's u23 NR-T-53646395-assessmentTime 1, 2026-11-22):* where every writer of
+the attribute writes the time it runs (H2's value-now window) and H3 ends on the writer by elimination, the value is
+the second that arm wrote, and its pass then is read as F-4 reads a stay's take (`_value_take`, the one-take reading
+`_take_by_row_value` now shared with `_row_value_takes`): by the function's marks' heads around that second on every
+machine its log is on, asked where the records lack it, with what it did not print (`_unprinted_take`) on the
+object's status then and the function's selections as the map's statement readings (`strategy._statement_reading`).
+The print's names the rows file cannot give at the take (K22: a statuslog row between) are read from the selection
+the pass took the row by where it holds with one value alone (`_forced_by_selection`): sqlEA took a running task, so
+its 'status=:scouting OR (status=:running AND walltimeUnit IS NULL)' says walltimeUnit was NULL.  The END stays the
+elimination's; the take and the unprinted print are said before it.
 
 *Changed (P58, the investigator's u4 NR-J-7424719827-prodUserName 2, 2026-11-22; the map's P58, codemap 751cbfc):*
 where H2's END names an attribute's writer, a line before it says what the arm's value is made of

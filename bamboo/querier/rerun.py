@@ -2086,6 +2086,27 @@ def _lead_free(capture: str) -> re.Pattern[str] | None:
         return None
 
 
+def _print_values(row: Any, r: Any, loose: bool = False) -> list[str] | None:
+    """A map print row's hole values in the record *r*, its mark and message read again as one line, end to end
+    (``trace.hole_values`` whole, the reading every reader of a row's values shares): a logger with no mark has its
+    line's first word cut off as the token (``records.PREFIX``), so copyArchive's 1111 line is the token
+    ``rebro:3/120:ID=17761:<the name's first word>`` and the rest, and its '    -> skip ...' lines the token ``->``.
+    The capture's leading blanks are left out: the reader's split after the level takes them (1111's f-string begins
+    with one, the decision lines with four), and the shared reading asks them.  With *loose*, every hole whose class
+    is guessed from the literal after it takes any characters (``trace._loosened``, as ``reads_literally`` reads):
+    a name of two words in 1111's ``{prodUserName}``, whose guessed class takes no blank.  None where the row does not
+    read the record."""
+    capture = re.sub(r"^(?:\\?\s)+", "", getattr(row, "capture", "") or "")
+    if not capture:
+        return None
+    read = SimpleNamespace(
+        capture=trace._loosened(capture) if loose else capture, prefix=getattr(row, "prefix", "") or "",
+        prefix_hole=getattr(row, "prefix_hole", False), prefix_capture=getattr(row, "prefix_capture", "") or "",
+        holes=list(getattr(row, "holes", None) or []), prefix_holes=list(getattr(row, "prefix_holes", None) or []))
+    got = trace.hole_values(cast(Any, read), r.message, r.token, whole=True)
+    return None if got is None else [str(v or "").strip() for v in got[0]]
+
+
 def _lead_text(row: Any) -> str | None:
     """The literal text a map row's message begins with, blanks either side left out: the text before its first hole
     (``rows.hole_literals``), or the whole of a row with none -- copyArchive's 1111 "rebro:", 1157 "-> rebro for JEDI
@@ -6142,6 +6163,11 @@ class Rerun:
                 if attribute and (moment := _when(w.row["time"]) if w.row and not _f3(w.row) else _when(hi) if hi else None):
                     if (selected := self._key_selection_held(chosen.candidate.owner, chosen.line, q.subject, moment)):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {selected}")
+                    # P25, the take itself: every writer writes the time it runs, so the value is the second the chosen
+                    # one wrote; its pass then, read by its marks, and what it did not print (the investigator's u23)
+                    if self.__dict__.get("_now_valued") == (q.subject, str(q.observed)):
+                        for took in self._value_take(chosen.candidate.owner, chosen.line, q.subject, str(q.observed)):
+                            self.say(f"  {site_fn.shown}:{chosen.line}: {T.text(took)}")
                 self.end(T.Said("no-run-shows-the-line-ran", {
                     "said": said, "how": how, "at": at,
                     "by_elimination": (T.Said("the-only-writer-left") if a.only_way else T.Said("by-elimination") if not branch else ""),
@@ -8073,6 +8099,8 @@ class Rerun:
         self.need(T.Said("a-writer-of-in-the-map-to", {"subject": subject, "value": value}), found)
         if AT.now_valued(found):
             asking = W.value_now(attr, value)
+            # P25: H3 reads an elimination-chosen writer's take at this second (:meth:`_value_take`)
+            self.__dict__["_now_valued"] = (subject, str(value))
             got = self.need(T.Said("a-time-for", {"value": value, "asking_why": asking.why}), asking.window)
             if isinstance(got, str):  # a time from --hand
                 asking = W.Asking((got, got), None, T.Said("the-time-handed-for", {"value": value}))
@@ -8523,6 +8551,40 @@ class Rerun:
             said.append(f"@{site.anchor.line_start}, one of the {len(own)} selection(s) of {_bare(owner).rpartition('::')[2]}"
                         + (f" -- {', '.join(parts)}" if parts else ""))
         return f"its key comes from the rows of {' and '.join(said)}, on the row {then} (P25)"
+
+    def _value_take(self, owner: str, line: int, subject: str, value: str) -> list[T.Said]:
+        """P25, the take (the investigator's u23 NR-T-53646395-assessmentTime 1: "sqlEA chose this running task at
+        02:06:38 and wrote now, printing nothing; its job had not finished, so it did not hit"): an attribute every
+        writer of which writes the time it runs, its value *value* the second the elimination-chosen arm at
+        *owner*:*line* wrote.  The arm's pass then is read as F-4 reads a stay's take (:meth:`_take_by_row_value`): by
+        the function's marks' heads around that second on every machine its log is on, asked where the records lack
+        it, and what that pass did not print (:meth:`_unprinted_take`), on the object's status then (the statuslog's
+        last row by *value*) and the function's own selections.  What is said; none where the value is no time, the
+        class keeps no status history, or no statuslog row is before it."""
+        try:
+            at = W.when(value)
+        except ValueError:
+            return []
+        fragment = mapdump.fragment()
+        history = PT.history_of_class(subject.partition(".")[0])
+        states = [s for s in (self.data.get("statuslog") or {}).get("states") or []
+                  if _when(s.get("time_extended") or s["time"]) <= at]
+        if fragment is None or history is None or not states:
+            return []
+        rel, _, qual = owner.partition("::")
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], [line])
+        except (LookupError, ValueError, OSError, SyntaxError):
+            return []
+        # the function's selections as the map's answer to a status question carries them (``StatementReading``, the
+        # map's own conversion of its read sites), the mover named as they name their owner
+        own = [strategy_mod._statement_reading(rs) for rs in getattr(fragment, "read_sites", None) or []
+               if _bare(rs.owner) == _bare(owner)]
+        then = f"at {at.isoformat(' ')[:19]}"
+        began = _when(states[-1].get("time_extended") or states[-1]["time"])
+        q = Missed(history.subject, states[-1]["status"], "", began, at, own, own[0].owner if own else owner, None,
+                   end=then, start=then, began=began)
+        return self._take_by_row_value(q, fn, subject, at, [SV._name(owner, line)], then="")
 
     def _tree_held(self, node, q: Missed) -> tuple[bool | None, list[tuple[str, bool | None, str]]]:
         """P25: a condition tree on the row at the one moment of *q*, as :meth:`_truth` reads one but saying what holds
@@ -13032,7 +13094,7 @@ class Rerun:
                 if px is None or text is None:
                     self.say(f"{where}: the print at {line} begins with no literal text to ask by (P9)")
                     return False
-                patterns.append((line, px, rw))
+                patterns.append((line, rw))
                 texts.add(text)
         # a pass's start: the print on every way from the function's entry to a turn, the nearest before the loop
         # (1090 'total combinations = N').  It ends the last turn of the pass before it, so a turn the loop left by a
@@ -13045,7 +13107,7 @@ class Rerun:
         for rw in getattr(statements.get(opener), "rows", None) or [] if opener is not None else []:
             px, text = _lead_free(rw.capture or ""), _lead_text(rw)
             if px is not None and text is not None:
-                patterns.append((opener, px, rw))
+                patterns.append((opener, rw))
                 texts.add(text)
         names = self.logs.names(list(getattr(st, "log_files", None) or []))
         if not names:
@@ -13060,12 +13122,15 @@ class Rerun:
             self._stop_unanswered(missed)
         lo, hi = W.when(start) - CLOCKS_APART, W.when(end) + CLOCKS_APART
         found: dict[tuple[str, str, int], Any] = {}
+        slot = {id(h): k for k, h in enumerate(row.holes or [])}
         for r in got:
-            m = rx.match(r.message.lstrip())
-            if m and lo <= W.when(r.stamp) <= hi and all((m.group(h.group) or "").strip() == v for h, _, v in held):
+            vals = _print_values(row, r)
+            vals = vals if vals is not None else _print_values(row, r, loose=True)
+            if vals is not None and lo <= W.when(r.stamp) <= hi and all(vals[slot[id(h)]] == v for h, _, v in held):
                 found[(r.machine, r.file, r.offset)] = r
         heads = sorted(found.values(), key=lambda r: (W.when(r.stamp), r.offset))
-        kept_values = {col: {(m.group(h.group) or "").strip() for r in heads if (m := rx.match(r.message.lstrip()))}
+        kept_values = {col: {vals[slot[id(h)]] for r in heads
+                             if (vals := _print_values(row, r) or _print_values(row, r, loose=True)) is not None}
                        for h, col in unheld}
         cols = T.Said("combination-columns", {
             "compared": compared,
@@ -13085,7 +13150,10 @@ class Rerun:
             lines_of = by_file.get((h.machine, h.file), {})
             for off in sorted(o for o in lines_of if o > h.offset):
                 x = lines_of[off]
-                hit = next(((line, m, rw) for line, px, rw in patterns if (m := px.match(x.message.lstrip()))), None)
+                # each print read strictly first, then with its guessed holes loosened: a loosened reading takes
+                # no line another print reads as it is
+                hit = next(((line, vals, rw) for loose in (False, True) for line, rw in patterns
+                            if (vals := _print_values(rw, x, loose)) is not None), None)
                 if hit is None:
                     continue
                 if hit[0] == head:
@@ -13108,9 +13176,9 @@ class Rerun:
         parts: list[T.Said] = []
         for (_, named, read, reached), members in groups.items():
             sample = members[-1][1]
-            printed_said = "; ".join(f"{line} '{x.message.strip()}'" for line, x, _, _ in sample) or f"nothing after {head}"
+            printed_said = "; ".join(f"{line} '{f'{x.token} {x.message}'.strip()}'" for line, x, _, _ in sample) or f"nothing after {head}"
             later = []
-            for line, _, m, rw in sample:
+            for line, _, vals, rw in sample:
                 for hh in rw.holes or []:
                     agg = getattr(hh, "aggregate", None)
                     column = str(getattr(agg, "column", "") or "")
@@ -13123,7 +13191,7 @@ class Rerun:
                             continue
                         own[column] = str(value)
                     try:
-                        value_at, own_at = W.when((m.group(hh.group) or "").strip()), W.when(own[column])
+                        value_at, own_at = W.when(vals[list(rw.holes or []).index(hh)]), W.when(own[column])
                     except (TypeError, ValueError):
                         continue
                     if (value_at > own_at) if fn == "MAX" else (value_at < own_at):
@@ -13137,7 +13205,7 @@ class Rerun:
                                         for st in getattr(hh, "stops", None) or [] if getattr(st, "aggregate", None)})
                         later.append(T.Said("combination-aggregate-beyond", {
                             "line": line, "expression": hh.expression, "fn": fn, "column": column,
-                            "value": (m.group(hh.group) or "").strip(), "own": own[column],
+                            "value": vals[list(rw.holes or []).index(hh)], "own": own[column],
                             "side": "later" if fn == "MAX" else "earlier",
                             "unless": T.Said("combination-aggregate-other-source", {
                                 "sites": sites or ["its selection"], "others": others}) if others else ""}))
@@ -16678,8 +16746,6 @@ class Rerun:
         19:53:41, by prepareTasksToBeFinished_JEDI:3744 (sqlEA's lock of the rows it took): that pass printed no key.
         What is said of each."""
         own = SV._name(q.mover, 0).rpartition(":")[0]
-        rel, _, func = _bare(q.mover).partition("::")
-        bare = func.rpartition(".")[2]
         out: list[T.Said] = []
         cache: dict = self.__dict__.get("_timelines", {})
         seen: set[tuple[str, datetime.datetime]] = set()
@@ -16703,66 +16769,78 @@ class Rerun:
             if (col, at) in seen:
                 continue
             seen.add((col, at))
-            lines = sorted({int(a.rpartition(":")[2]) for a in arms})
-            # the moving run's own mark, where it is the mover's: its passes before ran under it too (the heads fill
-            # the holes with the row's values, and prepareTasksToBeFinished_JEDI's runs are marked vo=None)
-            token = getattr(q.run, "token", "") if q.run is not None and of_mover(cast(Any, q.run), q.mover) else ""
-            heads = (token,) if token else self._row_mark_heads(q.mover, lines)[0]
-            names = self.logs.names(self.files_of(q.mover, [], lines))
-            stamp = f"{at:%Y-%m-%d %H:%M:%S}"
-            where = {"func": bare, "column": col.partition(".")[2], "at": stamp, "arms": list(arms)}
-            if not heads or not names:
-                out.append(T.Said("took-it-by-the-row-value-unread", where))
+            out += self._take_by_row_value(q, fn, col, at, arms)
+        return out
+
+    def _take_by_row_value(self, q: Missed, fn: R.Function, col: str, at: datetime.datetime, arms: tuple | list,
+                           then: str = " before,") -> list[T.Said]:
+        """F-4's reading of one take (:meth:`_row_value_takes`): the mover's pass at *at*, the second the time column
+        *col*'s row value names, written by *arms* (``function:line`` each): read where the records hold it, with what
+        it printed (:meth:`_unprinted_take`); else asked by the mover's marks' heads on every machine its log is on,
+        ``windows.SLACK`` each side.  *then* is the words before the time (the stay's "before,"; P25's value question
+        none: the take is the write asked of).  What is said."""
+        bare = _bare(q.mover).partition("::")[2].rpartition(".")[2]
+        out: list[T.Said] = []
+        lines = sorted({int(a.rpartition(":")[2]) for a in arms})
+        # the moving run's own mark, where it is the mover's: its passes before ran under it too (the heads fill
+        # the holes with the row's values, and prepareTasksToBeFinished_JEDI's runs are marked vo=None)
+        token = getattr(q.run, "token", "") if q.run is not None and of_mover(cast(Any, q.run), q.mover) else ""
+        heads = (token,) if token else self._row_mark_heads(q.mover, lines)[0]
+        names = self.logs.names(self.files_of(q.mover, [], lines))
+        stamp = f"{at:%Y-%m-%d %H:%M:%S}"
+        where = {"func": bare, "column": col.partition(".")[2], "at": stamp, "arms": list(arms), "then": then}
+        if not heads or not names:
+            out.append(T.Said("took-it-by-the-row-value-unread", where))
+            return out
+        window = (W._down(at - W.SLACK), W._down(at + W.SLACK))
+        because = (f"which pass of {bare} wrote {col} at {stamp}, the row's value, taking the row: its mark holds no "
+                   "key, so it is asked by its mark (F-4)")
+        owners = owners_of([q.mover])
+        missed: list = []
+        passes: list = []
+        off: set[str] = set()
+        entered: list[str] = []
+        for name in names:
+            try:
+                listed = self.logs.log(name, self.args.key, window, owners=owners)
+            except Unrecorded as e:
+                missed += [(ask, because) for ask, _ in e.asks]
                 continue
-            window = (W._down(at - W.SLACK), W._down(at + W.SLACK))
-            because = (f"which pass of {bare} wrote {col} at {stamp}, the row's value, taking the row: its mark holds no "
-                       "key, so it is asked by its mark (F-4)")
-            owners = owners_of([q.mover])
-            missed: list = []
-            passes: list = []
-            off: set[str] = set()
-            entered: list[str] = []
-            for name in names:
+            kept, left, sites = self._route_machines(q, listed)
+            off.update(f"{name}@{m.split('.')[0]}" for m in left)
+            entered = entered or sites
+            for machine in kept:
                 try:
-                    listed = self.logs.log(name, self.args.key, window, owners=owners)
+                    log = self.logs.log(name, self.args.key, window, machine=machine, owners=owners, strings=heads)
                 except Unrecorded as e:
                     missed += [(ask, because) for ask, _ in e.asks]
                     continue
-                kept, left, sites = self._route_machines(q, listed)
-                off.update(f"{name}@{m.split('.')[0]}" for m in left)
-                entered = entered or sites
-                for machine in kept:
-                    try:
-                        log = self.logs.log(name, self.args.key, window, machine=machine, owners=owners, strings=heads)
-                    except Unrecorded as e:
-                        missed += [(ask, because) for ask, _ in e.asks]
-                        continue
-                    for run in runs_for(log, bare):
-                        if of_mover(run, bare):
-                            passes += [p for p in passes_of(fn, run, self.mode)[0]
-                                       if W.when(p.first) - datetime.timedelta(seconds=1) <= at <= W.when(p.last) + datetime.timedelta(seconds=1)]
-            if passes:
-                # the records already hold a pass at the write (MT-scouting-stuck's on aipanda082): read it, and leave the
-                # machines whose logs the records lack unasked -- a pass there then is not ruled out (the harness's
-                # reading of r10's 26 asks, 2026-11-19)
-                for p in passes:
-                    out.append(T.Said("took-it-by-the-row-value", {**where, "machine": p.machine.split(".")[0],
-                                                                   "first": p.first[:23], "last": p.last[:23]}))
-                    # P25 (i)'s rest: a take that printed no key at its selection's print
-                    if (unprinted := self._unprinted_take(q, fn, p, lines)) is not None:
-                        out.append(unprinted)
-                if missed:
-                    out.append(T.Said("took-it-by-the-row-value-others", {
-                        **where, "n": len({(ask.name, ask.machine) for ask, _ in missed})}))
-            elif missed:
-                self._keep_unanswered(missed)
-                out.append(T.Said("took-it-by-the-row-value-asked", {
-                    **where, "n": len({ask.key for ask, _ in missed}), "first": window[0], "last": window[1],
-                    "on": T.Said("every-jedi-machine" if entered else "every-machine", {})}))
-            else:
-                out.append(T.Said("took-it-by-the-row-value-unread", where))
-            if off:
-                out.append(T.Said("not-asked-off-jedi", {"func": bare, "logs": sorted(off), "entered": entered}))
+                for run in runs_for(log, bare):
+                    if of_mover(run, bare):
+                        passes += [p for p in passes_of(fn, run, self.mode)[0]
+                                   if W.when(p.first) - datetime.timedelta(seconds=1) <= at <= W.when(p.last) + datetime.timedelta(seconds=1)]
+        if passes:
+            # the records already hold a pass at the write (MT-scouting-stuck's on aipanda082): read it, and leave the
+            # machines whose logs the records lack unasked -- a pass there then is not ruled out (the harness's
+            # reading of r10's 26 asks, 2026-11-19)
+            for p in passes:
+                out.append(T.Said("took-it-by-the-row-value", {**where, "machine": p.machine.split(".")[0],
+                                                               "first": p.first[:23], "last": p.last[:23]}))
+                # P25 (i)'s rest: a take that printed no key at its selection's print
+                if (unprinted := self._unprinted_take(q, fn, p, lines)) is not None:
+                    out.append(unprinted)
+            if missed:
+                out.append(T.Said("took-it-by-the-row-value-others", {
+                    **where, "n": len({(ask.name, ask.machine) for ask, _ in missed})}))
+        elif missed:
+            self._keep_unanswered(missed)
+            out.append(T.Said("took-it-by-the-row-value-asked", {
+                **where, "n": len({ask.key for ask, _ in missed}), "first": window[0], "last": window[1],
+                "on": T.Said("every-jedi-machine" if entered else "every-machine", {})}))
+        else:
+            out.append(T.Said("took-it-by-the-row-value-unread", where))
+        if off:
+            out.append(T.Said("not-asked-off-jedi", {"func": bare, "logs": sorted(off), "entered": entered}))
         return out
 
     def _unprinted_take(self, q: Missed, fn: R.Function, p, lines: list[int]) -> T.Said | None:
@@ -16812,7 +16890,7 @@ class Rerun:
         for by in self._count_guards(fragment, q.mover, st.line).values():
             for name, srcs in by.items():
                 names.setdefault(name, srcs)
-        bound, said, counted = self._unprinted_env(names, q, p.first[:19])
+        bound, said, counted = self._unprinted_env(names, q, p.first[:19], self._forced_by_selection(st, q))
         own_values = {n for n, srcs in names.items() if srcs and all(getattr(x, "kind", "") not in (KEY_ROWS, KEY_CONSTANT) for x in srcs)}
         zero, way, unknown, top = _unprinted_count(tree, bound, counted, own_values)
         where = {"func": q.mover.split("::")[-1].rpartition(".")[2], "line": printed_at, "condition": ast.unparse(tree),
@@ -16848,7 +16926,65 @@ class Rerun:
                 for b in binds if isinstance(b.value, ast.Constant) and b.value.value is True]
         return " or ".join(f"({w})" for w in ways) if ways else "False"
 
-    def _unprinted_env(self, names: dict[str, list], q: Missed, at: str) -> tuple[dict[str, Any], list[T.Said], str | None]:
+    def _forced_by_selection(self, st, q: Missed) -> dict[str, Any]:
+        """P25, the take: the row's columns the selection *st* the pass took the row by holds only with -- a term of the
+        row's class with one value (``IS NULL``; ``=`` one constant) whose value the row does not say at *q*'s moment,
+        where with it false a condition tree of *st* would be false on the values the row does say (:meth:`_held`).
+        sqlEA's ``status=:scouting OR (status=:running AND walltimeUnit IS NULL)`` on a running task: walltimeUnit was
+        NULL when it took the row.  ``{column (lower): value}``; a column two terms force differently is left out."""
+        cls = q.subject.partition(".")[0]
+
+        def held(leaf) -> bool | None:
+            known, value = self._held(leaf.subject, q)
+            if not known:
+                return None
+            if leaf.node in ("null", "not_null"):
+                return bool((value is None) == (leaf.node == "null"))
+            plain = [str(v.constant) for v in leaf.values or []
+                     if _settled(v) and not v.base and v.kind != "column" and v.constant != ""]
+            if value is None or not plain or len(plain) != len(leaf.values or []):
+                return None
+            if leaf.node == "equal":
+                return str(value) in plain
+            if leaf.node == "unequal" and len(plain) == 1:
+                return str(value) != plain[0]
+            return None
+
+        def truth(node, off) -> bool | None:
+            if node.node in ("any", "all"):
+                got = [truth(item, off) for item in node.items]
+                if node.node == "all":
+                    return False if False in got else True if got and all(g is True for g in got) else None
+                return True if True in got else False if got and all(g is False for g in got) else None
+            if node is off:
+                return False
+            return held(node) if getattr(node, "subject", "") and node.node != "other" and node.settled else None
+
+        forced: dict[str, Any] = {}
+        clash: set[str] = set()
+        for reading in getattr(st, "condition_trees", None) or []:
+            leaves = [n for n in _tree_leaves(reading.tree)
+                      if str(getattr(n, "subject", "")).partition(".")[0] == cls and getattr(n, "settled", False)]
+            for leaf in leaves:
+                if held(leaf) is not None:
+                    continue
+                plain = [v.constant for v in leaf.values or [] if _settled(v) and not v.base and v.kind != "column" and v.constant != ""]
+                if leaf.node == "null":
+                    value: Any = None
+                elif leaf.node == "equal" and len(plain) == 1 and len(leaf.values or []) == 1:
+                    value = plain[0]
+                else:
+                    continue
+                if truth(reading.tree, leaf) is not False:
+                    continue
+                col = leaf.subject.partition(".")[2].lower()
+                if col in forced and forced[col] != value:
+                    clash.add(col)
+                forced[col] = value
+        return {c: v for c, v in forced.items() if c not in clash}
+
+    def _unprinted_env(self, names: dict[str, list], q: Missed, at: str,
+                       forced: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[T.Said], str | None]:
         """P25 (i)'s rest: the print's names as the take's pass held them, where known, each said: a constant source
         its literal; the row's own status column its value in the stay; another column of the row the rows file's
         value where no statuslog row lies between the pass (*at*) and the file's read (K22: a write that leaves no row
@@ -16879,6 +17015,10 @@ class Rerun:
                 if col == attr.lower():
                     values[name] = q.observed
                     said.append(T.Said("unprinted-read", {"name": name, "value": q.observed, "why": T.Said("unprinted-the-stay")}))
+                elif forced and col in forced:
+                    # the selection the pass took the row by holds only with it (:meth:`_forced_by_selection`)
+                    values[name] = forced[col]
+                    said.append(T.Said("unprinted-read", {"name": name, "value": forced[col], "why": T.Said("unprinted-the-selection")}))
                 elif (isinstance(cell := row.get(col), dict) and "value" in cell
                       and (not cell.get("as_of") or not HD.rows_after(states, at, str(cell["as_of"])))):
                     values[name] = cell["value"]

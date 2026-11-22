@@ -6641,6 +6641,102 @@ def test_p25_the_selection_an_arm_s_key_came_from_is_read_entry_by_entry_on_the_
             "the row's value not known)") in got["no walltimeUnit"], got["no walltimeUnit"]
 
 
+def test_p25_an_elimination_chosen_clock_writer_s_take_is_read_at_the_value_s_second(tmp_path):
+    """assessmentTime=02:06:38, every writer of it writing the time it runs, chosen by elimination for
+    prepareTasksToBeFinished_JEDI:3744: its take is read at 02:06:38 as F-4 reads a stay's (its pass by its marks, what
+    it did not print), on the task's status then and the function's own selections as the map's statement readings,
+    the mover named as they name their owner; no time, no history class or no statuslog row by then: nothing."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime, json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            T = "JediTaskSpec."
+            sites = [N(owner="p.py::K.prepare", name="p.py::prepare@3741"), N(owner="p.py::K.other", name="p.py::other@9")]
+            RR.mapdump.fragment = lambda: N(read_sites=sites)
+            RR._bare = lambda o: o
+            RR.strategy_mod._statement_reading = lambda rs: N(owner=rs.owner, line=int(rs.name.rpartition("@")[2]))
+            RR.PT.history_of_class = lambda cls: N(subject=cls + ".status") if cls == "JediTaskSpec" else None
+            RR.R.function = lambda rel, name, lines: N(name=name, lines=lines)
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.data = {"statuslog": {"states": [{"status": "scouting", "time": "2026-11-14 00:50:00"},
+                                               {"status": "running", "time": "2026-11-14 01:25:37"},
+                                               {"status": "prepared", "time": "2026-11-14 03:00:00"}]}}
+            seen = []
+
+            def take(q, fn, col, at, arms, then=" before,"):
+                seen.append({"subject": q.subject, "observed": q.observed, "since": str(q.since), "moved": str(q.moved),
+                             "mover": q.mover, "statements": [s.line for s in q.statements], "fn": fn.name, "col": col,
+                             "at": str(at), "arms": list(arms), "then": then, "end": q.end})
+                return ["said"]
+            r._take_by_row_value = take
+            got = {"read": r._value_take("p.py::K.prepare", 3744, T + "assessmentTime", "2026-11-14 02:06:38"),
+                   "no time": r._value_take("p.py::K.prepare", 3744, T + "assessmentTime", "None"),
+                   "no history": r._value_take("p.py::J.f", 1, "JobSpec.x", "2026-11-14 02:06:38"),
+                   "before the rows": r._value_take("p.py::K.prepare", 3744, T + "assessmentTime", "2026-11-13 02:06:38")}
+            got["seen"] = seen
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["read"] == ["said"] and got["no time"] == [] and got["no history"] == [] and got["before the rows"] == [], got
+    assert got["seen"] == [{
+        "subject": "JediTaskSpec.status", "observed": "running", "since": "2026-11-14 01:25:37",
+        "moved": "2026-11-14 02:06:38", "mover": "p.py::K.prepare", "statements": [3741], "fn": "prepare",
+        "col": "JediTaskSpec.assessmentTime", "at": "2026-11-14 02:06:38", "arms": ["K.prepare:3744"], "then": "",
+        "end": "at 2026-11-14 02:06:38"}], got["seen"]
+
+
+def test_p25_a_take_s_selection_forces_the_row_s_values_it_holds_only_with(tmp_path):
+    """sqlEA took a running task: 'status=:scouting OR (status=:running AND walltimeUnit IS NULL)' holds then only with
+    walltimeUnit NULL, and 'lockedBy IS NULL' only with no lock; 'assessmentTime IS NULL OR assessmentTime<:timeLimit'
+    forces nothing (its other term is not read), nor do another class's terms.  A scouting task forces no walltimeUnit;
+    a status not known forces nothing of that entry; two entries forcing one column two ways force it neither way."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            def leaf(node, text, subject, *values):
+                return N(node=node, text=text, subject=subject, settled=True, items=[],
+                         values=[N(kind="bind", constant=v, base="", offset_seconds=None, needs=[], said="") for v in values])
+            T = "JediTaskSpec."
+            status = N(node="any", items=[N(node="all", items=[leaf("equal", "tabT.status=:scouting", T + "status", "scouting")]),
+                                          N(node="all", items=[leaf("equal", "tabT.status=:running", T + "status", "running"),
+                                                               leaf("null", "tabT.walltimeUnit IS NULL", T + "walltimeUnit")])])
+            clock = N(node="any", items=[leaf("null", "tabT.assessmentTime IS NULL", T + "assessmentTime"),
+                                         leaf("compare", "tabT.assessmentTime<:timeLimit", T + "assessmentTime")])
+            trees = [N(tree=status), N(tree=leaf("null", "tabT.lockedBy IS NULL", T + "lockedBy")), N(tree=clock),
+                     N(tree=leaf("not_null", "tabF.PandaID IS NOT NULL", "JediFileSpec.PandaID")),
+                     N(tree=leaf("equal", "tabD.type IN (:type)", "JediDatasetSpec.type", "input"))]
+            st = N(condition_trees=trees)
+            q = N(subject=T + "status")
+            r = RR.Rerun.__new__(RR.Rerun)
+            got = {}
+            for name, value in (("running", "running"), ("scouting", "scouting"), ("unknown", None)):
+                r._held = lambda subject, q, value=value: ((value is not None, value) if subject == T + "status" else (False, None))
+                got[name] = r._forced_by_selection(st, q)
+            r._held = lambda subject, q: (True, "running") if subject == T + "status" else (False, None)
+            got["clash"] = r._forced_by_selection(N(condition_trees=[N(tree=leaf("null", "a", T + "lockedBy")),
+                                                                     N(tree=leaf("equal", "b", T + "lockedBy", "x"))]), q)
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["running"] == {"walltimeunit": None, "lockedby": None}, got
+    assert got["scouting"] == {"lockedby": None}, got
+    assert got["unknown"] == {"lockedby": None}, got
+    assert got["clash"] == {}, got
+
+
 def test_p58_an_attribute_s_value_is_said_from_its_inputs_their_stores_and_the_parameters_ways(tmp_path):
     """insertNewJob's 3082 writes clean_user_id(job.prodUserID): the map's role input record reads job.prodUserID
     through the call, stored at 3079 from the parameter user, whose ways end at getTasksToBeProcessed_JEDI@3457's rows
@@ -21902,8 +21998,15 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
             fall_offs=[N(owner="c.py::main", loop=1091, after=1179, before=[1111, 1157],
                          must_calls={"t.py::TB.killJobs": [1179]}, names=tnames)],
             print_loops=[N(owner="c.py::main", line=x, loops=[1091]) for x in (1111, 1133, 1157)])
-        rec = lambda off, at, msg: N(machine="m1.cern.ch", file="f.gz", offset=off, stamp=at, message=msg)
-        head = lambda off, at, job="17": rec(off, at, f" rebro:1/5:ID={job}:someone jediTaskID=7 site=S1")
+        # a record as the reader splits the line (records.PREFIX): a logger with no mark has the line's first word as
+        # the token, and the blanks a print begins with go with the split after the level
+        from bamboo.querier import records as REC
+
+        def rec(off, at, msg):
+            m = REC.PREFIX.match(f"{at} panda.log.copyArchive: DEBUG {msg}")
+            return N(machine="m1.cern.ch", file="f.gz", offset=off, stamp=at, token=m["token"], message=m["message"])
+        # a name of two words: 1111's guessed class for {prodUserName} takes no blank, so the line is read loosened
+        head = lambda off, at, job="17": rec(off, at, f" rebro:1/5:ID={job}:some one jediTaskID=7 site=S1")
         wait = lambda off, at, mx: rec(off, at, f"    -> skip wait for normal timelimit=2026-01-01 00:00:00<maxModTime={mx}")
         heads = [head(100, "2026-01-01 03:00:00,100"), head(120, "2026-01-01 03:00:00,300", "18"),
                  head(300, "2026-01-01 03:40:00,900"), head(500, "2026-01-01 04:20:00,100")]
@@ -21918,7 +22021,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
         def run(lines=True, before="defined", first="2026-01-01 02:59:00", cut=False):
             r = RR.Rerun.__new__(RR.Rerun)
             r._missed_q = N(subject="JobSpec.jobStatus", statements=[N(owner="c.py::main", result=RR.RESULT_AGGREGATE, line=1056)])
-            born = {"JobSpec.jediTaskID": "7", "JobSpec.jobDefinitionID": "17", "JobSpec.creationTime": "2026-01-01 00:00:00"}
+            born = {"JobSpec.jediTaskID": "7", "JobSpec.jobDefinitionID": "17", "JobSpec.prodUserName": "some one",
+                    "JobSpec.creationTime": "2026-01-01 00:00:00"}
             r._born_only = lambda col, q: ["birth"] if col in born else []
             r._held = lambda col, q: (True, born[col])
             r._turn = lambda st, q, at=None: (datetime.datetime.fromisoformat(first), {}, {})
@@ -21953,9 +22057,9 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
         print(json.dumps(out))
         """))
     got = json.loads(out.splitlines()[-1])
-    turns = ("P9: main's loop at 1091 turned on the row's combination by 1111 (jobDefinitionID, jediTaskID the row's, "
-             "the columns the row held all the stay; not compared, the row's value after the move not being the stay's: "
-             "prodUserName (1 value(s) in the lines kept), computingSite (1 value(s) in the lines kept)) 3 "
+    turns = ("P9: main's loop at 1091 turned on the row's combination by 1111 (jobDefinitionID, prodUserName, jediTaskID "
+             "the row's, the columns the row held all the stay; not compared, the row's value after the move not being the "
+             "stay's: computingSite (1 value(s) in the lines kept)) 3 "
              "time(s) from 2026-01-01 03:00:00 to 2026-01-01 04:20:00 on m1, the "
              "longest gap between turns 40 min (03:00:00 .. 03:40:00): 2 turn(s) from 2026-01-01 03:00:00 to 2026-01-01 "
              "03:40:00 printed 1133 '-> skip wait for normal timelimit=2026-01-01 00:00:00<maxModTime=2026-01-01 01:30:00', "
