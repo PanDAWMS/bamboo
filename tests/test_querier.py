@@ -24867,7 +24867,10 @@ def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what
     dataset, made at closer.py:150 from the DatasetSpec row queryDatasetWithMap picks by name = destination_data_block on
     the route through closer.py:185, and at ddm.py:95 by vuid = self.vuid.  The empty constant on the same route is
     not a maker, the place-less container stop is counted, the object's escape (a way of no maker) is neither.  A key
-    handed as a constant, and a field two classes of the file hold, say nothing."""
+    handed as a constant, and a field two classes of the file hold, say nothing.  P13's rest (the map's Z): the
+    closer.py:185 key's one source is an element of the Closer's own destination_data_blocks, handed to the Closer at
+    adder.py:586 / 593 / 618 and watcher.py:193 (an empty start's call too; the map's stops counted); the ddm key, whose
+    ways end at a field and a parameter, says no field."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -24877,23 +24880,38 @@ def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what
 
         S1 = "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"
         S2 = "panda:p/misc.py::queryDatasetWithMap@1181"
-        key = lambda column, expression, unread="": N(column=column, expression=expression, unread=unread)
+        key = lambda column, expression, unread="", sources=(): N(column=column, expression=expression, unread=unread,
+                                                                  sources=list(sources))
+        own = lambda name, owner: N(kind="self_field", name=name, steps=["[*]"], site_owner=owner)
         act = N(chain=["p/tb.py:1236", "p/activator.py:70"],
                 keys=[key("FileSpec.dispatchDBlock", "self.dataset.name"), key("FileSpec.lfn", "''")])
         sites = [N(name=S1, call_readings=[act]),
                  N(name=S2, call_readings=[
                      N(chain=["p/tb.py:1304", "p/closer.py:185"],
-                       keys=[key("DatasetSpec.name", "destination_data_block"), key("DatasetSpec.vuid", "", "no dict")]),
+                       keys=[key("DatasetSpec.name", "destination_data_block",
+                                 sources=[own("self.destination_data_blocks", "p/closer.py::Closer")]),
+                             key("DatasetSpec.vuid", "", "no dict")]),
                      N(chain=["p/tb.py:1304", "p/ddm.py:85"],
-                       keys=[key("DatasetSpec.name", "", "no dict"), key("DatasetSpec.vuid", "self.vuid")])])]
+                       keys=[key("DatasetSpec.name", "", "no dict"),
+                             key("DatasetSpec.vuid", "self.vuid", sources=[own("self.vuid", "p/ddm.py::DDM"),
+                                                                           N(kind="parameter", name="vuid", steps=[])])])])]
         RR.mapdump.fragment = lambda: N(read_sites=sites)
         holders = {("p/activator.py::Activator", "dataset"): N(), ("p/other.py::Other", "dataset"): N()}
         SR._field_froms = lambda: holders
         SR.field_ways = lambda cls, field: [
+            SR.Way(SR.STOP, "destination_data_blocks", "parameter", ("p/closer.py:50", "p/closer.py:39"), of="p/closer.py::__init__"),
+            SR.Way(SR.CONSTANT, "[]", "constant", ("p/closer.py:60",))] if cls == "p/closer.py::Closer" else [
             SR.Way(SR.STOP, "dataset", "parameter", ("p/activator.py:56", "p/activator.py:43"), of="p/activator.py::__init__"),
             SR.Way(SR.STOP, "", "outside", ("p/dc.py:389",))]
         closer = ("p/tb.py:1304", "p/closer.py:185", "p/closer.py:229", "p/closer.py:150")
-        SR.param_ways = lambda owner, p: [SR.Way(SR.STOP, "", "object", closer), SR.Way(SR.CONSTANT, "None", "constant", closer),
+        made = [SR.Way(SR.ROW, "", "object", ("p/adder.py:111", "p/adder.py:586")),
+                SR.Way(SR.CONSTANT, "", "made-empty", ("p/adder.py:593",)),
+                SR.Way(SR.STOP, "", "unknown", ("p/tb.py:1950", "p/adder.py:618")),
+                SR.Way(SR.ROW, "", "object", ("p/tb.py:982", "p/watcher.py:193")),
+                SR.Way(SR.CONSTANT, "", "made-empty", ("p/adder.py:618",)),
+                SR.Way(SR.STOP, "", "uncarried", ("p/closer.py:39",))]
+        SR.param_ways = lambda owner, p: made if owner == "p/closer.py::__init__" else [
+                                          SR.Way(SR.STOP, "", "object", closer), SR.Way(SR.CONSTANT, "None", "constant", closer),
                                           SR.Way(SR.STOP, "", "container", ("p/closer.py:54", "p/closer.py:229", "p/closer.py:150")),
                                           SR.Way(SR.STOP, "", "object", ("p/tb.py:1304", "p/ddm.py:85", "p/ddm.py:95")),
                                           SR.Way(SR.STOP, "", "object", ("p/tb.py:1304", "p/ddm.py:85", "p/ddm.py:99"))]
@@ -24912,7 +24930,8 @@ def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what
         "activateJob's key FileSpec.dispatchDBlock is self.dataset.name at activator.py:70: it reaches the row only where the "
         "Activator running it holds the row's FileSpec.dispatchDBlock in its dataset, and the Activator is handed its dataset at "
         "closer.py:150 (the DatasetSpec row queryDatasetWithMap@1181 picks by DatasetSpec.name = destination_data_block at "
-        "closer.py:185); ddm.py:95 / 99 (the DatasetSpec row queryDatasetWithMap@1181 picks by DatasetSpec.vuid = self.vuid at "
+        "closer.py:185, where destination_data_block is one element of Closer.destination_data_blocks, handed to the Closer at "
+        "adder.py:586 / 593 / 618, watcher.py:193 and 2 way(s) the map stops (uncarried 1, unknown 1) (Z)); ddm.py:95 / 99 (the DatasetSpec row queryDatasetWithMap@1181 picks by DatasetSpec.vuid = self.vuid at "
         "ddm.py:85); 1 other way(s) of it the map stops (container 1) (P13)"], got
     assert got["local"] == [], got
     assert got["two_holders"] == [], got

@@ -107,6 +107,7 @@ from bamboo.codemap.models import (
     KEY_PARAMETER,
     KEY_RETURNED,
     KEY_ROWS,
+    KEY_SELF_FIELD,
     KEY_UNKNOWN,
     MUST_PART_BIND,
     MUST_PART_MARK,
@@ -3441,6 +3442,16 @@ def _during(inner: list[Run], p: Run, at: datetime.datetime) -> bool:
 def _stamp(t: datetime.datetime) -> str:
     """*t* as a record's stamp, ``2026-01-01 00:00:00,123``: a statuslog row's time compared with the records around it."""
     return f"{t:%Y-%m-%d %H:%M:%S},{t.microsecond // 1000:03d}"
+
+
+def _joined_calls(calls: list[str]) -> str:
+    """``file:line`` calls said by file, each file's lines together in the order met: ``ddm_handler.py:95 / 99``,
+    ``adder_gen.py:586 / 593, Watcher.py:193`` (P13)."""
+    files: dict[str, list[str]] = {}
+    for c in calls:
+        f, _, line = c.rpartition(":")
+        files.setdefault(f, []).append(line)
+    return ", ".join(f"{f}:{' / '.join(lines)}" if f else " / ".join(lines) for f, lines in files.items())
 
 
 def recorders(subject: str, owner: str, line: int) -> list[Recorder]:
@@ -12993,7 +13004,8 @@ class Rerun:
         with the chain of a read site's route (the object that site's rows fill), that route's own B2 keys say what the
         maker picked it by (queryDatasetWithMap by DatasetSpec.name = destination_data_block at closer.py:185).  So the
         writer reaches the row only where a maker was handed what names the key.  A key the maker's call hands as a
-        local name (closer.py:185's loop target) is not followed: that is the map's (Z).  The maker's ways no read
+        local name the map reads to a field of ``self`` (closer.py:185's loop target, the map's Z) is read on to that
+        field's makers (:meth:`_key_held`).  The maker's ways no read
         site's route starts are counted by the map's stop; its empty constants (a select that found no row) are not.
         One sentence per key so read; none where no route's key is a field of ``self``."""
         fragment = mapdump.fragment()
@@ -13034,6 +13046,7 @@ class Rerun:
         object a read site's rows fill (its way starts with the chain of one of that site's routes, *starts*), with
         what that route picks it by; and the maker's other ways, but its empty constants, counted by the map's stop."""
         picks: dict[tuple, list[str]] = {}  # (entity, site, keys, at) -> the maker calls picking so
+        held: dict[tuple, T.Said | str] = {}  # the same -> where the keys' value is held (Z)
         stopped: dict[str, int] = {}
         for w in SR.field_ways(cls, field):
             if w.end != SR.STOP or not w.of:
@@ -13047,18 +13060,67 @@ class Rerun:
                 if w2.end == SR.CONSTANT:
                     continue  # the site's empty answer on the same route
                 for rs, cr in picked:
-                    keys = tuple(f"{k.column} = {k.expression}" for k in cr.keys or [] if k.expression and not k.unread)
+                    said = [k for k in cr.keys or [] if k.expression and not k.unread]
+                    keys = tuple(f"{k.column} = {k.expression}" for k in said)
                     if not keys:
                         continue
-                    calls = picks.setdefault((keys[0].partition(".")[0], rs.name.rpartition("::")[2], keys,
-                                              cr.chain[-1].rpartition("/")[2]), [])
+                    group = (keys[0].partition(".")[0], rs.name.rpartition("::")[2], keys, cr.chain[-1].rpartition("/")[2])
+                    calls = picks.setdefault(group, [])
+                    if group not in held:
+                        held[group] = Rerun._key_held(said)
                     if (call := w2.route[-1].rpartition("/")[2]) not in calls:
                         calls.append(call)
-        # the calls of one file picking alike are said together: ddm_handler.py:95 / 99
-        return [T.Said("key-maker", {"call": " / ".join([calls[0]] + [c.rpartition(":")[2] if c.rpartition(":")[0] == calls[0].rpartition(":")[0] else c
-                                                                       for c in calls[1:]]),
-                                     "entity": entity, "site": site, "keys": list(keys), "at": at})
+        return [T.Said("key-maker", {"call": _joined_calls(calls), "entity": entity, "site": site, "keys": list(keys),
+                                     "at": at, "held": held[(entity, site, keys, at)]})
                 for (entity, site, keys, at), calls in picks.items()], stopped
+
+    @staticmethod
+    def _key_held(keys: list) -> T.Said | str:
+        """P13's rest (the map's Z, ``RouteKey.sources``): where every way of the one key a maker's select picks by,
+        as its call hands it, ends at one field of ``self`` -- whole or one element of it (closer.py:185's
+        ``destination_data_block``, a loop's target over ``self.destination_data_blocks``) -- that field, and the calls
+        that made the object handing it in (:meth:`_field_makers`).  A key the mapping handed holds not (NO_ITEM) is
+        unread and not here: the map says its ways reach nothing on that route.  "" for any other key."""
+        if len(keys) != 1:
+            return ""
+        k = keys[0]
+        sources = list(getattr(k, "sources", None) or [])
+        ends = {(getattr(s, "site_owner", ""), getattr(s, "name", ""), tuple(getattr(s, "steps", None) or ())) for s in sources}
+        if len(ends) != 1 or any(getattr(s, "kind", "") != KEY_SELF_FIELD for s in sources):
+            return ""
+        (cls, name, steps), = ends
+        m = re.fullmatch(r"self\.(\w+)", name)
+        if not cls or m is None or steps not in ((), ("[*]",)):
+            return ""
+        calls, stopped = Rerun._field_makers(cls, m[1])
+        if not calls:
+            return ""
+        return T.Said("key-held-in-field", {
+            "expression": k.expression, "element": "one element of " if steps else "", "cls": cls.rpartition("::")[2],
+            "field": m[1], "makers": _joined_calls(calls),
+            "more": T.Said("key-held-ways-stopped", {"n": sum(stopped.values()),
+                                                     "whys": [f"{w} {n}" for w, n in sorted(stopped.items())]})
+            if stopped else ""})
+
+    @staticmethod
+    def _field_makers(cls: str, field: str) -> tuple[list[str], dict[str, int]]:
+        """:meth:`_key_held`: the calls that made an object of *cls* handing its *field* in (the binding's parameter
+        read up its callers, :func:`sources.param_ways`: the way's last call), whatever the value they hand; the ways
+        the map stops, and a binding no parameter hands, counted by kind.  ``Closer``'s ``destination_data_blocks``:
+        datasetManager.py:347 / 390, adder_gen.py:586 / 593 / 618, Watcher.py:193, TaskBuffer.py:1162."""
+        calls: list[str] = []
+        stopped: dict[str, int] = {}
+        for w in SR.field_ways(cls, field):
+            if w.end != SR.STOP or not w.of:
+                if w.end != SR.CONSTANT:
+                    stopped[w.why or w.end] = stopped.get(w.why or w.end, 0) + 1
+                continue
+            for w2 in SR.param_ways(w.of, w.value):
+                if w2.end == SR.STOP or not w2.route:
+                    stopped[w2.why or w2.end] = stopped.get(w2.why or w2.end, 0) + 1
+                elif (call := w2.route[-1].rpartition("/")[2]) not in calls:
+                    calls.append(call)
+        return calls, stopped
 
     def _producer_reads(self, q: Missed, owner: str, arms: dict) -> list[str]:
         """P14 (the investigator's u21 NJ-defined-late 10; out/gm/qk-design.md, the P14 walk): where a read site the

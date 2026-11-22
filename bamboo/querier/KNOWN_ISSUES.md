@@ -1016,11 +1016,20 @@ datasetName at AtlasAnalWatchDog.py:112, = self.dataset at ddm_handler.py:87, by
 The line says the writer reaches the row only where the Activator running it holds the row's dispatchDBlock as its
 dataset, and names those makers.  The maker's ways that no read site's route starts are counted by the map's stop
 (the place-less 'container' stops lane 2's H1 added).  The empty constant a select hands where it finds no row is
-not counted.  *Not read:* what a maker's call hands as a local name: closer.py:185's destination_data_block is the
-loop target over the Closer's destination_data_blocks, which adder_gen.py:553 fills from the closing job's
-FileSpec.destinationDBlock.  Joining a name to its loop is a static reading, so it is asked of the map (Z, with B2b).
-With it the line can say that the Closer of the job whose output is the lib dataset is the maker; until then P14's
-producer line says which job writes that dataset.
+not counted.
+
+*Changed (P13's rest, 2026-11-22, the map's Z / B2b in 628e5c0, `RouteKey.sources`):* what a maker's call hands as
+a local name is read where the map reads it to a field of `self`.  closer.py:185's destination_data_block is one
+element of the Closer's destination_data_blocks (its one source: `self_field`, step `[*]`, site_owner Closer);
+`Rerun._key_held` reads that field's makers as `_makers_of` reads the Activator's (`_field_makers`: the field to its
+binding's parameter, up its callers, the way's last call) and the maker's pick says ", where destination_data_block
+is one element of Closer.destination_data_blocks, handed to the Closer at datasetManager.py:347 / 390,
+adder_gen.py:586 / 593 / 618, Watcher.py:193, TaskBuffer.py:1162 and N way(s) the map stops (...) (Z)".  Every call
+that made a Closer is named, an empty start's too (the list it builds is filled after); the ways the map stops are
+counted.  A key with any other source, or with sources of more than one end, says nothing more; a key the mapping
+handed holds not (`ROUTE_KEY_NO_ITEM`: closer.py's vuid) stays unread, as the map says its ways reach nothing on
+that route.  *Not read:* which of those Closers ran for the job whose output is the lib dataset -- the runs of the
+closing job's Adder are P14's producer line's; the line names the makers, not the one that ran.
 
 *Changed (A and C, the r10 miss, 2026-11-19):* A2's and P14's reading of a waker's writes (`_waker_writes`) counted a
 write only where a row prints on a path through its line alone (`implying_rows`).  updateUnmergedDatasets' 1971
@@ -1356,6 +1365,7 @@ case: the term needs modificationTime older than the clock less 240 h, over an e
 all have values the map reads (the clock, an hour or a day before it), so they do not decide it; the value as the stay
 began does.  Asking the writers from the stay's start less the width (P1 as first put) would mean ten days of logs.
 Narrowing which arm began the stay, and whether it writes the column with the status, is the way left.
+
 
 *Changed (W13, the investigator's u10, 2026-11-18):* the IS NULL notes said `lockedBy IS NULL` surely false over
 stretches where the records show JobGenerator's unlocks (updateTask_JEDI's printed binds `:lockedBy None`, 'updated 1
