@@ -18,6 +18,8 @@ from bamboo.codemap.models import (
     KEY_OBJECT,
     KEY_PARAMETER,
     KEY_SELF_FIELD,
+    THROUGH_COMPUTED,
+    WRITE_INPUT,
     WRITE_OBJECT,
     WRITE_VALUE,
     Anchor,
@@ -109,6 +111,13 @@ SOURCES = {
                     jobSpec.attemptNr = taskSpec.jediTaskID  # K3
                 return jobSpec
 
+            def copy_stored(self, taskSpec: JediTaskSpec) -> JobSpec:
+                jobSpec = JobSpec()  # STORED_MADE
+                taskSpec.status = "y"  # STATUS_STORED
+                jobSpec.jediTaskID = taskSpec.jediTaskID  # F1
+                jobSpec.attemptNr = taskSpec.status  # F2
+                return jobSpec
+
             def generate(self, inputList: list) -> None:
                 for tmpInputItem in inputList:
                     taskSpec, cloudName, inputChunk = tmpInputItem
@@ -154,6 +163,15 @@ SOURCES = {
                     job.pack(other)  # ROW_OTHER
                 job.PandaID = 0
                 job.jobStatus = "failed"  # ROW_ARM
+
+            def insert(self, job, user):
+                job.prodUserID = user  # P_ID
+                job.computingSite = "x"
+                job.prodUserName = clean_user_id(job.prodUserID)  # P_NAME
+
+
+        def clean_user_id(user):
+            return user.strip()
         """,
 }
 
@@ -171,6 +189,8 @@ ARMS = (
     (GEN, "copy", "K1", "JobSpec.jediTaskID", "passthrough(JediTaskSpec.jediTaskID)"),
     (GEN, "copy", "K2", "JobSpec.attemptNr", "passthrough(JediTaskSpec.status)"),
     (GEN, "copy", "K3", "JobSpec.attemptNr", "passthrough(JediTaskSpec.jediTaskID)"),
+    (GEN, "copy_stored", "F1", "JobSpec.jediTaskID", "passthrough(JediTaskSpec.jediTaskID)"),
+    (GEN, "copy_stored", "F2", "JobSpec.attemptNr", "passthrough(JediTaskSpec.status)"),
     (GEN, "generate", "C3", "JediTaskSpec.status", "pending"),
     (GEN, "generate", "C4", "JediTaskSpec.status", "pending"),
     (SPEC, "setPrePro", "S1", "JediTaskSpec.splitRule", "runtime(PP=1)"),
@@ -179,6 +199,8 @@ ARMS = (
     (REFINER, "setSplitRule", "R1", "JediTaskSpec.splitRule", "runtime(tmpStr)"),
     (REFINER, "setSplitRule", "R2", "JediTaskSpec.splitRule", "runtime(replace())"),
     (ROWS, "finalize", "ROW_ARM", "RowSpec.jobStatus", "failed"),
+    (ROWS, "insert", "P_ID", "RowSpec.prodUserID", "runtime(user)"),
+    (ROWS, "insert", "P_NAME", "RowSpec.prodUserName", "runtime(clean_user_id(job.prodUserID))"),
 )
 
 
@@ -375,8 +397,7 @@ def test_the_fields_a_function_gives_one_object_from_one_other_under_the_same_te
     """``copy`` gives the job it makes ``jediTaskID`` and ``attemptNr`` from the task it is handed, under no test: one
     record, the task's way without the field's step.  K3 gives ``attemptNr`` under another test, so it is not one
     of them; doGenerate gives one field only, twice."""
-    (record,) = fieldsgiven.given(built.junctions, built.write_froms)
-    assert record.owner == f"{GEN}::copy"
+    (record,) = [one for one in fieldsgiven.given(built.junctions, built.write_froms) if one.owner == f"{GEN}::copy"]
     assert [(one.field, one.line, one.source_field) for one in record.given] == [
         ("JobSpec.jediTaskID", _line(GEN, "K1"), "JediTaskSpec.jediTaskID"),
         ("JobSpec.attemptNr", _line(GEN, "K2"), "JediTaskSpec.status"),
@@ -384,3 +405,32 @@ def test_the_fields_a_function_gives_one_object_from_one_other_under_the_same_te
     assert [(one.kind, one.name, one.line) for one in record.target] == [(KEY_OBJECT, "JobSpec", _line(GEN, "COPY_MADE"))]
     assert (record.source.kind, record.source.name, record.source.steps) == (KEY_PARAMETER, "taskSpec", [])
     assert record.path_condition == []
+
+
+def test_a_store_of_one_field_read_does_not_part_the_object_the_fields_are_given_from(built: MapFragment) -> None:
+    """``copy_stored`` stores the task's ``status`` before it gives the job ``attemptNr`` from it: the value's way
+    keeps that store, the field's own, and the record of the fields given from the task is still one, its source the
+    task without it."""
+    (attempt,) = [one for one in _writes(built, GEN, "F2") if one.role == WRITE_VALUE]
+    assert [change.at for one in attempt.sources for change in one.changes] == [f"{GEN}:{_line(GEN, 'STATUS_STORED')}"]
+    (record,) = [one for one in fieldsgiven.given(built.junctions, built.write_froms) if one.owner == f"{GEN}::copy_stored"]
+    assert [one.line for one in record.given] == [_line(GEN, "F1"), _line(GEN, "F2")]
+    assert (record.source.kind, record.source.name, record.source.changes) == (KEY_PARAMETER, "taskSpec", [])
+
+
+def test_a_runtime_arm_s_inputs_are_read_as_the_function_stored_them(built: MapFragment) -> None:
+    """``job.prodUserName = clean_user_id(job.prodUserID)`` (runtime, ``insertNewJob`` 3082): its one input,
+    ``job.prodUserID``, is read to the parameter ``job`` with the step ``.prodUserID``, through the call it is
+    handed to, and its way keeps the store of that attribute before it, ``job.prodUserID = user`` (3079), whose value
+    is the parameter ``user`` -- not the store of another attribute.  The store's own arm's input is ``user``."""
+    (name,) = [one for one in _writes(built, ROWS, "P_NAME") if one.role == WRITE_INPUT]
+    assert name.expression == "job.prodUserID"
+    (way,) = name.sources
+    assert (way.kind, way.name, way.steps) == (KEY_PARAMETER, "job", [".prodUserID"])
+    assert [(one.call, one.gives) for one in way.through] == [("clean_user_id", THROUGH_COMPUTED)]
+    ((stored, value),) = [(change.at, change.value) for change in way.changes]
+    assert stored == f"{ROWS}:{_line(ROWS, 'P_ID')}"
+    assert [(one.kind, one.name) for one in value] == [(KEY_PARAMETER, "user")]
+    (user,) = [one for one in _writes(built, ROWS, "P_ID") if one.role == WRITE_INPUT]
+    assert (user.expression, [(one.kind, one.name) for one in user.sources]) == ("user", [(KEY_PARAMETER, "user")])
+    assert not [one for one in _writes(built, ROWS, "P_NAME") if one.role == WRITE_VALUE]

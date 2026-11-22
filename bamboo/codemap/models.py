@@ -8028,7 +8028,9 @@ class ParameterFrom(BaseModel):
 #: hands on.
 WRITE_OBJECT = "object"
 WRITE_VALUE = "value"
-WRITE_ROLES = (WRITE_OBJECT, WRITE_VALUE)
+#: A value a runtime arm's expression reads, with the calls and operators it goes through to the value written.
+WRITE_INPUT = "input"
+WRITE_ROLES = (WRITE_OBJECT, WRITE_VALUE, WRITE_INPUT)
 
 
 #: How a :class:`FieldBinding` binds the field: ``self.f = v`` (with a tuple target at any depth), ``self.f: T = v``,
@@ -8114,9 +8116,10 @@ class FieldFrom(BaseModel):
 
 
 class WriteFrom(BaseModel):
-    """What the object a junction's arm writes holds, or the value a passthrough arm hands on, way by way -- read as
-    :class:`GuardFrom` reads a name, for a reader binding a guard's name to the row the arm writes by these records
-    rather than by how the name is spelled.
+    """What the object a junction's arm writes holds, the value a passthrough arm hands on, or a value a runtime arm's
+    expression reads, way by way -- read as :class:`GuardFrom` reads a name, for a reader binding a guard's name to
+    the row the arm writes by these records rather than by how the name is spelled, or walking what a written value
+    was made of.
 
     ``jobSpec.jediTaskID = taskSpec.jediTaskID`` at ``JobGenerator.doGenerate`` writes ``jobSpec`` (role ``object``),
     a local whose one way ends at the ``JobSpec`` built at 1197, and hands on ``taskSpec.jediTaskID`` (role
@@ -8127,6 +8130,15 @@ class WriteFrom(BaseModel):
     says where it ends and, of what may change the object on it (*changes*), only a spec's row read (kind ``row``):
     which object, and which statement's rows fill it, not what else it holds.  ``finalizePendingJobs`` writes the
     ``JobSpec()`` built at 4508, filled at 4509 by ``job.pack(res[0])`` from the rows its select read.
+
+    A runtime arm's value is made at run time of what its expression reads: each such input -- a name or a chain of
+    attributes and items on one, not a call's callee nor the receiver of a call the corpus places -- has a record of
+    role ``input``, its ways through each call and operator between it and the value (*through*, ``computed`` for a
+    call).  ``insertNewJob`` writes ``job.prodUserName = CoreUtils.clean_user_id(job.prodUserID)`` at 3082: one
+    input, ``job.prodUserID``, whose way ends at the parameter ``job`` with the step ``.prodUserID`` through
+    ``CoreUtils.clean_user_id``.  A value's or an input's way keeps too each store of the attribute it is read off
+    (kind ``store``, its first step), with what it stored: there ``job.prodUserID = user`` at 3079, the parameter
+    ``user``.  Whether that store ran before is the reader's, by the tests on the way to it.
     """
 
     owner: str = Field(description="The function's owner, as the junction's (``file::name``).")

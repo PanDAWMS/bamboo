@@ -100,6 +100,7 @@ from bamboo.codemap.models import (
     THROUGH_TEXT,
     THROUGH_UNKNOWN,
     VALUE_TEXT_CUT,
+    WRITE_INPUT,
     WRITE_OBJECT,
     WRITE_VALUE,
     AfterChange,
@@ -3933,15 +3934,27 @@ def _written(
 
 
 def _object_ways(
-    said: tuple[list[HeldSource], list[KeyStop]],
+    said: tuple[list[HeldSource], list[KeyStop]], role: str = WRITE_OBJECT
 ) -> tuple[list[HeldSource], list[KeyStop]]:
     """A write's ways without what may change the object on them (*changes*) but a spec's row read (a change of kind
     :data:`CHANGE_ROW`, ``job.pack(res)``): which object a name holds and which statement's rows fill it, not what
     else it holds -- a reader binding it to a guard's compares where the ways end, or testing a row it saw against the
-    rows the object was filled from; ways the same once cut so are one, and ways filled from other rows stay apart."""
+    rows the object was filled from; ways the same once cut so are one, and ways filled from other rows stay apart.
+    A value's way (*role* :data:`WRITE_VALUE`) keeps too each store of the attribute it is read off, its first step:
+    ``job.prodUserID`` read at ``insertNewJob`` 3082 is what ``job.prodUserID = user`` at 3079 stored, where that ran,
+    not the field the caller handed."""
     sources: list[HeldSource] = []
     for one in said[0]:
-        cut = one.model_copy(update={"changes": [change for change in one.changes if change.kind == CHANGE_ROW]})
+        read_off = one.steps[0] if role == WRITE_VALUE and one.steps and one.steps[0].startswith(".") else None
+        cut = one.model_copy(
+            update={
+                "changes": [
+                    change
+                    for change in one.changes
+                    if change.kind == CHANGE_ROW or (change.kind == CHANGE_STORE and change.key == read_off)
+                ]
+            }
+        )
         if cut not in sources:
             sources.append(cut)
     return sources, said[1]
@@ -4121,6 +4134,65 @@ def _handed_out(
     return ast.unparse(value)
 
 
+def _inputs(
+    value: ast.expr, file: str, func: ast.AST, calls: Calls
+) -> list[tuple[ast.expr, tuple["_Through", ...]]]:
+    """What a runtime arm's *value* reads, each with the calls and operators between it and the value, innermost
+    first: a name, or a chain of attributes and items on one, whole -- ``job.prodUserID``, not ``job`` again --, the
+    names in an item's key too; not a call's callee, nor the receiver of a call the corpus places (``CoreUtils`` in
+    ``CoreUtils.clean_user_id(...)``, ``self.taskBuffer`` in ``self.taskBuffer.getX(...)``: the callee reads its
+    own), nor a name the expression binds itself (a comprehension's, a lambda's).  A receiver of a call outside the
+    corpus is read (``dn`` in ``dn.strip()``), as is a name of the module."""
+    place = f"{file}:{getattr(value, 'lineno', '')}"
+    bound = {
+        node.id
+        for node in walk(value)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    } | {arg.arg for node in walk(value) if isinstance(node, ast.Lambda) for arg in node.args.args}
+    found: list[tuple[ast.expr, tuple[_Through, ...]]] = []
+
+    def root(node: ast.expr) -> Optional[ast.Name]:
+        while isinstance(node, (ast.Attribute, ast.Subscript)):
+            node = node.value
+        return node if isinstance(node, ast.Name) else None
+
+    def visit(node: ast.AST, enclosing: tuple[_Through, ...]) -> None:
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(getattr(node, "ctx", None), ast.Load):
+            name = root(node)  # type: ignore[arg-type]
+            if name is not None:
+                if name.id not in bound:
+                    found.append((node, enclosing))  # type: ignore[arg-type]
+                for part in walk(node):
+                    if isinstance(part, ast.Subscript):
+                        visit(part.slice, enclosing)
+                return
+        if isinstance(node, ast.Lambda):
+            return
+        if isinstance(node, ast.Call):
+            made = _Through(ast.unparse(node.func), f"{file}:{node.lineno}", THROUGH_COMPUTED)
+            inner = (made, *enclosing)
+            if isinstance(node.func, ast.Attribute) and not calls.callees(file, func, node).targets:
+                visit(node.func.value, inner)
+            for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+                visit(argument.value if isinstance(argument, ast.Starred) else argument, inner)
+            return
+        if isinstance(node, ast.BinOp):
+            inner = (_operation(node.op, node.left, place), *enclosing)
+            visit(node.left, inner)
+            visit(node.right, inner)
+            return
+        if isinstance(node, ast.JoinedStr):
+            inner = (_Through(_FORMATTED, place, THROUGH_TEXT), *enclosing)
+            for child in ast.iter_child_nodes(node):
+                visit(child, inner)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, enclosing)
+
+    visit(value, ())
+    return found
+
+
 def _methods(trees: dict[str, ast.AST]) -> dict[str, set[str]]:
     """The names of the methods each class of the corpus defines, by the class's name."""
     found: dict[str, set[str]] = {}
@@ -4248,7 +4320,27 @@ def guard_froms(
             if func is None or stmt is None or line is None:
                 continue
             passes = branch.outcome.startswith("passthrough(")
+            computed = branch.outcome.startswith("runtime(")
             for target_object, target_value in _written(stmt, junction.subject, calls, file, func, methods):
+                if computed and target_value is not None:
+                    for found_input, enclosing in _inputs(target_value, file, func, calls):
+                        input_key = (junction.owner, line, junction.subject, WRITE_INPUT, ast.unparse(found_input))
+                        if input_key in written:
+                            continue
+                        read_ways = reader._safely(found_input, found_input, file, func)
+                        for made in enclosing:
+                            read_ways = _through(read_ways, made)
+                        input_ways = _object_ways(_said(read_ways), WRITE_VALUE)
+                        reader.queue(input_ways[0])
+                        written[input_key] = WriteFrom(
+                            owner=junction.owner,
+                            line=line,
+                            subject=junction.subject,
+                            role=WRITE_INPUT,
+                            expression=input_key[4],
+                            sources=input_ways[0],
+                            stops=input_ways[1],
+                        )
                 for role, part in ((WRITE_OBJECT, target_object), (WRITE_VALUE, target_value if passes else None)):
                     if part is None:
                         continue
@@ -4259,7 +4351,7 @@ def guard_froms(
                     part_ways = read_once.get(id(part))
                     if part_ways is None:
                         said = _said(reader._safely(part, part, file, func))
-                        part_ways = read_once[id(part)] = _object_ways(said)
+                        part_ways = read_once[id(part)] = _object_ways(said, role)
                         uncut[id(part)] = said
                         reader.queue(part_ways[0])
                     if role == WRITE_OBJECT:

@@ -17,7 +17,15 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from bamboo.codemap.models import WRITE_OBJECT, FieldsGiven, GivenField, JunctionNode, WriteFrom
+from bamboo.codemap.models import (
+    CHANGE_STORE,
+    WRITE_OBJECT,
+    WRITE_VALUE,
+    FieldsGiven,
+    GivenField,
+    JunctionNode,
+    WriteFrom,
+)
 
 _PASSTHROUGH = "passthrough("
 
@@ -38,7 +46,10 @@ def given(junctions: Iterable[JunctionNode], write_froms: Iterable[WriteFrom]) -
     objects: dict[tuple[str, str, int], WriteFrom] = {}
     values: dict[tuple[str, str, int], WriteFrom] = {}
     for write in write_froms:
-        (objects if write.role == WRITE_OBJECT else values)[(write.owner, write.subject, write.line)] = write
+        if write.role == WRITE_OBJECT:
+            objects[(write.owner, write.subject, write.line)] = write
+        elif write.role == WRITE_VALUE:
+            values[(write.owner, write.subject, write.line)] = write
     groups: dict[tuple[str, ...], FieldsGiven] = {}
     for key, value in values.items():
         arm = arms.get(key)
@@ -50,7 +61,11 @@ def given(junctions: Iterable[JunctionNode], write_froms: Iterable[WriteFrom]) -
         step = "." + source_field.rpartition(".")[2]
         if not way.steps or way.steps[-1] != step:
             continue
-        source = way.model_copy(update={"steps": way.steps[:-1]})
+        # The object the fields are read off, without the stores of the field each is read off: those are the given
+        # field's, not the object's (``job.creationTime = ...`` before ``job.modificationTime = job.creationTime``).
+        source = way.model_copy(
+            update={"steps": way.steps[:-1], "changes": [one for one in way.changes if one.kind != CHANGE_STORE]}
+        )
         group = (
             key[0],
             *(one.model_dump_json() for one in target.sources),
