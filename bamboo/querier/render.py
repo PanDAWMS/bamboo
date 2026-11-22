@@ -512,6 +512,8 @@ TEMPLATES: dict[str, str] = {
     # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
     "own-selects-cannot-pick-the-row": "its arms write only rows its own select picks, and that select cannot pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
     "own-select-refuses": "at {line} (for {arms:join=, }) {why}",
+    "key-selects-cannot-pick-the-row": "its arms write only rows the selects their keys come from pick, and none can pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
+    "key-select-refuses": "{owner}@{line}, its rows handed in by {via:join= -> } (for {arms:join=, }) {why}",
     "own-select-read-refused": "L2 reads it refused for the row all the window, as said above",
     "refusal-contradicted-by-a-take": "the reading below refuses it, yet a run shows it returned the row in the stay: a premise of that reading (a route's constants, or a value read as the row's) does not hold here (W18)",
     "the-callers-select-cannot-pick-the-row":"{caller} hands {mover} only rows its select at {line} picks, and that select cannot pick the row: {why}; no way through it took the row",
@@ -765,7 +767,15 @@ TEMPLATES: dict[str, str] = {
     "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "
                                        "write saving it, {n} way(s) of the object not followed (as {first}) (KNOWN_ISSUES.md K41)"),
     # P57: the map's saves of the arm's column (rerun._row_saves_said)
-    "row-saved-by": "; its row is written by {saves}{dropping}{open}",
+    "row-saved-by": "; its row is written by {saves}{history}{dropping}{open}",
+    # P57 (walk w5's W5-c): the saves narrowed by the writers of the pass's history row
+    "saves-by-the-history": ("; of the saves, only these reach {writers:join=, }, the only writer(s) of {value!r} on a "
+                             "row at {before!r}, the state before the pass's row in the row's history (their row "
+                             "preconditions)"),
+    "saves-by-the-birth": ("; of the saves, only these reach {writers:join=, }, the only writer(s) making a row at "
+                           "{value!r}, the pass's row being the row's first in its history"),
+    "saves-reach-no-history-writer": ("; none of them reaches {writers:join=, }, the writer(s) of the pass's row "
+                                      "{value!r} on a row at {before!r}: its save is on a way the map leaves open"),
     "saves-several": "one of {saves:join=; } (which one this run took is not read)",
     "a-row-save": "{func}:{lines:join=, } ({tables:join=, }){takes}{ways}",
     "a-row-save-lines": "{func}:{lines:join=, } ({tables:join=, }; the lines this run passed are not read){takes}{ways}",

@@ -740,6 +740,24 @@ source, or a select whose conditions are not read false, is read as before.
   throttleUserJobs 1.  The other 13 movers' selects are not read false: their conditions every build holds
   are none, or terms on another table's columns, a bind the map leaves open, or the clock.
 
+*Changed (SWR-2, the map's b402017, x19f, 2026-11-22; my (d)):* the key may be an object's (no term: the KeyFrom's `attr`
+names the identity column) and its rows a select of another function, handed in by calls (the source's `via`):
+datasetManager's FinisherThr.run sets jobStatus at 735 on the jobs main hands it from lockJobsForFinisher@900.  A
+select's pairs every build restricts (`restricts`) are read too: the class's status by the row's whole status history
+before the window's end (`_status_history`), so a list a select picked before the window is covered, where that
+history begins at a birth (its first state a value only an arm making the row writes: 'pending', not 'defined', which
+resetDefinedJob writes too -- NR-J nInputDataFiles' history, cut by its retention, begins there; else the window's
+value, as `_pair_fails` reads it; an arm writing a value known only at run time is read as writing no birth's value);
+another column as judgement 3 reads it.  That select takes `jobStatus=transferring`, and
+NJ-starting-late's job never was (walk w5's W5-a, by hand).  A column a false condition names is not said again by
+its pair.  Said as "its arms write only rows the selects their keys come from pick, and none can pick the row:
+lockJobsForFinisher@900, its rows handed in by ... (for 735) asks ...".  The check reads what is at hand (`_at_hand`,
+I-4's try's way): it decides whether the mover's logs are asked at all, and a select's clock condition asked that
+column's writes otherwise (two stuck cases gained an ask).  A condition tree is still read for the window only -- a
+premise for a select of another function: its list is not kept past the window's start.  A refused mover's callees
+stay movers of their own: FinisherThr.run's 761 reaches archiveJob, whose killEventServiceConsumers writes other jobs
+'failed' whatever their state (W5-a), and is listed on its own.
+
 *Shows:* said ("by key -- ...; its logs are not asked: a run not found would not rule it out (...)", "ran -- ...; ran: a
 run of the key in [...] between ... and ..., and L1 names another mover: followed on its own, which way its passes in the
 stay went", "==== n of k: mover <owner>, which moved it on" and "mover <owner>" per branch, "no pass of <func> with the
@@ -1945,6 +1963,20 @@ querier, new: with this; dumps x18ad and x18as), then p57c and p57d on the rewor
 - 3 cases name no save: NR nInputDataFiles (correct_lfn 1350's `+=` on a loop element, which the map does not read
   yet: RWP-2), NR computingSite (assign_dispatch_data_blocks 398 hands the job to checkJobDestinationSE) and MR
   inputFileType (set_input_output_file_types 1137 keeps it in what it was handed); they say where the reading stopped.
+
+*Changed (P57's narrowing, 2026-11-22, walk w5's W5-c):* where the END is at the pass of a history row, the saves are
+narrowed to those reaching a writer of that row (`Rerun._row_writers`): an arm writing its value whose row
+precondition admits the state just before it in the row's status history, or, the row being the history's first, an
+arm making the row; a save reaches one by its own function, the one it flushes into (`flushed_in`: activateJobs'
+803 -> activateJob), or as one of the writer arm's own saves (the map's row_saves of the status at that arm:
+doBasicPostProcess sets a task 'done' and updateTask_JEDI's 1484 saves it -- NR-T-53655760 modificationTime's one
+save, which a first build said reached no writer).  NR-J nInputDataFiles' 'activated' at 01:32:24 follows 'defined' (Setupper's pass: correct_lfn's
+object INSERTed by activateJob at 86), so of activateJobs, keepJobs, storeJobs and updateJobs only activateJobs:803
+stays; NR-J cloud's 'pending' is the history's first, so the saves reaching insertNewJob stay (its 3200, and
+storeJobs' 455 -- the bulk way's executemany at 3732 that ran is asked of the map, X / Y).  Where none reaches a writer
+the saves stay, said with the writers they miss.  Not read: which caller hands activateJob a 'defined' or an
+'assigned' job (asked, W): after 'assigned' the 'activated' row is an activator's copy, the value saved in the
+'assigned' pass.
 
 *Shows:* H2's verdicts: P's reason, and "read with the other verdicts: a call reaching no writer of '<value>' left
 standing does not write it" for a positive of the second P; an attribute's END, the writes saving its row or what it

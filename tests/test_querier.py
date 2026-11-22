@@ -12809,6 +12809,88 @@ def test_an_attribute_end_names_the_writes_the_map_says_save_its_column(tmp_path
                                           "a call)) (KNOWN_ISSUES.md K41)"), got
 
 
+def test_p57_the_saves_narrow_to_those_reaching_a_writer_of_the_pass_s_history_row(tmp_path):
+    """P57 (walk w5's W5-c): the pass's history row 'activated' follows 'defined', and of the writers of 'activated'
+    only activateJob takes a row there (its row precondition assigned or defined; unThrottleUserJobs takes throttled
+    ones, ppEventServiceJob makes a new row): the saves are narrowed to those reaching it, their own function or the one
+    they flush into (activateJobs' 803 -> activateJob).  A row the history begins with is made: its writers are births
+    (insertNewJob's 'pending').  None reaching a writer: the saves stay, said with the writers they miss."""
+    out = _ok(_run(tmp_path, """
+        import asyncio, json, sys
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+
+        def save(owner, statement, tables, takes="all"):
+            return N(kind="hop", owner=owner, statement=statement, tables=tuple(tables), takes=takes, dropped=False,
+                     way="handed", via=("p/s.py:4",))
+
+        saves = [save("p/t.py::activateJobs", 803, ["jobsActive4"]), save("p/t.py::updateJobs", 667, ["jobsDefined4"], "changed"),
+                 save("p/t.py::keepJobs", 815, ["jobsDefined4"], "changed")]
+        # the status arms' own saves: doBasicPostProcess sets the status and updateTask's 1484 saves it
+        status_saves = {("p/pp.py::doBasicPostProcess", 10): [save("p/pp.py::doBasicPostProcess", 116, ["JEDI_Tasks"], "changed")]}
+        attr_saves = {"J.nInputDataFiles": saves,
+                      "J.modificationTime": [save("p/t.py::updateTask", 1484, ["JEDI_Tasks"], "changed"),
+                                             save("p/t.py::keepJobs", 815, ["jobsDefined4"], "changed")]}
+        sys.modules["bamboo.codemap.saves"] = N(row_saves=lambda fragment, subject, owner, line: (
+            status_saves.get((owner, line), []) if subject == "J.jobStatus" else attr_saves[subject], []))
+        junctions = [N(subject=a, owner="p/s.py::C.correct", branches=[N(line=5, rewrites_open=[N(why="row_key")])])
+                     for a in ("J.nInputDataFiles", "J.modificationTime")]
+        kfs = [N(owner="p/pp.py::doBasicPostProcess", statement=116, flushed_in="p/t.py::updateTask", flushed_lines=[1484]),
+               N(owner="p/t.py::activateJobs", statement=803, flushed_in="p/j.py::activateJob"),
+               N(owner="p/t.py::updateJobs", statement=667, flushed_in="p/c.py::updateJob"),
+               N(owner="p/t.py::keepJobs", statement=815, flushed_in="p/j.py::keepJob")]
+        mapdump._FRAGMENT[:] = [N(junctions=junctions, key_froms=kfs)]
+        rerun.key_froms = lambda: kfs
+
+        def said(history, subject="J.nInputDataFiles"):
+            got = rerun._store_unread(subject, "p/s.py::C.correct", 5, None, None, history)
+            return rerun.T.text(got) if got else ""
+
+        r = object.__new__(rerun.Rerun)
+        rerun.PT.history_of_class = lambda cls: N(subject="J.jobStatus") if cls == "J" else None
+        pre = lambda *values: ["jobStatus IN (" + ",".join(f"'{v}'" for v in values) + ")"]
+
+        async def writers(subject):
+            return [N(owner="p/j.py::activateJob", branches=[N(line=72, outcome="'activated'", row_precondition=pre("assigned", "defined"))]),
+                    N(owner="p/j.py::unThrottleUserJobs", branches=[N(line=1851, outcome="'activated'", row_precondition=pre("throttled"))]),
+                    N(owner="p/c.py::ppEventServiceJob", branches=[N(line=5175, outcome="'activated'", row_precondition=[])]),
+                    N(owner="p/c.py::insertNewJob", branches=[N(line=3066, outcome="'pending'", row_precondition=[])])]
+        r._writers_of = writers
+        rerun.birth_arm = lambda owner, b, subject: owner.endswith(("ppEventServiceJob", "insertNewJob"))
+        states = [{"time": "2026-11-15 01:32:24", "status": "defined"}, {"time": "2026-11-15 01:32:24", "status": "activated"},
+                  {"time": "2026-11-15 01:32:26", "status": "sent"}]
+        r.data = {"statuslog": {"states": states}}
+        after_defined = r._row_writers("J.nInputDataFiles", states[1])
+        r.data = {"statuslog": {"states": [{"time": "2026-11-14 09:10:23", "status": "pending"}]}}
+        first = r._row_writers("J.nInputDataFiles", {"time": "2026-11-14 09:10:23", "status": "pending"})
+        print(json.dumps({
+            "writers": [sorted(after_defined[0]), after_defined[1], after_defined[2], after_defined[3], sorted(first[0]), first[2]],
+            "narrowed": said(({("p/j.py::activateJob", 72)}, "activated", "defined", "J.jobStatus")),
+            "none": said(({("p/x.py::other", 1)}, "activated", "defined", "J.jobStatus")),
+            "a writer's own save": said(({("p/pp.py::doBasicPostProcess", 10)}, "done", "prepared", "J.jobStatus"),
+                                        "J.modificationTime"),
+            "no history": said(None)}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["writers"] == [[["p/j.py::activateJob", 72]], "activated", "defined", "J.jobStatus",
+                              [["p/c.py::insertNewJob", 3066]], ""], got
+    # a writer setting the status on an object it flushes into a callee's statement (doBasicPostProcess' 116 ->
+    # updateTask's 1484): that statement is the pass's save
+    assert got["a writer's own save"] == (
+        "; its row is written by t.py::updateTask:1484 (JEDI_Tasks), where the arm's value changed the column (it writes "
+        "the changed fields), the object handed via s.py:4; of the saves, only these reach pp.py::doBasicPostProcess, the "
+        "only writer(s) of 'done' on a row at 'prepared', the state before the pass's row in the row's history (their row "
+        "preconditions)"), got
+    assert got["narrowed"] == (
+        "; its row is written by t.py::activateJobs:803 (jobsActive4), the object handed via s.py:4; of the saves, only "
+        "these reach j.py::activateJob, the only writer(s) of 'activated' on a row at 'defined', the state before the "
+        "pass's row in the row's history (their row preconditions)"), got
+    assert got["none"].startswith("; its row is written by one of ") and got["none"].endswith(
+        "; none of them reaches x.py::other, the writer(s) of the pass's row 'activated' on a row at 'defined': its save is "
+        "on a way the map leaves open"), got
+    assert "only these reach" not in got["no history"] and "one of " in got["no history"], got
+
+
 _TURNS = """
 class Proxy:
     def __init__(self):
@@ -24681,7 +24763,8 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
                  {(mover, 5472): "refused"}),
                 ("a child", [rows], "jediTaskID=:jediTaskID", 3, {5499: None}, None),
                 ("a parameter too", [rows, N(kind="parameter", site_owner=mover, site_line=None)], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
-                ("another function's rows", [N(kind="rows", site_owner=f"{M}::other", site_line=5471)], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
+                ("another function's rows, its select not in the map",
+                 [N(kind="rows", site_owner=f"{M}::other", site_line=5471)], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
                 ("another column", [rows], "datasetID=:datasetID", 7, {5499: None}, None),
                 ("an arm with no KeyFrom", [rows], "jediTaskID=:jediTaskID", 7, {5499: None, 5600: None}, None)):
             rerun.mapdump.fragment = lambda sources=sources, term=term: fragment(sources, term)
@@ -24697,8 +24780,95 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
     assert got["a child, L2 refused"] == ("its arms write only rows its own select picks, and that select cannot pick the "
                                           "row: at 5471 (for 5499) L2 reads it refused for the row all the window, as said "
                                           "above; no arm of it wrote the row (P18)"), got
-    for name in ("a child", "a parameter too", "another function's rows", "another column", "an arm with no KeyFrom",
-                 "a child, refused on a call", "a child, another statement refused"):
+    for name in ("a child", "a parameter too", "another function's rows, its select not in the map", "another column",
+                 "an arm with no KeyFrom", "a child, refused on a call", "a child, another statement refused"):
+        assert got[name] is None, (name, got)
+
+
+def test_p18_a_mover_writing_an_object_keyed_by_another_functions_select_is_refused_by_its_restricts(tmp_path):
+    """SWR-2 (the map's b402017; my (d); walk w5's W5-a): datasetManager's FinisherThr.run sets jobStatus at 735 on the
+    jobs main hands it, which lockJobsForFinisher@900 picks (jobStatus=transferring, prodSourceLabel managed or test):
+    the KeyFrom is an object's (no term, attr JobSpec.PandaID) and its rows source another function's select, handed in
+    by calls.  The class's status is read by the row's whole status history before the window's end (a list picked
+    before the window is read too), where that history begins at a birth: a job never transferring cannot be one of
+    those rows -- refused, the select and the calls named.  A history cut before the birth is read for the window, as
+    a condition is.  One transferring before the window, a select not in the map, or an attr of another column:
+    nothing said.  A column a false condition names is said once."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        mover = "d.py::main.FinisherThr.run"
+        picker = "j.py::lockJobsForFinisher"
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.hand, r.hand_used, r.unanswered = [], "M2", {}, [], []
+        r.opened, r.ends, r.branches = [], [], []
+        label = {}
+        r._history_rows = lambda subject, q: None
+        r._held = lambda subject, q: ((True, q.observed) if subject == q.subject
+                                      else (subject == "JobSpec.prodSourceLabel", label.get("now")))
+        q = N(subject="JobSpec.jobStatus", observed="starting", end="it moved on",
+              moved=datetime.datetime(2026, 11, 14, 15, 11, 1))
+        rerun._identity_attrs = lambda cls: ["JobSpec.PandaID"]
+        rerun._plain = lambda owner: owner
+        rerun.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus") if cls == "JobSpec" else None
+
+        async def writers(subject):
+            return [N(owner="j.py::insertNewJob", branches=[N(line=3066, outcome="'pending'"), N(line=3060, outcome="'defined'")]),
+                    N(owner="j.py::resetDefinedJob", branches=[N(line=405, outcome="'defined'")]),
+                    N(owner="j.py::updateJobStatus", branches=[N(line=230, outcome="runtime(x)")])]
+        r._writers_of = writers
+        rerun.birth_arm = lambda owner, b, subject: owner.endswith("insertNewJob")
+        const = lambda v: N(kind="constant", constant=v, base="", needs=[], said="")
+        in_labels = N(node="equal", items=[], text="prodSourceLabel IN (:p1,:p2)", subject="JobSpec.prodSourceLabel",
+                      op="IN", values=[const("managed"), const("test")], settled=True)
+
+        def fragment(attr="JobSpec.PandaID", site_line=900, tree=False):
+            kf = N(owner=mover, statement=761, term="", attr=attr, writes={"JobSpec.jobStatus": [735]},
+                   sources=[N(kind="rows", site_owner=picker, site_line=900, via=["t.py:604", "d.py:793", "d.py:803"])])
+            entry = "prodSourceLabel IN (:p1,:p2)"
+            site = N(owner=picker, anchor=N(line_start=site_line), conditions=[entry] if tree else [],
+                     condition_trees=[N(entry=entry, tree=in_labels)] if tree else [],
+                     restricts=["JobSpec.jobStatus=transferring", "JobSpec.prodSourceLabel=managed",
+                                "JobSpec.prodSourceLabel=test"])
+            return N(key_froms=[kf], read_sites=[site])
+
+        born = [("2026-11-13 15:07:20", "pending"), ("2026-11-13 15:07:21", "defined"), ("2026-11-13 15:15:24", "starting")]
+        got = {}
+        for name, attr, line, states, now, tree in (
+                ("never transferring", "JobSpec.PandaID", 900, born, "managed", False),
+                ("a user job, the label a condition too", "JobSpec.PandaID", 900, born, "user", True),
+                ("a history cut before the birth", "JobSpec.PandaID", 900, born[2:], "managed", False),
+                ("a history cut at a value a reset writes too", "JobSpec.PandaID", 900, born[1:], "managed", False),
+                ("transferring before the window", "JobSpec.PandaID", 900,
+                 born[:2] + [("2026-11-13 15:10:00", "transferring")] + born[2:], "managed", False),
+                ("after the window's end only", "JobSpec.PandaID", 900, born + [("2026-11-14 16:00:00", "transferring")],
+                 "managed", False),
+                ("its select not in the map", "JobSpec.PandaID", 901, born, "managed", False),
+                ("another column", "JobSpec.jobsetID", 900, born, "managed", False)):
+            rerun.mapdump.fragment = lambda attr=attr, line=line, tree=tree: fragment(attr, line, tree)
+            r.data = {"statuslog": {"states": [{"time": t, "status": v} for t, v in states]}}
+            label["now"] = now
+            said = r._own_select_refuses(q, mover, {735: None})
+            got[name] = rerun.T.text(said) if said else None
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["never transferring"] == (
+        "its arms write only rows the selects their keys come from pick, and none can pick the row: lockJobsForFinisher@900, "
+        "its rows handed in by t.py:604 -> d.py:793 -> d.py:803 (for 735) asks JobSpec.jobStatus in ['transferring']; no "
+        "row of its status history before 2026-11-14 15:11:01 holds one (['defined', 'pending', 'starting']); no arm of it "
+        "wrote the row (P18)"), got
+    assert got["after the window's end only"] == got["never transferring"], got
+    # a history cut before the birth: the window's value, as a condition is read
+    for name in ("a history cut before the birth", "a history cut at a value a reset writes too"):
+        assert "asks JobSpec.jobStatus in ['transferring']; the row holds 'starting'" in got[name], (name, got)
+    # the label is said once, by its condition, not again by its pair
+    user = got["a user job, the label a condition too"]
+    assert user is not None and user.count("prodSourceLabel") == 1 and "prodSourceLabel IN (:p1,:p2)" in user, got
+    assert "asks JobSpec.jobStatus in ['transferring']; no row of its status history" in user, got
+    for name in ("transferring before the window", "its select not in the map", "another column"):
         assert got[name] is None, (name, got)
 
 

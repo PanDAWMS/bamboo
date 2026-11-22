@@ -2375,6 +2375,9 @@ def _bare(owner: str) -> str:
     return R.named(owner)
 
 
+#: a reading at hand (:meth:`Rerun._at_hand`) in ``_written_only_reading``: no subject is spelled so
+AT_HAND = "<at hand>"
+
 #: ``{id(a KeyFrom list): (the list, {bare owner: its records})}`` -- each list held so that its id is never another's
 _BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
 
@@ -2691,24 +2694,26 @@ def _status_before(states: list[dict], state: dict | None) -> dict | None:
     return max(before, key=lambda s: W.when(s.get("time_extended") or s["time"]), default=None)
 
 
-def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any) -> T.Said | str:
+def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any,
+                  history: tuple[set[tuple[str, int]], str, str, str] | None = None) -> T.Said | str:
     """What an attribute's END at *owner*:*line* leaves unread of its value reaching the row (KNOWN_ISSUES.md K41), by
     the map's branch of the arm: an attribute arm's row is written by a later statement or call, which is not read; an
     SQL arm (``REWRITE_NOT_ATTRIBUTE``) read on its caller's run (*via*) whose own function *fn* catches its statement's
     exception may have failed with the call returning.  Nothing for an SQL arm on its own run, whose path is read with
-    the statement's raise apart (``printed``'s E6), nor where the map has no branch of the arm."""
+    the statement's raise apart (``printed``'s E6), nor where the map has no branch of the arm.  *history*: the pass's
+    history row's writers (:meth:`Rerun._row_writers`), which the saves are narrowed by."""
     branch = next(iter(_branches_at(subject, owner, line)), None)
     if branch is None:
         return ""
     if not any(o.why == REWRITE_NOT_ATTRIBUTE for o in branch.rewrites_open or []):
-        return _row_saves_said(subject, owner, line) or T.Said("row-written-later-not-read")
+        return _row_saves_said(subject, owner, line, history) or T.Said("row-written-later-not-read")
     if via is None:
         return ""
     handler = H.leave(fn.node, f"call at {line}")[2]
     return T.Said("failure-caught-not-read", {"fn": fn.shown, "line": handler.lineno}) if handler is not None else ""
 
 
-def _row_saves_said(subject: str, owner: str, line: int) -> T.Said | None:
+def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tuple[str, int]], str, str, str] | None = None) -> T.Said | None:
     """P57 (the map's RWP-1, ``bamboo.codemap.saves.row_saves``): the writes that save an attribute arm's column on its
     row, said in place of K41's "not read" -- one of the arm's own function (``insertNewJob``'s 3082 -> its INSERT at
     3200 into jobsDefined4) or of a caller or callee holding the object (``extractCommon``'s 127 -> ``runImpl``'s
@@ -2733,6 +2738,35 @@ def _row_saves_said(subject: str, owner: str, line: int) -> T.Said | None:
     if not found:
         # no save named: K41's sentence, with where the map's reading of the object stopped where it says so
         return T.Said("row-written-later-not-followed", {"n": len(opened), "first": first}) if opened else None
+
+    # P57 (walk w5's W5-c): the saves reaching a writer of the pass's history row -- their own function, the one they
+    # flush into (activateJobs' 803 -> activateJob), or one of the writer's own saves or what those flush into
+    # (doBasicPostProcess's 'done' is saved by updateTask_JEDI's 1484) -- where some do and some do not
+    noted: T.Said | str = ""
+    if history is not None:
+        arms, value, before, status = history
+        writers = {o for o, _ in arms}
+        # a writer's save, and where it flushes the object into (doBasicPostProcess' 116 -> updateTask_JEDI's 1484)
+        theirs: set[tuple[str, Any]] = set()
+        for o, line in sorted(arms):
+            for s in saves.row_saves(fragment, status, o, line)[0]:
+                theirs.add((_bare(s.owner), s.statement))
+                for kf in _kfs_of(key_froms(), s.owner):
+                    if getattr(kf, "statement", None) == s.statement and getattr(kf, "flushed_in", ""):
+                        theirs |= {(_bare(kf.flushed_in), int(n)) for n in getattr(kf, "flushed_lines", None) or []}
+
+        def reaches(save: Any) -> bool:
+            return _bare(save.owner) in writers or (_bare(save.owner), save.statement) in theirs or any(
+                _bare(getattr(kf, "flushed_in", "") or "") in writers
+                for kf in _kfs_of(key_froms(), save.owner) if getattr(kf, "statement", None) == save.statement)
+
+        reaching = [save for save in found if reaches(save)]
+        named = {"value": value, "before": before, "writers": sorted(shown(w) for w in writers)}
+        if writers and reaching and len(reaching) < len(found):
+            found = reaching
+            noted = T.Said("saves-by-the-history" if before else "saves-by-the-birth", named)
+        elif writers and not reaching:
+            noted = T.Said("saves-reach-no-history-writer", named)
 
     by: dict[tuple[str, int], list[Any]] = {}
     for save in found:
@@ -2763,6 +2797,7 @@ def _row_saves_said(subject: str, owner: str, line: int) -> T.Said | None:
         return T.Said("saves-all-drop", {"saves": dropping})
     return T.Said("row-saved-by", {
         "saves": kept[0] if len(kept) == 1 else T.Said("saves-several", {"saves": kept}),
+        "history": noted,
         "dropping": T.Said("saves-dropping", {"saves": dropping}) if dropping else "",
         "open": T.Said("saves-open", {"n": len(opened), "first": first}) if opened else ""})
 
@@ -6197,7 +6232,8 @@ class Rerun:
                 said = T.Said("written-last-by-if-it-ran" if unshown else "written-last-by", {
                     "subject": q.subject, "observed": q.observed, "fn": site_fn.shown, "line": chosen.line, "via": via})
                 # what it leaves unread of the value reaching the row (KNOWN_ISSUES.md K41)
-                store = _store_unread(q.subject, chosen.candidate.owner, chosen.line, site_fn, w.via)
+                store = _store_unread(q.subject, chosen.candidate.owner, chosen.line, site_fn, w.via,
+                                      self._row_writers(q.subject, w.row) if w.row and not _f3(w.row) else None)
                 # P58: a count the map reads per a loop's elements, over the rows file's linked rows
                 counted = _counted_over_linked(q.subject, chosen.candidate.owner, chosen.line, str(q.observed), self.data)
                 # P71: the other positives writing the clock that H2 chose this one over, as premises
@@ -12967,37 +13003,165 @@ class Rerun:
         releaseThrottledTasks_JEDI's 3022 writes the tasks its 3028 picks, which its one call, through AtlasProdWatchDog,
         restricts to managed and test labels (NT-throttled-late: a user task).  None where an arm's key comes from
         anywhere else (a parameter, a caller's rows, a field), a select is not in the map, or none of its conditions is
-        read false and L2 did not read it refused: the mover is read as before (K15)."""
+        read false and L2 did not read it refused: the mover is read as before (K15).
+
+        SWR-2 (the map's b402017, x19f; my (d)): the key may be an object's (no term; the KeyFrom's ``attr`` names the
+        identity column) and its rows a select of another function, handed in by calls (the source's ``via``):
+        datasetManager's FinisherThr.run writes jobStatus at 735 on the jobs main hands it from lockJobsForFinisher@900,
+        which picks transferring jobs of managed and test labels.  A select's pairs every build restricts (its
+        ``restricts``) are read too, as judgement 3 reads them (:meth:`_pair_fails`: the status by the row's history
+        before the window's end, so a list a select picked before the window is read too): NJ-starting-late's job was
+        never transferring.  A condition tree is read for the window, as before (a premise for a select of another
+        function: its list is not kept past the window's start)."""
         cls = q.subject.partition(".")[0]
         idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
         here = _plain(owner)
-        selects: dict[int, list[int]] = {}
+
+        def column(kf) -> str:
+            if kf.term:
+                return _term_column(kf.term)
+            attr_cls, _, attr = (getattr(kf, "attr", "") or "").partition(".")
+            return attr.lower().replace("_", "") if attr_cls == cls else ""
+
+        selects: dict[tuple[str, int], list[int]] = {}
+        via: dict[tuple[str, int], list[str]] = {}
         for line in sorted(arms):
             keyed = [kf for kf in key_froms() if not getattr(kf, "reads", False) and _plain(kf.owner) == here
-                     and line in (kf.writes or {}).get(q.subject, []) and _term_column(kf.term) in idents]
+                     and line in (kf.writes or {}).get(q.subject, []) and column(kf) in idents]
             if not keyed:
                 return None
             for kf in keyed:
                 sources = list(kf.sources or [])
-                if not sources or any(s.kind != "rows" or _plain(s.site_owner) != here for s in sources):
+                if not sources or any(s.kind != "rows" or not s.site_owner for s in sources):
                     return None
                 for s in sources:
-                    selects.setdefault(int(s.site_line), []).append(line)
-        sites = {r.anchor.line_start: r for r in getattr(mapdump.fragment(), "read_sites", None) or [] if _plain(r.owner) == here}
-        refused = {line for (o, line), kind in (kinds or {}).items() if kind == "refused" and _plain(o) == here}
-        said: list[T.Said] = []
-        for line, lines in sorted(selects.items()):
-            if (site := sites.get(line)) is None:
-                return None
-            false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e, s=site: e in (s.conditions or []))
-            if false:
-                why = "; ".join(self._tree_words(e, leaves) for e, leaves in false)
-            elif line in refused:
-                why = T.text(T.Said("own-select-read-refused"))
-            else:
-                return None
-            said.append(T.Said("own-select-refuses", {"line": line, "arms": sorted(set(lines)), "why": why}))
-        return T.Said("own-selects-cannot-pick-the-row", {"selects": said}) if said else None
+                    at = (_plain(s.site_owner), int(s.site_line))
+                    selects.setdefault(at, []).append(line)
+                    via.setdefault(at, list(getattr(s, "via", None) or []))
+        sites = {(_plain(r.owner), r.anchor.line_start): r for r in getattr(mapdump.fragment(), "read_sites", None) or []}
+        refused = {(_plain(o), line) for (o, line), kind in (kinds or {}).items() if kind == "refused"}
+        status = getattr(PT.history_of_class(cls), "subject", "")
+
+        def pair_why(subject: str, values: set[str]) -> str | None:
+            # the class's status by the row's whole history before the window's end, where it is whole
+            if subject == status and (whole := self._status_history(subject, values, q)) is not None:
+                return whole[0]
+            return self._pair_fails(subject, values, q)
+
+        def judged() -> list[T.Said] | None:
+            said: list[T.Said] = []
+            for (where, line), lines in sorted(selects.items()):
+                if (site := sites.get((where, line))) is None:
+                    return None
+                false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e, s=site: e in (s.conditions or []))
+                # a column a false condition already names is not said again by its pair
+                told = {leaf.subject for _, leaves in false for leaf in leaves}
+                pairs = [f"asks {subject} in {sorted(values)}; {why}"
+                         for subject, values in sorted(_by_subject(getattr(site, "restricts", None) or []).items())
+                         if subject not in told and (why := pair_why(subject, values))]
+                if false or pairs:
+                    why = "; ".join([self._tree_words(e, leaves) for e, leaves in false] + pairs)
+                elif (where, line) in refused:
+                    why = T.text(T.Said("own-select-read-refused"))
+                else:
+                    return None
+                if where == here:
+                    said.append(T.Said("own-select-refuses", {"line": line, "arms": sorted(set(lines)), "why": why}))
+                else:
+                    said.append(T.Said("key-select-refuses", {"owner": where.rpartition("::")[2], "line": line,
+                                                              "via": via[(where, line)], "arms": sorted(set(lines)), "why": why}))
+            return said
+
+        # the reading decides whether the mover's logs are asked at all: it reads what is at hand (a clock condition of
+        # lockJobsForFinisher@900 asked modificationTime's writes otherwise)
+        said = self._at_hand(judged)
+        if not said:
+            return None
+        if all(where == here for where, _ in selects):
+            return T.Said("own-selects-cannot-pick-the-row", {"selects": said})
+        return T.Said("key-selects-cannot-pick-the-row", {"selects": said})
+
+    def _row_writers(self, subject: str, row: dict | None) -> tuple[set[tuple[str, int]], str, str, str] | None:
+        """P57 (walk w5's W5-c): the arms that may have written the pass's history row *row* -- an arm writing its value
+        whose row precondition (read as :func:`arms_of` reads it) admits the state just before it in the row's status
+        history; where none is before it, an arm making the row (:func:`birth_arm`), and a birth never where one is.
+        NR-J nInputDataFiles' 'activated' at 01:32:24 follows 'defined': of activateJob (assigned, defined),
+        unThrottleUserJobs (throttled), getTasksToExecCommand_JEDI (activated, throttled) and ppEventServiceJob (a new
+        row), only activateJob.  ``(arms as (function, line), value, before, the history's subject)``, *before* '' for
+        none; None where the class keeps no such history or *row* is not in it."""
+        history = PT.history_of_class(subject.partition(".")[0])
+        if not row or history is None or "status" not in row:
+            return None
+        states = list((self.data.get("statuslog") or {}).get("states") or [])
+        at = next((i for i, s in enumerate(states) if s is row or (s.get("time") == row.get("time")
+                                                                    and s.get("status") == row.get("status"))), None)
+        if at is None:
+            return None
+        before = str(states[at - 1].get("status")) if at > 0 else ""
+        value = str(row["status"])
+        column = history.subject.partition(".")[2].lower()
+        found: set[tuple[str, int]] = set()
+        for j in asyncio.run(self._writers_of(history.subject)):
+            for b in j.branches:
+                if str(b.outcome or "").strip("'\"") != value or b.line is None:
+                    continue
+                if birth_arm(j.owner, b, history.subject):
+                    if not before:
+                        found.add((_bare(j.owner), int(b.line)))
+                    continue
+                required = [rv for term in b.row_precondition or [] if (rv := required_values(term)) and rv[0] == column]
+                if before and not any(before not in values for _, values in required):
+                    found.add((_bare(j.owner), int(b.line)))
+        return found, value, before, history.subject
+
+    def _status_history(self, subject: str, values: set[str], q: Missed) -> tuple[str | None] | None:
+        """P18 (walk w5's W5-a): whether the row's status history before the window's end (``q.moved``) holds one of
+        *values* of the class's status *subject* -- ``(why,)``, *why* None where it does -- read whole, not over the
+        window alone, so a list a select picked before the window is read too: lockJobsForFinisher@900 picks
+        transferring jobs, and NJ-starting-late's job was pending, defined, assigned, activated, sent and starting, never
+        transferring.  None where the history is not whole for the row: no state, or its first state a value no arm
+        but one making the row writes (a history cut by its retention: NR-J nInputDataFiles' begins at 'defined', which
+        resetDefinedJob writes too).  Premises: every write of the status leaves its row (record_job_status_change; the
+        configuration's record_statuschange), and an arm writing a value it knows only at run time (the pilot's
+        reports) writes no birth's value."""
+        states = sorted(((_when(s.get("time_extended") or s["time"]), str(s.get("status")))
+                         for s in (self.data.get("statuslog") or {}).get("states") or []), key=lambda p: p[0])
+        held = [value for at, value in states if at < q.moved]
+        if not held:
+            return None
+        arms = [(j.owner, b) for j in asyncio.run(self._writers_of(subject)) for b in j.branches]
+        births = {str(b.outcome or "").strip("'\"") for owner, b in arms if birth_arm(owner, b, subject)}
+        others = {str(b.outcome or "").strip("'\"") for owner, b in arms if not birth_arm(owner, b, subject)}
+        if held[0] not in births or held[0] in others:
+            return None
+        if any(value in values for value in held):
+            return (None,)
+        return (f"no row of its status history before {q.moved:%Y-%m-%d %H:%M:%S} holds one ({sorted(set(held))})",)
+
+    def _at_hand(self, read: Callable[[], Any]) -> Any:
+        """*read* as a try that asks no log and keeps nothing it said, as I-4's try reads (:meth:`_written_only_before`):
+        no timeline is built under it (:meth:`_timeline` reads ``_written_only_reading``), and the lines, asks and
+        once-marks it made are dropped."""
+        reading: set[str] = self.__dict__.setdefault("_written_only_reading", set())
+        said_lines: list = self.__dict__.setdefault("lines", [])
+        unanswered: list = self.__dict__.setdefault("unanswered", [])
+        lines, asks = len(said_lines), len(unanswered)
+        once = [(s, set(s)) for s in (getattr(self, "windows_said", None), self.__dict__.get("_timelines_told"))
+                if s is not None]
+        told_before = "_timelines_told" in self.__dict__
+        added = AT_HAND not in reading
+        reading.add(AT_HAND)
+        try:
+            return read()
+        finally:
+            if added:
+                reading.discard(AT_HAND)
+            del said_lines[lines:]
+            del unanswered[asks:]
+            for marks, before in once:
+                marks.intersection_update(before)
+            if not told_before:
+                self.__dict__.pop("_timelines_told", None)
 
     def _caller_absent(self, c: Caller, up: Callers, to_hand: list[str], asking: W.Asking, holes: dict, moving: list | None = None):
         """U2 where no pass of the caller *c* took the row in the window: judgement 3 for it -- it did not run on the row
