@@ -2068,16 +2068,19 @@ def _container_changes(
     one outside the corpus *library* says (:data:`callfacts.LIBRARY_METHODS`).  By the key where it names one --
     ``pop`` and ``setdefault`` of a literal, ``update`` of a dict literal and keywords -- else of any key; with what
     it puts where one argument is put as an element or as its elements (``append(v)``, ``extend(vs)``,
-    ``WeightedLists.add(weight, list_data)``); on a part of the object (*inner*, its step), a change inside it.
-    Another method changes nothing."""
+    ``WeightedLists.add(weight, list_data)``); on a part of the object (*inner*, its step), a change inside it, with
+    what it puts there where it puts one argument so.  Another method changes nothing."""
     method = call.func.attr  # type: ignore[attr-defined]
     said = library or callfacts.by_name(method)
     if said is None or not said.changes:
         return []
     line = call.lineno
-    if inner is not None:
-        return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func)]
     put = _put_value(said, call)
+    if inner is not None:
+        # What a part's method puts is read as a put's is: ``return_map[k].append(x)`` puts x into the part.
+        if put is not None:
+            return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func, value=put[0], element=put[1])]
+        return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func)]
     if put is not None:
         return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, value=put[0], element=put[1])]
     first = call.args[0] if call.args else None

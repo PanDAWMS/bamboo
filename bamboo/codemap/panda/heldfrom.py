@@ -49,7 +49,7 @@ from __future__ import annotations
 import ast
 import re
 import weakref
-from typing import Any, Iterable, NamedTuple, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from bamboo.codemap import callfacts, evaluate, pathcond, values
 from bamboo.codemap.astwalk import walk
@@ -334,6 +334,30 @@ class _Change(NamedTuple):
     value_text: str = ""
     #: :attr:`HeldChange.key_text`.
     key_text: str = ""
+    #: What a change inside a part of the value puts, read only when asked (:func:`_put_value_of`): a step taken past
+    #: an element it is carried onto (:func:`_on_element`), or a record saying that element's put.
+    pending: Optional[Callable[[], tuple[_Way, ...]]] = None
+
+
+def _once(read: Callable[[], tuple[_Way, ...]]) -> Callable[[], tuple[_Way, ...]]:
+    """*read*, run the first time it is asked and its answer kept."""
+    held: list[tuple[_Way, ...]] = []
+
+    def once() -> tuple[_Way, ...]:
+        if not held:
+            held.append(read())
+        return held[0]
+
+    return once
+
+
+def _put_value_of(change) -> tuple:
+    """The ways of what *change* (a :class:`_Change` or a :class:`HeldChange`) puts: its value, or the pending one read
+    now."""
+    if change.value:
+        return tuple(change.value)
+    pending: Optional[Callable[[], tuple[_Way, ...]]] = getattr(change, "pending", None)
+    return pending() if pending is not None else ()
 
 
 def _stop(stop: str, name: str = "", what: str = "", at: str = "") -> _Way:
@@ -342,16 +366,43 @@ def _stop(stop: str, name: str = "", what: str = "", at: str = "") -> _Way:
 
 def _own_level(change: _Change) -> _Change:
     """*change*, with the ways of the value it stores carrying no changes of their own: a record of a record,
-    repeated at every level wherever the value is put.  What it drops is said (:func:`_uncarried`)."""
+    repeated at every level wherever the value is put -- but a container made empty, whose puts are all it holds
+    (:func:`_holds_puts`).  What it drops is said (:func:`_uncarried`)."""
+    if change.pending is not None:
+        pending = change.pending
+        return change._replace(pending=_once(lambda: _without_changes(pending())))
     return change._replace(value=_without_changes(change.value))
 
 
 def _without_changes(ways: Iterable[_Way]) -> tuple[_Way, ...]:
-    """*ways* carrying no changes of their own, and a stop for each whose dropped changes may have changed it."""
+    """*ways* carrying no changes of their own -- a container made empty its puts, read so in turn
+    (:func:`_holds_puts`) --, and a stop for each whose dropped changes may have changed it."""
     ways = tuple(ways)
-    return tuple(way._replace(changes=()) for way in ways) + tuple(
-        stop for way in ways for stop in _uncarried(way)
-    )
+    kept = tuple(way._replace(changes=tuple(map(_own_level, way.changes)) if _holds_puts(way) else ()) for way in ways)
+    return kept + tuple(stop for way in ways if not _holds_puts(way) for stop in _uncarried(way))
+
+
+def _holds_puts(way: _Way) -> bool:
+    """Whether *way* ends at a container made empty, whole: what it holds is what its changes put and nothing else, so a
+    value stored that is one carries its changes as an object a corpus class builds carries its own (:meth:`_made`):
+    ``getTasksToBeProcessed_JEDI``'s ``return_map = {}``, filled by ``return_map[jediTaskID] = []`` and
+    ``return_map[jediTaskID].append((task_spec, cloudName, input_chunk))``, put into ``return_list`` by its items."""
+    return way.kind != _STOP and bool(way.made_empty) and not way.through and not way.steps
+
+
+def _on_element(change, key: Optional[str]):
+    """*change* (a :class:`_Change` or a :class:`HeldChange`), a container's change inside one of its parts, as the
+    part's own where it is the part *key* names (``None``: any part) and puts a value there: an inner put becomes a
+    put of the part (``return_map[k].append(x)`` puts x into ``return_map[k]``); any other as it is."""
+    if change.kind != CHANGE_INNER or not (change.value or getattr(change, "pending", None)) or (
+        change.what not in callfacts.PUTTING
+    ):
+        return change
+    if change.key not in (changes_mod.EVERY, "[*]") and key is not None and change.key != key:
+        return change
+    if isinstance(change, HeldChange):
+        return change.model_copy(update={"kind": CHANGE_METHOD, "key": changes_mod.EVERY})
+    return change._replace(kind=CHANGE_METHOD, key=changes_mod.EVERY)
 
 
 def _uncarried(way: _Way) -> tuple[_Way, ...]:
@@ -615,11 +666,11 @@ def _put_values(puts: list["_Change"], way: _Way, select: Optional[tuple[str, st
     its put (*via*) after *way*'s route, carrying what may change an element in the container (:func:`_joined`,
     :func:`_taken`).  Taken by a selection by a computed key (*select*, :func:`_selected`), each keyed with the key
     its put put it under, where that key is a constant."""
-    kept = tuple(one for one in way.changes if one.kind in _ELEMENT_CHANGES)
     found = []
     for one in puts:
         key = _put_key(one) if select is not None else None
-        for value in one.value:
+        kept = tuple(_on_element(change, one.key) for change in way.changes if change.kind in _ELEMENT_CHANGES)
+        for value in _put_value_of(one):
             if value.kind != _STOP:
                 value = value._replace(
                     route=way.route + one.via + value.route,
@@ -765,7 +816,9 @@ _HOLDS_ELEMENTS_AT = {
 def _puts_at(change, step: str) -> bool:
     """Whether *change* (a :class:`_Change` or a :class:`HeldChange`), of a container, puts a value it reads that
     the element step *step* may take: a method's put or an item's store, under any key or under the step's."""
-    if not change.value or change.kind not in (CHANGE_METHOD, CHANGE_STORE) or change.key.startswith("."):
+    if not (change.value or getattr(change, "pending", None)) or change.kind not in (CHANGE_METHOD, CHANGE_STORE) or (
+        change.key.startswith(".")
+    ):
         return False
     return step == "[*]" or change.key == changes_mod.EVERY or step == f"[{change.key}]"
 
@@ -775,7 +828,7 @@ def _puts_unread(change) -> bool:
     a call not read, a put or an item's store with no value (``xs.append(*ys)``, ``d[k] += 1``)."""
     if change.kind in (CHANGE_ESCAPED, CHANGE_UNREAD):
         return True
-    if change.value:
+    if change.value or getattr(change, "pending", None):
         return False
     return (change.kind == CHANGE_METHOD and change.what in callfacts.PUTTING) or (
         change.kind == CHANGE_STORE and not change.key.startswith(".")
@@ -809,11 +862,28 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
         for value in values
         for stepped in ([value] if value.kind == _STOP else _then(value, rest, fall_back=False))
     ]
-    if any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]"):
-        found.append(way)
-    if values and not found:
+    if values and not found and not (
+        any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]")
+    ):
         found = _then(values[0], rest)
+    if way.paths:
+        # The end sits at parts of the value read: what its puts put sits there too, not at the value whole.
+        found = [placed for path in way.paths for placed in (found if path == "()" else _at(path, found))]
+    if any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]"):
+        # The container stays a way too -- a put not read, a mapping's key --, its puts' values said by the ways
+        # beside it: the record keeps where and how each put was made, not the values again.  A value stored in it
+        # may be a container made empty keeping its own puts (:func:`_holds_puts`): a broker's map of candidate
+        # lists left beside its read elements held each list's every tuple again.
+        found.append(way._replace(changes=tuple(_valueless(one) for one in way.changes)))
     return found
+
+
+def _valueless(change: "_Change") -> "_Change":
+    """*change*, a put whose value the ways beside its container already say, with its value left out (unread, where
+    it is a pending one)."""
+    if change.kind in (CHANGE_METHOD, CHANGE_STORE) and (change.value or change.pending is not None):
+        return change._replace(value=(), pending=None)
+    return change
 
 
 def held_elements(source: HeldSource, step: str) -> tuple[list[HeldSource], bool]:
@@ -825,12 +895,14 @@ def held_elements(source: HeldSource, step: str) -> tuple[list[HeldSource], bool
     if not source.made_empty or source.steps or source.through or not step.startswith("["):
         return [], True
     puts = [one for one in source.changes if _puts_at(one, step)]
-    kept = [one for one in source.changes if one.kind in _ELEMENT_CHANGES]
     values = [
         value.model_copy(
             update={
                 "route": [*value.route, *reversed(one.via), *source.route],
-                "changes": [*value.changes, *kept],
+                "changes": [
+                    *value.changes,
+                    *(_on_element(change, one.key) for change in source.changes if change.kind in _ELEMENT_CHANGES),
+                ],
                 "chosen": list(dict.fromkeys([*value.chosen, *source.chosen])),
             }
         )
@@ -2174,21 +2246,14 @@ class _Reader:
                 continue
             seen.add(mark)
             value: tuple[_Way, ...] = ()
+            pending: Optional[Callable[[], tuple[_Way, ...]]] = None
             if one.value is not None and isinstance(one.func, _FUNCTIONS):
-                read = self._safely(one.value, one.value, one.file, one.func)
-                if one.element:
-                    read = self._stepped(read, one.element)
-                value = tuple(
-                    way._replace(changes=tuple(map(_own_level, way.changes)))
-                    if way.kind == KEY_OBJECT
-                    else way._replace(changes=())
-                    for way in read
-                ) + tuple(
-                    stop
-                    for way in read
-                    if way.kind != KEY_OBJECT
-                    for stop in _uncarried(way)
-                )
+                if one.kind == CHANGE_INNER:
+                    # Read only where an element it puts into is read past: every logger's buffer append and every
+                    # broker's candidate tuple would otherwise be read for each way holding the container.
+                    pending = _once(self._put_value_later(one))
+                else:
+                    value = self._put_value(one)
             made.append(
                 _Change(
                     f"{one.file}:{one.line}",
@@ -2199,9 +2264,32 @@ class _Reader:
                     value,
                     _value_text(one.value),
                     one.key_text,
+                    pending,
                 )
             )
         return tuple(made)
+
+    def _put_value_later(self, one: changes_mod.ObjectChange) -> Callable[[], tuple[_Way, ...]]:
+        """:meth:`_put_value` of *one*, to be read when asked."""
+
+        def later() -> tuple[_Way, ...]:
+            return self._put_value(one)
+
+        return later
+
+    def _put_value(self, one: changes_mod.ObjectChange) -> tuple[_Way, ...]:
+        """The ways of what the change *one* stores or puts, as :meth:`_made` keeps them: an object's and a container
+        made empty's own changes one level down (:func:`_own_level`), any other's dropped and said."""
+        assert one.value is not None and isinstance(one.func, _FUNCTIONS)
+        read = self._safely(one.value, one.value, one.file, one.func)
+        if one.element:
+            read = self._stepped(read, one.element)
+        return tuple(
+            way._replace(changes=tuple(map(_own_level, way.changes)))
+            if way.kind == KEY_OBJECT or _holds_puts(way)
+            else way._replace(changes=())
+            for way in read
+        ) + tuple(stop for way in read if way.kind != KEY_OBJECT and not _holds_puts(way) for stop in _uncarried(way))
 
     def after(
         self,
@@ -3815,7 +3903,12 @@ def _annotation(func: ast.AST, name: str) -> Optional[ast.expr]:
 
 
 def _change_said(change: _Change) -> HeldChange:
-    value, stops = _said(list(change.value))
+    """*change* as a record says it.  What a change inside a part of the value puts (``weightMap[w].append(x)``) is
+    said where an element is taken -- the part's own put there (:func:`_on_element`), the way through it read on --,
+    not on the container: there it says only which part changed and how.  Every logger object's ``msgBuffer`` append
+    of each message, and a broker's map of candidate tuples on every way left at the map, would otherwise copy each
+    put's value into every record holding the container."""
+    value, stops = _said(list(_put_value_of(change))) if change.kind != CHANGE_INNER else ([], [])
     return HeldChange(
         at=change.at,
         kind=change.kind,

@@ -646,7 +646,8 @@ def test_an_element_of_a_list_filled_by_append_is_what_was_appended(
         ),
     }
     assert not any(one.made_empty for one in bound.sources)
-    # A put whose value is not read (``extend(*more)``) leaves the list's own end too.
+    # A put whose value is not read (``extend(*more)``) leaves the list's own end too -- saying where and how each put
+    # was made, the append's value said by the way beside it (``2``), not again on the list.
     (extra,) = _field(built, READER_CLASS, "extra").bindings
     assert _ends(extra.sources) == {
         ("constant", "2", "", (), (_at(QUEUE, "Q3"),)),
@@ -655,7 +656,7 @@ def test_an_element_of_a_list_filled_by_append_is_what_was_appended(
     (kept,) = [one for one in extra.sources if one.kind == "unknown"]
     assert kept.made_empty == "collection"
     assert [(one.what, len(one.value)) for one in kept.changes] == [
-        ("append", 1),
+        ("append", 0),
         ("extend", 0),
     ]
 

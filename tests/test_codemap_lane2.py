@@ -370,3 +370,47 @@ def test_a_callers_print_of_a_part_of_the_value_says_the_part(tmp_path):
     assert [(one.at, one.hole, one.expression, one.steps) for one in found.printed] == [
         (f"{rel}:6", 0, "taskSpec.vo", [".vo"])
     ]
+
+
+def test_a_value_put_in_a_list_a_map_holds_reads_back_to_what_was_put(tmp_path):
+    """getTasksToBeProcessed_JEDI's shape, read on past the map and the list stored in it: the cloud each tuple holds
+    is the getter's parameter (ask H's second part).  The list the map stores keeps its puts as the map's value, and
+    the append on the map's item puts into that list."""
+    found = _handed(tmp_path, "doGenerate", "cloudName")
+
+    reached = [(one.kind, one.name, one.site_owner.rpartition("::")[2]) for one in found.sources if one.kind == "parameter"]
+    assert reached == [("parameter", "cloudName", "getTasks_JEDI")]
+    # Not the tuple's other elements: the list stored at the pair's [1] is read there, not at the pair whole.
+    assert not [one for one in found.sources if one.kind in ("call", "constant", "object")]
+
+
+_INNER_PUTS = """
+class Broker:
+    def run(self, sites, logger):
+        weightMap = {}
+        for site in sites:
+            if site.weight not in weightMap:
+                weightMap[site.weight] = []
+            weightMap[site.weight].append((site, f"ok {site.name} by {logger}"))
+        self.use(weightMap)
+
+    def use(self, candidates):
+        pass
+"""
+
+
+def test_a_change_inside_a_part_records_no_value_on_the_container(tmp_path):
+    """``weightMap[w].append((site, msg))`` says which part changed and how on the map's way; what it puts is said only
+    where an element is taken past the map -- every logger buffer and broker map would otherwise copy each put's value
+    into every record holding the container."""
+    rel = "pandajedi/jedibrokerage/Broker.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: _INNER_PUTS})
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "use")
+    with sql.across_calls(calls):
+        _guards, parameters, *_rest = heldfrom.guard_froms([], [], trees, calls, record, parameters=[(rel, target, "candidates")])
+    (found,) = [one for one in parameters if one.parameter == "candidates"]
+    changes = [change for source in found.sources for change in source.changes]
+    assert {(change.kind, change.what) for change in changes} >= {("store", ""), ("inner", "append")}
+    assert all(not change.value for change in changes if change.kind == "inner")
+    assert [one.name for change in changes if change.kind == "store" for one in change.value] == ["[]"]
