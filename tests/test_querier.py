@@ -19681,6 +19681,38 @@ class C:
 """
 
 
+def test_p32_a_selection_marked_by_no_key_and_read_by_h_is_an_unkeyed_selector(tmp_path):
+    """P32 (the investigator's u3 MT-scouting-stuck 1; walk w2): a mover whose selection holds a term H reads and whose
+    runs' marks hold no hole of the class's identity (prepareTasksToBeFinished_JEDI's ``< vo=… label=… >``) is an unkeyed
+    selector: S1 hands it to S2 rather than ruling it out by judgement 3.  Not where a mark holds the key, no run is
+    marked, or no H term is read."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            from bamboo.querier import rerun as RR
+
+            RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+            marks = {"vo label": [N(key=[N(columns=[]), N(columns=[])])],
+                     "keyed": [N(key=[N(columns=["JediTaskSpec.jediTaskID"])])], "none": []}
+            got = {}
+            for name, runs in marks.items():
+                for terms in ([N(polarity="NOT EXISTS")], []):
+                    q = RR.Rerun.__new__(RR.Rerun)
+                    q._hop_terms = lambda owner, subject, terms=terms: terms
+                    RR.R._prints_of = lambda owner, lines=(), runs=runs: N(runs=runs)
+                    got[f"{name}, {'term' if terms else 'no term'}"] = q._unkeyed_selector("t.py::sel", [10], "JediTaskSpec.status")
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"vo label, term": True, "vo label, no term": False, "keyed, term": False, "keyed, no term": False,
+                   "none, term": False, "none, no term": False}, got
+
+
 def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_and_the_key_s_pushes(tmp_path):
     """P21 (the investigator's u2 NT-pending-late 3; the map's message_edges): a column of the question's row written in
     the stay by functions a message's receiver reaches is said with the receiver, the type, its senders, and the key's

@@ -580,6 +580,17 @@ the map's x18o), is not known (held None, "the lines before the arm(s) at [...] 
 not show is the written row's (<why>): not known"), not a whole read naming none (held False).  The verdict is the
 same -- the logs are not asked either way -- the reason and the side it counts to (a map-side tie, not PanDA's) differ.
 
+*Changed (P32, 2026-11-22, the investigator's u3 MT-scouting-stuck 1 and walk w2):* a mover found with no run of the
+key is no longer ruled out (judgement 3) or left (K19) where it is a selection whose runs' marks hold no hole of the
+class's identity and whose statement H reads a term of (`Rerun._unkeyed_selector`).  prepareTasksToBeFinished_JEDI's
+mark is `< vo=… label=… >`, and it prints the key only where it takes the row (3766), so a search by the key finds no
+pass that did not take it.  Such a mover goes to S2, which finds no keyed pass and reads what the selection waits on
+(K77's H, stuck).  The other movers are read as before.  The premise: its passes ran in the window.  The records of
+its key-less passes are not asked here.  It applies to a stuck question's S1 alone.  A late question's L2 handed such
+a mover on, and S2 then ruled it out by its keyed passes ("no pass ... with the key in the stay", K15) before
+reaching its H.  That said again what judgement 3 had said, and on q32 it only added a branch to NT-ready-late and
+NT-throttled-late.
+
 ### K25. S1 does not follow a function that prints nothing of its own, and H2 stops where no writer has a log
 
 A function the map has no prints of its own for (`prints_nothing`) has no run of its own in a log, so S1 does not

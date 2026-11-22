@@ -9590,6 +9590,18 @@ class Rerun:
             entry["verdict"] = "not-searched"
         elif missed:
             entry["verdict"] = "asks-unanswered"
+        elif getattr(self, "hop", "") == "S1" and self._unkeyed_selector(owner, lines, subject):
+            # P32 (the investigator's u3 MT-scouting-stuck 1; walk w2): a selection whose runs' marks hold no key
+            # prints the key only where it takes a row, so no run of the key is no sign it did not run; what its
+            # selection waits on is read instead (S2's stuck H).  A stuck question's S1 alone: a late question's S2
+            # rules such a mover out by its keyed passes before its H (K15's "no pass ... in the stay"), which would
+            # say the same as judgement 3 here
+            said = T.Said("unkeyed-selector-read-by-its-terms", {"name": name})
+            entry["verdict"] = "unkeyed"
+            entry["reasons"].append({"code": "P32", "record": said})
+            self.say(f"  {name}: {T.text(said)}")
+            return Passes(owner, to_hand, list(arms.values()), key, searched, owners, subject=subject,
+                          entries=_entries_of(writers, owner)), missed
         else:
             # not followed; ruled out only where judgement 3's premises all hold (build order 2)
             over: T.Said | str = T.Said("over-the-whole-window") if searched is not asking else ""
@@ -16735,6 +16747,17 @@ class Rerun:
         if not sites:
             return []
         return [t for t in HOP.subquery_terms(sites, owner, subject, self.args.observed) if t.polarity == "NOT EXISTS"]
+
+    def _unkeyed_selector(self, owner: str, lines, subject: str) -> bool:
+        """P32: *owner* selects *subject*'s rows with a term H reads (:meth:`_hop_terms`), and its runs are marked
+        (the map's ``FunctionPrintsNode.runs``) by no hole holding the class's identity -- prepareTasksToBeFinished_JEDI's
+        ``< vo=… label=… >``: a pass prints the key only where it takes the row (3766), so a search by the key finds no
+        pass that did not.  False for a function with no marked run, or one whose mark holds the key."""
+        if not self._hop_terms(owner, subject):
+            return False
+        runs = getattr(R._prints_of(owner, lines), "runs", None) or []
+        ident = set(_identity_attrs(subject.partition(".")[0]))
+        return bool(runs) and bool(ident) and not any(ident & set(k.columns or []) for r in runs for k in r.key or [])
 
     def _row_of(self, cls: str) -> dict:
         """The rows file's row of the class: the one its ``classes`` says is of it (A1 answers a row of a class)."""

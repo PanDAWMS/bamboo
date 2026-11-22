@@ -879,6 +879,9 @@ TEMPLATES: dict[str, str] = {
     "from-the-last-part-by-key": " from {start}, the window's last part, which alone is asked of a writer that takes a row by its key (KNOWN_ISSUES.md K16)",
     # bundle G, G-3: the stay's start, where a writer taking the row by its key may have run as the call that began it did
     "the-stay-s-start-by-key": "from {start} to {end}, the stay's start, where a writer taking the row by its key may have run as the call that began the stay did (G-3)",
+    "unkeyed-selector-read-by-its-terms": ("its runs' marks hold no key: it prints the key only where it takes the row, "
+                                           "so no run of the key is no sign it did not run; what its selection "
+                                           "waits on is read instead (P32)"),
     "did-not-run-judgement-3": "no run of its own found in {to_hand}{over}: it did not run (judgement 3)",
     "no-run-found-not-ruled-out": "no run of its own found in {to_hand}{over}: not followed, though not ruled out (KNOWN_ISSUES.md K19)",
     # a mover's reasons (MT, L2)
