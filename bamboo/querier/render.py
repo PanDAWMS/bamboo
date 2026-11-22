@@ -915,6 +915,14 @@ TEMPLATES: dict[str, str] = {
                                                     "the selection at {line} returns the row from {turn}, and the first "
                                                     "turn on it came {after} after (P9)"),
     "combination-until-the-last": "until the one at {last}, which went on to it",
+    # P89 (the investigator's u24 W20): turns read, the branch not ended by them
+    "combination-turns-unanchored": ("{caller}'s {n} turn(s) on the row's combination from {first} to {last} are read "
+                                     "(said above), and do not end the branch: {why} (P9)"),
+    "combination-no-one-selection": "{n} selection(s) of aggregate rows by {caller} in the map, so when it began to return the row is not read",
+    "combination-first-turn-unfollowed": "the first turn is not read to follow the selection at {line} beginning to return the row ({turn})",
+    "combination-turns-unread": "a turn's way out is not read",
+    "combination-turns-went-on-else": "the turns going on to the call are not the last one alone ({went:join=, })",
+    "combination-turns-went-on-stuck": "a turn went on to the call ({went:join=, }) though the value stayed",
     "combination-to-the-window-end": "to the window's end {end}",
     "did-not-run-judgement-3": "no run of its own found in {to_hand}{over}: it did not run (judgement 3)",
     "no-run-found-not-ruled-out": "no run of its own found in {to_hand}{over}: not followed, though not ruled out (KNOWN_ISSUES.md K19)",

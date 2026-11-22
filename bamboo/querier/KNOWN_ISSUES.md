@@ -2813,6 +2813,12 @@ lines held none of the combination before; now its 29 turns are read and the bra
 time limit, 14 skipped for another job's recent activity, the last going on to 1179).  The test's records are split by
 `records.PREFIX` now; they were whole messages, which hid this.
 
+*Changed (P89, the investigator's u24 W20, 2026-11-22):* where the turns are read and said but do not end the branch,
+it stops on what of them is not read -- no one aggregate selection of the caller in the map (MJ-starting-late's 8
+turns on pin d), the first turn not tied to that selection beginning to return the row, a turn's way out not read, or
+the turns going on to the call not the last alone (a stuck value: one going on at all) -- not on K55's "a pass of main
+on the row ... none found", which the same output's turns contradicted.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

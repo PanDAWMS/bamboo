@@ -22135,6 +22135,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
                 got = r._combination_turns(RR.Caller("c.py::main", [1179], 2, "key"), up, [1179])
             except RuntimeError as e:
                 got = str(e)
+            # P89: turns read but the branch not ended by them -- the words to stop on
+            got = got if isinstance(got, (bool, str)) else T.text(got)
             return [got, [s if isinstance(s, str) else T.text(s) for s in said], [T.text(e) for e in ended]]
 
         out = {"late": run(), "asks": asked[:]}
@@ -22165,9 +22167,13 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
     # one ask, every machine: the text each of the loop's prints begins with
     assert got["asks"] == [[None, ["-> rebro for JEDI task", "-> skip wait for normal timelimit=", "rebro:",
                                    "total combinations ="]]], got
-    assert got["pass cut"] == [False, True], got
+    # P89 (the investigator's u24 W20): the turns are read, so a branch they do not end stops on what is not read of
+    # them, not on K55's "none found"
+    head = "main's 3 turn(s) on the row's combination from 2026-01-01 03:00:00 to 2026-01-01 04:20:00 are read (said above), and do not end the branch: "
+    assert got["pass cut"] == [head + "a turn's way out is not read (P9)", True], got
     assert got["lines not recorded"] == "stop with 1 ask(s)", got
-    assert got["stuck"] == [False, []] and got["first turn late"] is False, got
+    assert got["stuck"] == [head + "a turn went on to the call (2026-01-01 04:20:00) though the value stayed (P9)", []], got
+    assert got["first turn late"].startswith(head + "the first turn is not read to follow the selection at 1056 "), got
 
 
 def test_w13_a_flush_of_an_objects_changed_fields_writes_the_status_only_where_its_pass_set_it(tmp_path):

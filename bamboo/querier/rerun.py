@@ -13193,8 +13193,12 @@ class Rerun:
                          f"holding the key is in the window searched whole: none of them is the call; it is at {left} (P9)")
         if [k for k, p in premises.items() if not p["held"]] == ["prints"] and self._keyed_turn(c, up, moving):
             return None
-        if [k for k, p in premises.items() if not p["held"]] == ["prints"] and self._combination_turns(c, up, calls):
-            return None
+        if [k for k, p in premises.items() if not p["held"]] == ["prints"] and (
+                turns := self._combination_turns(c, up, calls)):
+            if turns is True:
+                return None
+            # the turns are read: the branch stops on what of them is not (P89), not on "none found"
+            self.need(turns, False, "P9")
         self.need(T.Said("a-pass-of-the-caller-on-the-row", {"caller": func, "start": start, "end": end, "failing": failing}),
                   not failing, "K55")
         self.say(f"{func} did not run on the row from {start} to {end}: {'; '.join(T.text(p['why']) for p in premises.values())}")
@@ -13239,7 +13243,7 @@ class Rerun:
             got += list(log.records)
         return got, missed
 
-    def _combination_turns(self, c: Caller, up: Callers, calls: list[int]) -> bool:
+    def _combination_turns(self, c: Caller, up: Callers, calls: list[int]) -> bool | T.Said:
         """P9's rest (out/gm/qk-design.md, the section on P9's rest, delegated design; the investigator's u1
         NJ-defined-late 6 and walk w2): U2 asked the caller *c* by the row's key alone and found no pass, and its call
         (*calls*, the ones P9 left) sits in a loop (``LoopTarget``) every turn of which prints a line whose holes the map
@@ -13259,8 +13263,10 @@ class Rerun:
         hole's value against the row's own (1133's maxModificationTime, MAX of creationTime over the combination: later
         than the row's, a row made later was in it).  An END where every turn in the window is read, the last went on to
         the call and no other did (late; none did, stuck), and the first came within the longest gap between turns after
-        the caller's one selection of aggregate rows began to return the row (:meth:`_turn`); else said, and False.  An
-        ask no record answers is a stop with the asks.  False where the loop, the line or a held column is not read."""
+        the caller's one selection of aggregate rows began to return the row (:meth:`_turn`); else, the turns read and
+        said, the words of what of them is not read, for the caller to stop on (P89, the investigator's u24 W20: not
+        K55's "none found").  An ask no record answers is a stop with the asks.  False where the loop, the line or a
+        held column is not read, or no turn is found."""
         q = getattr(self, "_missed_q", None)
         fragment = mapdump.fragment()
         if q is None or q.subject != up.subject or fragment is None or not _turns_read(fragment):
@@ -13441,18 +13447,28 @@ class Rerun:
             "gap": f"{_minutes(longest[0])} ({longest[1]:%H:%M:%S} .. {longest[2]:%H:%M:%S})" if longest else "none",
             "groups": parts, "caller": func})
         self.say(T.text(said))
+        # P89 (the investigator's u24 W20): the turns are read, so a branch that cannot end here stops on what is not
+        # read of them, not on K55's "none found" -- MJ-starting-late's 8 turns, its pin's dump holding no aggregate
+        # selection of main
+        stopped = {"caller": func, "n": len(heads), "first": heads[0].stamp[:19], "last": heads[-1].stamp[:19]}
         sts = [s for s in q.statements if _bare(s.owner) == _bare(c.owner) and s.result == RESULT_AGGREGATE]
         if len(sts) != 1:
             self.say(f"{where}: {len(sts)} selection(s) of aggregate rows by {func}: when it began to return the row is not read (P9)")
-            return False
+            return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-no-one-selection", {
+                "n": len(sts), "caller": func})})
         turn = self._turn(sts[0], q)[0]
         if turn is None or longest is None or not turn <= times[0] <= turn + longest[0] + CLOCKS_APART:
             self.say(f"{where}: the first turn on the row's combination at {heads[0].stamp[:19]} is not read to follow "
                      f"the selection at {sts[0].line} beginning to return the row ({turn or 'not read'}) (P9)")
-            return False
+            return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-first-turn-unfollowed", {
+                "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}" if turn else "not read"})})
         went_on = [h for h, _, _, _, went in turns if went]
-        if any(not read for _, _, read, _, _ in turns) or went_on != ([heads[-1]] if up.before is not None else []):
-            return False
+        if any(not read for _, _, read, _, _ in turns):
+            return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-turns-unread")})
+        if went_on != ([heads[-1]] if up.before is not None else []):
+            return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said(
+                "combination-turns-went-on-else" if up.before is not None else "combination-turns-went-on-stuck",
+                {"went": [h.stamp[:19] for h in went_on] or ["none"]})})
         self.end(T.Said("combination-turns-each-left-before-the-call", {
             "turns": said, "calls": sorted(set(calls)), "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
             "first": heads[0].stamp[:19], "after": _minutes(times[0] - turn),
