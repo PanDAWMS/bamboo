@@ -494,6 +494,7 @@ TEMPLATES: dict[str, str] = {
     # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
     "own-selects-cannot-pick-the-row": "its arms write only rows its own select picks, and that select cannot pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
     "own-select-refuses": "at {line} (for {arms:join=, }) {why}",
+    "own-select-read-refused": "L2 reads it refused for the row all the window, as said above",
     "the-callers-select-cannot-pick-the-row":"{caller} hands {mover} only rows its select at {line} picks, and that select cannot pick the row: {why}; no way through it took the row",
     "a-run-of-the-caller-on-a-row-it-picked": "a run of {caller} on the row as one its select at {line} picks by {keys}: its mark holds the row it picked by, not the row's key; not asked (KNOWN_ISSUES.md K55)",
     "the-caller-did-not-run-on-the-row": "{caller} ran on the row neither from {start} to {end} (hop {hop}) nor at the move: no way through it took the row to {mover}",

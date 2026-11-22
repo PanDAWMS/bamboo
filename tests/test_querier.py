@@ -21050,7 +21050,8 @@ def test_i4_a_column_only_passes_taking_the_row_by_refusing_selections_write_hol
     parameter jediTaskID (the map's KMA), handed down from getTasksToRefine_JEDI's rows.  Where that selection returns
     no row of the task at the window's start nor at any statuslog row after it up to the rows file's reading, the value
     read after the move is the one goal held over the window.  One moment the selection may return the row, or a way
-    of the parameter ending elsewhere than a statement's rows: not read."""
+    of the parameter ending elsewhere than a statement's rows: not read.  P18: an arm writing it as the row is made
+    (getTasksToRefine_JEDI 1206 for prodSourceLabel) wrote it by the window's start, the row being there then."""
     out = _ok(_run(tmp_path, """
         import asyncio
         import datetime
@@ -21067,15 +21068,17 @@ def test_i4_a_column_only_passes_taking_the_row_by_refusing_selections_write_hol
         site = N(name="refine@1369", anchor=N(line_start=1369))
         RR.mapdump.fragment = lambda: N(key_froms=[kf], read_sites=[site])
         RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        RR.birth_arm = lambda owner, b, subject: b.line == 1206
 
-        def rerun(refused, ways):
+        def rerun(refused, ways, birth=False):
             r = RR.Rerun.__new__(RR.Rerun)
             r.data = {"statuslog": {"states": states}}
             r._read = lambda: ({}, {"goal": None, "as_of": "2026-11-15 09:57:31"})
             r.lines, r.unanswered = ["before"], [("H2", "an ask before", "why")]
 
             async def writers(subject):
-                return [N(owner="pandajedi/r.py::extractCommon", branches=[N(line=276)])]
+                made = [N(owner="pandajedi/t.py::getTasksToRefine_JEDI", branches=[N(line=1206)])] if birth else []
+                return [*made, N(owner="pandajedi/r.py::extractCommon", branches=[N(line=276)])]
             r._writers_of = writers
             seen = []
 
@@ -21101,6 +21104,10 @@ def test_i4_a_column_only_passes_taking_the_row_by_refusing_selections_write_hol
         got["kept_open"] = [r.lines, len(r.unanswered)]
         r, _ = rerun(set(), db + [SR.Way(SR.API, "", "no_caller", ("b:2",))])
         got["a_way_elsewhere"] = r._written_only_before("JediTaskSpec.goal", q)
+        r, _ = rerun(set(), db, birth=True)
+        got["with_a_birth"] = [[arm, why] for arm, why in r._written_only_before("JediTaskSpec.goal", q)]
+        r, _ = rerun({"done"}, db, birth=True)
+        got["a_birth_the_other_open"] = r._written_only_before("JediTaskSpec.goal", q)
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -21114,6 +21121,10 @@ def test_i4_a_column_only_passes_taking_the_row_by_refusing_selections_write_hol
         "one_moment_open": [],
         "kept_open": [["before"], 1],
         "a_way_elsewhere": [],
+        "with_a_birth": [["getTasksToRefine_JEDI:1206", "a birth: it writes as the row is made, by the window's start"],
+                         ["extractCommon:276", "@1369 status IN (registered) refuses defined"]],
+        # a birth alone does not read the column: the other arm still has to be out
+        "a_birth_the_other_open": [],
     }, got
 
 
@@ -23890,7 +23901,9 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
     of the rows its own select at 5471 picks (every source of the identity term's KeyFrom is that select's rows); the
     select's condition every build holds, parent_tid<>jediTaskID, is false for a task that is its own parent, so no
     arm of it wrote the row: refused, not K15.  A child task, a key with any other source (a parameter, another
-    function's rows), a term on another column, or an arm with no KeyFrom: nothing said, read as before."""
+    function's rows), a term on another column, or an arm with no KeyFrom: nothing said, read as before.  A select L2
+    read refused (every build or every call, releaseThrottledTasks_JEDI's 3028) is one too, whatever its own conditions;
+    one L2 read only refused on a call is not."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -23920,16 +23933,21 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
 
         rows = N(kind="rows", site_owner=mover, site_line=5471)
         got = {}
-        for name, sources, term, parent, arms in (
-                ("own parent", [rows], "jediTaskID=:jediTaskID", 7, {5499: None}),
-                ("a child", [rows], "jediTaskID=:jediTaskID", 3, {5499: None}),
-                ("a parameter too", [rows, N(kind="parameter", site_owner=mover, site_line=None)], "jediTaskID=:jediTaskID", 7, {5499: None}),
-                ("another function's rows", [N(kind="rows", site_owner=f"{M}::other", site_line=5471)], "jediTaskID=:jediTaskID", 7, {5499: None}),
-                ("another column", [rows], "datasetID=:datasetID", 7, {5499: None}),
-                ("an arm with no KeyFrom", [rows], "jediTaskID=:jediTaskID", 7, {5499: None, 5600: None})):
+        for name, sources, term, parent, arms, kinds in (
+                ("own parent", [rows], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
+                ("a child, L2 refused", [rows], "jediTaskID=:jediTaskID", 3, {5499: None}, {(mover, 5471): "refused"}),
+                ("a child, refused on a call", [rows], "jediTaskID=:jediTaskID", 3, {5499: None},
+                 {(mover, 5471): "refused on a call"}),
+                ("a child, another statement refused", [rows], "jediTaskID=:jediTaskID", 3, {5499: None},
+                 {(mover, 5472): "refused"}),
+                ("a child", [rows], "jediTaskID=:jediTaskID", 3, {5499: None}, None),
+                ("a parameter too", [rows, N(kind="parameter", site_owner=mover, site_line=None)], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
+                ("another function's rows", [N(kind="rows", site_owner=f"{M}::other", site_line=5471)], "jediTaskID=:jediTaskID", 7, {5499: None}, None),
+                ("another column", [rows], "datasetID=:datasetID", 7, {5499: None}, None),
+                ("an arm with no KeyFrom", [rows], "jediTaskID=:jediTaskID", 7, {5499: None, 5600: None}, None)):
             rerun.mapdump.fragment = lambda sources=sources, term=term: fragment(sources, term)
             held["JediTaskSpec.parent_tid"] = parent
-            said = r._own_select_refuses(q, mover, arms)
+            said = r._own_select_refuses(q, mover, arms, kinds)
             got[name] = rerun.T.text(said) if said else None
         print(json.dumps(got))
         """))
@@ -23937,7 +23955,11 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
     assert got["own parent"] == ("its arms write only rows its own select picks, and that select cannot pick the row: at "
                                  "5471 (for 5499) parent_tid<>jediTaskID the row holds parent_tid=7 and jediTaskID=7; no "
                                  "arm of it wrote the row (P18)"), got
-    for name in ("a child", "a parameter too", "another function's rows", "another column", "an arm with no KeyFrom"):
+    assert got["a child, L2 refused"] == ("its arms write only rows its own select picks, and that select cannot pick the "
+                                          "row: at 5471 (for 5499) L2 reads it refused for the row all the window, as said "
+                                          "above; no arm of it wrote the row (P18)"), got
+    for name in ("a child", "a parameter too", "another function's rows", "another column", "an arm with no KeyFrom",
+                 "a child, refused on a call", "a child, another statement refused"):
         assert got[name] is None, (name, got)
 
 

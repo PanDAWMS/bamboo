@@ -4707,6 +4707,8 @@ def _statement_subjects(st) -> set[str]:
 
 
 NULL_FAILS = "the row holds NULL, which no comparison but IS NULL takes"
+#: I-4's why for a birth arm (P18): the row was there as the window began, so its making was before
+BIRTH_BEFORE = "a birth: it writes as the row is made, by the window's start"
 #: L2's verdicts on a statement, strongest first
 KINDS = ["refused", "refused on a call", "refused when", "if required", "not settled"]
 
@@ -12376,16 +12378,19 @@ class Rerun:
         self.need(T.Said("a-run-of-the-caller-on-a-row-it-picked", {"caller": func, "line": line, "keys": ", ".join(keys) or "no key"}),
                   None, "K55")
 
-    def _own_select_refuses(self, q: Missed, owner: str, arms: dict) -> T.Said | None:
+    def _own_select_refuses(self, q: Missed, owner: str, arms: dict, kinds: dict | None = None) -> T.Said | None:
         """P18's querier side (the map's AEX facts: a KeyFrom's ``rows`` sources and the read sites; qk-design.md,
         the section on an armed mover refused): a mover each of whose arms writes the row by a key its own select's rows give -- every
         KeyFrom of the arm's statement on an identity column of the subject's class has only ``rows`` sources, of
         selects of the same function -- writes only rows those selects pick.  Where each such select has a condition
         every build holds that is false for the row all the window (:meth:`_trees_false`, as P78b reads a caller's
         select), no arm of it could write the row: retryChildTasks_JEDI and killChildTasks_JEDI write the children their
-        selects at 5471 / 1566 pick by ``parent_tid<>jediTaskID``, never a task that is its own parent.  None where an
-        arm's key comes from anywhere else (a parameter, a caller's rows, a field), a select is not in the map, or none
-        of its conditions is read false: the mover is read as before (K15)."""
+        selects at 5471 / 1566 pick by ``parent_tid<>jediTaskID``, never a task that is its own parent.  So too where L2
+        read the select ``refused`` (*kinds*, by statement: every build, or every call the map places, refuses the row):
+        releaseThrottledTasks_JEDI's 3022 writes the tasks its 3028 picks, which its one call, through AtlasProdWatchDog,
+        restricts to managed and test labels (NT-throttled-late: a user task).  None where an arm's key comes from
+        anywhere else (a parameter, a caller's rows, a field), a select is not in the map, or none of its conditions is
+        read false and L2 did not read it refused: the mover is read as before (K15)."""
         cls = q.subject.partition(".")[0]
         idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
         here = _plain(owner)
@@ -12402,15 +12407,19 @@ class Rerun:
                 for s in sources:
                     selects.setdefault(int(s.site_line), []).append(line)
         sites = {r.anchor.line_start: r for r in getattr(mapdump.fragment(), "read_sites", None) or [] if _plain(r.owner) == here}
+        refused = {line for (o, line), kind in (kinds or {}).items() if kind == "refused" and _plain(o) == here}
         said: list[T.Said] = []
         for line, lines in sorted(selects.items()):
             if (site := sites.get(line)) is None:
                 return None
             false = self._trees_false(site.condition_trees or [], q, set(), only=lambda e, s=site: e in (s.conditions or []))
-            if not false:
+            if false:
+                why = "; ".join(self._tree_words(e, leaves) for e, leaves in false)
+            elif line in refused:
+                why = T.text(T.Said("own-select-read-refused"))
+            else:
                 return None
-            said.append(T.Said("own-select-refuses", {"line": line, "arms": sorted(set(lines)),
-                                                      "why": "; ".join(self._tree_words(e, leaves) for e, leaves in false)}))
+            said.append(T.Said("own-select-refuses", {"line": line, "arms": sorted(set(lines)), "why": why}))
         return T.Said("own-selects-cannot-pick-the-row", {"selects": said}) if said else None
 
     def _caller_absent(self, c: Caller, up: Callers, to_hand: list[str], asking: W.Asking, holes: dict, moving: list | None = None):
@@ -15491,7 +15500,7 @@ class Rerun:
                         verdict = "could have" if spans else "undecided"
                         said.append(T.Said("no-arm-through-calls"))
                         reasons.append({"code": "K14", "record": said[-1]})
-            elif armed and (refusal := self._own_select_refuses(q, owner, armed)) is not None:
+            elif armed and (refusal := self._own_select_refuses(q, owner, armed, kinds)) is not None:
                 # P18: every arm writes by its own select's rows, and those selects cannot pick the row in the window
                 verdict = "refused"
                 said.append(refusal)
@@ -16341,8 +16350,11 @@ class Rerun:
         so the value read after the move is the one it held over the window.  goal's arms (TaskRefinerBase.
         extractCommon 276, 278) take the task by ``jediTaskID``, handed down from getTasksToRefine_JEDI's rows, whose
         status terms the task left before 02:06:38 (NR-T-53646395-assessmentTime, getAchievedTasks_JEDI's ``goal IS NOT
-        NULL``).  Empty where an arm's selection may return the row at one of those moments, or cannot be read; a
-        column read while it is being read (a selection's own terms) is empty too."""
+        NULL``).  An arm that writes the column as the row is made (P18, :func:`birth_arm`) wrote it before the window,
+        the row being there as it began: JediTaskSpec.prodSourceLabel's getTasksToRefine_JEDI 1206 beside
+        extractCommon 130, whose persisting writes take the task only at 'registered' (NT-throttled-late).  Empty where an
+        arm's selection may return the row at one of those moments, or cannot be read; a column read while it is being
+        read (a selection's own terms) is empty too."""
         cls, _, attr = subject.partition(".")
         after = self._read()[1]
         if q.at_end or cls != q.subject.partition(".")[0] or attr not in after or mapdump.fragment() is None:
@@ -16364,11 +16376,16 @@ class Rerun:
         told_before = "_timelines_told" in self.__dict__
         said: list[tuple[str, str]] = []
         try:
-            arms = [(j.owner, b.line) for j in asyncio.run(self._writers_of(subject)) for b in j.branches]
+            arms = [(j.owner, b) for j in asyncio.run(self._writers_of(subject)) for b in j.branches]
             states = list((self.data.get("statuslog") or {}).get("states") or [])
             moments = [q.since, *(_when(s.get("time_extended") or s["time"])
                                   for s in HD.rows_after(states, q.since.isoformat(" "), after.get("as_of")))]
-            for owner, line in arms:
+            for owner, b in arms:
+                line = b.line
+                # P18: a birth writes as the row is made, and the row was there as the window began
+                if birth_arm(owner, b, subject):
+                    said.append((SV._name(owner, line), BIRTH_BEFORE))
+                    continue
                 # K-4b: where the selections are not read at a moment, the writes persisting the arm's object
                 whys = [self._selection_false(owner, line, subject, t) or self._persisted_false(owner, line, subject, t)
                         for t in moments]

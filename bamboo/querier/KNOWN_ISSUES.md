@@ -1054,6 +1054,22 @@ getAchievedTasks_JEDI:3283 is put out (`goal IS NOT NULL`, P39).  Not read: an o
 status term, a way of the call ending elsewhere than a literal or a selection whose selects the map gives.  A function
 the object is handed to (`handed_to`) is taken as not persisting it, as the map's records say.
 
+*Changed (P18's querier part, 2026-11-22; the investigator's u21, NT-throttled-late 3):* I-4 read no arm that writes
+the column as the row is made, so a column a birth and a refiner write was never read over the window.
+JediTaskSpec.prodSourceLabel is written by getTasksToRefine_JEDI 1206 (the INSERT making the task) and
+extractCommon 130 (put out by K-4b), and vo likewise by 1203 and 128.  L2 said both "not compared" at
+releaseThrottledTasks_JEDI@3028, whose route through AtlasProdWatchDog restricts them to managed|test and atlas.  A birth
+arm (`birth_arm`, P43's one rule) now counts as having written by the window's start: the row is there as the window
+begins, so it was made before (`BIRTH_BEFORE`).  The other arms must still be out at every moment.  When every arm is a
+birth, `_born_only` says so first, as before.  Not read: a row deleted and made again under the same key.
+On the 46 cases (x18t), five statements go from not settled to refused.  NT-throttled-late: @3028.  NT-running-late:
+getTasksWithCriteria_JEDI@2540, throttleTasks_JEDI@2891 and prepareTasksToBeFinished_JEDI@3741.  NT-scouting-late:
+@3741.  Each is refused because every route of its calls restricts the label to values the user task does not hold.
+The mover releaseThrottledTasks_JEDI still read "by key" (K15): its arm 3022 writes the tasks 3028 picks, but
+`_own_select_refuses` read only the select's own condition trees.  It now also takes a select L2 read `refused` (the
+statement kinds `missed` keeps), with the words "L2 reads it refused for the row all the window".  A select L2 read
+only refused on a call is not taken, and the stuck side (S1, no L2 kinds) is as before.
+
 *Changed (K-1, bundle K, 2026-11-18):* A-4 (`Rerun._row_value_write`) read the row's value of a time column as its last
 write only where every arm writes the clock with one offset.  Where the arms write other values too (JobSpec.endTime:
 the clock, the pilot's `param['endTime']`, copies of modificationTime, None), the value is matched to the last write the
