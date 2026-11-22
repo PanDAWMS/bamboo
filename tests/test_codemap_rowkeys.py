@@ -1,0 +1,382 @@
+"""The row an arm writes, tied to the value its function handed a call to pick it (:attr:`WriteFrom.row_keys`,
+:mod:`bamboo.codemap.panda.heldfrom`), and a call's ways read with the constants it hands: on the shape of
+``Watcher.run``, whose ``job`` is ``peekJobs([self.pandaID])[0]`` -- an element of the list ``peekJobs`` appends
+each ``peekJob(jobID)`` to, the ``JobSpec`` ``peekJob`` packs from its select ``WHERE PandaID=:PandaID`` -- and
+whose logger's mark is ``str(pandaID)``, kept in ``self.pandaID`` (:mod:`bamboo.codemap.panda.mustprints`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from bamboo.codemap import calls as calls_mod
+from bamboo.codemap import reach, trace
+from bamboo.codemap.gitsource import blob_sha
+from bamboo.codemap.models import (
+    KEY_CALL,
+    KEY_CONSTANT,
+    KEY_OBJECT,
+    MUST_PART_MARK,
+    MUST_ROW_WRITTEN,
+    WRITE_OBJECT,
+    Anchor,
+    Branch,
+    FunctionPrintsNode,
+    JunctionNode,
+    KeyFrom,
+    MapFragment,
+    MustName,
+    RowKeyTie,
+    SourceModule,
+    WriteFrom,
+)
+from bamboo.codemap.panda import attribution, heldfrom, mustprints, runs, sql
+from bamboo.codemap.panda import objects as panda_objects
+from bamboo.codemap.panda.plugin import _DatabaseLeaves
+from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.test_codemap_mustprints import DECLARED, TABLES
+from tests.test_codemap_runs import ENTITIES
+
+PACKAGE = "pkg"
+
+SPEC = """\
+class JobSpec:
+    _attributes = ("PandaID", "jobStatus", "computingSite")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            object.__setattr__(self, self._attributes[i], values[i])
+
+    def to_dict(self):
+        return {}
+"""
+
+PROXY = """\
+from pkg.spec import JobSpec
+
+
+class DBProxy:
+    def peekJob(self, pandaID, forAnal=False):
+        if forAnal:
+            return None
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        self.cur.execute("SELECT PandaID,jobStatus,computingSite FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", varMap)
+        res = self.cur.fetchall()
+        if len(res) != 0:
+            job = JobSpec()  # MADE
+            job.pack(res[0])  # PACK
+            return job
+        return None
+
+    def setStatus(self, pandaID, status):
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        varMap[":jobStatus"] = status
+        varMap[":computingSite"] = "x"
+        self.cur.execute(
+            "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus,computingSite=:computingSite WHERE PandaID=:PandaID",
+            varMap,
+        )
+"""
+
+BUFFER = """\
+from pkg.proxy import DBProxy
+
+
+class TaskBuffer:
+    def __init__(self, proxy: DBProxy):
+        self.proxy = proxy
+
+    def peekJobs(self, jobIDs, use_json=False):
+        retJobs = []
+        for jobID in jobIDs:
+            res = self.proxy.peekJob(jobID)  # PEEK
+            if res:
+                if use_json:
+                    retJobs.append(res.to_dict())  # JSON
+                else:
+                    retJobs.append(res)
+            else:
+                retJobs.append(None)  # NONE
+        return retJobs
+
+    def total(self, chunks, effective=False, events=False):
+        best = 0
+        while True:
+            sizes = self.next_chunk(chunks)
+            if sizes is None:
+                break
+            acc = 0
+            for size in sizes:
+                if effective:
+                    acc += self.half(size)  # ACC_HALF
+                elif events:
+                    acc += self.count(size)
+                else:
+                    acc += size
+            if best < acc:
+                best = acc
+        return best
+
+    def next_chunk(self, chunks):
+        if not chunks:
+            return None
+        return chunks.pop()
+
+    def count(self, size):
+        return 1
+
+    def half(self, size):
+        return size / 2  # HALF
+"""
+
+WATCHER = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.buffer import TaskBuffer
+
+_logger = None
+
+
+class Watcher:
+    def __init__(self, taskBuffer: TaskBuffer, pandaID):
+        self.taskBuffer = taskBuffer
+        self.pandaID = pandaID
+        self.logger = LogWrapper(_logger, str(pandaID))  # W0
+
+    def run(self):
+        job = self.taskBuffer.peekJobs([self.pandaID])[0]  # W_CALL
+        if job is None:
+            return
+        self.logger.debug("timed out")  # W1
+        job.jobStatus = "failed"  # W_ARM
+
+
+class Dumper:
+    def __init__(self, taskBuffer: TaskBuffer, pandaID):
+        self.taskBuffer = taskBuffer
+        self.pandaID = pandaID
+
+    def run(self):
+        job = self.taskBuffer.peekJobs([self.pandaID], use_json=True)[0]
+        job.jobStatus = "dumped"  # D_ARM
+
+    def sized(self, sizes):
+        total = self.taskBuffer.total(sizes, effective=True)  # S_CALL
+        job = self.taskBuffer.peekJobs([self.pandaID])[0]
+        if total > 10:  # S_TEST
+            job.jobStatus = "big"  # S_ARM
+
+    def two(self, other):
+        job = self.taskBuffer.peekJobs([self.pandaID, other])[0]
+        job.jobStatus = "two"  # T_ARM
+"""
+
+FILES = {"spec": SPEC, "proxy": PROXY, "buffer": BUFFER, "watcher": WATCHER}
+
+ARMS = [
+    ("watcher", "Watcher.run", "W_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Dumper.run", "D_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Dumper.two", "T_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Dumper.sized", "S_ARM", "JobSpec.jobStatus"),
+]
+
+
+def _line(text: str, marker: str) -> int:
+    (found,) = [number for number, line in enumerate(text.splitlines(), 1) if line.rstrip().endswith(f"# {marker}")]
+    return found
+
+
+def _built(tmp_path: Path) -> MapFragment:
+    """Read the files as the build does: the prints, the read sites and their terms' KeyFroms, the guards' and
+    writes' records, the runs, then the must prints."""
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "__init__.py").write_text("")
+    modules = []
+    for name, text in FILES.items():
+        (root / f"{name}.py").write_text(text)
+        source, tree = calls_mod.parsed(root / f"{name}.py")
+        modules.append(
+            SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=tree, source=source, blob_sha=blob_sha(text))
+        )
+    roots = {PACKAGE: root}
+    calls = sqlwrite.corpus_calls(modules, roots)
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    with sql.across_calls(calls):
+        prints = [
+            FunctionPrintsNode(
+                name=f"m:{found.owner}",
+                map_id="m",
+                derived_from="v",
+                owner=found.owner,
+                cls=found.cls,
+                function=found.func.name,
+                count=len(found.statements),
+                statements=found.statements,
+                anchor=Anchor(package=PACKAGE, file=found.file, line_start=found.func.lineno, line_end=found.func.end_lineno),
+            )
+            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+        ]
+        junctions = [
+            JunctionNode(
+                name=f"m:{owner}:{marker}",
+                map_id="m",
+                derived_from="v",
+                subject=subject,
+                owner=f"{PACKAGE}/{name}.py::{owner}",
+                anchor=Anchor(package=PACKAGE, file=f"{PACKAGE}/{name}.py", line_start=_line(FILES[name], marker)),
+                branches=[Branch(outcome=marker, line=_line(FILES[name], marker))],
+            )
+            for name, owner, marker, subject in ARMS
+        ]
+        fragment = MapFragment(
+            map_id="m",
+            derived_from="v",
+            entities=[one.model_copy() for one in ENTITIES],
+            junctions=junctions,
+            function_prints=prints,
+            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+        )
+        panda_objects.attach(fragment, modules, calls)
+        record = reach.ReachGraph(fragment.reach_graph)
+        attributor = attribution.SpecAttributor(
+            progress.spec_attributes(modules), attribution.class_bases(modules)
+        )
+        attributor.learn_table_classes(modules)
+        fragment.read_sites = sqlwrite.read_site_nodes(
+            sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
+        )
+        froms: list[KeyFrom] = []
+        sqlwrite.attach_key_sources(
+            [],
+            junctions,
+            calls,
+            record,
+            key_froms=froms,
+            read_sites=fragment.read_sites,
+            table_class=attributor.class_for_table,
+            modules=modules,
+            attributor=attributor,
+        )
+        fragment.key_froms = froms
+        (
+            fragment.guard_froms,
+            fragment.parameter_froms,
+            fragment.set_froms,
+            fragment.write_froms,
+            fragment.field_froms,
+        ) = heldfrom.guard_froms(
+            junctions,
+            fragment.read_sites,
+            trees,
+            calls,
+            record,
+            parameters=sqlwrite.parameter_ends(froms),
+            key_froms=froms,
+        )
+        runs.attach(fragment, modules, calls)
+        mustprints.attach(
+            junctions,
+            prints,
+            modules,
+            DECLARED,
+            froms,
+            TABLES,
+            calls,
+            fragment.field_froms,
+            fragment.write_froms,
+        )
+    return fragment
+
+
+def _written(fragment: MapFragment, marker: str) -> WriteFrom:
+    (found,) = [
+        one
+        for one in fragment.write_froms
+        if one.line == _line(WATCHER, marker) and one.role == WRITE_OBJECT and one.owner.startswith(f"{PACKAGE}/watcher.py::")
+    ]
+    return found
+
+
+def test_a_way_the_constants_a_call_hands_rule_out_in_its_callee_is_not_one_of_the_call_s(tmp_path: Path) -> None:
+    """``Watcher.run`` leaves ``use_json`` its default ``False``: the way through ``res.to_dict()`` under ``if
+    use_json:`` is not one of its job's -- its ways are the packed ``JobSpec`` and the ``None``s.  ``Dumper.run``
+    hands ``use_json=True``: the job it puts under ``else`` is ruled out there -- the packed ``JobSpec`` and the
+    ``None`` ``peekJob`` returns --, and the ``to_dict()`` way and the ``None`` put when nothing is found are its."""
+    fragment = _built(tmp_path)
+    watcher = _written(fragment, "W_ARM")
+    assert sorted((one.kind, one.name) for one in watcher.sources) == [
+        (KEY_CONSTANT, "None"),
+        (KEY_CONSTANT, "None"),
+        (KEY_OBJECT, "JobSpec"),
+    ]
+    assert watcher.stops == []
+    dumper = _written(fragment, "D_ARM")
+    assert sorted((one.kind, one.name, one.line) for one in dumper.sources) == [
+        (KEY_CALL, "res.to_dict", _line(BUFFER, "JSON")),
+        (KEY_CONSTANT, "None", _line(BUFFER, "NONE")),
+    ]
+
+
+def test_the_row_an_arm_writes_is_tied_to_the_value_its_function_handed_to_pick_it(tmp_path: Path) -> None:
+    """Every way of Watcher's ``job`` but ``None`` is the ``JobSpec`` packed from ``peekJob``'s select, whose term
+    ``PandaID=:PandaID`` its parameter ``pandaID`` fills; ``peekJobs`` hands it an element of ``jobIDs``, and
+    ``run`` hands ``jobIDs`` the list ``[self.pandaID]``: the job's ``PandaID`` is what ``self.pandaID`` held at the
+    call.  ``Dumper.two`` hands a list of two: which element picked the first row is not said, and no tie is."""
+    fragment = _built(tmp_path)
+    (site,) = [one.name for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::peekJob"]
+    assert _written(fragment, "W_ARM").row_keys == [
+        RowKeyTie(
+            column="JobSpec.PandaID",
+            expression="self.pandaID",
+            at=f"{PACKAGE}/watcher.py:{_line(WATCHER, 'W_CALL')}",
+            sites=[site],
+        )
+    ]
+    assert _written(fragment, "T_ARM").row_keys == []
+
+
+def test_a_mark_kept_in_the_field_the_row_was_picked_by_names_the_written_row(tmp_path: Path) -> None:
+    """Watcher's mark ``str(pandaID)`` is kept in ``self.pandaID``, the value its ``run`` handed to pick the job's
+    row, and nothing binds either between the call and the arm: the mark names the row the arm writes."""
+    fragment = _built(tmp_path)
+    (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "W_ARM"]
+    assert branch.must_names == [
+        MustName(
+            line=_line(WATCHER, "W1"),
+            expression="str(pandaID)",
+            column="JobSpec.PandaID",
+            row=MUST_ROW_WRITTEN,
+            part=MUST_PART_MARK,
+        )
+    ]
+
+
+def test_an_accumulation_s_way_is_kept_where_the_call_runs_its_own_binding(tmp_path: Path) -> None:
+    """``total(chunks, effective=True)`` adds ``half(size)`` under ``if effective:``: that way is the call's, though
+    the accumulator's other bindings, under ``elif events:`` and ``else:``, are not."""
+    fragment = _built(tmp_path)
+    (guard,) = [
+        one
+        for one in fragment.guard_froms
+        if one.owner == f"{PACKAGE}/watcher.py::Dumper.sized" and one.test_line == _line(WATCHER, "S_TEST")
+    ]
+    halves = [one for one in guard.sources if one.line == _line(BUFFER, "HALF")]
+    assert halves and all(f"{PACKAGE}/buffer.py:{_line(BUFFER, 'ACC_HALF')}" in one.route for one in halves)
+
+
+def test_a_way_is_ruled_on_each_place_it_passes_in_the_callee() -> None:
+    """A way's places in a callee: the call it came out of (else its end there), each binding of several it came
+    through (*chosen*) and each put it was taken from a container by.  Read on the reader's ways, each path apart --
+    ``InputChunk.getMaxAtomSize(effectiveSize=True)`` keeps the way through ``tmpAtomSize += ...`` under ``if
+    effectiveSize:`` and drops the one carried through the binding under ``elif getNumEvents:`` -- not on a record's
+    source, whose *chosen* joins every path merged into it."""
+    way = heldfrom._Way("constant", "1", line=3, end_file="x.py", chosen=("x.py:5",), put_at=("x.py:7",))
+    assert heldfrom._places_in(way) == ["x.py:3", "x.py:5", "x.py:7"]
+    assert heldfrom._places_in(way._replace(route=("x.py:9",))) == ["x.py:9", "x.py:5", "x.py:7"]

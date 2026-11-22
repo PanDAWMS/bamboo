@@ -851,6 +851,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             reader=values,
             entered=fragment.entered_froms,
             parameters=key_parameters,
+            key_froms=fragment.key_froms,
             fields=runnable.condition_fields(
                 fragment.junctions,
                 {module.rel_path: module.tree for module in self._modules},
@@ -1010,6 +1011,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.tables,
             self._calls,
             fragment.field_froms,
+            fragment.write_froms,
         )
         logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
         lap("prints")

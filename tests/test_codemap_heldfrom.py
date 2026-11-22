@@ -398,7 +398,8 @@ def test_a_part_the_carry_places_a_source_at_is_not_the_source_but_a_part_the_re
     job = heldfrom._Way("parameter", "job", paths=(".Files[*]", ".extra"))
     files = heldfrom._Way("parameter", "j", steps=(".Files",))
     assert heldfrom._onto(job, files, (), ()) == [job._replace(paths=("[*]",))]
-    # A container made empty and filled: what was put, cut by the steps after the element's.
+    # A container made empty and filled: what was put, cut by the steps after the element's -- with the put's place,
+    # where a call's constants rule on the way (``_Way.put_at``).
     put = heldfrom._Change(
         "x.py:3",
         heldfrom.CHANGE_METHOD,
@@ -410,7 +411,7 @@ def test_a_part_the_carry_places_a_source_at_is_not_the_source_but_a_part_the_re
     rows = heldfrom._Way(
         "unknown", "[]", made_empty="collection", steps=("[0]", "[0]"), changes=(put,)
     )
-    assert heldfrom._joined(rows) == [site]
+    assert heldfrom._joined(rows) == [site._replace(put_at=("x.py:3",))]
 
 
 PLACED = {

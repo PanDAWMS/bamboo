@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import ast
 import re
+import weakref
 from typing import Any, Iterable, NamedTuple, Optional
 
 from bamboo.codemap import callfacts, evaluate, pathcond, values
@@ -112,11 +113,13 @@ from bamboo.codemap.models import (
     HeldSource,
     HeldThrough,
     JunctionNode,
+    KeyFrom,
     KeySource,
     KeyStop,
     ParameterFrom,
     ReadSiteNode,
     RowAggregate,
+    RowKeyTie,
     SetFrom,
     WriteFrom,
 )
@@ -184,6 +187,10 @@ class _Way(NamedTuple):
     chosen: tuple[str, ...] = ()
     #: What the corpus's client sends an endpoint's parameter (:attr:`HeldSource.sent`, :meth:`_Reader._sent`).
     sent: bool = False
+    #: ``file:line`` of each put the value was taken from a container by, in the container's function (the put's
+    #: first *via*, else where it is), in the order met (:func:`_put_values`): where the way passes, for a call's
+    #: constants to rule on (:func:`_places_in`).  Not said in the record.
+    put_at: tuple[str, ...] = ()
     #: ``(at, by, key)`` of each selection by a computed key the way went through where the key the end sat under is
     #: known, in the order run (:attr:`HeldSource.keyed`, :func:`_selected`).
     keyed: tuple[tuple[str, str, str], ...] = ()
@@ -597,7 +604,10 @@ def _put_values(puts: list["_Change"], way: _Way, select: Optional[tuple[str, st
         for value in one.value:
             if value.kind != _STOP:
                 value = value._replace(
-                    route=way.route + one.via + value.route, changes=value.changes + kept, chosen=_chosen_of(value, way)
+                    route=way.route + one.via + value.route,
+                    changes=value.changes + kept,
+                    chosen=_chosen_of(value, way),
+                    put_at=(*value.put_at, one.via[0] if one.via else one.at),
                 )
                 if select is not None and key is not None:
                     value = value._replace(keyed=(*value.keyed, (*select, key)))
@@ -981,6 +991,66 @@ def _called_at(ways: list[_Way], here: str) -> list[_Way]:
     ]
 
 
+def _places_in(way: _Way) -> list[str]:
+    """``file:line`` of each place *way*, read in a callee, passes in it, as far as it says: the call on its route it
+    came out of, else where it ends there (a stop's *at*, an end's line in its file; a parameter's end has none);
+    each binding of several it came through (*chosen*) and each put it was taken from a container by (*put_at*).
+    Places of other functions among them rule on nothing there (:func:`_ruled_out_in`)."""
+    places: list[str] = []
+    if way.route:
+        places.append(way.route[0])
+    elif way.kind == _STOP:
+        places.append(way.at)
+    elif way.end_file and way.line is not None:
+        places.append(f"{way.end_file}:{way.line}")
+    if way.kind != _STOP:
+        places += [*way.chosen, *way.put_at]
+    return places
+
+
+#: Each function's own statements, kept while its tree is (:func:`_own_statement`).
+_OWN_STATEMENTS: "weakref.WeakKeyDictionary[ast.AST, tuple[ast.stmt, ...]]" = weakref.WeakKeyDictionary()
+
+
+def _own_statement(func: ast.AST, line: int) -> Optional[ast.stmt]:
+    """The innermost statement of *func*'s own (:func:`calls.own_nodes`) holding *line*; ``None`` where none does --
+    a line of another function."""
+    statements = _OWN_STATEMENTS.get(func)
+    if statements is None:
+        statements = _OWN_STATEMENTS[func] = tuple(node for node in own_nodes(func) if isinstance(node, ast.stmt))
+    found: Optional[ast.stmt] = None
+    for node in statements:
+        if node.lineno <= line <= (node.end_lineno or node.lineno) and (
+            found is None or (node.lineno, -(node.end_lineno or node.lineno)) > (found.lineno, -(found.end_lineno or found.lineno))
+        ):
+            found = node
+    return found
+
+
+def _ruled_out_in(place: str, target: Target, constants: dict[str, object]) -> bool:
+    """Whether *place* (``file:line``) is a statement of *target*'s own that *constants*, what a call hands its
+    parameters, rule out (:func:`pathcond.ruled_out_by`)."""
+    where, _, line = place.rpartition(":")
+    if where != target.file or not line.isdigit():
+        return False
+    statement = _own_statement(target.func, int(line))
+    return statement is not None and pathcond.ruled_out_by(statement, target.func, constants)
+
+
+def _changes_run(way: _Way, target: Target, constants: dict[str, object]) -> _Way:
+    """*way* without the changes (and puts) made in *target* -- where it makes them, or the call it hands the object
+    on at, its first *via* -- that *constants* rule out (:func:`_ruled_out_in`)."""
+    if not way.changes:
+        return way
+    out = {id(one) for one in way.changes if _ruled_out_in(one.via[0] if one.via else one.at, target, constants)}
+    if not out:
+        return way
+    return way._replace(
+        changes=tuple(one for one in way.changes if id(one) not in out),
+        puts=tuple(one for one in way.puts if id(one) not in out),
+    )
+
+
 def _aggregate_said(aggregate: Optional[Any]) -> Optional[RowAggregate]:
     """*aggregate* (:class:`sqltext.Aggregate`) as a source's :attr:`HeldSource.aggregate`, its columns spelled as the
     source's *column* is: ``table.column`` lowered."""
@@ -1257,6 +1327,9 @@ class _Reader:
         #: ``(at, by)`` of each selection by a computed key read (:class:`HeldKeyed`) -> its file, function, the
         #: selection and its key, for the GuardFroms of the names the key reads (:func:`guard_froms`).
         self.selections: dict[tuple[str, str], tuple[str, ast.AST, ast.expr, ast.expr]] = {}
+        #: ``(call, callee)`` by ids -> the constants the call hands the parameters the callee's tests read
+        #: (:meth:`_handed_constants`).
+        self._constants: dict[tuple[int, int], dict[str, object]] = {}
 
     def _selection(self, file: str, func: ast.AST, node: ast.expr, key: ast.expr) -> tuple[str, str]:
         """``(at, by)`` of *node*, a selection in *func* by *key*, a key computed at run time (``d[k]``,
@@ -2273,12 +2346,22 @@ class _Reader:
         """*inner_ways*, read in *target*, as ways at *call* in *func* of *file*, the call first on each route: a
         parameter of *target* is what the call hands it (*handed*, :func:`calls.bind`), read in the caller -- a
         default, in the callee --; a field of the callee's ``self``, that field of the call's receiver; any other
-        end, itself."""
+        end, itself.
+
+        What the call cannot run in *target* is left out: a way or stop with a place there (:func:`_places_in`) the
+        constants the call hands rule out (:meth:`_handed_constants`, :func:`pathcond.ruled_out_by`), and a change
+        made there so (:func:`_changes_run`).  ``Watcher.run`` calls ``peekJobs`` leaving ``use_json`` its default
+        ``False``: the way through ``retJobs.append(res.to_dict())`` under ``if use_json:`` is not one of its job's."""
         here = f"{file}:{call.lineno}"
         callee = (owner_of(target.file, target.func), target.func.lineno)  # type: ignore[attr-defined]
         receiver: Optional[list[_Way]] = None
         found: list[_Way] = []
+        constants = self._handed_constants(call, target, file, func)
         for inner in inner_ways:
+            if constants:
+                if any(_ruled_out_in(place, target, constants) for place in _places_in(inner) if place):
+                    continue
+                inner = _changes_run(inner, target, constants)
             if inner.kind == KEY_PARAMETER and (inner.site_owner, inner.site_line) == callee:
                 given = handed.get(inner.name)
                 if given is None:
@@ -2305,6 +2388,18 @@ class _Reader:
             else:
                 found.append(inner._replace(route=(here,) + inner.route))
         return found
+
+    def _handed_constants(self, call: ast.Call, target: Target, file: str, func: ast.AST) -> dict[str, object]:
+        """The constants *call* hands the parameters *target*'s own ``if`` tests read and it never binds again: a
+        literal, or the default the call leaves (:func:`objects.route_constants` of the call alone -- a name handed
+        is not followed out: this reading is of the call, not of a route into it).  Read once for each call."""
+        key = (id(call), id(target.func))
+        held = self._constants.get(key)
+        if held is None:
+            from bamboo.codemap.panda import objects
+
+            held = self._constants[key] = objects.route_constants(self.calls, target, (CallSite(file, func, call),))
+        return held
 
     def _handed_elements(
         self,
@@ -3436,7 +3531,10 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
         # A ``-``'s right side is the record's way as its left side is: one source where both reach it; so are the
         # paths it went through with.
         unmarked = tuple(call._replace(drops=False, held=()) for call in one.through)
-        key = (one._replace(line=None, end_file="", through=unmarked, puts=(), chosen=(), printed=()), tuple(route))
+        key = (
+            one._replace(line=None, end_file="", through=unmarked, puts=(), chosen=(), printed=(), put_at=()),
+            tuple(route),
+        )
         elements, elements_stops = _said(list(one.elements)) if one.elements else ([], [])
         held = sources.setdefault(
             key,
@@ -3849,6 +3947,180 @@ def _object_ways(
     return sources, said[1]
 
 
+#: A row-naming term an equality picks the rows by: ``PandaID=:PandaID``.
+_KEY_TERM = re.compile(r"^\s*(\w+)\s*=\s*(:\w+)\s*$")
+#: An element step: ``[*]``, ``[0]``.
+_ELEMENT_STEP = re.compile(r"^\[(\*|0)\]$")
+
+
+def _read_terms(key_froms: Iterable[KeyFrom]) -> dict[tuple[str, int], dict[str, str]]:
+    """Each read statement's columns it picks its rows by with a term filled by one parameter of its function, the
+    same on every text: ``{(owner, line): {attribute: parameter}}`` -- ``peekJob``'s select at 511, ``{"JobSpec.PandaID":
+    "pandaID"}``.  A term read (:attr:`KeyFrom.reads`), an equality, whose sources in the function itself (no
+    *via*) are the parameter alone, the bind's value itself (:attr:`KeySource.paths` ``()``)."""
+    seen: dict[tuple[str, int], dict[str, set[str]]] = {}
+    for one in key_froms:
+        if not one.reads or not one.attr or one.unread or not _KEY_TERM.match(one.term):
+            continue
+        local = [source for source in one.sources if not source.via]
+        parameter = (
+            local[0].name
+            if len(local) == 1
+            and local[0].kind == KEY_PARAMETER
+            and local[0].paths == ["()"]
+            and not local[0].attr
+            and local[0].site_owner == one.owner
+            else ""
+        )
+        seen.setdefault((one.owner, one.statement), {}).setdefault(one.attr, set()).add(parameter)
+    return {
+        site: {attr: next(iter(names)) for attr, names in columns.items() if len(names) == 1 and "" not in names}
+        for site, columns in seen.items()
+    }
+
+
+def _parameters_by_owner(records: Iterable[ParameterFrom]) -> dict[tuple[str, str], Optional[ParameterFrom]]:
+    """The ParameterFroms by their function's owner and parameter; ``None`` where two functions share an owner."""
+    found: dict[tuple[str, str], Optional[ParameterFrom]] = {}
+    for one in records:
+        key = (one.owner, one.parameter)
+        found[key] = None if key in found else one
+    return found
+
+
+def _row_keys(
+    sources: list[HeldSource],
+    stops: list[KeyStop],
+    file: str,
+    func: ast.AST,
+    terms: dict[tuple[str, int], dict[str, str]],
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+) -> list[RowKeyTie]:
+    """:attr:`WriteFrom.row_keys` of an object written in *func* of *file*, off its ways uncut (*sources*, *stops*):
+    the columns every way but a constant ``None`` -- no object, nothing written -- is tied by (:func:`_way_ties`) to
+    one expression at one call.  None where a way stops."""
+    if stops:
+        return []
+    found: Optional[dict[str, tuple[str, str, set[str]]]] = None
+    for way in sources:
+        if way.kind == KEY_CONSTANT and way.name == "None":
+            continue
+        ties = _way_ties(way, file, func, terms, handing, calls)
+        if found is None:
+            found = {column: (expression, at, {site}) for column, (expression, at, site) in ties.items()}
+        else:
+            found = {
+                column: (expression, at, found[column][2] | {site})
+                for column, (expression, at, site) in ties.items()
+                if column in found and found[column][:2] == (expression, at)
+            }
+        if not found:
+            return []
+    return [
+        RowKeyTie(column=column, expression=expression, at=at, sites=sorted(sites))
+        for column, (expression, at, sites) in sorted((found or {}).items())
+    ]
+
+
+def _way_ties(
+    way: HeldSource,
+    file: str,
+    func: ast.AST,
+    terms: dict[tuple[str, int], dict[str, str]],
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+) -> dict[str, tuple[str, str, str]]:
+    """``{column: (expression, call, site)}`` for one way (:class:`RowKeyTie`): an object built in a callee, filled
+    by one row change from the rows of a statement read there, nothing after the fill changing the column's
+    attribute or the object unread, the term's parameter handed out along the way's route to the expression the
+    call in *func* hands (:func:`_handed_out`)."""
+    if way.kind != KEY_OBJECT or way.steps or way.through or not way.route:
+        return {}
+    rows = [index for index, change in enumerate(way.changes) if change.kind == CHANGE_ROW]
+    if len(rows) != 1:
+        return {}
+    change = way.changes[rows[0]]
+    if change.via or change.value_stops or len(change.value) != 1:
+        return {}
+    (filled,) = change.value
+    if (
+        filled.kind != KEY_ROWS
+        or filled.route
+        or filled.through
+        or filled.site_line is None
+        or len(filled.steps) > 1
+        or not all(_ELEMENT_STEP.match(step) for step in filled.steps)
+    ):
+        return {}
+    after = way.changes[rows[0] + 1 :]
+    found: dict[str, tuple[str, str, str]] = {}
+    for column, parameter in terms.get((filled.site_owner, filled.site_line), {}).items():
+        cls, _, attribute = column.rpartition(".")
+        if cls != way.name or any(one.key in ("*", f".{attribute}") for one in after):
+            continue
+        expression = _handed_out(way.route, filled.site_owner, parameter, handing, calls, file, func)
+        if expression is not None:
+            found[column] = (expression, way.route[-1], filled.name)
+    return found
+
+
+def _handed_out(
+    route: list[str],
+    owner: str,
+    parameter: str,
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+    file: str,
+    func: ast.AST,
+) -> Optional[str]:
+    """What the last call of *route* (in *func* of *file*) hands for *owner*'s *parameter*, as written: each call
+    before it hands the parameter on as one source of its ParameterFrom with that call alone as route -- a
+    parameter of the caller, or an element of one (``[*]``) --, and the last call's argument (:func:`calls.bind`)
+    gives it, through a one-element list or tuple display for each element step.  ``None`` where any of it is not
+    so."""
+    steps: list[str] = []
+    for hop in route[:-1]:
+        record = handing.get((owner, parameter))
+        if record is None or any(hop in stop.at for stop in record.stops):
+            return None
+        at = [source for source in record.sources if source.route == [hop]]
+        if len(at) != 1:
+            return None
+        (source,) = at
+        if (
+            source.kind != KEY_PARAMETER
+            or source.through
+            or source.paths
+            or not all(_ELEMENT_STEP.match(step) for step in source.steps)
+        ):
+            return None
+        steps = list(source.steps) + steps
+        owner, parameter = source.site_owner, source.name
+    where, _, line = route[-1].rpartition(":")
+    if where != file or not line.isdigit():
+        return None
+    handed: list[ast.expr] = []
+    for node in own_nodes(func):
+        if not isinstance(node, ast.Call) or node.lineno != int(line):
+            continue
+        placed = calls.callees(file, func, node)
+        for target in placed.targets:
+            if owner_of(target.file, target.func) == owner:
+                given = bind(node, target, placed.on_class).get(parameter)
+                if given is None:
+                    return None
+                handed.append(given)
+    if len(handed) != 1:
+        return None
+    (value,) = handed
+    for _step in steps:
+        if not isinstance(value, (ast.List, ast.Tuple)) or len(value.elts) != 1 or isinstance(value.elts[0], ast.Starred):
+            return None
+        value = value.elts[0]
+    return ast.unparse(value)
+
+
 def _methods(trees: dict[str, ast.AST]) -> dict[str, set[str]]:
     """The names of the methods each class of the corpus defines, by the class's name."""
     found: dict[str, set[str]] = {}
@@ -3886,6 +4158,7 @@ def guard_froms(
     fields: Iterable[tuple[str, str]] = (),
     reader: Optional[_Reader] = None,
     parameters: Iterable[tuple[str, ast.AST, str]] = (),
+    key_froms: Iterable[KeyFrom] = (),
 ) -> tuple[list[GuardFrom], list[ParameterFrom], list[SetFrom], list[WriteFrom], list[FieldFrom]]:
     """A :class:`GuardFrom` for each test on the way to each junction's arm, and to each site of *entered* (its
     :attr:`GuardFrom.calls`), and each name it reads (:func:`_names`); each of *writes*
@@ -3898,7 +4171,9 @@ def guard_froms(
     each field a test reads off ``self`` itself, and each of *fields*, ``(file::Class, field)``: the fields of
     ``self`` the definitions the arms' conditions call read (:func:`runnable.condition_fields`); and a
     ParameterFrom for each of *parameters*, ``(file, function, parameter)``: where a :class:`KeyFrom`'s source ends
-    (:func:`sqlwrite.parameter_ends`), the per-call values of a statement's term.  Nothing without
+    (:func:`sqlwrite.parameter_ends`), the per-call values of a statement's term.  Each WriteFrom of an object says
+    the value its function handed to pick the rows filling it (:attr:`WriteFrom.row_keys`, :func:`_row_keys`), off
+    its ways before they are cut, the read statements' terms (*key_froms*) and the ParameterFroms.  Nothing without
     *calls* or *record*: the reading places calls and reads fetches by them.  *reader*: :func:`value_reader`'s,
     made here where none."""
     if calls is None or record is None:
@@ -3911,6 +4186,9 @@ def guard_froms(
     found: dict[tuple[str, int, int, str], GuardFrom] = {}
     written: dict[tuple[str, int, str, str, str], WriteFrom] = {}
     read_once: dict[int, tuple[list[HeldSource], list[KeyStop]]] = {}
+    #: The ways of each object written, before :func:`_object_ways` cuts their changes, with where it is written.
+    uncut: dict[int, tuple[list[HeldSource], list[KeyStop]]] = {}
+    objects_at: dict[tuple[str, int, str, str, str], tuple[int, str, ast.AST]] = {}
     methods = _methods(trees)
 
     def guards_on(owner: str, file: str, func: ast.AST, stmt: ast.stmt) -> list[GuardFrom]:
@@ -3980,10 +4258,12 @@ def guard_froms(
                         continue
                     part_ways = read_once.get(id(part))
                     if part_ways is None:
-                        part_ways = read_once[id(part)] = _object_ways(
-                            _said(reader._safely(part, part, file, func))
-                        )
+                        said = _said(reader._safely(part, part, file, func))
+                        part_ways = read_once[id(part)] = _object_ways(said)
+                        uncut[id(part)] = said
                         reader.queue(part_ways[0])
+                    if role == WRITE_OBJECT:
+                        objects_at[write_key] = (id(part), file, func)
                     written[write_key] = WriteFrom(
                         owner=junction.owner,
                         line=line,
@@ -4082,6 +4362,10 @@ def guard_froms(
     reader.settle()
     _after_reads(reader, found.values(), sets)
     reader.settle()
+    terms = _read_terms(key_froms)
+    handing = _parameters_by_owner(reader.parameters.values())
+    for write_key, (part_id, file, func) in objects_at.items():
+        written[write_key].row_keys = _row_keys(*uncut[part_id], file, func, terms, handing, calls)
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()

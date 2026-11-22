@@ -8136,6 +8136,40 @@ class WriteFrom(BaseModel):
     expression: str = Field(description="The expression read, as written (``jobSpec``, ``self.taskSpec``).")
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For an object filled from the rows of one statement on every way, the value the arm's function handed "
+            "to pick those rows, by the column the statement picks them by: ``Watcher.run``'s ``job`` is the row "
+            "``peekJob`` selects by ``PandaID=:PandaID``, and ``run`` handed ``self.pandaID`` at 51 (:class:`RowKeyTie`)."
+        ),
+    )
+
+
+class RowKeyTie(BaseModel):
+    """The value a function hands a call to pick the rows the object an arm writes is filled from: the key of the
+    row the arm writes, as the arm's function holds it where the call runs (:attr:`WriteFrom.row_keys`).
+
+    ``Watcher.run`` binds ``job = self.taskBuffer.peekJobs([self.pandaID], ...)[0]`` at 51.  Every way of ``job``
+    but ``None`` ends at the ``JobSpec`` ``peekJob`` builds at 518 and fills by ``job.pack(res[0])`` from the rows of
+    its select at 511, whose term ``PandaID=:PandaID`` is filled by its parameter ``pandaID`` alone; ``peekJobs``
+    hands ``peekJob`` an element of its ``jobIDs`` at 982 (:class:`ParameterFrom`); ``run`` hands ``jobIDs`` the
+    list ``[self.pandaID]`` at 51.  So the job's ``PandaID`` is what ``self.pandaID`` held at 51: a print reading
+    ``self.pandaID`` names the row the arm writes where nothing binds either between.
+
+    Said where every way is an object filled by one row change (:data:`CHANGE_ROW`) from one statement's rows read
+    in the function building it, nothing after the fill changing the column's attribute or the object unread (a
+    store of it, a call or a hand-on that may), the term an equality filled by one parameter on every text of the
+    statement, each call of the way's route handing that parameter on as a parameter or an element of one
+    (:attr:`HeldSource.steps` ``[*]``) by one source, and the last call -- in the arm's function -- handing it as an
+    expression or the one element of a list or tuple display.  The fill is read as the map reads ``x.f`` after
+    ``x.pack(row)`` everywhere: the row's column of the attribute's name.
+    """
+
+    column: str = Field(description="The column the statement picks its rows by, as the class's attribute: ``JobSpec.PandaID``.")
+    expression: str = Field(description="What the arm's function handed for it, as written: ``self.pandaID``.")
+    at: str = Field(description="``file:line`` of the call in the arm's function, where *expression* holds the value.")
+    sites: list[str] = Field(default_factory=list, description="The read sites whose rows fill the object, by name.")
 
 
 class GivenField(BaseModel):

@@ -74,6 +74,7 @@ from bamboo.codemap.models import (
     MUST_PART_BIND,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
+    WRITE_OBJECT,
     AfterPrint,
     Branch,
     FieldFrom,
@@ -84,10 +85,12 @@ from bamboo.codemap.models import (
     MapEntry,
     MustName,
     PrintRow,
+    RowKeyTie,
     RunStart,
     SourceModule,
     TableRecord,
     TakenBack,
+    WriteFrom,
 )
 from bamboo.codemap.panda import changes, flow, mapentries, order
 from bamboo.codemap.panda.recognizers import progress
@@ -151,6 +154,9 @@ class _Key(NamedTuple):
     #: An SQL arm's key bind, ``:jediTaskID``, and the name of the bind map every fill fills it in: ``varMap``.
     bind: str = ""
     map: str = ""
+    #: What the arm's function handed a call to pick the rows the object is filled from, and the statement of the
+    #: call, where it holds the key's value (:class:`RowKeyTie`): ``self.pandaID`` at ``Watcher.run``'s 51.
+    tied: Optional[tuple[str, ast.stmt]] = None
 
 
 def attach(
@@ -162,6 +168,7 @@ def attach(
     tables: Sequence[TableRecord] = (),
     calls: Optional["Calls"] = None,
     field_froms: Sequence[FieldFrom] = (),
+    write_froms: Sequence[WriteFrom] = (),
 ) -> int:
     """Read every branch's must prints and names into it.  Returns how many branches have a must print.
 
@@ -173,7 +180,10 @@ def attach(
     arm changes a value only where :func:`changes.may_change` says it may;
     without, every call on the object or handed it may.  With *field_froms*, the
     hole of an object's mark made in ``__init__`` is read as the field its
-    parameter is kept in (:func:`_runs_made`).
+    parameter is kept in (:func:`_runs_made`).  With *write_froms*, an arm's
+    object filled from rows a call picked by a value of the arm's function has
+    its key held by that value where the call runs (:attr:`WriteFrom.row_keys`,
+    :func:`_bound_from`).
     """
     global _ACROSS
     files = {
@@ -188,7 +198,7 @@ def attach(
         kept.clear()
     try:
         return _attach(
-            junctions, function_prints, modules, declarations, key_froms, tables, field_froms
+            junctions, function_prints, modules, declarations, key_froms, tables, field_froms, write_froms
         )
     finally:
         _ACROSS = None
@@ -207,8 +217,13 @@ def _attach(
     key_froms: Sequence[KeyFrom],
     tables: Sequence[TableRecord],
     field_froms: Sequence[FieldFrom] = (),
+    write_froms: Sequence[WriteFrom] = (),
 ) -> int:
     trees = {module.rel_path: module.tree for module in modules}
+    ties: dict[tuple[str, int, str], dict[str, RowKeyTie]] = {}
+    for write in write_froms:
+        if write.role == WRITE_OBJECT and write.row_keys:
+            ties[(write.owner, write.line, write.expression)] = {one.column: one for one in write.row_keys}
     initial = progress.spec_initial_values(modules)
     printed: dict[str, list[int]] = {}
     holes: dict[tuple[str, int], list[str]] = {}
@@ -371,7 +386,9 @@ def _attach(
                     junction.subject,
                     declarations,
                 )
-                keys = _attribute_keys(site, written, junction.subject, identity)
+                keys = _attribute_keys(
+                    site, written, junction.subject, identity, ties.get((junction.owner, site.line, ast.unparse(written)), {})
+                )
             else:
                 names = []
                 terms = writing.get((junction.owner, site.line))
@@ -916,19 +933,36 @@ def _attribute_of(expression: str, written: str) -> Optional[str]:
 
 
 def _attribute_keys(
-    site: _Site, written: ast.expr, subject: str, identity: dict[str, set[str]]
+    site: _Site,
+    written: ast.expr,
+    subject: str,
+    identity: dict[str, set[str]],
+    ties: Optional[dict[str, RowKeyTie]] = None,
 ) -> list[_Key]:
-    """The written object's identity attributes, as the arm spells the object: ``job.PandaID``."""
+    """The written object's identity attributes, as the arm spells the object: ``job.PandaID``; each with what the
+    arm's function handed to pick the object's row by it, where the records say (*ties*, :class:`RowKeyTie`)."""
     cls = subject.rpartition(".")[0]
     spelled = ast.unparse(written)
-    return [
-        _Key(
-            f"{cls}.{attribute}",
-            ast.parse(f"{spelled}.{attribute}", mode="eval").body,
-            site.statement,
+    keys: list[_Key] = []
+    for attribute in sorted(identity.get(cls, ())):
+        column = f"{cls}.{attribute}"
+        tie = (ties or {}).get(column)
+        statement = _tie_statement(site, tie) if tie is not None else None
+        keys.append(
+            _Key(
+                column,
+                ast.parse(f"{spelled}.{attribute}", mode="eval").body,
+                site.statement,
+                tied=(tie.expression, statement) if tie is not None and statement is not None else None,
+            )
         )
-        for attribute in sorted(identity.get(cls, ()))
-    ]
+    return keys
+
+
+def _tie_statement(site: _Site, tie: RowKeyTie) -> Optional[ast.stmt]:
+    """The statement of *site*'s function holding the call *tie* is at (``file:line``)."""
+    _, _, line = tie.at.rpartition(":")
+    return _statement_at(site.func, int(line)) if line.isdigit() else None
 
 
 _TERM = re.compile(r"^\s*(\w+)\s*=\s*(:\w+)\s*$")
@@ -1528,13 +1562,20 @@ def _holds_key(func: ast.AST, key: _Key, at: ast.stmt, expression: str) -> bool:
     does every statement filling an SQL arm's bind with it: the key itself, a name bound to it once
     (:func:`_bound_to`), or what the key, a name or an attribute chain, is bound to once (:func:`_bound_from`).
     Read once for each such question while :func:`attach` runs: of the key, only its expression's spelling, where
-    it counts and its fills are read."""
+    it counts, its fills and its tie are read."""
     asked = (
-        id(func), ast.unparse(key.expression), id(key.at), tuple(id(one) for one in key.filled), id(at), expression
+        id(func),
+        ast.unparse(key.expression),
+        id(key.at),
+        tuple(id(one) for one in key.filled),
+        id(at),
+        expression,
+        (key.tied[0], id(key.tied[1])) if key.tied is not None else None,
     )
     kept = _HOLDS_KEY.get(asked)
     if kept is None:
-        kept = _HOLDS_KEY[asked] = ((func, key.at, *key.filled, at), _read_holds_key(func, key, at, expression))
+        nodes = (func, key.at, *key.filled, at, *((key.tied[1],) if key.tied is not None else ()))
+        kept = _HOLDS_KEY[asked] = (nodes, _read_holds_key(func, key, at, expression))
     return kept[1]
 
 
@@ -1606,8 +1647,14 @@ def _bound_from(func: ast.AST, key: _Key, at: ast.stmt, read: ast.expr) -> bool:
     jediTaskID`` under ``< jediTaskID={jediTaskID} >`` -- that binding the only one reaching the write (for a chain,
     the chain unchanged from it to the write), and *read* holding the same at the binding and at *at*: from whichever
     of the two runs first to the other, nothing binds it.  Both ways would ask the impossible of a loop that binds
-    *read* and holds the binding and the mark, as ``TaskCommando.runImpl``'s ``for jediTaskID, ... in taskList``."""
-    made = _single_bindings(func, ast.unparse(key.expression), ast.unparse(read))
+    *read* and holds the binding and the mark, as ``TaskCommando.runImpl``'s ``for jediTaskID, ... in taskList``.
+
+    Where no statement binds the two, the key's tie is that binding (:attr:`_Key.tied`): the call the arm's function
+    handed *read* to pick the object's row at -- ``Watcher.run``'s ``job`` is the row ``peekJobs([self.pandaID])``
+    returns at 51, and its mark ``self.pandaID`` holds the job's ``PandaID`` where nothing binds either between."""
+    made: list[ast.stmt] = list(_single_bindings(func, ast.unparse(key.expression), ast.unparse(read)))
+    if not made and key.tied is not None and key.tied[0] == ast.unparse(read):
+        made = [key.tied[1]]
     if len(made) != 1:
         return False
     (bound,) = made
