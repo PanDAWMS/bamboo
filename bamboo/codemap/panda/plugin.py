@@ -55,6 +55,7 @@ from bamboo.codemap.panda import (
     exitkeeps,
     fieldsgiven,
     flow,
+    handedguards,
     handlermarks,
     heldfrom,
     messages,
@@ -877,6 +878,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         logger.info(
             "PandaCodeMapPlugin: %d branch(es) told the row an earlier statement's count gates them on", gated_arms
         )
+        # And the guards a callee puts on the row of the object it is handed, carried through forwarders to the arms
+        # whose assignment reaches the call (setupper's arms through TaskBuffer.updateJobs to archiveJob / updateJob).
+        handed_arms = handedguards.attach(fragment.junctions, self._modules, audited)
+        logger.info("PandaCodeMapPlugin: %d branch(es) told the row a callee of their object guards", handed_arms)
         # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
         # set: an arm a reader asking who wrote that value finds.
         sqlwrite.unset_births(

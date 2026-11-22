@@ -4522,6 +4522,49 @@ def test_a_flush_method_s_own_arm_is_guarded_as_a_caller_s_is(tmp_path):
     )
 
 
+_INSERT_OR_FLUSH_PROXY = '''
+class JobModule:
+    def storeJob(self, job: JobSpec, existing):
+        job.jobStatus = "defined"
+        if existing is None:
+            varMap = job.valuesMap()
+            self.cur.execute("INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)", varMap)
+        else:
+            sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+            sql1 += "WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus"
+            varMap = job.valuesMap(onlyChanged=True)
+            varMap[":PandaID"] = job.PandaID
+            varMap[":oldJobStatus"] = "assigned"
+            self.cur.execute(sql1 + comment, varMap)
+'''
+
+
+def test_a_flush_method_s_own_arm_reaching_another_write_of_the_object_is_given_no_guard(tmp_path):
+    """``updateWorkers`` inserts a worker it has not found and flushes one it has, whose ``WHERE`` asks the row: an
+    arm assigning before the choice reaches both, and on the insert's way nothing was asked of a row.  The flush's
+    guard is not the arm's."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS, rel: _INSERT_OR_FLUSH_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert flush.attach(arms, modules, attributor) == 0
+    (defined,) = [
+        branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+        if branch.outcome == "defined"
+    ]
+
+    assert (defined.row_precondition, defined.row_precondition_when) == ([], [])
+
+
 _GATED_PROXY = '''
 class JobModule:
     def activateJob(self, job: JobSpec):
@@ -4620,6 +4663,255 @@ def test_a_write_an_earlier_statement_s_row_count_gates_holds_that_statement_s_t
     assert status["activated"].row_precondition == ["jobStatus IN (assigned,defined)"]
     assert status["defined"].row_precondition == ["jobStatus IN (activated,waiting)"]
     assert status["closed"].row_precondition == []
+
+
+_FLAGGED_GATE_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        job.jobStatus = "closed"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+'''
+
+
+def test_a_gate_s_term_written_under_the_function_s_tests_holds_where_they_do(tmp_path):
+    """``archiveJob`` deletes the job's row from ``jobsDefined4`` where it is ``assigned`` or ``defined`` under ``if
+    fromJobsDefined or fromJobsWaiting``, the binds filled under ``if fromJobsDefined``, and from ``jobsActive4`` by
+    ``PandaID`` alone else; it archives the job only where the ``DELETE`` removed a row.  The arm writes the job where
+    its row held one of them when both tests hold, as the call says."""
+    from bamboo.codemap.panda import rowgates
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _FLAGGED_GATE_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert rowgates.attach(arms, modules, attributor) == 1
+    (closed,) = [
+        branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+        if branch.outcome == "closed"
+    ]
+
+    assert closed.row_precondition == []
+    assert [(g.term, g.when) for g in closed.row_precondition_when] == [
+        ("jobStatus IN (assigned,defined)", ["fromJobsDefined or fromJobsWaiting", "fromJobsDefined"])
+    ]
+
+
+_FORWARDED_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+
+    def updateJob(self, job: JobSpec, inJobsDefined):
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+'''
+
+_HANDING_BUFFER = """
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def updateJobs(self, jobs: list[JobSpec], inJobsDefined):
+        proxy = JobModule()
+        for job in jobs:
+            if job.jobStatus in ["finished", "failed"]:
+                proxy.archiveJob(job, inJobsDefined)
+            else:
+                proxy.updateJob(job, inJobsDefined)
+
+    def archiveJobs(self, jobs: list[JobSpec], inJobsDefined):
+        proxy = JobModule()
+        for job in jobs:
+            proxy.archiveJob(job, inJobsDefined)
+"""
+
+_HANDING_CALLER = """
+from pandaserver.taskbuffer.Specs import JobSpec
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class Setupper:
+    def finish(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "finished"
+        task_buffer.updateJobs([job], True)
+
+    def fail(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "failed"
+        task_buffer.updateJobs([job], False)
+
+    def cancel(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "cancelled"
+        task_buffer.updateJobs([job], True)
+        task_buffer.updateJobs([job], False)
+
+    def close(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "closed"
+        task_buffer.archiveJobs([job], True)
+"""
+
+
+def test_a_forwarder_carries_its_callees_guards_to_its_caller_s_arms(tmp_path):
+    """``updateJobs`` hands each of its jobs and its flag on: to ``archiveJob``, whose ``DELETE`` gating the archive
+    asks ``assigned`` or ``defined`` when the flag holds, or to ``updateJob``, whose flush asks the same under the
+    same flag.  An arm whose job a call hands with ``True`` writes it only where its row held one of them; with
+    ``False``, nothing is said; an arm reaching both calls gets nothing either.  ``archiveJobs`` hands its jobs to
+    ``archiveJob`` alone: its gate's ``jobStatus`` term, a bind of one value, is a guard, not the row's key."""
+    from bamboo.codemap.panda import handedguards
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": _FORWARDED_PROXY,
+            "pandaserver/taskbuffer/TaskBuffer.py": _HANDING_BUFFER,
+            "pandaserver/dataservice/setupper.py": _HANDING_CALLER,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert handedguards.attach(arms, modules, attributor) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["finished"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status["finished"].row_precondition_when == []
+    assert (status["failed"].row_precondition, status["failed"].row_precondition_when) == ([], [])
+    assert (status["cancelled"].row_precondition, status["cancelled"].row_precondition_when) == ([], [])
+    assert status["closed"].row_precondition == ["jobStatus IN (assigned,defined)"]
+
+
+#: :data:`_FORWARDED_PROXY` as PanDA has it: ``archiveJob`` flushes the job's files too, and ``updateJob`` tests the
+#: job it is handed.
+_FLUSHING_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+            files: list[FileSpec] = job.Files
+            for file in files:
+                sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()} WHERE lfn=:lfn"
+                varMapF = file.valuesMap(onlyChanged=True)
+                varMapF[":lfn"] = file.lfn
+                self.cur.execute(sqlF + comment, varMapF)
+
+    def updateJob(self, job: JobSpec, inJobsDefined):
+        if job.jobStatus == "failed":
+            self.failed.append(job.PandaID)
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+'''
+
+
+def test_a_flush_callee_carries_what_its_gate_and_its_flush_on_a_tested_object_guard(tmp_path):
+    """As :func:`test_a_forwarder_carries_its_callees_guards_to_its_caller_s_arms`, with ``archiveJob`` a flush
+    method of the files and ``updateJob`` testing ``job``: the gate's guard is still said of ``archiveJob``'s job, and
+    the flush's of ``updateJob``'s job, a parameter it tests."""
+    from bamboo.codemap.panda import handedguards
+    from bamboo.codemap.panda.recognizers import flush
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": _FLUSHING_PROXY,
+            "pandaserver/taskbuffer/TaskBuffer.py": _HANDING_BUFFER,
+            "pandaserver/dataservice/setupper.py": _HANDING_CALLER,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        flushes = flush.flush_methods(modules, attributor)
+        assert flushes["archiveJob"].spec_classes == frozenset({"FileSpec"})
+        assert "job" in flushes["updateJob"].flags
+        assert handedguards.attach(arms, modules, attributor) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["finished"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert (status["failed"].row_precondition, status["failed"].row_precondition_when) == ([], [])
+    assert (status["cancelled"].row_precondition, status["cancelled"].row_precondition_when) == ([], [])
+    assert status["closed"].row_precondition == ["jobStatus IN (assigned,defined)"]
 
 
 def test_a_value_an_expression_makes_is_not_none_at_the_call():

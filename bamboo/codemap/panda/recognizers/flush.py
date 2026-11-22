@@ -751,12 +751,20 @@ def _own_arms(
     jobStatus=:oldJobStatus2)`` (189): the arm writes the row only where it holds 'assigned' or 'defined'.  An
     assignment counts where the statement's ``SET`` takes it (:func:`sqlwrite._fields_at` from the flush call making
     the clause, :attr:`Flush.made_at`); a guard whose text is written under a test the statement is not run under,
-    and the arm is not either, holds when that test does (:attr:`Branch.row_precondition_when`).  Returns the branches
-    given any."""
+    and the arm is not either, holds when that test does (:attr:`Branch.row_precondition_when`).  An arm whose
+    assignment also reaches another write of the object -- ``updateWorkers`` inserts a worker it has not found and
+    flushes one it has -- gets none: on that way nothing was asked of the row.  Returns the branches given any."""
     statements: dict[int, ast.stmt] = {}
     for node in walk(func):
         if isinstance(node, ast.stmt) and node is not func:
             statements.setdefault(node.lineno, node)
+    flushing = {id(call) for _one, call, _calls in flush.made_at}
+    others = [
+        (run.call, obj, made)
+        for run in sql.executions(func)
+        if id(run.call) not in flushing
+        for obj, made in sqlwrite._objects_of(run, func)
+    ]
     annotated = 0
     for junction in here:
         spec, _, column = junction.subject.rpartition(".")
@@ -772,6 +780,12 @@ def _own_arms(
                 else None
             )
             if target is None or attributor.class_of(target.value, func, owner) != spec:
+                continue
+            if any(
+                statement in sqlwrite._fields_at(func, obj, column, [call, made], spec)
+                for call, obj, made in others
+                if attributor.class_of(obj, func, owner) == spec
+            ):
                 continue
             open_tests: list[list[str]] = []
             for execute, way in ways:
