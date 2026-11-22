@@ -53,10 +53,22 @@ class JobSpec:
 
     def to_dict(self):
         return {}
+
+
+class DatasetSpec:
+    _attributes = ("vuid", "name", "status")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            object.__setattr__(self, self._attributes[i], values[i])
 """
 
 PROXY = """\
-from pkg.spec import JobSpec
+from pkg.spec import DatasetSpec, JobSpec
 
 
 class DBProxy:
@@ -87,6 +99,30 @@ class DBProxy:
             return True, retList
         except Exception:
             return False, []
+
+    def queryDatasetWithMap(self, map):
+        sql = "SELECT vuid,name,status FROM ATLAS_PANDA.Datasets"
+        varMap = {}
+        for key in map:
+            if len(varMap) == 0:
+                sql += f" WHERE {key}=:{key}"
+            else:
+                sql += f" AND {key}=:{key}"
+            varMap[f":{key}"] = map[key]
+        self.cur.execute(sql, varMap)
+        res = self.cur.fetchall()
+        if res is not None and len(res) != 0:
+            dataset = DatasetSpec()
+            dataset.pack(res[0])
+            return dataset
+        return None
+
+    def updateDatasets(self, datasets):
+        for dataset in datasets:
+            varMap = {}
+            varMap[":status"] = dataset.status
+            varMap[":name"] = dataset.name
+            self.cur.execute("UPDATE ATLAS_PANDA.Datasets SET status=:status WHERE name=:name", varMap)
 
     def setStatus(self, pandaID, status):
         varMap = {}
@@ -127,6 +163,13 @@ class TaskBuffer:
     def updateJobs(self, jobs):
         for job in jobs:
             self.proxy.setStatus(job.PandaID, job.jobStatus)
+
+    def queryDatasetWithMap(self, map):
+        ret = self.proxy.queryDatasetWithMap(map)
+        return ret
+
+    def updateDatasets(self, datasets):
+        self.proxy.updateDatasets(datasets)
 
     def total(self, chunks, effective=False, events=False):
         best = 0
@@ -257,6 +300,20 @@ class Finisher:
         self.taskBuffer.updateJobs(upJobs)
 
 
+class Closer:
+    def __init__(self, taskBuffer: TaskBuffer, blocks):
+        self.taskBuffer = taskBuffer
+        self.blocks = blocks
+
+    def run(self):
+        for block in self.blocks:
+            dataset = self.taskBuffer.queryDatasetWithMap({"name": block})  # C_CALL
+            if dataset is None:
+                continue
+            dataset.status = "closed"  # C_ARM
+            self.taskBuffer.updateDatasets([dataset])
+
+
 def main(taskBuffer: TaskBuffer):
     for ii in range(10):
         ret, res = taskBuffer.lockJobsForFinisher(200)
@@ -276,6 +333,7 @@ ARMS = [
     ("watcher", "Adder.process", "AD_ARM", "JobSpec.jobStatus"),
     ("watcher", "Renamer.process", "RN_ARM", "JobSpec.jobStatus"),
     ("watcher", "Finisher.run", "F_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Closer.run", "C_ARM", "DatasetSpec.status"),
 ]
 
 
@@ -543,3 +601,24 @@ def test_a_row_picked_by_an_element_of_a_handed_list_is_tied_to_the_list_and_key
     ]
     (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "F_ARM"]
     assert branch.must_names == []
+
+
+def test_a_row_picked_by_a_term_built_from_a_mapping_s_keys_is_tied_to_the_dict_display_s_value(tmp_path: Path) -> None:
+    """``queryDatasetWithMap`` (misc_standalone_module) builds ``WHERE {key}=:{key}`` for each key of its ``map`` and
+    binds ``map[key]``: its ``name=:name`` is filled by ``map["name"]``.  ``Closer.run`` hands it
+    ``{"name": block}``: the dataset's ``name`` is what ``block`` held at the call."""
+    fragment = _built(tmp_path)
+    (site,) = [one.name for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::queryDatasetWithMap"]
+    (written,) = [
+        one
+        for one in fragment.write_froms
+        if one.line == _line(WATCHER, "C_ARM") and one.role == WRITE_OBJECT and one.owner.endswith("::Closer.run")
+    ]
+    assert written.row_keys == [
+        RowKeyTie(
+            column="DatasetSpec.name",
+            expression="block",
+            at=f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_CALL')}",
+            sites=[site],
+        )
+    ]

@@ -3964,19 +3964,31 @@ def _object_ways(
 _KEY_TERM = re.compile(r"^\s*(\w+)\s*=\s*(:\w+)\s*$")
 #: An element step: ``[*]``, ``[0]``.
 _ELEMENT_STEP = re.compile(r"^\[(\*|0)\]$")
+#: An item step of a mapping, by a constant key: ``['name']``.
+_ITEM_STEP = re.compile(r"^\['(\w+)'\]$")
 
 
-def _read_terms(key_froms: Iterable[KeyFrom]) -> dict[tuple[str, int], dict[str, str]]:
+def _read_terms(key_froms: Iterable[KeyFrom]) -> dict[tuple[str, int], dict[str, tuple[str, str]]]:
     """Each read statement's columns it picks its rows by with a term filled by one parameter of its function, the
-    same on every text: ``{(owner, line): {attribute: parameter}}`` -- ``peekJob``'s select at 511, ``{"JobSpec.PandaID":
-    "pandaID"}``.  A term read (:attr:`KeyFrom.reads`), an equality, whose sources in the function itself (no
-    *via*) are the parameter alone, the bind's value itself (:attr:`KeySource.paths` ``()``)."""
-    seen: dict[tuple[str, int], dict[str, set[str]]] = {}
+    same on every text: ``{(owner, line): {attribute: (parameter, item)}}`` -- ``peekJob``'s select at 511,
+    ``{"JobSpec.PandaID": ("pandaID", "")}``.  A term read (:attr:`KeyFrom.reads`), an equality, whose sources in
+    the function itself (no *via*) are the parameter alone (one source, however many texts say it), the bind's
+    value itself (:attr:`KeySource.paths` ``()``); where the statement builds the term in a loop over that
+    parameter's keys (:attr:`KeyFrom.keyed`), its item of the term's key: ``queryDatasetWithMap``'s ``name=:name``
+    over ``map``, ``("map", "name")``."""
+    seen: dict[tuple[str, int], dict[str, set[tuple[str, str]]]] = {}
     for one in key_froms:
-        if not one.reads or not one.attr or one.unread or not _KEY_TERM.match(one.term):
+        term = _KEY_TERM.match(one.term)
+        if not one.reads or not one.attr or one.unread or term is None:
             continue
-        local = [source for source in one.sources if not source.via]
-        parameter = (
+        local = list(
+            {
+                (source.kind, source.name, tuple(source.paths), source.attr, source.site_owner): source
+                for source in one.sources
+                if not source.via
+            }.values()
+        )
+        filled = (
             local[0].name
             if len(local) == 1
             and local[0].kind == KEY_PARAMETER
@@ -3985,9 +3997,12 @@ def _read_terms(key_froms: Iterable[KeyFrom]) -> dict[tuple[str, int], dict[str,
             and local[0].site_owner == one.owner
             else ""
         )
-        seen.setdefault((one.owner, one.statement), {}).setdefault(one.attr, set()).add(parameter)
+        item = term.group(1) if filled and one.keyed and one.keyed == filled else ""
+        if one.keyed and not item:
+            filled = ""
+        seen.setdefault((one.owner, one.statement), {}).setdefault(one.attr, set()).add((filled, item))
     return {
-        site: {attr: next(iter(names)) for attr, names in columns.items() if len(names) == 1 and "" not in names}
+        site: {attr: next(iter(names)) for attr, names in columns.items() if len(names) == 1 and ("", "") not in names}
         for site, columns in seen.items()
     }
 
@@ -4006,7 +4021,7 @@ def _row_keys(
     stops: list[KeyStop],
     file: str,
     func: ast.AST,
-    terms: dict[tuple[str, int], dict[str, str]],
+    terms: dict[tuple[str, int], dict[str, tuple[str, str]]],
     handing: dict[tuple[str, str], Optional[ParameterFrom]],
     calls: Calls,
     nodes: Optional[dict[str, tuple[ast.expr, ast.Call]]] = None,
@@ -4047,7 +4062,7 @@ def _way_ties(
     way: HeldSource,
     file: str,
     func: ast.AST,
-    terms: dict[tuple[str, int], dict[str, str]],
+    terms: dict[tuple[str, int], dict[str, tuple[str, str]]],
     handing: dict[tuple[str, str], Optional[ParameterFrom]],
     calls: Calls,
 ) -> dict[str, tuple["_Handed", str, str]]:
@@ -4075,11 +4090,11 @@ def _way_ties(
         return {}
     after = way.changes[rows[0] + 1 :]
     found: dict[str, tuple[_Handed, str, str]] = {}
-    for column, parameter in terms.get((filled.site_owner, filled.site_line), {}).items():
+    for column, (parameter, item) in terms.get((filled.site_owner, filled.site_line), {}).items():
         cls, _, attribute = column.rpartition(".")
         if cls != way.name or any(one.key in ("*", f".{attribute}") for one in after):
             continue
-        handed = _handed_out(way.route, filled.site_owner, parameter, handing, calls, file, func)
+        handed = _handed_out(way.route, filled.site_owner, parameter, handing, calls, file, func, item)
         if handed is not None:
             found[column] = (handed, way.route[-1], filled.name)
     return found
@@ -4215,6 +4230,7 @@ def _handed_out(
     calls: Calls,
     file: str,
     func: ast.AST,
+    item: str = "",
 ) -> Optional[_Handed]:
     """What the last call of *route* (in *func* of *file*) hands for *owner*'s *parameter*, as written: each call
     before it hands the parameter on as one source of its ParameterFrom with that call alone as route -- a
@@ -4222,8 +4238,10 @@ def _handed_out(
     gives it, through a one-element list or tuple display for each element step; or, where the last step is ``[*]``
     and the argument there is no such display, the argument whole with *element*: the term is filled by one of its
     elements (``FinisherThr.run`` hands ``peekJobs`` its ``ids`` at 658, ``peekJobs`` hands ``peekJob`` each one).
-    ``None`` where any of it is not so."""
-    steps: list[str] = []
+    A term filled by *item* of the parameter (:func:`_read_terms`) takes that key's value of a dict display there:
+    ``Closer.run``'s ``queryDatasetWithMap({"name": destination_data_block})``.  ``None`` where any of it is not
+    so."""
+    steps: list[str] = [f"['{item}']"] if item else []
     for hop in route[:-1]:
         record = handing.get((owner, parameter))
         if record is None or any(hop in stop.at for stop in record.stops):
@@ -4259,7 +4277,21 @@ def _handed_out(
         return None
     ((value, call),) = handed
     for index, step in enumerate(steps):
-        if isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == 1 and not isinstance(value.elts[0], ast.Starred):
+        key = _ITEM_STEP.match(step)
+        if key is not None:
+            valued = (
+                [
+                    one
+                    for name, one in zip(value.keys, value.values, strict=True)
+                    if isinstance(name, ast.Constant) and name.value == key.group(1)
+                ]
+                if isinstance(value, ast.Dict) and None not in value.keys
+                else []
+            )
+            if len(valued) != 1:
+                return None
+            value = valued[0]
+        elif isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == 1 and not isinstance(value.elts[0], ast.Starred):
             value = value.elts[0]
         elif step == "[*]" and index == len(steps) - 1:
             return _Handed(ast.unparse(value), True, value, call)
