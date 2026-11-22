@@ -1408,10 +1408,21 @@ def test_p43_a_guard_calling_a_runnable_spec_method_is_run_on_the_referenced_row
         entered.open = True
         r, _ = rerun({"JediTaskSpec": {"77": {"row": {"splitrule": "NG=1"}}}})
         got["a way open"] = r._callers_shut("pandajedi/jediorder/JG.py::G.pre", "JobSpec.cloud")
+        # a method no Runnable asked in the file names: nothing to run, the statement not walked (a reader whose
+        # pathcond is a stand-in walks no further: the map's merge with rundef, 11-22)
+        walked = []
+        real_guard_if = RR.guard_if
+        RR.guard_if = lambda stmt, guard: walked.append(guard) or real_guard_if(stmt, guard)
+        r, _ = rerun({"JediTaskSpec": {"77": {"row": {"splitrule": "CV=1"}}}})
+        got["no runnable"] = [r._guard_by_spec_row(fn, 4, "taskSpec.useScout()", "JobSpec.cloud"), list(walked)]
+        got["a runnable"] = [r._guard_by_spec_row(fn, 4, "taskSpec.cloud_as_vo()", "JobSpec.cloud") is not None, list(walked)]
+        RR.guard_if = real_guard_if
         got["runs"] = runs
         print(json.dumps(got, default=str))
         """))
     got = json.loads(out.splitlines()[-1])
+    # no Runnable of the method in the file: None before the statement is walked; one there walks it
+    assert got["no runnable"] == [None, []] and got["a runnable"] == [True, ["taskSpec.cloud_as_vo()"]], got
     assert got["no CV"] == [[False, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"],
                             [True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"]], got
     assert got["CV"] == [[True, "cloud_as_vo", "JediTaskSpec", ["splitRule"], "77"],

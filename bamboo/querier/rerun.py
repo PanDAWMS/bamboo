@@ -17889,14 +17889,19 @@ class Rerun:
                 and not call.args and not call.keywords):
             return None
         method = call.func.attr
+        # the map's Runnables of the method asked in this file, before the statement is walked to the guard's ``if``:
+        # none, nothing to run (most guards; and a reader whose pathcond is not all of it walks no further)
+        asked = [r for r in getattr(mapdump.fragment(), "runnables", None) or []
+                 if getattr(r, "runnable", False) and str(r.owner).rpartition("::")[2].rpartition(".")[2] == method
+                 and any(str(at).rpartition(":")[0] == fn.rel for at in getattr(r, "asked_at", None) or [])]
+        if not asked:
+            return None
         stmt = R.statement_at(fn.node, line)
         held = guard_if(stmt, guard) if stmt is not None else None
         if held is None:
             return None
         site = f"{fn.rel}:{held.test.lineno}"
-        record = next((r for r in getattr(mapdump.fragment(), "runnables", None) or []
-                       if site in (getattr(r, "asked_at", None) or []) and getattr(r, "runnable", False)
-                       and str(r.owner).rpartition("::")[2].rpartition(".")[2] == method), None)
+        record = next((r for r in asked if site in (getattr(r, "asked_at", None) or [])), None)
         if record is None:
             return None
         cls = Path(str(record.owner).partition("::")[0]).stem

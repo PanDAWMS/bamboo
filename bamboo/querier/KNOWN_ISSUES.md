@@ -1425,6 +1425,10 @@ way, was not reached: its branch is excluded -- doGenerate calls doGenerateBuild
 `taskSpec.useBuild()` and doGeneratePrePro at 1151 only under `taskSpec.usePrePro()`.  With the synthetic task row,
 NR-J cloud's four arms leave doGenerate:1250 alone, the hand's WORLD branch, its other guards unread.  Not read: a
 method with arguments.  Where the map's rundef is not there (master's map before the train), nothing is read.
+The method's Runnables asked in the function's file are read before the statement is walked to the guard's `if`
+(`guard_if`): none, and nothing more is read.  Before (6e88bf2), every guard calling a method walked there first; in
+querier-x, which has no rundef, the path never ran in its tests, and the map's throwaway merge with the train (11-22)
+failed a test whose stand-in pathcond has no `ancestors`.
 
 *Changed (P35 (e), 2026-11-22, the investigator's u4 NR-J prodUserName, delegated design):* an arm left that writes
 its column as a copy of another column of the row's own class (the map's `passthrough(<Class>.<attr>)` outcome) did
