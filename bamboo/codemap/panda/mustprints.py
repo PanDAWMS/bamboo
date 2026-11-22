@@ -224,8 +224,10 @@ def _attach(
     trees = {module.rel_path: module.tree for module in modules}
     ties: dict[tuple[str, int, str], dict[str, RowKeyTie]] = {}
     for write in write_froms:
-        if write.role == WRITE_OBJECT and write.row_keys:
-            ties[(write.owner, write.line, write.expression)] = {one.column: one for one in write.row_keys}
+        # A tie to an element of what the function handed names a set the row is one of, not the row.
+        whole_ties = {one.column: one for one in write.row_keys if not one.element}
+        if write.role == WRITE_OBJECT and whole_ties:
+            ties[(write.owner, write.line, write.expression)] = whole_ties
     field_ties = _field_ties(field_froms)
     initial = progress.spec_initial_values(modules)
     printed: dict[str, list[int]] = {}
@@ -1768,7 +1770,7 @@ def _field_ties(field_froms: Sequence[FieldFrom]) -> dict[tuple[str, str], dict[
         for binding in field.bindings:
             if not binding.stops and all(one.kind == KEY_CONSTANT and one.name == "None" for one in binding.sources):
                 continue
-            ties = {one.column: one.expression for one in binding.row_keys}
+            ties = {one.column: one.expression for one in binding.row_keys if not one.element}
             common = ties if common is None else {c: e for c, e in common.items() if ties.get(c) == e}
             if not common:
                 break

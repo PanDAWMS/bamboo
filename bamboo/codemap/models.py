@@ -4893,7 +4893,31 @@ class KeyFrom(BaseModel):
         default="",
         description=(
             "The term's column as a subject, ``JediTaskSpec.jediTaskID``, where *table*'s spec class has it; for an "
-            "object no write here persists, its key field the function gives a value (the *sources*)."
+            "object no write here persists, its key field the function gives a value (the *sources*), or, where it "
+            "gives none, the column its row is picked by (*tied_at*)."
+        ),
+    )
+    tied_at: str = Field(
+        default="",
+        description=(
+            "For an object no write here persists whose key the function gives no value: ``file:line`` of the call "
+            "handing the value its row is picked by, where every write of it here is tied there "
+            "(:attr:`WriteFrom.row_keys`, the same tie).  *attr* is that column and *sources* the ways of that "
+            "value, read on through a field of the object it is kept in (bound once, from a parameter of the "
+            "method binding it: :class:`FieldFrom`), that parameter's callers (:class:`ParameterFrom`) and, for "
+            "an element, what a container made empty is filled with -- ``FinisherThr.run`` 761's ``job`` is picked "
+            "by an element of ``ids`` at 658, the rows of ``lockJobsForFinisher``'s select at 900 through "
+            "``FinisherThr.ids``.  Empty, with no *sources*, where a way does not end at a source a reader takes "
+            "(a parameter or field of the function, a constant, a statement's rows), or an element's way does not "
+            "end at a statement's rows."
+        ),
+    )
+    tied_through: list[str] = Field(
+        default_factory=list,
+        description=(
+            "With *tied_at*: the fields of an object the *sources* are carried in on their ways, each as "
+            "``file::Class.field`` (its :class:`FieldFrom`), from the key back to the sources -- "
+            "``datasetManager.py::main.FinisherThr.ids`` for ``FinisherThr.run`` 761.  Empty where none."
         ),
     )
     object: str = Field(
@@ -8222,6 +8246,15 @@ class RowKeyTie(BaseModel):
 
     column: str = Field(description="The column the statement picks its rows by, as the class's attribute: ``JobSpec.PandaID``.")
     expression: str = Field(description="What the arm's function handed for it, as written: ``self.pandaID``.")
+    element: bool = Field(
+        default=False,
+        description=(
+            "The column holds one element of *expression*, not *expression*: the last call hands a list whose "
+            "elements the route hands on one by one (``FinisherThr.run`` hands ``peekJobs`` its ``ids`` at 658, "
+            "``peekJobs`` each to ``peekJob``).  A print of *expression* then names a set the row is one of, not the "
+            "row."
+        ),
+    )
     at: str = Field(description="``file:line`` of the call in the arm's function, where *expression* holds the value.")
     sites: list[str] = Field(default_factory=list, description="The read sites whose rows fill the object, by name.")
 

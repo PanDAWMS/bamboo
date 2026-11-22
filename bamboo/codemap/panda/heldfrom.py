@@ -4009,30 +4009,37 @@ def _row_keys(
     terms: dict[tuple[str, int], dict[str, str]],
     handing: dict[tuple[str, str], Optional[ParameterFrom]],
     calls: Calls,
+    nodes: Optional[dict[str, tuple[ast.expr, ast.Call]]] = None,
 ) -> list[RowKeyTie]:
     """:attr:`WriteFrom.row_keys` of an object written in *func* of *file*, off its ways uncut (*sources*, *stops*):
     the columns every way but a constant ``None`` -- no object, nothing written -- is tied by (:func:`_way_ties`) to
-    one expression at one call.  None where a way stops."""
+    one expression at one call, the same way (whole, or an element of it).  None where a way stops.  *nodes*, where
+    given, gets each tie's value and call as the source spells them, by column."""
     if stops:
         return []
-    found: Optional[dict[str, tuple[str, str, set[str]]]] = None
+    found: Optional[dict[str, tuple[str, bool, str, set[str], _Handed]]] = None
     for way in sources:
         if way.kind == KEY_CONSTANT and way.name == "None":
             continue
         ties = _way_ties(way, file, func, terms, handing, calls)
         if found is None:
-            found = {column: (expression, at, {site}) for column, (expression, at, site) in ties.items()}
+            found = {
+                column: (handed.expression, handed.element, at, {site}, handed) for column, (handed, at, site) in ties.items()
+            }
         else:
             found = {
-                column: (expression, at, found[column][2] | {site})
-                for column, (expression, at, site) in ties.items()
-                if column in found and found[column][:2] == (expression, at)
+                column: (handed.expression, handed.element, at, found[column][3] | {site}, found[column][4])
+                for column, (handed, at, site) in ties.items()
+                if column in found and found[column][:3] == (handed.expression, handed.element, at)
             }
         if not found:
             return []
+    if nodes is not None:
+        for column, (_expression, _element, _at, _sites, handed) in (found or {}).items():
+            nodes[column] = (handed.value, handed.call)
     return [
-        RowKeyTie(column=column, expression=expression, at=at, sites=sorted(sites))
-        for column, (expression, at, sites) in sorted((found or {}).items())
+        RowKeyTie(column=column, expression=expression, element=element, at=at, sites=sorted(sites))
+        for column, (expression, element, at, sites, _handed) in sorted((found or {}).items())
     ]
 
 
@@ -4043,8 +4050,8 @@ def _way_ties(
     terms: dict[tuple[str, int], dict[str, str]],
     handing: dict[tuple[str, str], Optional[ParameterFrom]],
     calls: Calls,
-) -> dict[str, tuple[str, str, str]]:
-    """``{column: (expression, call, site)}`` for one way (:class:`RowKeyTie`): an object built in a callee, filled
+) -> dict[str, tuple["_Handed", str, str]]:
+    """``{column: (handed, call, site)}`` for one way (:class:`RowKeyTie`): an object built in a callee, filled
     by one row change from the rows of a statement read there, nothing after the fill changing the column's
     attribute or the object unread, the term's parameter handed out along the way's route to the expression the
     call in *func* hands (:func:`_handed_out`)."""
@@ -4067,15 +4074,137 @@ def _way_ties(
     ):
         return {}
     after = way.changes[rows[0] + 1 :]
-    found: dict[str, tuple[str, str, str]] = {}
+    found: dict[str, tuple[_Handed, str, str]] = {}
     for column, parameter in terms.get((filled.site_owner, filled.site_line), {}).items():
         cls, _, attribute = column.rpartition(".")
         if cls != way.name or any(one.key in ("*", f".{attribute}") for one in after):
             continue
-        expression = _handed_out(way.route, filled.site_owner, parameter, handing, calls, file, func)
-        if expression is not None:
-            found[column] = (expression, way.route[-1], filled.name)
+        handed = _handed_out(way.route, filled.site_owner, parameter, handing, calls, file, func)
+        if handed is not None:
+            found[column] = (handed, way.route[-1], filled.name)
     return found
+
+
+def _tied_keys(
+    key_froms: list[KeyFrom],
+    writes: list[WriteFrom],
+    tie_nodes: dict[int, tuple[str, ast.AST, dict[str, tuple[ast.expr, ast.Call]]]],
+    reader: "_Reader",
+) -> None:
+    """:attr:`KeyFrom.tied_at` and its *attr* and *sources*: for each record of an object no write here persists
+    whose key the function gives no value (no *term*, *attr* nor *sources*), the one tie every write of the object
+    in the function has (:attr:`WriteFrom.row_keys`) -- its value's ways read at its call, then on through the
+    records (:func:`_tie_ends`).  Left as it is where the writes' ties differ or a way does not end at a source a
+    reader takes."""
+    by_object: dict[tuple[str, str], list[WriteFrom]] = {}
+    for write in writes:
+        if write.role == WRITE_OBJECT:
+            by_object.setdefault((write.owner, write.expression), []).append(write)
+    for record in key_froms:
+        if record.reads or record.term or record.attr or record.sources or not record.object:
+            continue
+        mine = [
+            write
+            for write in by_object.get((record.owner, record.object), ())
+            if write.line in record.writes.get(write.subject, ())
+        ]
+        if not mine or any(not write.row_keys or id(write) not in tie_nodes for write in mine):
+            continue
+        common = set.intersection(*({(one.column, one.element, one.at) for one in write.row_keys} for write in mine))
+        if len(common) != 1:
+            continue
+        ((column, element, at),) = common
+        file, func, nodes = tie_nodes[id(mine[0])]
+        value, call = nodes[column]
+        ways, stops = _said(reader._safely(value, call, file, func))
+        if stops:
+            continue
+        reader.queue(ways, ("[*]",) if element else ())
+        reader.settle()
+        ends = _tie_ends(reader, ways, ("[*]",) if element else (), (), frozenset())
+        if ends is None:
+            continue
+        record.attr = column
+        record.tied_at = at
+        record.sources = []
+        for made, fields in ends:
+            if made not in record.sources:
+                record.sources.append(made)
+            record.tied_through += [name for name in fields if name not in record.tied_through]
+
+
+#: The kinds a :class:`KeyFrom`'s source may end at, a reader taking it from there.
+_TIE_ENDS = (KEY_ROWS, KEY_PARAMETER, KEY_SELF_FIELD, KEY_CONSTANT, KEY_SEQUENCE)
+
+
+def _tie_ends(
+    reader: "_Reader", sources: list[HeldSource], rest: tuple[str, ...], fields: tuple[str, ...], seen: frozenset
+) -> Optional[list[tuple[KeySource, tuple[str, ...]]]]:
+    """The sources of a tie's value (:func:`_tied_keys`), its ways *sources* read on through the records: a field of
+    ``self`` or of an object with one binding and no change from its methods (:class:`FieldFrom`) to that binding's
+    ways, a parameter of a field's binding to its callers' (:class:`ParameterFrom`), and the element *rest* asks of
+    a container made empty to what its changes put (:func:`held_elements`), one left empty holding none.  ``None``
+    where a way ends where no reader takes it, or with an element still asked."""
+    found: list[tuple[KeySource, tuple[str, ...]]] = []
+    for source in sources:
+        if source.kind == KEY_PARAMETER and fields and not source.through:
+            key = (source.site_owner, source.site_line or 0, source.name)
+            parameter = reader.parameters.get(key)
+            if parameter is not None and parameter.sources and not parameter.stops and key not in seen:
+                onward = _tie_ends(reader, parameter.sources, tuple(source.steps) + rest, fields, seen | {key})
+                if onward is None:
+                    return None
+                found.extend(onward)
+                continue
+        path = end_path(source) if source.site_owner else None
+        step = FIELD_STEP.match((path + rest)[0]) if path is not None and path + rest else None
+        if step is not None and path is not None:
+            field_key = ("field", source.site_owner, step.group(1))
+            field = reader.fields.get((source.site_owner, step.group(1)))
+            if (
+                field is not None
+                and not field.stops
+                and not field.changes
+                and len(field.bindings) == 1
+                and not field.bindings[0].stops
+                and field_key not in seen
+            ):
+                named = (*fields, f"{source.site_owner}.{step.group(1)}")
+                onward = _tie_ends(reader, field.bindings[0].sources, (path + rest)[1:], named, seen | {field_key})
+                if onward is None:
+                    return None
+                found.extend(onward)
+                continue
+        if rest:
+            if source.made_empty and not source.changes:
+                # A container left empty: none of its elements is the key (``return False, []`` on an error).
+                continue
+            values, stays = held_elements(source, rest[0])
+            if not values or stays:
+                return None
+            onward = _tie_ends(reader, values, rest[1:], fields, seen)
+            if onward is None:
+                return None
+            found.extend(onward)
+            continue
+        if source.kind not in _TIE_ENDS or source.through or source.steps:
+            return None
+        made = KeySource(**{name: getattr(source, name) for name in KeySource.model_fields})
+        made.via = list(source.route)
+        if made.kind == KEY_ROWS and not made.paths:
+            made.paths = ["()"]
+        found.append((made, fields))
+    return found
+
+
+class _Handed(NamedTuple):
+    """What the call in the arm's function hands for a read's term (:func:`_handed_out`): *value* as written
+    (*expression*), the call, and whether the term is filled by one element of it (:attr:`RowKeyTie.element`)."""
+
+    expression: str
+    element: bool
+    value: ast.expr
+    call: ast.Call
 
 
 def _handed_out(
@@ -4086,12 +4215,14 @@ def _handed_out(
     calls: Calls,
     file: str,
     func: ast.AST,
-) -> Optional[str]:
+) -> Optional[_Handed]:
     """What the last call of *route* (in *func* of *file*) hands for *owner*'s *parameter*, as written: each call
     before it hands the parameter on as one source of its ParameterFrom with that call alone as route -- a
     parameter of the caller, or an element of one (``[*]``) --, and the last call's argument (:func:`calls.bind`)
-    gives it, through a one-element list or tuple display for each element step.  ``None`` where any of it is not
-    so."""
+    gives it, through a one-element list or tuple display for each element step; or, where the last step is ``[*]``
+    and the argument there is no such display, the argument whole with *element*: the term is filled by one of its
+    elements (``FinisherThr.run`` hands ``peekJobs`` its ``ids`` at 658, ``peekJobs`` hands ``peekJob`` each one).
+    ``None`` where any of it is not so."""
     steps: list[str] = []
     for hop in route[:-1]:
         record = handing.get((owner, parameter))
@@ -4113,7 +4244,7 @@ def _handed_out(
     where, _, line = route[-1].rpartition(":")
     if where != file or not line.isdigit():
         return None
-    handed: list[ast.expr] = []
+    handed: list[tuple[ast.expr, ast.Call]] = []
     for node in own_nodes(func):
         if not isinstance(node, ast.Call) or node.lineno != int(line):
             continue
@@ -4123,15 +4254,18 @@ def _handed_out(
                 given = bind(node, target, placed.on_class).get(parameter)
                 if given is None:
                     return None
-                handed.append(given)
+                handed.append((given, node))
     if len(handed) != 1:
         return None
-    (value,) = handed
-    for _step in steps:
-        if not isinstance(value, (ast.List, ast.Tuple)) or len(value.elts) != 1 or isinstance(value.elts[0], ast.Starred):
+    ((value, call),) = handed
+    for index, step in enumerate(steps):
+        if isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == 1 and not isinstance(value.elts[0], ast.Starred):
+            value = value.elts[0]
+        elif step == "[*]" and index == len(steps) - 1:
+            return _Handed(ast.unparse(value), True, value, call)
+        else:
             return None
-        value = value.elts[0]
-    return ast.unparse(value)
+    return _Handed(ast.unparse(value), False, value, call)
 
 
 def _inputs(
@@ -4454,10 +4588,16 @@ def guard_froms(
     reader.settle()
     _after_reads(reader, found.values(), sets)
     reader.settle()
+    key_froms = list(key_froms)
     terms = _read_terms(key_froms)
     handing = _parameters_by_owner(reader.parameters.values())
+    tie_nodes: dict[int, tuple[str, ast.AST, dict[str, tuple[ast.expr, ast.Call]]]] = {}
     for write_key, (part_id, file, func) in objects_at.items():
-        written[write_key].row_keys = _row_keys(*uncut[part_id], file, func, terms, handing, calls)
+        nodes: dict[str, tuple[ast.expr, ast.Call]] = {}
+        written[write_key].row_keys = _row_keys(*uncut[part_id], file, func, terms, handing, calls, nodes)
+        if nodes:
+            tie_nodes[id(written[write_key])] = (file, func, nodes)
+    _tied_keys(key_froms, list(written.values()), tie_nodes, reader)
     # And of each field's binding, off its ways (a binding's keep their changes): the object a method stores in it.
     for field_from in reader.fields.values():
         for binding in field_from.bindings:

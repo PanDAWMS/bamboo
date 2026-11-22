@@ -15,6 +15,7 @@ from bamboo.codemap.models import (
     KEY_CALL,
     KEY_CONSTANT,
     KEY_OBJECT,
+    KEY_ROWS,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
     WRITE_OBJECT,
@@ -72,6 +73,21 @@ class DBProxy:
             return job
         return None
 
+    def lockJobsForFinisher(self, rownum):
+        varMap = {}
+        varMap[":jobStatus"] = "transferring"
+        sql = "SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:jobStatus FOR UPDATE "
+        try:
+            self.cur.execute(sql, varMap)  # LOCK_SELECT
+            resList = self.cur.fetchall()
+            retList = []
+            for (tmpID,) in resList:
+                retList.append(tmpID)
+            retList.sort()
+            return True, retList
+        except Exception:
+            return False, []
+
     def setStatus(self, pandaID, status):
         varMap = {}
         varMap[":PandaID"] = pandaID
@@ -103,6 +119,14 @@ class TaskBuffer:
             else:
                 retJobs.append(None)  # NONE
         return retJobs
+
+    def lockJobsForFinisher(self, rownum):
+        res = self.proxy.lockJobsForFinisher(rownum)
+        return res
+
+    def updateJobs(self, jobs):
+        for job in jobs:
+            self.proxy.setStatus(job.PandaID, job.jobStatus)
 
     def total(self, chunks, effective=False, events=False):
         best = 0
@@ -214,6 +238,32 @@ class Dumper:
     def two(self, other):
         job = self.taskBuffer.peekJobs([self.pandaID, other])[0]
         job.jobStatus = "two"  # T_ARM
+
+
+class Finisher:
+    def __init__(self, taskBuffer: TaskBuffer, ids):
+        self.taskBuffer = taskBuffer
+        self.ids = ids
+
+    def run(self):
+        ids = self.ids
+        jobs = self.taskBuffer.peekJobs(ids)  # F_CALL
+        upJobs = []
+        for job in jobs:
+            if job is None:
+                continue
+            job.jobStatus = "failed"  # F_ARM
+            upJobs.append(job)
+        self.taskBuffer.updateJobs(upJobs)
+
+
+def main(taskBuffer: TaskBuffer):
+    for ii in range(10):
+        ret, res = taskBuffer.lockJobsForFinisher(200)
+        if res is None or len(res) == 0:
+            break
+        thr = Finisher(taskBuffer, res)
+        thr.run()
 """
 
 FILES = {"spec": SPEC, "proxy": PROXY, "buffer": BUFFER, "watcher": WATCHER}
@@ -225,6 +275,7 @@ ARMS = [
     ("watcher", "Dumper.sized", "S_ARM", "JobSpec.jobStatus"),
     ("watcher", "Adder.process", "AD_ARM", "JobSpec.jobStatus"),
     ("watcher", "Renamer.process", "RN_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Finisher.run", "F_ARM", "JobSpec.jobStatus"),
 ]
 
 
@@ -370,7 +421,8 @@ def test_the_row_an_arm_writes_is_tied_to_the_value_its_function_handed_to_pick_
     """Every way of Watcher's ``job`` but ``None`` is the ``JobSpec`` packed from ``peekJob``'s select, whose term
     ``PandaID=:PandaID`` its parameter ``pandaID`` fills; ``peekJobs`` hands it an element of ``jobIDs``, and
     ``run`` hands ``jobIDs`` the list ``[self.pandaID]``: the job's ``PandaID`` is what ``self.pandaID`` held at the
-    call.  ``Dumper.two`` hands a list of two: which element picked the first row is not said, and no tie is."""
+    call.  ``Dumper.two`` hands a list of two: which element picked the first row is not said, only that one did
+    (*element*)."""
     fragment = _built(tmp_path)
     (site,) = [one.name for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::peekJob"]
     assert _written(fragment, "W_ARM").row_keys == [
@@ -381,7 +433,15 @@ def test_the_row_an_arm_writes_is_tied_to_the_value_its_function_handed_to_pick_
             sites=[site],
         )
     ]
-    assert _written(fragment, "T_ARM").row_keys == []
+    assert _written(fragment, "T_ARM").row_keys == [
+        RowKeyTie(
+            column="JobSpec.PandaID",
+            expression="[self.pandaID, other]",
+            element=True,
+            at=f"{PACKAGE}/watcher.py:{_line(WATCHER, 'T_ARM') - 1}",
+            sites=[site],
+        )
+    ]
 
 
 def test_a_mark_kept_in_the_field_the_row_was_picked_by_names_the_written_row(tmp_path: Path) -> None:
@@ -455,3 +515,31 @@ def test_a_field_s_row_tie_does_not_hold_where_the_class_stores_the_key(tmp_path
     assert [(one.line, one.expression, one.row, one.why) for one in branch.must_names] == [
         (_line(WATCHER, "RN1"), "str(self.job_id)", "", mustprints.WHY_KEY_UNSHOWN)
     ]
+
+
+def test_a_row_picked_by_an_element_of_a_handed_list_is_tied_to_the_list_and_keys_the_object(tmp_path: Path) -> None:
+    """``Finisher.run`` (datasetManager's ``FinisherThr``) hands ``peekJobs`` its ``ids`` whole, and ``peekJobs``
+    hands ``peekJob`` each element: the job's row is picked by one element of ``ids`` -- a tie with *element*, which
+    names no row for a mark.  The job, handed to ``updateJobs`` and written by no statement here, takes its key from
+    that tie: ``ids`` is ``self.ids``, bound once in ``__init__`` from the parameter ``main`` hands the ``res`` of
+    ``lockJobsForFinisher``, a list made empty and filled with the ``PandaID`` of each row of its select."""
+    fragment = _built(tmp_path)
+    (peek,) = [one.name for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::peekJob"]
+    (lock,) = [one for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::lockJobsForFinisher"]
+    call = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'F_CALL')}"
+    assert _written(fragment, "F_ARM").row_keys == [
+        RowKeyTie(column="JobSpec.PandaID", expression="ids", element=True, at=call, sites=[peek])
+    ]
+    (record,) = [
+        one for one in fragment.key_froms if one.owner == f"{PACKAGE}/watcher.py::Finisher.run" and one.object == "job"
+    ]
+    assert (record.attr, record.tied_at, record.tied_through) == (
+        "JobSpec.PandaID",
+        call,
+        [f"{PACKAGE}/watcher.py::Finisher.ids"],
+    )
+    assert [(one.kind, one.name, one.column) for one in record.sources] == [
+        (KEY_ROWS, lock.name, "jobsactive4.pandaid")
+    ]
+    (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "F_ARM"]
+    assert branch.must_names == []
