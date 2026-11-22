@@ -882,6 +882,28 @@ TEMPLATES: dict[str, str] = {
     "unkeyed-selector-read-by-its-terms": ("its runs' marks hold no key: it prints the key only where it takes the row, "
                                            "so no run of the key is no sign it did not run; what its selection "
                                            "waits on is read instead (P32)"),
+    # P9's rest: a caller's loop turns on the row's combination, read by the line every turn prints
+    "combination-turns-asked": ("the lines of the {n} prints of {where}, by the text each begins with, for its turns on "
+                                "the row's combination (kept where {compared:join=, } hold the row's; not compared: "
+                                "{unheld:join=, }) (P9)"),
+    "combination-columns": ("{compared:join=, } the row's, the columns the row held all the stay; not compared, the "
+                            "row's value after the move not being the stay's: {unheld:join=, }"),
+    "combination-turns": ("P9: {where} turned on the row's combination by {head} ({cols}) {n} time(s) from {first} "
+                          "to {last} on {machines:join=, }, the longest gap "
+                          "between turns {gap}: {groups:join=; }; premise: one run of {caller} at a time on a machine, "
+                          "its lines in the file's order (not read)"),
+    "combination-turn-group": "{n} turn(s) from {first} to {last} printed {printed}, and {way}{later:join=}",
+    "combination-turn-went-on": "went on to the call at {calls:join=, } ({ways:join=, })",
+    "combination-turn-ended": "ended ({ways:join=, })",
+    "combination-turn-not-read": ("the rest is not read: no next turn's line follows in its file, and what it printed "
+                                  "after {head} ends no one way"),
+    "combination-aggregate-beyond": ("; {line}'s {expression}, {fn} of {column} over the combination, printed {value}, "
+                                     "{side} than the row's own {own}: a row of the combination held a {side} one"),
+    "combination-turns-each-left-before-the-call": ("{turns}; each turn left before the call at {calls:join=, } {until}; "
+                                                    "the selection at {line} returns the row from {turn}, and the first "
+                                                    "turn on it came {after} after (P9)"),
+    "combination-until-the-last": "until the one at {last}, which went on to it",
+    "combination-to-the-window-end": "to the window's end {end}",
     "did-not-run-judgement-3": "no run of its own found in {to_hand}{over}: it did not run (judgement 3)",
     "no-run-found-not-ruled-out": "no run of its own found in {to_hand}{over}: not followed, though not ruled out (KNOWN_ISSUES.md K19)",
     # a mover's reasons (MT, L2)

@@ -21848,6 +21848,111 @@ def test_p9_a_call_every_way_to_which_prints_the_rows_key_is_none_of_a_caller_wh
     assert json.loads(out.splitlines()[-1]) == [[708], [], []]
 
 
+def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_line_every_turn_prints(tmp_path):
+    """P9's rest (the investigator's u1 NJ-defined-late 6, walk w2): copyArchive's rebrokerage prints no PandaID; its
+    loop at 1091 prints ``' rebro:...:ID={jobDefinitionID}:... jediTaskID={jediTaskID} site={computingSite}'`` at 1111
+    on every turn.  One ask, by the text each print of the loop begins with; the turns on the row's combination are the
+    1111 lines whose jediTaskID and jobDefinitionID (columns the row held all the stay) hold the row's, and each turn's
+    lines follow it by offset up to the next turn's line (another combination's here), however late (03:40's 1133 came
+    5 s after).  Two turns waited at 1133 (continue@1134), MAX(creationTime) later than the row's own; the last went on
+    to killJobs at 1179: an END, the first turn within the longest gap after the selection began to return the row.
+    The ask unanswered is a stop with it; a stuck question with a turn that reached the call, or a first turn long
+    after the selection's turn, is no END."""
+    out = _ok(_run(tmp_path, """
+        import datetime
+        import json
+        import re
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        E = re.escape
+        hole = lambda g, e, c=(), agg=None: N(group=g, expression=e, columns=list(c), aggregate=agg)
+        rows = {
+            1111: N(capture=E(" rebro:") + "(.*?)/([0-9]+):ID=([^:]*):([^ ]*)" + E(" jediTaskID=") + "([^ ]*)"
+                    + E(" site=") + "(.*)",
+                    holes=[hole(1, "iComb"), hole(2, "n"), hole(3, "jobDefinitionID", ["JobSpec.jobDefinitionID"]),
+                           hole(4, "prodUserName", ["JobSpec.prodUserName"]), hole(5, "jediTaskID", ["JobSpec.jediTaskID"]),
+                           hole(6, "computingSite", ["JobSpec.computingSite"])]),
+            1133: N(capture=E("    -> skip wait for normal timelimit=") + "([^<]*)<maxModTime=(.*)",
+                    holes=[hole(1, "limit"), hole(2, "maxModificationTime", agg=N(fn="MAX", column="JobSpec.creationTime"))]),
+            1157: N(capture=E("    -> rebro for JEDI task"), holes=[])}
+        statements = [N(line=k, rows=[v], log_files=["panda-copyArchive.log"]) for k, v in rows.items()]
+        RR.R._prints_of = lambda owner, lines=(): N(statements=statements)
+        tnames = [N(line=1111, target=t) for t in ("jobDefinitionID", "jediTaskID", "computingSite")]
+        ek = lambda exit, before: N(owner="c.py::main", exit=exit, turns=[N(loop=1091, ends="turn", before=before, names=tnames)])
+        RR.mapdump.fragment = lambda: N(
+            loop_targets=[N(owner="c.py::main", line=1091, targets=["jobDefinitionID", "jediTaskID", "computingSite"], last=1179)],
+            exit_keeps=[ek("continue@1134", [1111, 1133]), ek("continue@1152", [1111])],
+            fall_offs=[N(owner="c.py::main", loop=1091, after=1179, before=[1111, 1157],
+                         must_calls={"t.py::TB.killJobs": [1179]}, names=tnames)],
+            print_loops=[N(owner="c.py::main", line=x, loops=[1091]) for x in (1111, 1133, 1157)])
+        rec = lambda off, at, msg: N(machine="m1.cern.ch", file="f.gz", offset=off, stamp=at, message=msg)
+        head = lambda off, at, job="17": rec(off, at, f" rebro:1/5:ID={job}:someone jediTaskID=7 site=S1")
+        wait = lambda off, at, mx: rec(off, at, f"    -> skip wait for normal timelimit=2026-01-01 00:00:00<maxModTime={mx}")
+        heads = [head(100, "2026-01-01 03:00:00,100"), head(120, "2026-01-01 03:00:00,300", "18"),
+                 head(300, "2026-01-01 03:40:00,900"), head(500, "2026-01-01 04:20:00,100")]
+        rest = [wait(110, "2026-01-01 03:00:00,200", "2026-01-01 01:30:00"), wait(130, "2026-01-01 03:00:00,400", "x"),
+                wait(310, "2026-01-01 03:40:05,050", "2026-01-01 01:30:00"),
+                rec(510, "2026-01-01 04:20:00,150", "    -> rebro for JEDI task"),
+                head(900, "2026-01-01 06:00:00,000", "18"), wait(910, "2026-01-01 06:00:00,100", "y")]
+        asked = []
+
+        def run(lines=True, before="defined", first="2026-01-01 02:59:00"):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r._missed_q = N(subject="JobSpec.jobStatus", statements=[N(owner="c.py::main", result=RR.RESULT_AGGREGATE, line=1056)])
+            born = {"JobSpec.jediTaskID": "7", "JobSpec.jobDefinitionID": "17", "JobSpec.creationTime": "2026-01-01 00:00:00"}
+            r._born_only = lambda col, q: ["birth"] if col in born else []
+            r._held = lambda col, q: (True, born[col])
+            r._turn = lambda st, q, at=None: (datetime.datetime.fromisoformat(first), {}, {})
+            r.logs = N(names=lambda xs: list(xs))
+            said, ended = [], []
+            r.say, r.end = said.append, ended.append
+
+            def records(names, asking, key):
+                asked.append([asking.machine, list(asking.strings)])
+                return (rest + heads, []) if lines else ([], [("ask", "why")])
+
+            def stop(missed):
+                raise RuntimeError(f"stop with {len(missed)} ask(s)")
+
+            r._records_asked = records
+            r._stop_unanswered = stop
+            up = N(subject="JobSpec.jobStatus", window=("2026-01-01 00:00:00", "2026-01-01 04:20:01"), before=before)
+            try:
+                got = r._combination_turns(RR.Caller("c.py::main", [1179], 2, "key"), up, [1179])
+            except RuntimeError as e:
+                got = str(e)
+            return [got, [s if isinstance(s, str) else T.text(s) for s in said], [T.text(e) for e in ended]]
+
+        out = {"late": run(), "asks": asked[:]}
+        out["lines not recorded"] = run(lines=False)[0]
+        stuck = run(before=None)
+        out["stuck"] = [stuck[0], stuck[2]]
+        out["first turn late"] = run(first="2026-01-01 01:00:00")[0]
+        print(json.dumps(out))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    turns = ("P9: main's loop at 1091 turned on the row's combination by 1111 (jobDefinitionID, jediTaskID the row's, "
+             "the columns the row held all the stay; not compared, the row's value after the move not being the stay's: "
+             "prodUserName (1 value(s) in the lines kept), computingSite (1 value(s) in the lines kept)) 3 "
+             "time(s) from 2026-01-01 03:00:00 to 2026-01-01 04:20:00 on m1, the "
+             "longest gap between turns 40 min (03:00:00 .. 03:40:00): 2 turn(s) from 2026-01-01 03:00:00 to 2026-01-01 "
+             "03:40:00 printed 1133 '-> skip wait for normal timelimit=2026-01-01 00:00:00<maxModTime=2026-01-01 01:30:00', "
+             "and ended (continue@1134); 1133's maxModificationTime, MAX of JobSpec.creationTime over the combination, "
+             "printed 2026-01-01 01:30:00, later than the row's own 2026-01-01 00:00:00: a row of the combination held a "
+             "later one; 1 turn(s) from 2026-01-01 04:20:00 to 2026-01-01 04:20:00 printed 1157 '-> rebro for JEDI task', "
+             "and went on to the call at 1179 (fall after 1179); premise: one run of main at a time on a machine, its "
+             "lines in the file's order (not read)")
+    assert got["late"] == [True, [turns], [
+        turns + "; each turn left before the call at 1179 until the one at 2026-01-01 04:20:00, which went on to it; the "
+        "selection at 1056 returns the row from 2026-01-01 02:59:00, and the first turn on it came 1 min after (P9)"]], got
+    # one ask, every machine: the text each of the loop's prints begins with
+    assert got["asks"] == [[None, ["-> rebro for JEDI task", "-> skip wait for normal timelimit=", "rebro:"]]], got
+    assert got["lines not recorded"] == "stop with 1 ask(s)", got
+    assert got["stuck"] == [False, []] and got["first turn late"] is False, got
+
+
 def test_w13_a_flush_of_an_objects_changed_fields_writes_the_status_only_where_its_pass_set_it(tmp_path):
     """The investigator's u10 W13: E-3 put an arm out of the stay where every statement writing the column writes the
     status too, to literals -- but JobGenerator's runImpl unlocks (941 ``lockedBy=None``) are flushed by updateTask_JEDI

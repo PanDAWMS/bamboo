@@ -2718,6 +2718,25 @@ of them too) are none of the call (`_calls_printing_key`): copyArchive's 707 're
 no column for their holes (a list appended from a select's rows: stops `element`, `row_item`), so NJ-defined-late's
 call is said at [740, 780, 811, 843, 1179], not the rebrokerage's 1179 alone -- the map's part.
 
+*Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
+asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the
+row's class (`_turn_printed`) is read by that line (`Rerun._combination_turns`): copyArchive's rebrokerage loop at 1091
+prints no PandaID, but 1111 prints the combination's jobDefinitionID, jediTaskID and computingSite.  One ask of its
+log, every machine, over the window, by the literal text each print of the loop begins with (`_lead_text`: "rebro:",
+"-> skip wait for normal timelimit=", ...).  The turns on the row's combination are the 1111 lines whose holes of
+columns the row held all the stay (`_born_only`: jediTaskID, jobDefinitionID) hold the row's values; a column not held
+all the stay (computingSite) is not compared, and the count of its values in the lines kept is said.  A turn's other
+lines follow its line in its file by offset, up to the next turn's line of any combination, however long they took:
+the queries before 1146 may take seconds (the harness), and reading the day files whole costs the same as a narrower
+ask; the record is longer.  A turn is read where the next turn's line came, or where one of the loop's ways
+(`ExitKeeps` of the turn, `FallOff` of the body) ends after exactly those prints and none prints more on every way --
+1111 alone, the last line of its file, may be a turn whose 1133 is in the next.  An aggregate hole is said against
+the row's own value (1133's maxModificationTime, MAX of creationTime over the combination).  An END only where every
+turn in the window is read, the last went on to the call and no other did (late; none did, stuck), and the first came
+within the longest gap between turns after the caller's one selection of aggregate rows began to return the row
+(`_turn`).  Its premise, said: one run of the caller at a time on a machine, its lines in the file's order (not read).
+NJ-defined-late's branch 3 stops with the first ask until a round answers it.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

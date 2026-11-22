@@ -2077,6 +2077,46 @@ def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[
     return set.intersection(*sets) if sets else set()
 
 
+def _lead_free(capture: str) -> re.Pattern[str] | None:
+    """A map row's ``capture`` with its leading blanks left out, compiled, to match a record's message with its own
+    left out: copyArchive's ``'    -> skip wait ...'``.  None where it does not compile."""
+    try:
+        return re.compile(re.sub(r"^(?:\\?\s)+", "", capture or ""), re.S)
+    except re.error:
+        return None
+
+
+def _lead_text(row: Any) -> str | None:
+    """The literal text a map row's message begins with, blanks either side left out: the text before its first hole
+    (``rows.hole_literals``), or the whole of a row with none -- copyArchive's 1111 "rebro:", 1157 "-> rebro for JEDI
+    task".  None where it is shorter than ``rows.MIN_SHAPE`` (spaces left out), or not read."""
+    capture = getattr(row, "capture", "") or ""
+    groups = sorted(h.group for h in getattr(row, "holes", None) or [] if h.group)
+    if groups:
+        around = R.hole_literals(capture, groups[0])
+        text = around[0] if around is not None else ""
+    else:
+        text = "" if "(" in capture.replace("\\(", "") else re.sub(r"\\(.)", r"\1", capture)
+    text = text.strip()
+    return text if len(text.replace(" ", "")) >= R.MIN_SHAPE else None
+
+
+def _loop_ways(fragment: Any, owner: str, line: int) -> list[tuple[str, set[int], set[int]]]:
+    """Each way the map says ends a turn of the loop at *line* in *owner*: ``(its name, the prints on every way there
+    from the turn's start, the lines of the calls every way there runs)`` -- an ExitKeeps' that ends the turn or the
+    loop (``continue@1134``) and each FallOff of the loop's body (``fall after 1179``, with killJobs' call at 1179)."""
+    key = LK.norm(owner)
+    out: list[tuple[str, set[int], set[int]]] = [
+        (str(ek.exit), set(tk.before or []), set()) for ek, tk in _turn_ways(fragment, owner, line)]
+    out += [(f"fall after {fo.after}", set(fo.before or []), {x for xs in (fo.must_calls or {}).values() for x in xs})
+            for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == line]
+    return out
+
+
+def _minutes(d: datetime.timedelta) -> str:
+    return f"{int(d.total_seconds() // 60)} min"
+
+
 def _aside_said(aside: tuple[str, ...]) -> T.Said | str:
     """P79's fourth step: the passes S3 set aside (:attr:`Blocked.aside`), said after an END they did not read; ""
     where none was."""
@@ -12859,6 +12899,7 @@ class Rerun:
                     if bare_key_mark(c.owner, c.lines, self._key_columns(up.subject, up.key))
                     else {"held": None, "why": T.Said("caller-asked-by-the-key-alone")}}
         failing = [T.Said("premise-why", {"premise": k, "why": p["why"]}) for k, p in premises.items() if not p["held"]]
+        calls = list(c.lines)
         if premises["window"]["held"] and premises["logs"]["held"] and len(c.lines) > 1:
             # P9 (the investigator's u9): a call every way to which prints the row's key, none of its lines holding the
             # key in the window searched whole, was not the call -- copyArchive's 'reassignJobs for ... ([PandaIDs])'
@@ -12866,9 +12907,12 @@ class Rerun:
             off = self._calls_printing_key(c, self._key_columns(up.subject, up.key))
             left = [line for line in c.lines if line not in off]
             if off and left:
+                calls = left
                 self.say(f"  {func}'s calls at {off} print the row's key on every way to them, and no line of its "
                          f"holding the key is in the window searched whole: none of them is the call; it is at {left} (P9)")
         if [k for k, p in premises.items() if not p["held"]] == ["prints"] and self._keyed_turn(c, up, moving):
+            return None
+        if [k for k, p in premises.items() if not p["held"]] == ["prints"] and self._combination_turns(c, up, calls):
             return None
         self.need(T.Said("a-pass-of-the-caller-on-the-row", {"caller": func, "start": start, "end": end, "failing": failing}),
                   not failing, "K55")
@@ -12898,6 +12942,208 @@ class Rerun:
             return None
         self.need(T.Said("why-the-caller-ran-on-the-row-only", {"caller": func, "start": start, "end": end, "mover": up.mover.split("::")[-1],
                                                                  "hop": c.hop}), None, "K55")
+
+    def _records_asked(self, names: list[str], asking: W.Asking, key: str) -> tuple[list, list]:
+        """The records of *names* holding *asking*'s strings over its window, every one of each log (no run read from
+        them), and the asks no record answers -- :meth:`_ask`'s door, its records whole."""
+        window = self.window(asking)
+        got: list = []
+        missed: list = []
+        for name in self.logs.names(names):
+            try:
+                log = self.logs.log(name, key, window, machine=asking.machine, strings=asking.strings)
+            except Unrecorded as e:
+                missed += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
+                continue
+            got += list(log.records)
+        return got, missed
+
+    def _combination_turns(self, c: Caller, up: Callers, calls: list[int]) -> bool:
+        """P9's rest (out/gm/qk-design.md, the section on P9's rest, delegated design; the investigator's u1
+        NJ-defined-late 6 and walk w2): U2 asked the caller *c* by the row's key alone and found no pass, and its call
+        (*calls*, the ones P9 left) sits in a loop (``LoopTarget``) every turn of which prints a line whose holes the map
+        names columns of the row's class by (:func:`_turn_printed`, the loop's targets) -- copyArchive main's
+        rebrokerage loop at 1091 over its combinations, ``' rebro:...:ID={jobDefinitionID}:... jediTaskID={jediTaskID}
+        site={computingSite}'`` at 1111, no PandaID on any of its lines.  Its turns on the row's combination are read in
+        one ask of that line's logs, every machine, over the window, by the literal text each print of the loop begins
+        with (:func:`_lead_text`: "rebro:", "-> skip wait for normal timelimit=", ...): the turns are the lines of that
+        print whose holes of columns the row held all the stay (:meth:`_born_only`: jediTaskID, jobDefinitionID) hold
+        the row's values, and each turn's other lines follow it in its file, by offset, up to the next turn's line of
+        any combination, however long they took (the harness: the queries before 1146 may take seconds; reading the
+        day files whole costs the same either way, the record is longer).  Each turn is said with
+        what it printed and the way the map says a turn ends after those prints (:func:`_loop_ways`), and an aggregate
+        hole's value against the row's own (1133's maxModificationTime, MAX of creationTime over the combination: later
+        than the row's, a row made later was in it).  An END where every turn in the window is read, the last went on to
+        the call and no other did (late; none did, stuck), and the first came within the longest gap between turns after
+        the caller's one selection of aggregate rows began to return the row (:meth:`_turn`); else said, and False.  An
+        ask no record answers is a stop with the asks.  False where the loop, the line or a held column is not read."""
+        q = getattr(self, "_missed_q", None)
+        fragment = mapdump.fragment()
+        if q is None or q.subject != up.subject or fragment is None or not _turns_read(fragment):
+            return False
+        key = LK.norm(c.owner)
+        loops = sorted((lt for lt in getattr(fragment, "loop_targets", None) or []
+                        if LK.norm(lt.owner) == key and any(lt.line < x <= lt.last for x in calls)), key=lambda lt: -lt.line)
+        if not loops:
+            return False
+        lt = loops[0]
+        every = _turn_printed(fragment, c.owner, lt.line, set(lt.targets))
+        if not every:
+            return False
+        head = min(every)
+        statements = {s.line: s for s in getattr(R._prints_of(c.owner), "statements", None) or []}
+        st = statements.get(head)
+        if st is None or len(st.rows or []) != 1:
+            return False
+        row = st.rows[0]
+        cls = up.subject.partition(".")[0]
+        held: list[tuple[Any, str, str]] = []
+        for h in row.holes or []:
+            for col in h.columns or []:
+                if col.partition(".")[0] != cls or not h.group or not self._born_only(col, q):
+                    continue
+                known, value = self._held(col, q)
+                if known and value is not None:
+                    held.append((h, col, str(value)))
+        func = c.owner.split("::")[-1]
+        where = f"{func.rpartition('.')[2]}'s loop at {lt.line}"
+        rx = _lead_free(row.capture or "")
+        if not held or rx is None:
+            self.say(f"{where}: no hole of {head} holds a column the row held all the stay (P9)")
+            return False
+        # the held columns said by name alone (a value may be a person's); the line's other columns of the row's class
+        # not compared: the row's value after the move may not be the one it held
+        compared = [col.partition(".")[2] for _, col, _ in held]
+        unheld = [(h, col) for h in row.holes or [] for col in h.columns or []
+                  if col.partition(".")[0] == cls and h.group and col not in {x for _, x, _ in held}]
+        # every print of the loop, asked by the literal text it begins with: a turn's lines are its line and those after
+        # it in its file up to the next turn's, however long they took (the queries before 1146 may take seconds)
+        patterns = []
+        texts: set[str] = set()
+        for line in sorted({p.line for p in getattr(fragment, "print_loops", None) or []
+                            if LK.norm(p.owner) == key and lt.line in (p.loops or [])} | {head}):
+            for rw in getattr(statements.get(line), "rows", None) or []:
+                px, text = _lead_free(rw.capture or ""), _lead_text(rw)
+                if px is None or text is None:
+                    self.say(f"{where}: the print at {line} begins with no literal text to ask by (P9)")
+                    return False
+                patterns.append((line, px, rw))
+                texts.add(text)
+        names = self.logs.names(list(getattr(st, "log_files", None) or []))
+        if not names:
+            self.say(f"{where}: no log of {head} to hand (P9)")
+            return False
+        start, end = up.window
+        strings = tuple(sorted(texts))
+        got, missed = self._records_asked(names, W.Asking(up.window, None, T.Said("combination-turns-asked", {
+            "where": where, "n": len(strings), "compared": compared,
+            "unheld": [col.partition(".")[2] for _, col in unheld] or ["none"]}), strings=strings), strings[0])
+        if missed:
+            self._stop_unanswered(missed)
+        lo, hi = W.when(start) - CLOCKS_APART, W.when(end) + CLOCKS_APART
+        found: dict[tuple[str, str, int], Any] = {}
+        for r in got:
+            m = rx.match(r.message.lstrip())
+            if m and lo <= W.when(r.stamp) <= hi and all((m.group(h.group) or "").strip() == v for h, _, v in held):
+                found[(r.machine, r.file, r.offset)] = r
+        heads = sorted(found.values(), key=lambda r: (W.when(r.stamp), r.offset))
+        kept_values = {col: {(m.group(h.group) or "").strip() for r in heads if (m := rx.match(r.message.lstrip()))}
+                       for h, col in unheld}
+        cols = T.Said("combination-columns", {
+            "compared": compared,
+            "unheld": [f"{col.partition('.')[2]} ({len(kept_values[col])} value(s) in the lines kept)" for _, col in unheld]
+            or ["none"]})
+        if not heads:
+            self.say(f"{where}: no line of {head} holds the row's combination ({cols}) from {start} to {end} (P9)")
+            return False
+        by_file: dict[tuple[str, str], dict[int, Any]] = {}
+        for r in got:
+            by_file.setdefault((r.machine, r.file), {})[r.offset] = r
+        ways = _loop_ways(fragment, c.owner, lt.line)
+        turns: list[tuple[Any, list[tuple[int, Any, Any, Any]], bool, list[str], bool]] = []
+        for h in heads:
+            seq: list[tuple[int, Any, Any, Any]] = []
+            ended = False
+            lines_of = by_file.get((h.machine, h.file), {})
+            for off in sorted(o for o in lines_of if o > h.offset):
+                x = lines_of[off]
+                hit = next(((line, m, rw) for line, px, rw in patterns if (m := px.match(x.message.lstrip()))), None)
+                if hit is None:
+                    continue
+                if hit[0] == head:
+                    ended = True
+                    break
+                seq.append((hit[0], x, hit[1], hit[2]))
+            printed = {head, *(s[0] for s in seq)}
+            named = [name for name, before, _ in ways if before == printed]
+            reached = any(before == printed and cs & set(calls) for _, before, cs in ways)
+            # read: the next turn's line came, or one way ends after these prints and none prints more on every way
+            # (1111 alone, the last line of its file, may be a turn whose 1133 is in the next)
+            read = ended or (len(named) == 1 and not any(before > printed for _, before, _ in ways))
+            turns.append((h, seq, read, named, reached))
+        own = {col: v for _, col, v in held}
+        groups: dict[tuple, list] = {}
+        for h, seq, read, named, reached in turns:
+            groups.setdefault((tuple(s[0] for s in seq), tuple(named), read, reached), []).append((h, seq))
+        parts: list[T.Said] = []
+        for (_, named, read, reached), members in groups.items():
+            sample = members[-1][1]
+            printed_said = "; ".join(f"{line} '{x.message.strip()}'" for line, x, _, _ in sample) or f"nothing after {head}"
+            later = []
+            for line, _, m, rw in sample:
+                for hh in rw.holes or []:
+                    agg = getattr(hh, "aggregate", None)
+                    column = str(getattr(agg, "column", "") or "")
+                    fn = str(getattr(agg, "fn", "") or "").upper()
+                    if not hh.group or column.partition(".")[0] != cls or fn not in ("MAX", "MIN"):
+                        continue
+                    if column not in own:
+                        known, value = self._held(column, q) if self._born_only(column, q) else (False, None)
+                        if not known or value is None:
+                            continue
+                        own[column] = str(value)
+                    try:
+                        value_at, own_at = W.when((m.group(hh.group) or "").strip()), W.when(own[column])
+                    except (TypeError, ValueError):
+                        continue
+                    if (value_at > own_at) if fn == "MAX" else (value_at < own_at):
+                        later.append(T.Said("combination-aggregate-beyond", {
+                            "line": line, "expression": hh.expression, "fn": fn, "column": column,
+                            "value": (m.group(hh.group) or "").strip(), "own": own[column],
+                            "side": "later" if fn == "MAX" else "earlier"}))
+            way = (T.Said("combination-turn-went-on", {"calls": sorted(set(calls)), "ways": list(named)}) if reached
+                   else T.Said("combination-turn-ended", {"ways": list(named) or ["a way the map does not tell"]}) if read
+                   else T.Said("combination-turn-not-read", {"head": head}))
+            parts.append(T.Said("combination-turn-group", {
+                "n": len(members), "first": members[0][0].stamp[:19], "last": members[-1][0].stamp[:19],
+                "printed": printed_said, "way": way, "later": later}))
+        times = [W.when(r.stamp) for r in heads]
+        gaps = sorted(((b - a, a, b) for a, b in zip(times, times[1:], strict=False)), key=lambda g: g[0])
+        longest = gaps[-1] if gaps else None
+        said = T.Said("combination-turns", {
+            "where": where, "cols": cols, "head": head, "n": len(heads), "first": heads[0].stamp[:19],
+            "last": heads[-1].stamp[:19], "machines": sorted({r.machine.split(".")[0] for r in heads}),
+            "gap": f"{_minutes(longest[0])} ({longest[1]:%H:%M:%S} .. {longest[2]:%H:%M:%S})" if longest else "none",
+            "groups": parts, "caller": func})
+        self.say(T.text(said))
+        sts = [s for s in q.statements if _bare(s.owner) == _bare(c.owner) and s.result == RESULT_AGGREGATE]
+        if len(sts) != 1:
+            self.say(f"{where}: {len(sts)} selection(s) of aggregate rows by {func}: when it began to return the row is not read (P9)")
+            return False
+        turn = self._turn(sts[0], q)[0]
+        if turn is None or longest is None or not turn <= times[0] <= turn + longest[0] + CLOCKS_APART:
+            self.say(f"{where}: the first turn on the row's combination at {heads[0].stamp[:19]} is not read to follow "
+                     f"the selection at {sts[0].line} beginning to return the row ({turn or 'not read'}) (P9)")
+            return False
+        went_on = [h for h, _, _, _, went in turns if went]
+        if any(not read for _, _, read, _, _ in turns) or went_on != ([heads[-1]] if up.before is not None else []):
+            return False
+        self.end(T.Said("combination-turns-each-left-before-the-call", {
+            "turns": said, "calls": sorted(set(calls)), "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
+            "first": heads[0].stamp[:19], "after": _minutes(times[0] - turn),
+            "until": T.Said("combination-until-the-last", {"last": heads[-1].stamp[:19]}) if up.before is not None
+            else T.Said("combination-to-the-window-end", {"end": end})}))
+        return True
 
     def _linked_caller_up(self, c: Caller, qual: str, value: str, machine: str, at: str) -> T.Said:
         """P74 (out/gm/qk-design.md, the section on P74, delegated design; the investigator's u15 MJ-assigned-late 1): after Q1
