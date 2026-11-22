@@ -66,7 +66,7 @@ from pydantic import BaseModel, Field
 from bamboo.codemap import pathcond
 from bamboo.codemap.astwalk import of_kinds, walk
 from bamboo.codemap.callfacts import LOG_METHODS
-from bamboo.codemap.calls import def_named, spells
+from bamboo.codemap.calls import Target, def_named, spells
 from bamboo.codemap.models import (
     EXIT_LINE,
     KEY_PARAMETER,
@@ -183,7 +183,8 @@ def attach(
     parameter is kept in (:func:`_runs_made`).  With *write_froms*, an arm's
     object filled from rows a call picked by a value of the arm's function has
     its key held by that value where the call runs (:attr:`WriteFrom.row_keys`,
-    :func:`_bound_from`).
+    :func:`_bound_from`).  A print whose logger is handed in reads its mark where the caller made it, through the
+    call handing the logger and the hole's object (:func:`_handed_made`).
     """
     global _ACROSS
     files = {
@@ -247,6 +248,7 @@ def _attach(
                 for row in statement.rows
             )
     _RUNS.update(_runs_made(function_prints, trees, marks, field_froms))
+    _RUNS.update(_handed_made(function_prints, trees, marks))
     identity: dict[str, set[str]] = {}
     for table in tables:
         if table.rows_of:
@@ -1384,11 +1386,14 @@ class _Made(NamedTuple):
     call: ast.Call
     kept: Optional[dict[str, str]] = None
     columns: Optional[dict[str, list[str]]] = None
+    #: A handed run's (:func:`_handed_made`): its holes are read in the print's function as of its entry, so each
+    #: read must hold from the entry to the print.
+    entry: bool = False
 
 
-#: Each print's makers read off its runs (:attr:`PrintStatement.runs`) while :func:`attach` runs, by owner and line;
-#: ``None`` where a run is not read.  A print with no runs -- a logger handed in, a module's -- is read by
-#: :func:`_logger_made`.
+#: Each print's makers read off its runs (:attr:`PrintStatement.runs`), or its handed runs where it has none
+#: (:func:`_handed_made`), while :func:`attach` runs, by owner and line; ``None`` where a run is not read.  A print
+#: with neither -- a module's logger -- is read by :func:`_logger_made`.
 _RUNS: dict[tuple[str, int], Optional[list[_Made]]] = {}
 
 
@@ -1423,7 +1428,11 @@ def _mark_holds_key(site: _Site, key: _Key, printed: ast.stmt, made: _Made, expr
     if made.kept is None:
         return _holds_key(site.func, key, made.statement, expression)
     read = made.kept.get(expression)
-    return read is not None and _holds_key(site.func, key, printed, read)
+    if read is None:
+        return False
+    if made.entry and not _holds(site.func, printed, site.func.args, ast.parse(read, mode="eval").body):  # type: ignore[attr-defined]
+        return False
+    return _holds_key(site.func, key, printed, read)
 
 
 def _runs_made(
@@ -1467,6 +1476,93 @@ def _runs_made(
                 made.append(one)
             found[(node.owner, statement.line)] = made
     return found
+
+
+def _handed_made(
+    function_prints: list[FunctionPrintsNode],
+    trees: dict[str, ast.AST],
+    marks: dict[tuple[str, int], list[str]],
+) -> dict[tuple[str, int], Optional[list[_Made]]]:
+    """Each print with handed runs and none of its own (:attr:`PrintStatement.handed_runs`, a logger handed in): where
+    each run's logger is made, in its caller, and the expression of the print's function each hole of its mark is
+    read as there (*kept*, as of the function's entry, :attr:`_Made.entry`) -- by every call from the run's function
+    into the print's handing the hole's root name as one parameter, the hole held from the logger's making to the
+    call.  ``PostProcessorThread.post_process_tasks`` makes ``tmp_log`` with ``task_spec.jediTaskID`` at 143 and calls
+    ``impl.doPostProcess(task_spec, tmp_log)``: in ``doPostProcess`` the hole is ``taskSpec.jediTaskID``.  ``None``
+    where a run is not read; a hole not read so is left out of *kept*.  Only with the corpus's calls."""
+    found: dict[tuple[str, int], Optional[list[_Made]]] = {}
+    if _ACROSS is None:
+        return found
+    calls, _files = _ACROSS
+    starts = {(node.owner, run.line): run for node in function_prints for run in node.runs}
+    for node in function_prints:
+        for statement in node.statements:
+            if statement.runs or not statement.handed_runs:
+                continue
+            made: Optional[list[_Made]] = []
+            for ref in statement.handed_runs:
+                run = starts.get((ref.owner, ref.line))
+                one = (
+                    _handed_run_made(run, node.owner, trees, marks.get((node.owner, statement.line), []), calls)
+                    if run is not None and not run.object
+                    else None
+                )
+                if one is None or made is None:
+                    made = None
+                    break
+                made.append(one)
+            found[(node.owner, statement.line)] = made
+    return found
+
+
+def _handed_run_made(
+    run: RunStart, owner: str, trees: dict[str, ast.AST], holes: list[str], calls: "Calls"
+) -> Optional[_Made]:
+    """:func:`_handed_made` for one run and the print's function *owner*."""
+    maker = _run_made(run, trees, holes, {})
+    caller = _def_of(run.at, trees)
+    file, _, _name = owner.partition("::")
+    func = _def_of(owner, trees)
+    if maker is None or caller is None or func is None:
+        return None
+    owned = calls.types.method_class(file, func)
+    target = Target(file, func, owned[1] if owned else None)
+    sites = [one for one in calls.callers(target) if one.func is caller]
+    if not sites:
+        return None
+    kept: dict[str, str] = {}
+    for hole in holes:
+        try:
+            read = ast.parse(hole, mode="eval").body
+        except SyntaxError:
+            continue
+        root = read
+        while isinstance(root, (ast.Attribute, ast.Subscript)):
+            root = root.value
+        if not isinstance(root, ast.Name) or not isinstance(read, (ast.Name, ast.Attribute)):
+            continue
+        mapped: set[str] = set()
+        for site in sites:
+            handed = calls.handed(site, target)
+            parameters = [name for name, given in handed.items() if isinstance(given, ast.Name) and given.id == root.id]
+            statement = _statement_of(site.call)
+            if len(parameters) != 1 or statement is None or not _holds(caller, statement, maker.statement, read):
+                mapped = set()
+                break
+            root_id, root.id = root.id, parameters[0]
+            mapped.add(ast.unparse(read))
+            root.id = root_id
+        if len(mapped) == 1:
+            kept[hole] = mapped.pop()
+    columns = {one.expression: list(one.columns) for one in run.key}
+    return _Made(maker.statement, maker.call, kept, columns, entry=True)
+
+
+def _def_of(owner: str, trees: dict[str, ast.AST]) -> Optional[ast.AST]:
+    """The function *owner* (``file::name``) names in the build's trees."""
+    file, _, name = owner.partition("::")
+    tree = trees.get(file)
+    return def_named(tree, name) if tree is not None else None
 
 
 def _run_made(

@@ -63,6 +63,29 @@ def stamped(job: JobSpec):
     tmpLog = LogWrapper(_logger, None)  # S0
     tmpLog.debug("done")  # S1
     job.jobStatus = "failed"  # A3
+
+
+class Poster:
+    def post(self, jobs: list[JobSpec]):
+        for job in jobs:
+            tmp_log = MsgWrapper(_logger, f"<PandaID={job.PandaID}>")  # H0
+            tmp_log.info("start")
+            self.process(job, tmp_log)
+
+    def process(self, the_job: JobSpec, tmpLog: MsgWrapper):
+        tmpLog.debug("processing")  # H1
+        the_job.jobStatus = "processed"  # A5
+
+    def post_other(self, jobs: list[JobSpec], other: JobSpec):
+        for job in jobs:
+            tmp_log = MsgWrapper(_logger, f"<PandaID={job.PandaID}>")  # H2
+            tmp_log.info("start")
+            job = other
+            self.process_other(job, tmp_log)
+
+    def process_other(self, the_job: JobSpec, tmpLog: MsgWrapper):
+        tmpLog.debug("processing")  # H3
+        the_job.jobStatus = "processed"  # A6
 """
 
 ARMS = [
@@ -70,6 +93,8 @@ ARMS = [
     ("marks", "generate", "A2", "JobSpec.jobStatus"),
     ("marks", "stamped", "A3", "JobSpec.jobStatus"),
     ("marks", "Looker.run", "A4", "JobSpec.jobStatus"),
+    ("marks", "Poster.process", "A5", "JobSpec.jobStatus"),
+    ("marks", "Poster.process_other", "A6", "JobSpec.jobStatus"),
 ]
 
 
@@ -165,3 +190,28 @@ def test_an_object_s_mark_holding_the_key_s_column_not_shown_to_be_the_row_s_say
         )
     ]
     assert branch.must_names_whole is True
+
+
+def test_a_handed_logger_s_mark_names_the_row_the_call_handed_with_it(tmp_path: Path) -> None:
+    """``Poster.post`` makes ``tmp_log`` with ``job.PandaID`` and hands both to ``process``: the hole is the
+    parameter ``the_job``'s ``PandaID`` there, which ``process`` writes the row of -- the mark names the written row.
+    ``post_other`` binds ``job`` again between the two: the hole is not shown to hold the row's key, and says so."""
+    fragment = _attached(tmp_path)
+    assert _branch(fragment, "A5").must_names == [
+        MustName(
+            line=_line(MARKS, "H1"),
+            expression="job.PandaID",
+            column="JobSpec.PandaID",
+            row=MUST_ROW_WRITTEN,
+            part=MUST_PART_MARK,
+        )
+    ]
+    assert _branch(fragment, "A6").must_names == [
+        MustName(
+            line=_line(MARKS, "H3"),
+            expression="job.PandaID",
+            column="JobSpec.PandaID",
+            why=mustprints.WHY_KEY_UNSHOWN,
+            part=MUST_PART_MARK,
+        )
+    ]
