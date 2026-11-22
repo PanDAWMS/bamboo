@@ -2782,6 +2782,40 @@ class JoinPair(BaseModel):
     b_attr: str = ""
 
 
+class RouteKey(BaseModel):
+    """What one route of calls hands for a term picking the statement's rows by one of its function's parameters
+    (:attr:`CallReading.keys`): the value at the route's last call, where the values are written down."""
+
+    column: str = Field(description="The column the term picks the rows by, as the class's attribute: ``DatasetSpec.name``.")
+    expression: str = Field(
+        default="",
+        description=(
+            "What the route's last call hands for it, as written: ``destination_data_block`` for ``Closer.run``'s "
+            "``queryDatasetWithMap({\"name\": destination_data_block})`` at closer.py:185.  Empty where *unread*."
+        ),
+    )
+    element: bool = Field(
+        default=False,
+        description="The term is filled by one element of *expression*, not by it (:attr:`RowKeyTie.element`).",
+    )
+    unread: str = Field(default="", description="Why *expression* is not said: one of :data:`ROUTE_KEY_UNREAD`.")
+
+
+#: Why a :class:`RouteKey` says no value.
+ROUTE_KEY_NO_HOP = "a call of the route hands no parameter of its caller alone"
+ROUTE_KEY_CALL_UNREAD = "the route's last call is not read"
+ROUTE_KEY_NOT_HANDED = "the route's last call hands no value for it"
+ROUTE_KEY_NO_ELEMENT = "the value handed is no list of one, and its element is not the last step"
+ROUTE_KEY_NO_ITEM = "the mapping handed is no dict display holding the key"
+ROUTE_KEY_UNREAD = (
+    ROUTE_KEY_NO_HOP,
+    ROUTE_KEY_CALL_UNREAD,
+    ROUTE_KEY_NOT_HANDED,
+    ROUTE_KEY_NO_ELEMENT,
+    ROUTE_KEY_NO_ITEM,
+)
+
+
 class CallReading(BaseModel):
     """What one statement reads when one route of calls runs it: :attr:`ReadSiteNode.call_readings`.
 
@@ -2839,10 +2873,18 @@ class CallReading(BaseModel):
         default_factory=list,
         description="The conditions every build of the route requires, as trees with the route's values in them.",
     )
+    keys: list[RouteKey] = Field(
+        default_factory=list,
+        description=(
+            "For each term picking the statement's rows by a parameter of its function (or its item, or an element "
+            "of it), what the route's last call hands for it -- a reader holding an object filled from these rows "
+            "by a way through that call takes the key from here.  Empty for a statement with no such term."
+        ),
+    )
 
 
 #: :class:`CallReading`'s fields that say which route, not what it reads.
-CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "as_statement", "open"})
+CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "as_statement", "open", "keys"})
 
 #: :attr:`ReadSiteNode.result`: rows of the statement's tables, values computed from them, or the one and the other.
 RESULT_ROWS = "rows"

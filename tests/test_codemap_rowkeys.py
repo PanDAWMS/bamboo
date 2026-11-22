@@ -18,6 +18,7 @@ from bamboo.codemap.models import (
     KEY_ROWS,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
+    ROUTE_KEY_NO_ITEM,
     WRITE_OBJECT,
     Anchor,
     Branch,
@@ -26,6 +27,7 @@ from bamboo.codemap.models import (
     KeyFrom,
     MapFragment,
     MustName,
+    RouteKey,
     RowKeyTie,
     SourceModule,
     WriteFrom,
@@ -312,6 +314,10 @@ class Closer:
                 continue
             dataset.status = "closed"  # C_ARM
             self.taskBuffer.updateDatasets([dataset])
+
+    def by_map(self, block):
+        criteria = {"name": block}
+        return self.taskBuffer.queryDatasetWithMap(criteria)  # C_MAP
 
 
 def main(taskBuffer: TaskBuffer):
@@ -621,4 +627,21 @@ def test_a_row_picked_by_a_term_built_from_a_mapping_s_keys_is_tied_to_the_dict_
             at=f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_CALL')}",
             sites=[site],
         )
+    ]
+
+
+def test_each_route_running_a_read_says_what_its_last_call_hands_for_the_term(tmp_path: Path) -> None:
+    """The read site of ``queryDatasetWithMap`` keeps, on each route of calls running it (:attr:`CallReading.keys`),
+    what the route's last call hands for ``name=:name``: the route through ``TaskBuffer``'s forwarder to
+    ``Closer.run`` hands ``block``; the one ending at ``by_map`` hands ``criteria``, a name for the dict and no dict
+    display at the call, and says so -- a reader holding a dataset come back by that route stops there instead of
+    finding nothing."""
+    fragment = _built(tmp_path)
+    (site,) = [one for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::queryDatasetWithMap"]
+    by_call = {reading.chain[-1]: reading.keys for reading in site.call_readings}
+    assert by_call[f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_CALL')}"] == [
+        RouteKey(column="DatasetSpec.name", expression="block")
+    ]
+    assert by_call[f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_MAP')}"] == [
+        RouteKey(column="DatasetSpec.name", unread=ROUTE_KEY_NO_ITEM)
     ]

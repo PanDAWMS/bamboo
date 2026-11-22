@@ -92,6 +92,11 @@ from bamboo.codemap.models import (
     KEY_SELF_FIELD,
     KEY_SEQUENCE,
     KEY_UNKNOWN,
+    ROUTE_KEY_CALL_UNREAD,
+    ROUTE_KEY_NO_ELEMENT,
+    ROUTE_KEY_NO_HOP,
+    ROUTE_KEY_NO_ITEM,
+    ROUTE_KEY_NOT_HANDED,
     THROUGH_ADDED,
     THROUGH_COMPUTED,
     THROUGH_CONVERTED,
@@ -119,6 +124,7 @@ from bamboo.codemap.models import (
     KeyStop,
     ParameterFrom,
     ReadSiteNode,
+    RouteKey,
     RowAggregate,
     RowKeyTie,
     SetFrom,
@@ -4232,6 +4238,21 @@ def _handed_out(
     func: ast.AST,
     item: str = "",
 ) -> Optional[_Handed]:
+    """:func:`_handed_or_why`'s value, ``None`` where it says why there is none."""
+    handed = _handed_or_why(route, owner, parameter, handing, calls, file, func, item)
+    return handed if isinstance(handed, _Handed) else None
+
+
+def _handed_or_why(
+    route: list[str],
+    owner: str,
+    parameter: str,
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+    file: str,
+    func: ast.AST,
+    item: str = "",
+) -> _Handed | str:
     """What the last call of *route* (in *func* of *file*) hands for *owner*'s *parameter*, as written: each call
     before it hands the parameter on as one source of its ParameterFrom with that call alone as route -- a
     parameter of the caller, or an element of one (``[*]``) --, and the last call's argument (:func:`calls.bind`)
@@ -4239,16 +4260,16 @@ def _handed_out(
     and the argument there is no such display, the argument whole with *element*: the term is filled by one of its
     elements (``FinisherThr.run`` hands ``peekJobs`` its ``ids`` at 658, ``peekJobs`` hands ``peekJob`` each one).
     A term filled by *item* of the parameter (:func:`_read_terms`) takes that key's value of a dict display there:
-    ``Closer.run``'s ``queryDatasetWithMap({"name": destination_data_block})``.  ``None`` where any of it is not
-    so."""
+    ``Closer.run``'s ``queryDatasetWithMap({"name": destination_data_block})``.  Where any of it is not so, why
+    (one of :data:`ROUTE_KEY_UNREAD`)."""
     steps: list[str] = [f"['{item}']"] if item else []
     for hop in route[:-1]:
         record = handing.get((owner, parameter))
         if record is None or any(hop in stop.at for stop in record.stops):
-            return None
+            return ROUTE_KEY_NO_HOP
         at = [source for source in record.sources if source.route == [hop]]
         if len(at) != 1:
-            return None
+            return ROUTE_KEY_NO_HOP
         (source,) = at
         if (
             source.kind != KEY_PARAMETER
@@ -4256,12 +4277,12 @@ def _handed_out(
             or source.paths
             or not all(_ELEMENT_STEP.match(step) for step in source.steps)
         ):
-            return None
+            return ROUTE_KEY_NO_HOP
         steps = list(source.steps) + steps
         owner, parameter = source.site_owner, source.name
     where, _, line = route[-1].rpartition(":")
     if where != file or not line.isdigit():
-        return None
+        return ROUTE_KEY_CALL_UNREAD
     handed: list[tuple[ast.expr, ast.Call]] = []
     for node in own_nodes(func):
         if not isinstance(node, ast.Call) or node.lineno != int(line):
@@ -4271,10 +4292,10 @@ def _handed_out(
             if owner_of(target.file, target.func) == owner:
                 given = bind(node, target, placed.on_class).get(parameter)
                 if given is None:
-                    return None
+                    return ROUTE_KEY_NOT_HANDED
                 handed.append((given, node))
     if len(handed) != 1:
-        return None
+        return ROUTE_KEY_NOT_HANDED
     ((value, call),) = handed
     for index, step in enumerate(steps):
         key = _ITEM_STEP.match(step)
@@ -4289,15 +4310,64 @@ def _handed_out(
                 else []
             )
             if len(valued) != 1:
-                return None
+                return ROUTE_KEY_NO_ITEM
             value = valued[0]
         elif isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == 1 and not isinstance(value.elts[0], ast.Starred):
             value = value.elts[0]
         elif step == "[*]" and index == len(steps) - 1:
             return _Handed(ast.unparse(value), True, value, call)
         else:
-            return None
+            return ROUTE_KEY_NO_ELEMENT
     return _Handed(ast.unparse(value), False, value, call)
+
+
+def _route_keys(
+    read_sites: list[ReadSiteNode],
+    terms: dict[tuple[str, int], dict[str, tuple[str, str]]],
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+    trees: dict[str, ast.AST],
+) -> None:
+    """:attr:`CallReading.keys`: on each route of calls running a read statement whose terms a parameter of its
+    function fills (:func:`_read_terms`), what the route's last call hands for each (:func:`_handed_or_why`) --
+    ``queryDatasetWithMap``'s ``name=:name`` on the route ending at closer.py:185 is ``destination_data_block``."""
+    for site in read_sites:
+        owner, _, line = site.name.rpartition("@")
+        columns = terms.get((site.owner, int(line))) if line.isdigit() else None
+        if not columns:
+            continue
+        for reading in site.call_readings:
+            if not reading.chain:
+                continue
+            where, _, at = reading.chain[-1].rpartition(":")
+            tree = trees.get(where)
+            func = _innermost_function(tree, int(at)) if tree is not None and at.isdigit() else None
+            keys: list[RouteKey] = []
+            for column, (parameter, item) in sorted(columns.items()):
+                handed = (
+                    _handed_or_why(reading.chain, site.owner, parameter, handing, calls, where, func, item)
+                    if func is not None
+                    else ROUTE_KEY_CALL_UNREAD
+                )
+                keys.append(
+                    RouteKey(column=column, expression=handed.expression, element=handed.element)
+                    if isinstance(handed, _Handed)
+                    else RouteKey(column=column, unread=handed)
+                )
+            reading.keys = keys
+
+
+def _innermost_function(tree: ast.AST, line: int) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The innermost function of *tree* whose lines hold *line*."""
+    found: Optional[ast.FunctionDef | ast.AsyncFunctionDef] = None
+    for node in walk(tree):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.lineno <= line <= (node.end_lineno or node.lineno)
+            and (found is None or node.lineno >= found.lineno)
+        ):
+            found = node
+    return found
 
 
 def _inputs(
@@ -4417,6 +4487,7 @@ def guard_froms(
     if calls is None or record is None:
         return [], [], [], [], []
     junctions = list(junctions)
+    read_sites = list(read_sites)
     if reader is None:
         reader = _Reader(
             calls, record, read_sites, {junction.owner for junction in junctions}, trees
@@ -4630,6 +4701,7 @@ def guard_froms(
         if nodes:
             tie_nodes[id(written[write_key])] = (file, func, nodes)
     _tied_keys(key_froms, list(written.values()), tie_nodes, reader)
+    _route_keys(read_sites, terms, handing, calls, trees)
     # And of each field's binding, off its ways (a binding's keep their changes): the object a method stores in it.
     for field_from in reader.fields.values():
         for binding in field_from.bindings:
