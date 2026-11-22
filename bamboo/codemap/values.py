@@ -975,6 +975,11 @@ class Handed(NamedTuple):
     #: through a call that handed a value reads it; a statement's own fields,
     #: every run any call makes, do not (:func:`known`).
     unknown: bool = False
+    #: The mark is the last of those: calls by the name of the function
+    #: *via* ends in that are placed nowhere.  It stands for no call of *via*'s
+    #: but for calls beside them, so a route naming a placed call into that
+    #: function does not go through it, and one ending there does.
+    missed: bool = False
 
 
 def known(found: list[Handed]) -> list[Handed]:
@@ -1185,7 +1190,7 @@ def handed(
             return []
         passed_over = [] if written else never_reaching(expression, func, target)
         if calls.missed(target):
-            found.append(Handed("", (), unknown=True))
+            found.append(Handed("", (), unknown=True, missed=True))
         for site in sites:
             passed = calls.handed(site, target).get(expression.id)
             held = settle(passed, site.func, site.file, depth + 1, seen) if passed is not None else []
@@ -1195,7 +1200,7 @@ def handed(
             for one in held:
                 via = (at, *one.via)
                 if not any(via[: len(route)] == route for route in passed_over):
-                    found.append(Handed(one.value, via, one.unknown))
+                    found.append(Handed(one.value, via, one.unknown, one.missed))
         return found
 
     def never_reaching(expression: ast.Name, func: ast.AST, target: "Target") -> list[tuple[str, ...]]:

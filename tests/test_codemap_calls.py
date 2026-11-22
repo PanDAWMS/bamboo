@@ -1289,6 +1289,107 @@ def test_a_call_handing_a_flag_says_what_the_statement_refuses_and_requires_ther
     ]
 
 
+def test_a_route_handing_a_value_not_known_names_no_value_of_the_bind_it_fills(tmp_path):
+    """``prepareTasksToBeFinished_JEDI`` fills ``:prodSourceLabel`` with the label handed, or ``'managed'`` where none
+    is.  A route handing a label read at run time -- PostProcessor's loop over its configured labels -- holds any
+    label: it restricts the rows to no value, as the statement's own reading says, and not to the literal alone.  A
+    route handing a constant does restrict them to it."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def prepare(cur, label):\n"
+        "    varMap = {}\n"
+        "    if label:\n"
+        "        varMap[':label'] = label\n"
+        "    else:\n"
+        "        varMap[':label'] = 'managed'\n"
+        "    sql = 'SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE prodSourceLabel=:label'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    main = (
+        "from pkg.db import prepare\n\n"
+        "def run(cur, labels):\n"
+        "    for label in labels:\n"
+        "        prepare(cur, label)\n"
+        "    prepare(cur, 'user')\n"
+    )
+    roots = _tree(tmp_path, db=db, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", db), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    (statement,) = side.statements.values()
+    assert [pair for pair in statement.restricts if pair[0].endswith(".prodSourceLabel")] == []
+    by_chain = {tuple(one.chain): one for one in statement.call_readings}
+    looped, constant = by_chain[("pkg/main.py:5",)], by_chain[("pkg/main.py:6",)]
+    assert looped.as_statement
+    assert (looped.restricts, looped.selects) == ([], [])
+    assert not constant.as_statement
+    assert constant.restricts == ["JEDI_Tasks.prodSourceLabel=user"]
+
+
+def test_a_call_placed_nowhere_is_on_no_route_naming_a_placed_call_past_it(tmp_path):
+    """``getConfigValue`` is reached through ``TaskBuffer.getConfigValue``, and calls by either name on an object of no
+    known class are placed nowhere: neither function's calls are all known.  Those calls are not the route through a
+    placed call: ``AtlasAnalJobBroker``'s handing ``'analy_eval'`` restricts the rows to it.  The run-time vo it hands
+    is no value on its route, and the statement's own reading, every run any call makes, names none."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def get(cur, component, key, app, vo):\n"
+        "    varMap = {':component': component, ':key': key, ':app': app}\n"
+        "    sql = 'SELECT value FROM ATLAS_PANDA.CONFIG WHERE component=:component AND key=:key AND app=:app'\n"
+        "    if vo:\n"
+        "        varMap[':vo'] = vo\n"
+        "        sql += ' AND (vo=:vo or vo IS NULL)'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    fwd = (
+        "from pkg.db import get\n\n"
+        "def get_value(cur, component, key, app='pandaserver', vo=None):\n"
+        "    return get(cur, component, key, app, vo)\n"
+    )
+    main = (
+        "from pkg.fwd import get_value\n\n"
+        "def run(cur, spec):\n"
+        "    get_value(cur, 'analy_eval', 'THRESHOLD', 'pandaserver', spec.vo)\n"
+        "    get_value(cur, 'jobbroker', 'LIMIT', 'jedi', 'atlas')\n\n"
+        "def other(cur, thing):\n"
+        "    thing.get_value(cur, 'misc', 'K')\n"
+        "    thing.get(cur, 'misc', 'K', 'jedi', None)\n"
+    )
+    roots = _tree(tmp_path, db=db, fwd=fwd, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", db), ("fwd", fwd), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    (statement,) = side.statements.values()
+    assert statement.restricts == frozenset()
+    by_chain = {tuple(one.chain): one for one in statement.call_readings}
+    analysis, broker = by_chain[("pkg/fwd.py:4", "pkg/main.py:4")], by_chain[("pkg/fwd.py:4", "pkg/main.py:5")]
+    assert analysis.restricts == ["CONFIG.app=pandaserver", "CONFIG.component=analy_eval", "CONFIG.key=THRESHOLD"]
+    assert analysis.selects == analysis.restricts
+    assert broker.selects == ["CONFIG.app=jedi", "CONFIG.component=jobbroker", "CONFIG.key=LIMIT", "CONFIG.vo=atlas"]
+
+
 def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not(tmp_path):
     """Each route is read in full and compared with the statement, field by field off the model.
 

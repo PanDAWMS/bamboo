@@ -3221,7 +3221,7 @@ class _CallReading:
         self.consults |= other.consults
 
 
-def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str]) -> bool:
+def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str], missed: bool = False) -> bool:
     """Whether a value handed through the calls *via* reaches the statement along the route *chain*.
 
     *into* is every call into the statement's function.  A value handed
@@ -3229,13 +3229,19 @@ def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str]
     calls never leave it -- is on every route; one handed through one of them
     is on the routes starting there, as far as both go: ``copyArchive``'s
     status list at line 774 is that call's, not the one at 727.
+
+    A *missed* mark (:attr:`values.Handed.missed`) stands for calls into the
+    function *via* ends in that are placed nowhere: a route naming a placed
+    call past *via* is not one of them.  ``TaskBuffer.getConfigValue`` has
+    such calls, and its caller at ``AtlasAnalJobBroker`` hands
+    ``'analy_eval'`` on a route that does not go through them.
     """
     at = next((index for index, call in enumerate(via) if call in into), None)
     if at is None:
-        return True
+        return not (missed and not via)
     rest = via[at:]
     shared = min(len(rest), len(chain))
-    return rest[:shared] == chain[:shared]
+    return rest[:shared] == chain[:shared] and not (missed and len(chain) > len(rest))
 
 
 def _route_handed(target: Target, sites: tuple, calls: Calls) -> dict[str, "values.Stated"]:
@@ -4007,18 +4013,22 @@ def read_side(
     # them again for each of a function's routes is the cost of reading
     # routes at all.  The run is kept beside its values so that its ``id``
     # is not another run's while this read lasts.
-    settled: dict[tuple[int, str, str], tuple[object, list[tuple[str, ast.stmt, tuple[str, ...], bool]]]] = {}
+    settled: dict[tuple[int, str, str], tuple[object, list[tuple[ast.stmt, values.Handed]]]] = {}
 
     def bound_sites(func, run, key: str, file: str) -> list[tuple[str, ast.stmt]]:
         """The values *key* is filled with for *run*, each with the statement putting it there -- on the route being read, if one is.
 
         Read as every run any call makes, none where a call's value is not
         known (:attr:`values.Handed.unknown`): the rest are not every value
-        the bind is filled with.  On a route, what the route's calls handed.
+        the bind is filled with.  On a route, what the route's calls handed,
+        and none the same way where one of them is not known:
+        ``prepareTasksToBeFinished_JEDI`` fills ``:prodSourceLabel`` with the
+        label handed or else ``'managed'``, and a route handing a label read
+        at run time is no route restricting the rows to ``'managed'``.
         """
         held = settled.get((id(run), key, file))
         if held is None or held[0] is not run:
-            found: list[tuple[str, ast.stmt, tuple[str, ...], bool]] = []
+            found: list[tuple[ast.stmt, values.Handed]] = []
             binds = sql.bound_values(func, run.varmap or "", key, run.window, across=True, at=run)
             if not run.varmap:
                 binds = binds + sql.inline_binds(run.call, key)
@@ -4030,20 +4040,17 @@ def read_side(
                 at_file = file
                 if where is not func and calls is not None:
                     at_file = calls.types.file_of(where) or file
-                found.extend(
-                    (one.value, bind.site, one.via, one.unknown) for one in settle(bind.value, where, at_file)
-                )
+                found.extend((bind.site, one) for one in settle(bind.value, where, at_file))
             held = settled[(id(run), key, file)] = (run, found)
         chain = routing["chain"]
         if chain is None:
-            if any(unknown for _value, _site, _via, unknown in held[1]):
+            if any(one.unknown for _site, one in held[1]):
                 return []
-            return [(value, site) for value, site, _via, _unknown in held[1]]
-        return [
-            (value, site)
-            for value, site, via, unknown in held[1]
-            if not unknown and _on_route(via, chain, routing["into"])
-        ]
+            return [(one.value, site) for site, one in held[1]]
+        on_route = [(site, one) for site, one in held[1] if _on_route(one.via, chain, routing["into"], one.missed)]
+        if any(one.unknown for _site, one in on_route):
+            return []
+        return [(one.value, site) for site, one in on_route]
 
     def tree_of(func, run, file: str, twin: "sqltext.Twin") -> ConditionNode:
         """*twin* with each value its terms compare with read off *run*: :attr:`ReadSiteNode.condition_trees`."""
