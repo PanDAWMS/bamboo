@@ -2203,6 +2203,13 @@ read_asks wants them so; record.py splits a grep at 1000 strings).  A test the p
 break; a name no row prints, its setting print under the call's mark; a call that printed before the loop but nothing
 after it, a raise.  The counts are said; calls no record answers are asked and said.  NT-ready-late: 9 asks, 606 to
 882 strings each (3 a call), for the 2245 calls.
+*Changed (P61's (C), 2026-11-22, walk w4's W4-e; the map's S, x19l):* the worker's list made at several places is read
+to the one the calls came from: each call's mark is spelled by one of the callee's run starts (`RunStart.mark`,
+holes as `{}`), and that run starts only on the routes its `RunStart.calls` do not rule out (`_calls_placed`):
+getTasksToBeProcessed_JEDI's `vo={} queue={} cloud={} pid={} {}` runs (3221 / 3223) start where target_tasks is
+left None, on JobGenerator's call at 379 alone, so NT-ready-late's 2245 calls are of the list JobGenerator makes at
+402, not a message processor's.  A mark no run start spells, a run start recording no route, or routes leaving
+every place or none: nothing said.
 *Changed (S3d, 2026-11-21, the harness's rnd17 finding):* a mark is not one call.  getTasksToBeProcessed_JEDI's
 mark holds the call's time in seconds and no resource type or peek flag (3214, 3221-3223), so every call one process
 makes in one second for one queue and cloud shares it: in NT-ready-late's stay 1632 of the 2245 marks hold 2 to 5

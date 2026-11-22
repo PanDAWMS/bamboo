@@ -14329,6 +14329,7 @@ class Rerun:
             return False
         self.end(T.Said("selections-left-before-the-row", {
             "caller": c.owner.split("::")[-1], "places": len(sels), "callee": callee, "n": len(left), "unit": unit,
+            "placed": self._calls_placed(found[0], callee, calls, sels),
             "machines": len({m for m, _, _ in left}), "first": min(f for _, f, _ in left)[:23],
             "last": max(e for _, _, e in left)[:23], "loop": loop.lineno, "over": ast.unparse(loop.iter),
             "rows": sorted(r.line for r in turn_rows), "names": sorted(names & set(_target_names(loop.target))),
@@ -14338,6 +14339,41 @@ class Rerun:
                 T.Said("a-call-at-the-row-s-turn", {"machine": m.split(".")[0], "at": at[:23]})
                 for m, at in sorted(came, key=lambda x: x[1])]}) if came else "", "how": cut["how"]}))
         return True
+
+    @staticmethod
+    def _calls_placed(fp: Any, callee: str, calls: list, sels: list) -> T.Said | str:
+        """P61 (walk w4's W4-e; the map's S, x19l): the place the calls' list was made at, of the worker's several
+        (*sels*), by the run each call is of -- the run start whose mark (the map's ``RunStart.mark``, holes as
+        ``{}``) spells the call's -- and the routes that run starts on (``RunStart.calls`` not ``ruled_out``):
+        getTasksToBeProcessed_JEDI's ``vo={} queue={} cloud={} pid={} {}`` runs (3221 / 3223) start where
+        ``target_tasks`` is left None, on JobGenerator's call at 379 alone, so its list is the one JobGenerator makes at
+        402, not a message processor's.  Nothing where a call's mark is no run start's, its run starts record no
+        route, or the routes leave every place or none."""
+        starts = [rs for rs in getattr(fp, "runs", None) or [] if getattr(rs, "mark", "")]
+
+        def spells(mark: str, text: str) -> bool:
+            pattern = ".*?".join(re.escape(part) for part in mark.split("{}"))
+            return re.fullmatch(rf"\s*{pattern}\s*", text, re.S) is not None
+
+        matched: dict[int, Any] = {}
+        for r in calls:
+            inner = str(r.token)[len(callee):].strip()
+            inner = inner[1:-1] if inner.startswith("<") and inner.endswith(">") else inner
+            hits = [rs for rs in starts if spells(str(rs.mark), inner)]
+            if not hits:
+                return ""
+            matched.update({id(rs): rs for rs in hits})
+        if not matched or not all(getattr(rs, "calls", None) for rs in matched.values()):
+            return ""
+        open_ = {site for rs in matched.values() for c in rs.calls if not getattr(c, "ruled_out", False)
+                 for site in getattr(c, "chain", None) or []}
+        places = [s for s in sels if f"{s.rel}:{s.call}" in open_]
+        if not places or len(places) == len(sels):
+            return ""
+        return T.Said("calls-placed-by-their-run", {
+            "lines": sorted({int(rs.line) for rs in matched.values()}),
+            "via": [f"{Path(s.rel).name}:{s.call}" for s in places],
+            "places": [f"{Path(s.rel).name}:{s.made}" for s in places]})
 
     def _left_calls(self, sfn: R.Function, loop: Any, callee: str, marks: list, turn_rows: list, early: list[str],
                     files: list[str], since: str, before: str) -> dict | None:

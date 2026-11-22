@@ -25234,6 +25234,41 @@ def test_s3b_a_call_that_may_have_returned_before_the_loop_is_not_counted(tmp_pa
     assert ", two or more times, so past its returns before the loop (" in said[1], said
 
 
+def test_p61_the_place_a_workers_list_is_made_at_is_read_by_the_run_its_calls_are_of(tmp_path):
+    """P61 (walk w4's W4-e; the map's S, x19l): JobGeneratorThread's inputList is made at three places, each of what
+    getTasksToBeProcessed_JEDI returned.  Its calls' marks ('vo=... queue=... cloud=... pid=... time') are its run at
+    3221's, which starts only where target_tasks is left None: on JobGenerator's call at 379 (not ruled out), not the
+    message processors' (ruled out): the list is JobGenerator's, made at 402.  A mark no run start spells, run starts
+    with no route recorded, or routes leaving every place: nothing said."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        call = lambda at, ruled_out: N(at="j/JediTaskBuffer.py:272", chain=["j/JediTaskBuffer.py:272", at], ruled_out=ruled_out)
+        runs = [N(line=3219, mark="jediTasks={}", calls=[call("j/JobGenerator.py:379", True), call("j/msg.py:130", False)]),
+                N(line=3221, mark="vo={} queue={} cloud={} pid={} {}",
+                  calls=[call("j/JobGenerator.py:379", False), call("j/msg.py:130", True)])]
+        sels = [N(rel="j/JobGenerator.py", call=379, made=402), N(rel="j/msg.py", call=130, made=133)]
+        token = lambda inner: N(token=f"getTasksToBeProcessed_JEDI <{inner}>")
+        periodic = [token("vo=atlas queue=q cloud=WORLD pid=p 2026-11-14 09:10:00")]
+        placed = lambda fp, calls, sels=sels: (lambda s: rerun.T.text(s) if s else "")(
+            rerun.Rerun._calls_placed(fp, "getTasksToBeProcessed_JEDI", calls, sels))
+        print(json.dumps({
+            "periodic": placed(N(runs=runs), periodic),
+            "message": placed(N(runs=runs), [token("jediTasks=[7]")]),
+            "no run start": placed(N(runs=runs), [token("something else")]),
+            "no route": placed(N(runs=[N(line=3221, mark=runs[1].mark, calls=[])]), periodic),
+            "every place": placed(N(runs=runs), periodic + [token("jediTasks=[7]")])}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["periodic"] == (" (the calls read being of its run at 3221, which starts only on the routes through "
+                               "JobGenerator.py:379: the list made at JobGenerator.py:402, by the map's RunStart.calls)"), got
+    assert got["message"].endswith("the list made at msg.py:133, by the map's RunStart.calls)"), got
+    for name in ("no run start", "no route", "every place"):
+        assert got[name] == "", (name, got)
+
+
 def test_s3c_each_call_cut_from_a_mark_is_read_for_its_exit(tmp_path):
     """S3c/S3d (P61's rest; the harness's shape and its rnd17 finding): a mark is not one call -- one process's calls in
     one second share it -- so its lines, the key's listing lines with those asked by the mark and the entry's, the
