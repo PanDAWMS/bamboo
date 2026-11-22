@@ -508,6 +508,7 @@ TEMPLATES: dict[str, str] = {
     "for-the-writer-s-caller": "for what called {writer}'s run, from {start} to {end} on {machine}",
     # H-3 at an H2 row (rerun._jedi_only_off)
     "not-its-row-a-jedi-writer": "it runs in JEDI's processes alone (every route into it passes {sites:join=, }), and the row was recorded on {host}, a {service} machine as the records say (H-3)",
+    "a-reading-that-can-write-the-row": "a reading of the map that can have written the row recorded on {host}, a {service} machine as the records say: each runs in JEDI's processes alone (H-3), so the writer is outside the map's readings",
     "why-the-caller-ran-on-the-row-only": "what made {caller} run on the row: none of its passes from {start} to {end} took it, and what makes it run on the row -- its own selection, or a caller past hop {hop} of the map's two -- is not read here (KNOWN_ISSUES.md K55)",
     # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
     "own-selects-cannot-pick-the-row": "its arms write only rows its own select picks, and that select cannot pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
@@ -811,6 +812,12 @@ TEMPLATES: dict[str, str] = {
     "every-turn-unended": "every pass ({n}) of {func} on the row ran none of its arms and did not end its turn: {turns:join=; }; none of them moved the value (P55)",
     # P87: saves the map marks as not running on their way (959abb7's RowSave.ruled_out / ruled_out_at)
     "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
+    # P1's value-free way (walk w6's W6-b, w7's q4): an arm whose every pass records a history row, none in the stay
+    "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
+                               "{landed}, and the history holds no row from the stay's start ({since}) to {end} ({moved}): it "
+                               "did not write the row in the stay{given} (P1)"),
+    "history-recorded-where-landed": " where its write changed the row",
+    "history-written-given": ", given {tests:join=; }",
     "saves-all-ruled-out": "; every write the map names as persisting its object is ruled out on its way ({saves:join=, }): the write that saved it is not read (P87){open}",
     "failure-caught-not-read": "; its statement's failure is caught in {fn} (except at {line}) and the call returns: that it "
                                "wrote is not read (KNOWN_ISSUES.md K41)",

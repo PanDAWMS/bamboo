@@ -99,6 +99,7 @@ from bamboo.codemap import strategy as strategy_mod
 from bamboo.codemap.calls import Types, call_statements
 from bamboo.codemap.models import (
     HISTORY_AFTER,
+    HISTORY_ROW_SAME,
     KEY_BOUND,
     KEY_CONSTANT,
     KEY_HANDED,
@@ -3412,6 +3413,10 @@ class Recorder:
     call: int
     methods: tuple[tuple[str, tuple[int, ...]], ...]
     points: tuple[int, ...]
+    #: read with *taken* (:func:`recorders`): the call is made only where the arm's statement changed its row
+    landed: bool = False
+    #: read with *taken*: the configuration tests its writing takes as given (``HistoryPair.writes_given``)
+    given: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3454,12 +3459,26 @@ def _joined_calls(calls: list[str]) -> str:
     return ", ".join(f"{f}:{' / '.join(lines)}" if f else " / ".join(lines) for f, lines in files.items())
 
 
-def recorders(subject: str, owner: str, line: int) -> list[Recorder]:
-    """The calls that record the history row of *owner*'s arm at *line* after it, in its pass (:class:`Recorder`)."""
+def recorders(subject: str, owner: str, line: int, taken: bool = False) -> list[Recorder]:
+    """The calls that record the history row of *owner*'s arm at *line* after it, in its pass (:class:`Recorder`).
+    A history pair is reachable, not taken (``HistoryPair``): a call made on some ways only pairs too.  With *taken*,
+    only the pairs the map reads as taken on every way from the arm -- or on every way where the arm's own statement
+    changed its row (``taken_if_landed``, AI-3: kickExhaustedTasks_JEDI's 1989 under ``if nRow > 0``) -- whose every
+    call writes the row on every way through it (``writes_taken``), the configuration that takes as given kept
+    (``writes_given``), and whose history row is the arm's own (``row`` 'same'; a 'can' pair's row is one the pass can
+    write, an element among others, not the one it wrote); a dump without the fields pairs none."""
     found: dict[tuple, list[int]] = {}
+    landed: dict[tuple, bool] = {}
+    given: dict[tuple, list[str]] = {}
     for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]):
         for p in a.placed:
             if p.order != HISTORY_AFTER or not p.writes:
+                continue
+            on_every = getattr(p, "taken", False) is True
+            # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the
+            # pass can write, not the one it wrote: no recorder of the arm's row
+            if taken and not (p.row == HISTORY_ROW_SAME and (on_every or getattr(p, "taken_if_landed", False) is True)
+                              and getattr(p, "writes_taken", False) is True):
                 continue
             methods: dict[str, list[int]] = {}
             for w in p.writes:
@@ -3467,9 +3486,15 @@ def recorders(subject: str, owner: str, line: int) -> list[Recorder]:
                 if at.isdigit():
                     methods.setdefault(method, []).append(int(at))
             if methods:
-                points = found.setdefault((p.caller, p.call, tuple((m, tuple(ls)) for m, ls in methods.items())), [])
+                key = (p.caller, p.call, tuple((m, tuple(ls)) for m, ls in methods.items()))
+                points = found.setdefault(key, [])
                 points += [p.point] if p.point not in points else []
-    return [Recorder(caller, call, methods, tuple(points)) for (caller, call, methods), points in found.items()]
+                landed[key] = landed.get(key, False) or (taken and not on_every)
+                kept = given.setdefault(key, [])
+                kept += [g for g in getattr(p, "writes_given", None) or [] if taken and g not in kept]
+    return [Recorder(caller, call, methods, tuple(points), landed[(caller, call, methods)],
+                     tuple(given[(caller, call, methods)]))
+            for (caller, call, methods), points in found.items()]
 
 
 @dataclass(frozen=True)
@@ -7904,6 +7929,27 @@ class Rerun:
             "site": f"{site.owner.split('::')[-1]}@{site.anchor.line_start}", "line": line, "at": str(rec.stamp)[:23],
             "text": rec.text})
 
+    def _off_its_host(self, cands: list[Candidate], state: dict | None) -> tuple[list[Candidate], T.Said | None]:
+        """P97 (out/gm/qk-design.md, the section on u25a's answers; the investigator's u25a MR-J-7390438721-destinationDBlock
+        2): H-3 before H2 asks at a statuslog row -- *cands* less each whose every route runs in JEDI's processes alone,
+        where the records name the row's host another service's machine (:meth:`_jedi_only_off`), each said.  Where
+        every candidate goes, a sentence that no reading of the map can have written the row, in place of the kept
+        list's asks: a HammerCloud job's 'defined' row recorded on a server, its destinationDBlock read to JobGenerator's
+        doGenerate, doGenerateBuild and doGeneratePrePro alone, the job made by job_api.submit.  *cands* as they were,
+        and None, where *state* has no host or its service is not known (a value held's window, a time)."""
+        if state is None or not cands:
+            return cands, None
+        kept, off = [], None
+        for c in cands:
+            if (said := self._jedi_only_off(c.owner, state)) is None:
+                kept.append(c)
+                continue
+            off = said
+            self.say(f"  not its row: {c.func}:{', '.join(map(str, c.lines))} -- {T.text(said)}")
+        if kept or off is None:
+            return kept, None
+        return kept, T.Said("a-reading-that-can-write-the-row", {"host": off.facts["host"], "service": off.facts["service"]})
+
     def _jedi_only_off(self, owner: str, state: dict) -> T.Said | None:
         """H-3 at an H2 row (the harness's T check of 138d46a): pandajedi's code runs in JEDI's processes alone, so a
         writer every route of which passes ``pandajedi/`` (:func:`jedi_routes` over its junctions' ``called_from``)
@@ -8082,7 +8128,10 @@ class Rerun:
             self.say(said)
         lo, hi = cast("tuple[str, str]", asking.window)
         when = hi if lo == hi else f"{lo}..{hi}"
-        cands = self._h2_candidates(subject, readings)
+        cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
+        if none is not None:
+            self.say(f"  {T.text(none)}")
+            return []
         self._mark_row_after(cands, subject, readings, state)
         # P62: a row at the value's own time holds its write; a line writing its clock plus an offset did not write it
         if (written := _time_value(value)) is not None and abs(W.when(hi) - written) <= W.SLACK:
@@ -8329,7 +8378,9 @@ class Rerun:
             self.say(said)
         lo, hi = cast("tuple[str, str]", asking.window)
         when = hi if lo == hi else f"{lo}..{hi}"
-        cands = self._h2_candidates(subject, readings)
+        cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
+        if none is not None:
+            raise Stop(T.at(self.hop, none))
         self._mark_row_after(cands, subject, readings, state)
         if asking.holds_write:
             cands = self._selected_out(cands, subject, W.when(hi))
@@ -9422,6 +9473,10 @@ class Rerun:
         self.start("S1", "what moves it on")
         statuslog = self.data.get("statuslog", {})
         rows = [s for s in statuslog.get("states", []) if s["status"] == q.observed]
+        # the whole stay, from the observed value's row to as_of: P1's reading of the history over it (P90)
+        stay = (_window_question(q.subject, q.observed, (str(rows[-1].get("time_extended") or rows[-1]["time"]),
+                                                         str(statuslog["as_of"])))
+                if rows and statuslog.get("as_of") else None)
         if rows or statuslog.get("as_of"):
             self.result["window"] = {"start": _iso(rows[-1].get("time_extended") or rows[-1]["time"]) if rows else None,
                                      "end": _iso(statuslog.get("as_of")), "end_kind": "as_of", "end_from": "statuslog"}
@@ -9527,6 +9582,14 @@ class Rerun:
                 self.say(f"  {owner.split('::')[-1]}: refused -- {T.text(refusal)}")
                 entry["verdict"] = "refused"
                 entry["reasons"].append({"code": "refused", "record": refusal})
+                continue
+            if arms and stay is not None and (unwritten := self._history_shows_no_write(
+                    stay, owner, sorted(arms), stuck=True)) is not None:
+                # P90 (u25a's stuck stays): P1's reading to as_of -- every pass of its arms records a history row, and
+                # the stay holds none; no log is asked
+                self.say(f"  {owner.split('::')[-1]}: did not run -- {T.text(unwritten)}")
+                entry["verdict"] = "did-not-run"
+                entry["reasons"].append({"code": "K15", "record": unwritten})
                 continue
             passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
                                            asking, rest, way, owners)
@@ -13291,9 +13354,13 @@ class Rerun:
         selects at 5471 / 1566 pick by ``parent_tid<>jediTaskID``, never a task that is its own parent.  So too where L2
         read the select ``refused`` (*kinds*, by statement: every build, or every call the map places, refuses the row):
         releaseThrottledTasks_JEDI's 3022 writes the tasks its 3028 picks, which its one call, through AtlasProdWatchDog,
-        restricts to managed and test labels (NT-throttled-late: a user task).  None where an arm's key comes from
-        anywhere else (a parameter, a caller's rows, a field), a select is not in the map, or none of its conditions is
-        read false and L2 did not read it refused: the mover is read as before (K15).
+        restricts to managed and test labels (NT-throttled-late: a user task).  An own select L2 does not read (its
+        terms ask no value of the subject, or no L2 is asked: a stuck value's S1) is read as L2 reads one, by its routes
+        of calls (:meth:`_routes`, P91): prepareTasksToBeFinished_JEDI@3696 takes a task by its key only where a caller
+        hands simTasks, and neither does (NT-exhausted-stuck: an exhausted task, its two routes restricting the status
+        to six others).  None where an arm's key comes from anywhere else (a parameter, a caller's rows, a field), a
+        select is not in the map, or none of its conditions is read false and neither L2 nor its routes read it
+        refused: the mover is read as before (K15).
 
         SWR-2 (the map's b402017, x19f; my (d)): the key may be an object's (no term; the KeyFrom's ``attr`` names the
         identity column) and its rows a select of another function, handed in by calls (the source's ``via``):
@@ -13302,7 +13369,10 @@ class Rerun:
         ``restricts``) are read too, as judgement 3 reads them (:meth:`_pair_fails`: the status by the row's history
         before the window's end, so a list a select picked before the window is read too): NJ-starting-late's job was
         never transferring.  A condition tree is read for the window, as before (a premise for a select of another
-        function: its list is not kept past the window's start)."""
+        function: its list is not kept past the window's start).  An own select's pairs are read for the window, as its
+        condition trees and L2's routes are (P91): it picks the rows the same call writes, so a status the row held
+        before the window is not one it could pick then -- prepareTasksToBeFinished_JEDI@3789 asks scouting, which an
+        exhausted task held before its stay."""
         cls = q.subject.partition(".")[0]
         idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
         here = _plain(owner)
@@ -13332,9 +13402,11 @@ class Rerun:
         refused = {(_plain(o), line) for (o, line), kind in (kinds or {}).items() if kind == "refused"}
         status = getattr(PT.history_of_class(cls), "subject", "")
 
-        def pair_why(subject: str, values: set[str]) -> str | None:
-            # the class's status by the row's whole history before the window's end, where it is whole
-            if subject == status and (whole := self._status_history(subject, values, q)) is not None:
+        def pair_why(subject: str, values: set[str], own: bool) -> str | None:
+            # another function's select hands its list on: the class's status by the row's whole history before the
+            # window's end, where it is whole.  An own select picks the rows its call writes: the row in the window, as
+            # its condition trees and L2's routes are read (P91)
+            if not own and subject == status and (whole := self._status_history(subject, values, q)) is not None:
                 return whole[0]
             return self._pair_fails(subject, values, q)
 
@@ -13348,11 +13420,16 @@ class Rerun:
                 told = {leaf.subject for _, leaves in false for leaf in leaves}
                 pairs = [f"asks {subject} in {sorted(values)}; {why}"
                          for subject, values in sorted(_by_subject(getattr(site, "restricts", None) or []).items())
-                         if subject not in told and (why := pair_why(subject, values))]
+                         if subject not in told and (why := pair_why(subject, values, where == here))]
                 if false or pairs:
                     why = "; ".join([self._tree_words(e, leaves) for e, leaves in false] + pairs)
                 elif (where, line) in refused:
                     why = T.text(T.Said("own-select-read-refused"))
+                elif where == here and (routes := self._routes(site, q))[0] == "refused":
+                    # P91 (walk w9's W9-a): an own select L2 reads not -- its terms ask no value of the subject -- read
+                    # as L2 reads one, by its routes of calls: prepareTasksToBeFinished_JEDI@3696's key branch
+                    # (jediTaskID IN simTasks) runs on no route, neither caller handing simTasks
+                    why = "; ".join(routes[1])
                 else:
                     return None
                 if where == here:
@@ -17040,6 +17117,11 @@ class Rerun:
         today = [f for j in q.writers if j.owner == owner for f in j.log_files] or q.reader_log_files
         way = "select" if q.paths.get(owner) else "guard" if q.movers.get(owner) == GUARDED else "key"
         said.append(f"a writer {sorted(arms)}, which takes a row by its key too")
+        if (unwritten := self._history_shows_no_write(q, owner, lines)) is not None:
+            # walk w6's W6-b: every pass of its arms records a history row, and the stay holds none -- no log is asked
+            said.append(unwritten)
+            reasons.append({"code": "K15", "record": unwritten})
+            return "did not run", {"history": {"held": True, "why": unwritten}}
         if not prints_nothing(owner, lines):
             to_hand = self.logs.names(self.files_of(owner, list(dict.fromkeys(today)), lines))
             static = {"logs": every_log_asked(owner, lines, to_hand),
@@ -17064,6 +17146,57 @@ class Rerun:
             said.append(T.Said("asks-of-its-logs-not-recorded", {"n": len({ask.key for ask, _ in missed}), "why": asking.why}))
             reasons.append({"code": "asks", "record": said[-1]})
         return entry["verdict"].replace("-", " "), entry["premises"]
+
+    def _history_shows_no_write(self, q: Missed, owner: str, lines: list[int], stuck: bool = False) -> T.Said | None:
+        """P1's value-free way (walk w6's W6-b, the investigator's u4 NT-exhausted-late 5; walk w7's q4 for P20, u2
+        NJ-merging-late 4): where the question is the class's history column (JediTaskSpec.status, JobSpec.jobStatus)
+        and every arm of *owner* writing it has a call after it in its pass that records the row's history, taken on
+        every way from the arm and writing the row on every way through it (:func:`recorders` with *taken*, the map's
+        AI: kickExhaustedTasks_JEDI's 1982 -> record_task_status_change 1989; killJob's 1031 ... 1075 -> 1139, AI-2), a
+        pass that wrote the row in the stay left a history row there.  The row's history, whole over the stay, holds
+        none strictly between the stay's start and the move: no arm of it wrote the row in the stay -- whatever its
+        selection's terms were, which are not read for it.  None where a premise is missing: an arm with no such
+        recorder, a history row in the stay, or a history not kept over all of it.
+
+        AI-3 (712d68e): a call taken only where the arm's statement changed its row (``taken_if_landed``,
+        kickExhaustedTasks_JEDI's 1989 under ``if nRow > 0``) records every pass that wrote, and is said so; the
+        configuration its writing takes as given (``writes_given``: record_job_status_change's
+        ``record_statuschange``) is named.  P90 (u25a's stuck stays): with *stuck*, the stay runs to the window's end,
+        as_of, and no history row after its start is read so -- the same rule, the window alone differing."""
+        cls = q.subject.partition(".")[0]
+        hist = PT.history_of_class(cls)
+        if hist is None or hist.subject != q.subject or not lines:
+            return None
+        found = {line: recorders(q.subject, owner, line, taken=True) for line in lines}
+        if not all(found.values()):
+            return None
+        log = (self.data.get("statuslog") or {}) if isinstance(getattr(self, "data", None), dict) else {}
+        since, moved = q.since, q.moved
+        if (kept := log.get("retained_from")) and W.when(str(kept)[:19]) > since:
+            return None
+        if (as_of := log.get("as_of")) and W.when(str(as_of)[:19]) < moved:
+            return None
+        # a row's time is to the second, its time_extended to the microsecond the stay's ends are given in: the stay's own
+        # row and the move's (23:14:21 for 23:14:21.652010) are inside by the second alone.  A row with no time_extended
+        # in an end's second is that end's row where it is the only one there
+        edges = {f"{since:%Y-%m-%d %H:%M:%S}", f"{moved:%Y-%m-%d %H:%M:%S}"}
+        states = log.get("states") or []
+        bare = Counter(str(s.get("time", ""))[:19] for s in states if not s.get("time_extended"))
+        inside = [s for s in states
+                  if since < W.when(str(s.get("time_extended") or s.get("time", ""))) < moved
+                  and (s.get("time_extended") or str(s.get("time", ""))[:19] not in edges
+                       or bare[str(s.get("time", ""))[:19]] > 1)]
+        if inside:
+            return None
+        recs = [r for rs in found.values() for r in rs]
+        calls = sorted({f"{Path(r.caller.partition('::')[0]).name}:{r.call}" for r in recs})
+        given = sorted({g for r in recs for g in r.given})
+        return T.Said("history-shows-no-write", {
+            "arms": sorted(lines), "calls": calls,
+            "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
+            "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
+            "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
+            "given": T.Said("history-written-given", {"tests": given}) if given else ""})
 
     def _late_passes(self, q: Missed) -> Passes:
         """Judgement 4: the mover that moved the value on takes the row by its key, so it moved it only then for what

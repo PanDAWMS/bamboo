@@ -9028,6 +9028,8 @@ def test_a_status_rows_single_window_whose_judge_chooses_no_writer_is_read_as_on
                 r.lines, r.opened, r.hop, r.hand, r.hand_used, r.result = [], [], "H2", dict(hand or {}), [], {}
                 r.mode, r.decide, r._dropped_by_guard, r.question = "map", "positive", frozenset(), None
                 r.data = {"statuslog": {"states": [row]}}
+                # the records name no service of the row's host: H-3 (P97) rules no candidate out
+                r.logs = N(service_of=lambda machine: None)
                 return r
 
             # H2 at one window: a judge that chooses no writer at a status's row hands the row back, unreported
@@ -9699,6 +9701,68 @@ def test_h3_at_an_h2_row_a_writer_run_in_jedi_alone_did_not_record_a_row_of_anot
     assert got["service"] == ["server", "jedi", None, None], got
     assert got["off"] == ["it runs in JEDI's processes alone (every route into it passes pandajedi/dog.py:382), and the row "
                           "was recorded on m94, a server machine as the records say (H-3)", None, None, None, None], got
+
+
+def test_p97_h3_before_h2_asks_a_jedi_only_candidate_goes_and_none_left_stops(tmp_path):
+    """P97 (rerun._off_its_host; the investigator's u25a MR-J-7390438721-destinationDBlock 2): at a statuslog row the
+    records name a server's, H2's candidates that run in JEDI's processes alone go before their logs are asked, each
+    said; where none is left, _wrote_at stops saying no reading of the map can have written the row, and a scan's row
+    (_row_at) has no arm.  A candidate with a route entering in pandaserver stays; a JEDI machine's row, or a window
+    with no row, keeps every one."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier.which_ran import Candidate
+
+        r = object.__new__(rerun.Rerun)
+        said = []
+        r.say = said.append
+        r.hop = "H2"
+        r.logs = N(service_of={"m98.x": "server", "m81.x": "jedi"}.get)
+        rerun.mapdump.fragment = lambda: N(junctions=[
+            N(owner="pandaserver/t.py::storeJobs", called_from=["pandaserver/api.py:10", "pandajedi/g.py:845"])])
+        gen = lambda: Candidate("pandajedi/g.py", "doGenerate", [1786], [])
+        build = lambda: Candidate("pandajedi/g.py", "doGenerateBuild", [2050], [])
+        store = lambda: Candidate("pandaserver/t.py", "storeJobs", [10], [])
+        row = lambda host: {"status": "defined", "time": "2026-10-29 02:22:10", "host": host}
+        owners = lambda cs: [c.owner for c in cs]
+        got = {}
+        kept, none = r._off_its_host([gen(), store()], row("m98.x"))
+        got["mixed"] = [owners(kept), none, said[:]]
+        said.clear()
+        kept, none = r._off_its_host([gen(), store()], row("m81.x"))
+        got["jedi"] = [owners(kept), none, said[:]]
+        kept, none = r._off_its_host([gen()], None)
+        got["no row"] = [owners(kept), none]
+        kept, none = r._off_its_host([gen()], {"status": "defined", "time": "2026-10-29 02:22:10"})
+        got["no host"] = [owners(kept), none]
+        r._unborn = lambda readings, subject, state: (readings, "")
+        r._h2_candidates = lambda subject, readings: [gen(), build()]
+        asking = N(window=("2026-10-29 02:22:10", "2026-10-29 02:22:10"), holds_write=False)
+        said.clear()
+        try:
+            r._wrote_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], row("m98.x"), asking, True)
+            got["stop"] = None
+        except rerun.Stop as e:
+            got["stop"] = [str(e), said[:]]
+        said.clear()
+        got["row"] = [r._row_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], row("m98.x"), asking, set()),
+                      said[-1]]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    off = ("it runs in JEDI's processes alone (every route into it passes pandajedi/g.py), and the row was recorded on "
+           "m98, a server machine as the records say (H-3)")
+    assert got["mixed"] == [["pandaserver/t.py::storeJobs"], None, [f"  not its row: doGenerate:1786 -- {off}"]], got
+    assert got["jedi"] == [["pandajedi/g.py::doGenerate", "pandaserver/t.py::storeJobs"], None, []], got
+    assert got["no row"] == [["pandajedi/g.py::doGenerate"], None], got
+    assert got["no host"] == [["pandajedi/g.py::doGenerate"], None], got
+    none = ("a reading of the map that can have written the row recorded on m98, a server machine as the records say: "
+            "each runs in JEDI's processes alone (H-3), so the writer is outside the map's readings")
+    assert got["stop"] == [f"H2: {none}", [f"  not its row: doGenerate:1786 -- {off}",
+                                           f"  not its row: doGenerateBuild:2050 -- {off}"]], got
+    assert got["row"] == [[], f"  {none}"], got
 
 
 def test_p25_the_writers_caller_pass_whose_selection_handed_the_row_is_read_by_its_sure_print(tmp_path):
@@ -24861,6 +24925,78 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
     assert got["truncated"] == "filesTable4 read in part (truncated); filesTable_ARCH not read (no_index_key)", got
 
 
+def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_stay_the_history_holds_none_of(tmp_path):
+    """P1's value-free way (walk w6's W6-b, u4 NT-exhausted-late 5): kickExhaustedTasks_JEDI's arm 1982 records the
+    task's history after it (record_task_status_change at 1989), and the history holds no row between the stay's start
+    (23:14:21.652010, its own row) and the move: it did not write the row in the stay.  A history row inside the stay,
+    an arm with no recorder, a history kept from after the stay's start, or a question that is not the history column:
+    not said.  Only a pair the map reads taken on every way, its call writing on every way through it, is a recorder
+    for it (the map's AI): a reachable pair, or one whose call may skip the write, is not.  AI-3: a pair taken where the
+    arm's write landed (taken_if_landed) is one too, said so, with the configuration its writing takes as given
+    (writes_given); a pair whose row only can be the arm's ('can') is none; P90: a stuck stay is read to as_of."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        # recorders(taken=True) keeps a pair the map reads taken on every way whose call writes on every way through it
+        pair = lambda call, row="same", **kw: N(order="after", writes=["p/b.py::record:980"], caller="p/tsm.py::M.kick",
+                                                call=call, point=1982, row=row, **kw)
+        RR.AT.arms = lambda fragment, subject, at: [N(placed=[
+            pair(1989, taken=True, writes_taken=True), pair(1990, taken=True, writes_taken=False), pair(1991),
+            pair(1992, taken=False, taken_if_landed=True, writes_taken=True, writes_given=["b.py:723 cfg is True"]),
+            pair(1993, taken=False, taken_if_landed=True, writes_taken=False),
+            pair(1994, row="can", taken=True, writes_taken=True)])]
+        RR.mapdump.fragment = lambda: None
+        taken_calls = {"taken": [[x.call, x.landed, list(x.given)] for x in RR.recorders("T.status", "o", 1982, taken=True)],
+                       "reachable": [x.call for x in RR.recorders("T.status", "o", 1982)]}
+
+        t = datetime.datetime.fromisoformat
+        q = N(subject="T.status", since=t("2026-11-13 23:14:21.652010"), moved=t("2026-11-14 10:18:13.418200"))
+        RR.PT.history_of_class = lambda cls: N(subject="T.status") if cls == "T" else None
+        recs = {1982: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), ())],
+                1983: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), (), True,
+                                   ("b.py:723 cfg is True",))]}
+        RR.recorders = lambda subject, owner, line, taken=False: recs.get(line, []) if taken else []
+        r = RR.Rerun.__new__(RR.Rerun)
+        edge = [{"time": "2026-11-13 23:14:21.652010", "status": "exhausted"}, {"time": "2026-11-14 10:18:13.418200", "status": "running"}]
+
+        def go(states, lines=(1982,), subject="T.status", stuck=False, **log):
+            r.data = {"statuslog": {"states": states, **log}}
+            got = r._history_shows_no_write(N(subject=subject, since=q.since, moved=q.moved), "p/tsm.py::M.kickExhaustedTasks_JEDI",
+                                            list(lines), stuck=stuck)
+            return RR.T.text(got) if got else None
+
+        # the rows file's form: time to the second, time_extended to the microsecond the stay's ends are given in
+        seconds = [{"time": "2026-11-13 23:14:21", "time_extended": "2026-11-13 23:14:21.652010", "status": "exhausted"},
+                   {"time": "2026-11-14 10:18:13", "time_extended": "2026-11-14 10:18:13.418200", "status": "running"}]
+        bare = [{"time": "2026-11-13 23:14:21", "status": "exhausted"}, {"time": "2026-11-14 10:18:13", "status": "running"}]
+        print(json.dumps({
+            "none": go(edge, retained_from="2026-08-09 00:00:00", as_of="2026-11-15 09:47:28"),
+            "seconds": go(seconds), "bare ends": go(bare),
+            "two bare in the move's second": go(bare + [{"time": "2026-11-14 10:18:13", "status": "finishing"}]),
+            "a row inside": go(edge[:1] + [{"time": "2026-11-14 01:00:00", "status": "finishing"}] + edge[1:]),
+            "no recorder": go(edge, (1982, 1990)),
+            "kept late": go(edge, retained_from="2026-11-14 00:00:00"),
+            "not the history column": go(edge, subject="T.modificationTime"),
+            "landed, given, stuck": go(edge[:1], (1983,), stuck=True),
+            "taken": taken_calls}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["none"] == (
+        "every pass of its arm(s) 1982 records the row's history after it (tsm.py:1989), and the history holds no row from "
+        "the stay's start (2026-11-13 23:14:21) to the move (2026-11-14 10:18:13): it did not write the row in the stay (P1)"), got
+    assert got["seconds"] == got["none"] and got["bare ends"] == got["none"], got
+    assert [got[k] for k in ("a row inside", "no recorder", "kept late", "not the history column",
+                             "two bare in the move's second")] == [None] * 5, got
+    assert got["landed, given, stuck"] == (
+        "every pass of its arm(s) 1983 records the row's history after it (tsm.py:1989) where its write changed the row, "
+        "and the history holds no row from the stay's start (2026-11-13 23:14:21) to as_of (2026-11-14 10:18:13): it did "
+        "not write the row in the stay, given b.py:723 cfg is True (P1)"), got
+    assert got["taken"] == {"taken": [[1989, False, []], [1992, True, ["b.py:723 cfg is True"]]],
+                            "reachable": [1989, 1990, 1991, 1992, 1993, 1994]}, got
+
+
 def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what_they_pick_it_by(tmp_path):
     """P13 (u1 NJ-defined-late 9): activateJob's key comes from updateInFilesReturnPandaIDs@1448 by FileSpec.dispatchDBlock,
     which the Activator's route hands as ``self.dataset.name`` (the map's B2 keys); Activator.dataset is __init__'s
@@ -24944,7 +25080,11 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
     arm of it wrote the row: refused, not K15.  A child task, a key with any other source (a parameter, another
     function's rows), a term on another column, or an arm with no KeyFrom: nothing said, read as before.  A select L2
     read refused (every build or every call, releaseThrottledTasks_JEDI's 3028) is one too, whatever its own conditions;
-    one L2 read only refused on a call is not."""
+    one L2 read only refused on a call is not.  P91 (walk w9's W9-a): a select L2 did not read is read by its routes as
+    L2 reads one -- every route refusing the row, the map placing every call (prepareTasksToBeFinished_JEDI@3696, both
+    callers handing simTasks None); one route open, or a call not placed, is not.  An own select's pair is read for
+    the window (a status the row held before it, prepareTasksToBeFinished_JEDI@3789's scouting, is no pick then);
+    another function's by the row's whole history, as SWR-2 reads it."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -24961,15 +25101,16 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
         r.opened, r.ends, r.branches = [], [], []
         r._history_rows = lambda subject, q: None
         r._held = lambda subject, q: (subject in held, held.get(subject))
-        q = N(subject="JediTaskSpec.status", observed="ready")
+        q = N(subject="JediTaskSpec.status", observed="ready", began=None, since=None, moved=None, end="the window's end")
         rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
         rerun._plain = lambda owner: owner
 
-        def fragment(sources, term="jediTaskID=:jediTaskID"):
+        def fragment(sources, term="jediTaskID=:jediTaskID", routes=(), complete=False):
             kf = N(owner=mover, statement=5500, term=term, writes={"JediTaskSpec.status": [5499]}, sources=sources)
             site = N(owner=mover, anchor=N(line_start=5471), keys=["JediTaskSpec.parent_tid"],
                      conditions=["parent_tid<>jediTaskID"],
-                     condition_trees=[N(entry="parent_tid<>jediTaskID", tree=leaf)])
+                     condition_trees=[N(entry="parent_tid<>jediTaskID", tree=leaf)],
+                     call_readings=list(routes), callers_complete=complete, callers_stop=[])
             return N(key_froms=[kf], read_sites=[site])
 
         rows = N(kind="rows", site_owner=mover, site_line=5471)
@@ -24991,9 +25132,46 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
             held["JediTaskSpec.parent_tid"] = parent
             said = r._own_select_refuses(q, mover, arms, kinds)
             got[name] = rerun.T.text(said) if said else None
+        held["JediTaskSpec.status"], held["JediTaskSpec.parent_tid"] = "ready", 3
+        route = lambda caller, restricts: N(not_run=False, as_statement=False, refuses=[], restricts=restricts,
+                                            condition_trees=[], constants={"simTasks": "None"}, chain=["j.py:507", caller])
+        running = ["JediTaskSpec.status=running", "JediTaskSpec.status=scouting"]
+        for name, routes, complete in (
+                ("a child, every route refuses", [route("c.py:75", running), route("d.py:73", running)], True),
+                ("a child, one route open", [route("c.py:75", running), route("d.py:73", [])], True),
+                ("a child, a call not placed", [route("c.py:75", running), route("d.py:73", running)], False)):
+            rerun.mapdump.fragment = lambda routes=routes, complete=complete: fragment([rows], routes=routes, complete=complete)
+            said = r._own_select_refuses(q, mover, {5499: None})
+            got[name] = rerun.T.text(said) if said else None
+        # an own select's pair is read for the window, a status the row held before it not one it could pick then
+        r.data = {"statuslog": {"states": [{"time": "2026-11-13 10:00:00", "status": "scouting"},
+                                           {"time": "2026-11-13 12:00:00", "status": "ready"}]}}
+        rerun.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        # the whole history holds scouting before the window (what SWR-2 reads for another function's select)
+        r._status_history = lambda subject, values, q: (None,)
+        for name, owner in (("own, scouting before the window", mover), ("another function's, scouting before", "p/o.py::lock")):
+            def scouting(owner=owner):
+                frag = fragment([N(kind="rows", site_owner=owner, site_line=5471, via=["o.py:1"])])
+                frag.read_sites[0].owner, frag.read_sites[0].restricts = owner, ["JediTaskSpec.status=scouting"]
+                return frag
+            rerun.mapdump.fragment = scouting
+            said = r._own_select_refuses(q, mover, {5499: None})
+            got[name] = rerun.T.text(said) if said else None
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
+    restricted = "restricts JediTaskSpec.status to ['running', 'scouting']; the row holds 'ready'"
+    assert got["a child, every route refuses"] == (
+        "its arms write only rows its own select picks, and that select cannot pick the row: at 5471 (for 5499) every "
+        "call refuses it: 2 route(s), and the map places every call; called from c.py:75 via j.py:507 (simTasks=None): "
+        f"{restricted}; called from d.py:73 via j.py:507 (simTasks=None): {restricted}; no arm of it wrote the row "
+        "(P18)"), got
+    assert got["a child, one route open"] is None, got
+    assert got["a child, a call not placed"] is None, got
+    assert got["own, scouting before the window"] == (
+        "its arms write only rows its own select picks, and that select cannot pick the row: at 5471 (for 5499) asks "
+        "JediTaskSpec.status in ['scouting']; the row holds 'ready'; no arm of it wrote the row (P18)"), got
+    assert got["another function's, scouting before"] is None, got
     assert got["own parent"] == ("its arms write only rows its own select picks, and that select cannot pick the row: at "
                                  "5471 (for 5499) parent_tid<>jediTaskID the row holds parent_tid=7 and jediTaskID=7; no "
                                  "arm of it wrote the row (P18)"), got

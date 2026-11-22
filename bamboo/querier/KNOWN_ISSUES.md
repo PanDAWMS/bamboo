@@ -1366,6 +1366,33 @@ all have values the map reads (the clock, an hour or a day before it), so they d
 began does.  Asking the writers from the stay's start less the width (P1 as first put) would mean ten days of logs.
 Narrowing which arm began the stay, and whether it writes the column with the status, is the way left.
 
+*Changed (P1's value-free way, P20's need stage and P90, 2026-11-22, walk w6's W6-b and w7's q4, the investigator's
+u25a; the map's AI and AI-2 in x19p and AI-3 in x19r, `HistoryPair.taken` / `taken_if_landed` / `writes_taken` /
+`writes_given`):* a mover whose every arm writing the class's history column has a call
+after it in its pass that records the history row -- taken on every way from the arm, and writing the row on every
+way through it -- left a history row for every pass that wrote.  `Rerun._history_shows_no_write` reads it so: where
+the row's history, kept over the whole stay, holds no row strictly between the stay's start and the move, no arm of it
+wrote the row in the stay, and judgement 3 says "did not run" without asking its logs, whatever its selection's
+terms were.  NT-exhausted-late's kickExhaustedTasks_JEDI (1982 -> record_task_status_change 1989) and
+NJ-merging-late's killJob (1031 ... 1075 -> record_job_status_change 1139, one transaction from 898) are the cases.
+`recorders(taken=True)` keeps only such pairs: a pair is reachable, not taken, by the map's first reading, and a first
+build that took every reachable pair was held back (it ruled out about fifteen movers on NJ-defined-late on pairs
+read as reachable only).  AI-3 adds a pair taken where the arm's own statement changed its row
+(`taken_if_landed`: kickExhaustedTasks_JEDI's 1989 under `if nRow > 0` after 1983's UPDATE; a pass whose UPDATE
+changed no row wrote nothing), said "where its write changed the row", and reads a call's literal arguments and the
+callee's defaults into `writes_taken`, the configuration it takes as given named in the line (`writes_given`:
+record_job_status_change's `record_statuschange`).  Only a pair whose history row is the arm's own counts (`row`
+'same'): a 'can' pair's row is one the pass can write -- on some way, an element among others -- not the one it
+wrote, and a first measure on 712d68e that counted them ruled movers out on that alone.  On 712d68e every task-side
+pair is 'can' (an SQL arm's key is followed into the call, and 'can' is the most the follow says, kickExhaustedTasks_JEDI's
+1982 -> 1989 too, which walk w6 read as one task), so P1 is said on the job side alone (killJob 1139,
+killEventServiceConsumers 827, killUnusedEventServiceConsumers 1018, resetJob 371) until the map reads such a pair
+'same' where the key is bound alike (its AU).  P90: a stuck stay is read the same way to as_of (S1, before its logs
+are asked).  A dump without the fields pairs none, so nothing is said there.  A statuslog row's `time` is to
+the second and the stay's ends to the microsecond, so rows are placed by `time_extended`; a row with no
+`time_extended` in an end's second is that end's row where it is the only one there.  *Not read yet:* P1's value side
+(the walk's (2)): which arm began the stay and each writer's offset as a number (the map's AC, AD).  A write that
+leaves no history row (killJob's DELETE meeting no row in a race saves no status either) is no write of the column.
 
 *Changed (W13, the investigator's u10, 2026-11-18):* the IS NULL notes said `lockedBy IS NULL` surely false over
 stretches where the records show JobGenerator's unlocks (updateTask_JEDI's printed binds `:lockedBy None`, 'updated 1
@@ -2538,6 +2565,24 @@ server, so storeJobs:372 is the one writer left again -- by a reason, where M re
 stayed unexamined there.  The row's host is the recording process's, as K67's recorder reading already holds it.
 And A2's stops (a-waker-s-write-in-the-stay / -window) say "none shown" and name the wakers whose write no row could
 show, where "searched whole" read as more than the line before them (MJ-merging-stuck).
+
+*Changed (P91, 2026-11-22, walk w9's W9-a; the investigator's u25a NT-exhausted-stuck 3):* S1's P18 reading kept
+prepareTasksToBeFinished_JEDI as a writer by key: its select @3696 takes a task by key in an OR branch (`jediTaskID
+IN` simTasks) that L2 never reads, being no statement asking the subject's value.  An own select neither its terms nor
+L2 refuse is now read by its routes as L2 reads one (`Rerun._routes`): both callers hand simTasks None, and both routes
+restrict the status to six others.  And an own select's restricted pairs are read for the window, as its condition
+trees are, where another function's (SWR-2) are read by the row's whole history: the select and its writes are one
+call.  *Not read:* @3789's `tabT.status=:taskstatus` is bound through a local (`taskstatus = "scouting"`), which the
+map's restricts miss, so its pair on walltimeUnit alone is left, not known over the stay (the rows file holds it at
+as_of only): the mover stays until the map reads that bind.
+
+*Changed (P97, 2026-11-22, the investigator's u25a: MR-J-7390438721-destinationDBlock stopped at "a run of <key>"
+before H-3 was read):* H-3 is read for every candidate at a statuslog row before its logs are asked, in `_wrote_at`
+and in the scan's `_row_at` alike (`Rerun._off_its_host`), not only for the arms `_recorded` reads.  A HammerCloud
+job's 'defined' row was recorded on a server; its destinationDBlock is read to JobGenerator's doGenerate,
+doGenerateBuild and doGeneratePrePro alone, each JEDI's, so each is said not its row, and with none left H2 stops on
+a-reading-that-can-write-the-row: the writer is outside the map's readings (the client's job_api.submit, which the
+map's junctions do not hold: the map's AJ).  A scan's row with no candidate left has no arm.  @P97MEASURE@
 
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
