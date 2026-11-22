@@ -5442,8 +5442,9 @@ class Rerun:
         """The code of a stop no other rule names: ``rows`` where rows are asked at a place whose answer a step reads.
         Not for the 4th place's alone (``ask_linked``): its statement stays not settled whatever the rows, so a stop
         beside it is not one for them (KNOWN_ISSUES.md K36); nor for ``row``'s, which no step stops for (P14 on H-4's
-        row: what it adds is said after the step's own reading)."""
-        return "rows" if any(a["place"] not in ("linked", "row") for a in self.rows_asks.values()) else None
+        row: what it adds is said after the step's own reading), nor ``hop``'s (P80: the rows of the object a waker's
+        pass ran on, asked after the step's END)."""
+        return "rows" if any(a["place"] not in ("linked", "row", "hop") for a in self.rows_asks.values()) else None
 
     def ask_collection(self, iterable: str, step, env: E.Env) -> None:
         """A row's collection a walk's loop runs over and the rows file does not have (``Walk.elements``): the row by
@@ -5922,6 +5923,10 @@ class Rerun:
                     return None
                 holes = [T.Said("log-on", {"log": log, "machines": list(dict.fromkeys(h.partition(": ")[0] for h in hs))})
                          for log, hs in w.unsearched.items()]
+                # P25: an attribute's writer no run shows ran: the selection its key came from, read on the row then
+                if attribute and (moment := _when(w.row["time"]) if w.row and not _f3(w.row) else _when(hi) if hi else None):
+                    if (selected := self._key_selection_held(chosen.candidate.owner, chosen.line, q.subject, moment)):
+                        self.say(f"  {site_fn.shown}:{chosen.line}: {selected}")
                 self.end(T.Said("no-run-shows-the-line-ran", {
                     "said": said, "how": how, "at": at,
                     "by_elimination": (T.Said("the-only-writer-left") if a.only_way else T.Said("by-elimination") if not branch else ""),
@@ -8206,6 +8211,81 @@ class Rerun:
         return (f"and its runs are marked by the object's key: {', '.join(sorted(runs))}, in the records from {lo} to {hi} "
                 f"and searched whole there, hold no run of {func}")
 
+    def _key_selection_held(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
+        """P25 (the investigator's u4 NR-T-53646395-assessmentTime 1): the selection whose rows the arm's key comes
+        from (the map's KeyFrom of kind rows, read in the writer itself, as :meth:`_selection_false` reads it), and
+        its condition read term by term on the row at *at*, the time the arm wrote: what held, what was false, what is
+        not read (:meth:`_tree_held`).  prepareTasksToBeFinished_JEDI's 3744 keys on @3741 (sqlEA), one of its seven
+        selections; at 02:06:38 the task was running with no walltimeUnit.  The words, or None where the key comes from
+        no selection the map reads, or none of the statuslog's rows is before *at*."""
+        fragment = mapdump.fragment()
+        history = PT.history_of_class(subject.partition(".")[0])
+        if fragment is None or history is None:
+            return None
+        names = list(dict.fromkeys(s.name for kf in getattr(fragment, "key_froms", None) or []
+                                   if _bare(kf.owner) == _bare(owner) and line in (kf.writes.get(subject) or [])
+                                   for s in getattr(kf, "sources", None) or [] if s.kind == "rows" and not s.via))
+        sites = {rs.name: rs for rs in getattr(fragment, "read_sites", None) or []}
+        drawn = [sites[n] for n in names if n in sites]
+        states = [s for s in (self.data.get("statuslog") or {}).get("states") or [] if _when(s.get("time_extended") or s["time"]) <= at]
+        if not drawn or not states:
+            return None
+        own = [rs for rs in sites.values() if _bare(rs.owner) == _bare(owner)]
+        then = f"at {at.isoformat(' ')[:19]}"
+        q = Missed(history.subject, states[-1]["status"], "", at, at, [], "", None, end=then, start=then)
+        said = []
+        for site in drawn:
+            held: list[str] = []
+            false: list[str] = []
+            unread: list[str] = []
+            for reading in getattr(site, "condition_trees", None) or []:
+                value, leaves = self._tree_held(reading.tree, q)
+                # held or false: the terms that make it so; not read: every term, each with what it read
+                why = "; ".join(f"{text}: {w}" if value is not None or v is None else
+                                f"{text}: {'held' if v else 'false'}, {w}" for text, v, w in leaves if value is None or v is value)
+                # the entry as the statement writes it, less the lines the map puts on its binds (``:timeLimit@932``)
+                entry = re.sub(r"@\d+", "", str(getattr(reading, "entry", "") or ""))
+                (held if value is True else false if value is False else unread).append(f"{entry} ({why})" if why else entry)
+            parts = ([f"held: {' / '.join(held)}"] if held else []) + ([f"false: {' / '.join(false)}"] if false else []) + (
+                [f"not read: {' / '.join(unread)}"] if unread else [])
+            said.append(f"@{site.anchor.line_start}, one of the {len(own)} selection(s) of {_bare(owner).rpartition('::')[2]}"
+                        + (f" -- {', '.join(parts)}" if parts else ""))
+        return f"its key comes from the rows of {' and '.join(said)}, on the row {then} (P25)"
+
+    def _tree_held(self, node, q: Missed) -> tuple[bool | None, list[tuple[str, bool | None, str]]]:
+        """P25: a condition tree on the row at the one moment of *q*, as :meth:`_truth` reads one but saying what holds
+        too: ``True`` where it surely holds, ``False`` where it surely fails, else None; with each term's verdict and
+        why.  A term holds where the row's value is among the settled values (an ``=`` or ``IN``), is not the one
+        settled value (``<>``), is NULL or not as it asks, or a time compared with the clock holds on the column's
+        timeline then (:meth:`_timeline_spans`); fails as :meth:`_leaf` says; else not read."""
+        if node.node in ("any", "all"):
+            found = [self._tree_held(item, q) for item in node.items]
+            leaves = [leaf for _, ls in found for leaf in ls]
+            values = [v for v, _ in found]
+            if node.node == "all":
+                return (False if False in values else True if values and all(v is True for v in values) else None), leaves
+            return (True if True in values else False if values and all(v is False for v in values) else None), leaves
+        if why := self._leaf(node, q):
+            return False, [(node.text, False, why)]
+        if node.node == "other" or not node.settled:
+            return None, [(node.text, None, "not settled")]
+        if node.node == "compare":
+            spans = self._timeline_spans(node, q)
+            return (True, [(node.text, True, "on the column's timeline")]) if spans else (None, [(node.text, None, "not read")])
+        known, held = self._held(node.subject, q)
+        if not known:
+            return None, [(node.text, None, "the row's value not known")]
+        words = f"the row holds {held!r}"
+        if node.node in ("null", "not_null"):
+            return ((held is None) == (node.node == "null")), [(node.text, (held is None) == (node.node == "null"), words)]
+        plain = [v for v in node.values if _settled(v) and not v.base and v.kind != "column" and v.constant != ""]
+        if held is not None and node.values and len(plain) == len(node.values):
+            if node.node == "equal" and str(held) in {v.constant for v in plain}:
+                return True, [(node.text, True, words)]
+            if node.node == "unequal" and len(plain) == 1 and str(held) != plain[0].constant:
+                return True, [(node.text, True, words)]
+        return None, [(node.text, None, "not read")]
+
     def _selection_false(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
         """Q3 (P39, P42): why the selections *owner*'s write of *subject* at *line* draws its key from return no row of
         the object at *at*: each ``rows`` source of the write's key (the map's ``KeyFrom``, read in the writer itself)
@@ -9698,6 +9778,8 @@ class Rerun:
             # holding its format (updateWorkers' 'The worker was {status} while the job was {job_status} : ...')
             if before is not None and caller is None and (named := self._waker_by_row_values(wakers)) is not None:
                 owner, wline, attr, bline, template, holes = named
+                # P80: the waker's own object (a harvester worker) the job waited on: its rows asked by the job's key
+                self._ask_hop_rows(owner, key, since, before)
                 self.end(T.Said("a-waker-named-by-the-row-s-values", {
                     "mover": func, "reader": where, "waker": owner.split("::")[-1], "line": wline, "attr": attr,
                     "at": bline, "template": template, "holes": holes, "moved": before,
@@ -9782,6 +9864,45 @@ class Rerun:
                          *([T.Said("the-key-from-the-callers", {"reader": where, "callers": [c.split("::")[-1] for c in via]})]
                            if via else [])]}))
         return True
+
+    def _ask_hop_rows(self, waker: str, key: str, since: str, until: str) -> list[str]:
+        """P80 (the investigator's u20 X re-split: NJ-starting-late waits on its harvester worker): the rows of the other
+        classes the waker's function writes (the map's KeyFrom writes: updateWorkers' WorkerSpec), by the question's
+        key, through each read site of the map that returns rows of such a class's table keyed by a column named as the
+        question's identity (getWorkersForJob@1491: Harvester_Rel_Jobs_Workers.PandaID, Harvester_Workers) -- a statement
+        ask each (place ``hop``: no step stops for it), over the stay *since* .. *until*.  The site names asked."""
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return []
+        cls = self.args.subject.partition(".")[0]
+        ident = {a.rpartition(".")[2].lower() for a in _identity_attrs(cls)}
+        others = {c.partition(".")[0] for kf in getattr(fragment, "key_froms", None) or []
+                  if _bare(kf.owner) == _bare(waker) for c in (getattr(kf, "writes", None) or {})} - {cls}
+        tables = {str(t.name).lower(): str(t.rows_of) for t in getattr(fragment, "tables", None) or []
+                  if getattr(t, "rows_of", "") in others}
+        if not ident or not tables:
+            return []
+        asked, waited = [], set()
+        for rs in getattr(fragment, "read_sites", None) or []:
+            mine = {tables[str(t).lower()] for t in getattr(rs, "tables", None) or [] if str(t).lower() in tables}
+            if getattr(rs, "result", "") != "rows" or not mine:
+                continue
+            by = [k for k in getattr(rs, "keys", None) or [] if str(k).rpartition(".")[2].lower() in ident]
+            if not by:
+                continue
+            method = str(rs.owner).rpartition("::")[2].rpartition(".")[2]
+            # the site as the harness's rowsask finds a read site: "<file>:<line>" of its anchor
+            site = f"{getattr(rs.anchor, 'file', '') or str(rs.owner).partition('::')[0]}:{rs.anchor.line_start}"
+            self.ask_rows({"kind": "statement", "method": method, "site": [site], "tables": list(rs.tables),
+                           "binds": {str(by[0]).rpartition(".")[2]: [key]}, "at": [since, until]},
+                          f"the {', '.join(sorted(mine))} rows {_bare(waker).rpartition('::')[2]} writes, the object {key} "
+                          f"waited on, by {by[0]} (P80)", "hop")
+            asked.append(f"{method}@{rs.anchor.line_start}")
+            waited |= mine
+        if asked:
+            self.say(f"  {', '.join(sorted(waited))}: the object it waited on, its rows asked by {key} at "
+                     f"{', '.join(asked)} (P80)")
+        return asked
 
     def _waker_by_row_values(self, wakers: list) -> tuple[str, int, str, int, str, list[str]] | None:
         """P45 (out/gm/qk-design.md, the P45 walk section; the investigator's u20 NJ-starting-late 2): of *wakers* whose

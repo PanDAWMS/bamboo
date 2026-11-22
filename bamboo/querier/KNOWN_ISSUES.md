@@ -2186,6 +2186,13 @@ value is as the rows file fetched it.  NJ-starting-late: the mover's branch (par
 the job row's taskBufferErrorDiag holding updateWorkers' 983 'The worker was {status} while the job was
 {job_status} : {diag}' with failed, starting and the worker's diag -- the harvester's worker failed while the job was
 starting.  When the report row was written (no print) is not read.
+P80's first step (the investigator's u20 X re-split, the hop NJ-starting-late waits on; 2026-11-22): with that END,
+the rows of the other classes the waker's function writes (the map's KeyFrom writes: updateWorkers' WorkerSpec) are
+asked by the question's key, through each read site of the map returning rows of such a class's table keyed by a
+column named as the question's identity (`_ask_hop_rows`: getWorkersForJob@1491, Harvester_Rel_Jobs_Workers.PandaID
+with Harvester_Workers) -- a statement rows ask of place `hop`, over the stay, which stops no step.  The harness's
+panda-server endpoint for those rows (job/get_worker_rows) is not built; until it is, the ask has no rule there.  What
+the answer says of the worker's stay (submitTime, startTime, endTime, its status now; no history) is not read yet.
 
 *Changed (P25 (i)'s rest, 2026-11-18, out/gm/qk-design.md, the section on P25 (i)'s rest, delegated design; the investigator's u11
 NT-scouting-late u3:4):* where F-4 reads a pass that took the row by the row's time-column value and that pass printed
@@ -3738,6 +3745,16 @@ arm.  kickChildTasks_JEDI's `CURRENT_DATE-1` (the child tasks' modificationTime)
 NR-T-53655760-modificationTime's 'done' 04:37:31; it is out, with updateTask_JEDI 1441's `timeNow - 1 h` and the -6 h
 and -1 day writers, and the answer is one of 2 arms the data does not decide (updateTask_JEDI 1443, open;
 prepareTasksToBeFinished_JEDI 3839 at 04:37:30, ended).
+
+*Changed (P25, the investigator's u4 NR-T-53646395-assessmentTime 1, 2026-11-22):* where H2 leaves an attribute's
+writer no run shows ran, the line before the END names the selection its key came from (the map's KeyFrom of kind
+rows, as `_selection_false` reads it), one of how many the function holds, and reads its condition entry by entry
+on the row at the write's time (`_key_selection_held`, `_tree_held`): held, false, or not read, each with its terms.
+prepareTasksToBeFinished_JEDI's 3744 keys on @3741 (sqlEA), one of its 7 selections; at 02:06:38 the statuslog has
+the task running.  A column of the rows file is read only as `_held` takes it: the rows file's value at the read, not
+at 02:06:38, so walltimeUnit, lockedBy and assessmentTime stay not read there, and the entry they are in with them.
+`_truth` says false only (true decides nothing there); this reader says what holds too, for the words alone -- no
+writer is put in or out by it.
 
 ### K50. A row before the site implies it only where nothing on its way to the site may leave
 

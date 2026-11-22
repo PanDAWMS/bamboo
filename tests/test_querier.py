@@ -6550,6 +6550,123 @@ def test_a_writer_of_a_parameter_every_call_into_which_hands_another_literal_is_
                for s in got["said"])
 
 
+def test_p25_the_selection_an_arm_s_key_came_from_is_read_entry_by_entry_on_the_row_when_it_wrote(tmp_path):
+    """prepareTasksToBeFinished_JEDI's 3744 keys on @3741 (sqlEA), one of its selections: at 02:06:38 the task was
+    running with no walltimeUnit and no lock, its assessmentTime older than the term's 10 min on its timeline; a term
+    the row cannot say is named as not read."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime, json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            def leaf(node, text, subject, *values):
+                return N(node=node, text=text, subject=subject, settled=True, items=[],
+                         values=[N(kind="bind", constant=v, base="", offset_seconds=None, needs=[], said="") for v in values])
+            T = "JediTaskSpec."
+            status = N(node="any", items=[N(node="all", items=[leaf("equal", "tabT.status=:scouting", T + "status", "scouting")]),
+                                          N(node="all", items=[leaf("equal", "tabT.status=:running", T + "status", "running"),
+                                                               leaf("null", "tabT.walltimeUnit IS NULL", T + "walltimeUnit")])])
+            clock = N(node="any", items=[leaf("null", "tabT.assessmentTime IS NULL", T + "assessmentTime"),
+                                         leaf("compare", "tabT.assessmentTime<:timeLimit", T + "assessmentTime")])
+            site = N(name="p.py::prepare@3741", owner="p.py::K.prepare", anchor=N(line_start=3741), condition_trees=[
+                N(entry="tabT.status=:scouting@3710 OR (tabT.status=:running@3711 AND tabT.walltimeUnit IS NULL)", tree=status),
+                N(entry="tabT.lockedBy IS NULL", tree=leaf("null", "tabT.lockedBy IS NULL", T + "lockedBy")),
+                N(entry="tabT.assessmentTime IS NULL OR tabT.assessmentTime<:timeLimit@3716", tree=clock),
+                N(entry="tabF.PandaID IS NOT NULL", tree=leaf("not_null", "tabF.PandaID IS NOT NULL", "JobSpec.PandaID"))])
+            main = N(name="p.py::prepare@3696", owner="p.py::K.prepare", anchor=N(line_start=3696), condition_trees=[])
+            kf = N(owner="p.py::K.prepare", writes={T + "assessmentTime": [3744]}, sources=[N(kind="rows", name=site.name, via=[])])
+            RR.mapdump.fragment = lambda: N(key_froms=[kf], read_sites=[main, site])
+            RR._bare = lambda o: o
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.data = {"statuslog": {"states": [{"status": "running", "time": "2026-11-14 00:50:00"},
+                                               {"status": "prepared", "time": "2026-11-14 03:00:00"}]}}
+            held = {T + "status": (True, "running"), T + "walltimeUnit": (True, None), T + "lockedBy": (True, None)}
+            r._held = lambda subject, q: held.get(subject, (False, None))
+            r._leaf = lambda t, q: "the row holds 'running'" if t.text == "tabT.status=:scouting" else None
+            r._timeline_spans = lambda t, q: [(q.since, q.moved)] if "assessmentTime<" in t.text else []
+            at = datetime.datetime(2026, 11, 14, 2, 6, 38)
+            got = {"held": r._key_selection_held("p.py::K.prepare", 3744, T + "assessmentTime", at)}
+            held[T + "lockedBy"] = (True, "aipanda084")
+            r._leaf = lambda t, q: "the row holds 'aipanda084'" if t.text == "tabT.lockedBy IS NULL" else (
+                "the row holds 'running'" if t.text == "tabT.status=:scouting" else None)
+            got["a lock"] = r._key_selection_held("p.py::K.prepare", 3744, T + "assessmentTime", at)
+            got["before the rows"] = r._key_selection_held("p.py::K.prepare", 3744, T + "assessmentTime",
+                                                           datetime.datetime(2026, 11, 13))
+            got["another line"] = r._key_selection_held("p.py::K.prepare", 3745, T + "assessmentTime", at)
+            held.pop(T + "walltimeUnit")
+            got["no walltimeUnit"] = r._key_selection_held("p.py::K.prepare", 3744, T + "assessmentTime", at)
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["held"] == (
+        "its key comes from the rows of @3741, one of the 2 selection(s) of K.prepare -- held: tabT.status=:scouting OR "
+        "(tabT.status=:running AND tabT.walltimeUnit IS NULL) (tabT.status=:running: the row holds 'running'; "
+        "tabT.walltimeUnit IS NULL: the row holds None) / tabT.lockedBy IS NULL (tabT.lockedBy IS NULL: the row holds None) / "
+        "tabT.assessmentTime IS NULL OR tabT.assessmentTime<:timeLimit (tabT.assessmentTime<:timeLimit: on the column's "
+        "timeline), not read: tabF.PandaID IS NOT NULL (tabF.PandaID IS NOT NULL: the row's value not known), on the row at "
+        "2026-11-14 02:06:38 (P25)"), got["held"]
+    # a lock on the row: that entry false; no statuslog row by then, or a line the selection keys no write of: nothing
+    assert "false: tabT.lockedBy IS NULL (tabT.lockedBy IS NULL: the row holds 'aipanda084')" in got["a lock"], got
+    assert got["before the rows"] is None and got["another line"] is None, got
+    # an entry not read says each of its terms: the status held, the other branch false, walltimeUnit not known
+    assert ("not read: tabT.status=:scouting OR (tabT.status=:running AND tabT.walltimeUnit IS NULL) (tabT.status=:scouting: "
+            "false, the row holds 'running'; tabT.status=:running: held, the row holds 'running'; tabT.walltimeUnit IS NULL: "
+            "the row's value not known)") in got["no walltimeUnit"], got["no walltimeUnit"]
+
+
+def test_p80_the_object_a_waker_s_pass_ran_on_is_asked_by_the_question_s_key_through_the_map_s_read_site(tmp_path):
+    """NJ-starting-late's END names updateWorkers (P45), whose function writes WorkerSpec rows: the worker's rows are
+    asked by the job's PandaID through getWorkersForJob@1491 (Harvester_Rel_Jobs_Workers.PandaID) -- a statement ask
+    of place hop, which stops no step; a read site of the class's table keyed otherwise, or of a table no class's
+    rows, is not asked."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            kfs = [N(owner="w.py::WorkerModule.updateWorkers", writes={"WorkerSpec.status": [900], "JobSpec.taskBufferErrorDiag": [983],
+                                                                        "Harvester_Rel_Jobs_Workers.PandaID": [950]})]
+            tables = [N(name="harvester_workers", rows_of="WorkerSpec"), N(name="harvester_rel_jobs_workers", rows_of="")]
+            sites = [N(name="w.py::getWorkersForJob@1491", owner="w.py::WorkerModule.getWorkersForJob", result="rows",
+                       tables=["Harvester_Rel_Jobs_Workers", "Harvester_Workers"], keys=["Harvester_Rel_Jobs_Workers.PandaID"],
+                       anchor=N(file="w.py", line_start=1491)),
+                     N(name="w.py::getJobs@2580", owner="w.py::WorkerModule.getJobs", result="rows",
+                       tables=["Harvester_Rel_Jobs_Workers"], keys=["Harvester_Rel_Jobs_Workers.PandaID"], anchor=N(line_start=2580)),
+                     N(name="w.py::updateWorkers@901", owner="w.py::WorkerModule.updateWorkers", result="rows",
+                       tables=["Harvester_Workers"], keys=["WorkerSpec.workerID"], anchor=N(line_start=901))]
+            RR.mapdump.fragment = lambda: N(key_froms=kfs, tables=tables, read_sites=sites)
+            RR._bare = lambda o: o
+            RR._identity_attrs = lambda cls: ["JobSpec.PandaID"] if cls == "JobSpec" else []
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args = N(subject="JobSpec.jobStatus", key="7")
+            r.rows_asks, r.hop, said = {}, "A2", []
+            r.say = said.append
+            got = {"asked": r._ask_hop_rows("w.py::WorkerModule.updateWorkers", "7", "2026-11-15 04:00:00", "2026-11-15 05:00:00"),
+                   "asks": [dict(a["rows"], place=a["place"]) for a in r.rows_asks.values()], "said": said,
+                   "code": r.rows_code()}
+            got["no other class"] = r._ask_hop_rows("w.py::Other.f", "7", "a", "b")
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == ["getWorkersForJob@1491"], got
+    assert got["asks"] == [{"kind": "statement", "method": "getWorkersForJob", "site": ["w.py:1491"],
+                            "tables": ["Harvester_Rel_Jobs_Workers", "Harvester_Workers"], "binds": {"PandaID": ["7"]},
+                            "at": ["2026-11-15 04:00:00", "2026-11-15 05:00:00"], "place": "hop"}], got
+    assert got["said"] == ["  WorkerSpec: the object it waited on, its rows asked by 7 at getWorkersForJob@1491 (P80)"], got
+    # an ask of the object waited on stops no step
+    assert got["code"] is None and got["no other class"] == [], got
+
+
 def test_p42_a_key_marked_clock_writer_with_no_run_in_the_records_at_the_values_time_did_not_write(tmp_path):
     """updateTaskLock_JEDI's 142 (NR-T-53653480-lockedTime) writes CURRENT_DATE, its runs marked by the task's key:
     panda-JediDBProxy.log over 00:55:11..01:15:11, already in the records and searched whole, holds no run of it.  Asked
