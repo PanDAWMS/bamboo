@@ -590,6 +590,10 @@ its key-less passes are not asked here.  It applies to a stuck question's S1 alo
 a mover on, and S2 then ruled it out by its keyed passes ("no pass ... with the key in the stay", K15) before
 reaching its H.  That said again what judgement 3 had said, and on q32 it only added a branch to NT-ready-late and
 NT-throttled-late.
+*Changed (P85, 2026-11-22, the investigator's u23):* such a mover's S1 reading of a take by the row's own time column
+(`_stuck_value_takes`, P25 (i)'s rest) runs too: P32 had handed it on before that reading, and MT-scouting-stuck lost
+"sqlEA took it at 13:54:18 (assessmentTime, the row's value), and that pass printed no key at 3766, so totFinished was
+0 then", which u22 scored ok.  Both are said now: the take in S1, what the main selection waits on in S2.
 
 ### K25. S1 does not follow a function that prints nothing of its own, and H2 stops where no writer has a log
 
@@ -2634,6 +2638,12 @@ same second as a write the records show is now read as that write, and its arms 
 a DATE column holds no fraction).  This also lets the interval say the row's value is the last take there.  Measured as
 q84a, then q84b (the 46 cases and NJ-merging-late): only NT-running-late and NT-scouting-late move; 3303 is refused
 again; no END, STOP or ask moved.
+*Changed (W19, 2026-11-22, the investigator's u23):* a write is the selection's take only where every arm that may have
+made it is one of the arms its rows key, for a write the records show and for the row's value alike.  The row's value
+names every arm that may have written it; with "one of them is the statement's" it read NJ-pending-late's
+stateChangeTime at the move, 09:15:01, as lockJobsForReassign@847 taking the row (841 stamps stateChangeTime), though
+__setattr__:402, updateJob:509, updateJobStatus:230 and updateWorkers:951 may have written it, and said the refusing
+reading's premise failed.  MJ-starting-late and NJ-starting-late read 841 so at their moves too.
 
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at
@@ -2742,6 +2752,12 @@ the function's entry to a turn of the loop (`ExitKeeps.before` of each exit with
 loop -- copyArchive's 1090 'total combinations = N' -- asked with the loop's prints.  A pass an exception ended (the
 except at 1181 is out of the loop, no way of its turns) left its last turn after 1111 alone; read up to the next pass's
 first 1111 line, that turn was "ended (continue@1152, raise@1142)", ways it did not take.  Now it is not read.
+
+*Changed (P9's rest, 2026-11-22 12:5x, the investigator's u23):* an aggregate hole read against the row's own value
+says its other sources as the premise: 1133's maxModificationTime is MAX(creationTime) only for a combination 1056
+gave; one the activated select gave (1025, kept before 1056's by the overlap removal at 1069-1072) prints
+jobs_statuslog's modificationtime, which the map holds as the hole's no_class stop.  "A row of the combination held a
+later one" alone would be wrong for such a combination.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

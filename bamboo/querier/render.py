@@ -898,7 +898,9 @@ TEMPLATES: dict[str, str] = {
     "combination-turn-not-read": ("the rest is not read: no next turn's line follows in its file, and what it printed "
                                   "after {head} ends no one way"),
     "combination-aggregate-beyond": ("; {line}'s {expression}, {fn} of {column} over the combination, printed {value}, "
-                                     "{side} than the row's own {own}: a row of the combination held a {side} one"),
+                                     "{side} than the row's own {own}: a row of the combination held a {side} one{unless}"),
+    "combination-aggregate-other-source": (", if the combination is one {sites:join=, } gave: the hole has another "
+                                           "source too ({others:join=, }), whose value is no such aggregate"),
     "combination-turns-each-left-before-the-call": ("{turns}; each turn left before the call at {calls:join=, } {until}; "
                                                     "the selection at {line} returns the row from {turn}, and the first "
                                                     "turn on it came {after} after (P9)"),

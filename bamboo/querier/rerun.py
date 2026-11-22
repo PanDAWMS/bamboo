@@ -9346,9 +9346,11 @@ class Rerun:
             passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
                                            asking, rest, way, owners)
             unanswered += missed
-            if not passes and entry["verdict"] in ("did-not-run", "no-run-found"):
+            if (not passes and entry["verdict"] in ("did-not-run", "no-run-found")) or entry["verdict"] == "unkeyed":
                 # P25 (i)'s rest, stuck side: no run of an arm of the value, but a pass that took the row the row's own
-                # time column names
+                # time column names -- for a selection P32 hands to S2 too (its runs' marks hold no key), whose S1
+                # reading of the take (MT-scouting-stuck's sqlEA at 13:54:18, 3766 unprinted) P32 had cut off (P85,
+                # the investigator's u23)
                 for took in self._stuck_value_takes(q, owner, [rs for rs in follow.reader_statements
                                                                if asked in rs.selects and rs.owner == owner], writers):
                     self.say(f"  {owner.split('::')[-1]}: {T.text(took)}")
@@ -13125,10 +13127,20 @@ class Rerun:
                     except (TypeError, ValueError):
                         continue
                     if (value_at > own_at) if fn == "MAX" else (value_at < own_at):
+                        # the hole's other sources (its stops naming a value with no aggregate: copyArchive's activated
+                        # combinations, whose maxModificationTime is jobs_statuslog's modificationtime): the reading
+                        # holds only for a combination the aggregate's selection gave (the investigator's u23)
+                        others = sorted({str(getattr(st, "name", "") or "") for st in getattr(hh, "stops", None) or []
+                                         if getattr(st, "aggregate", None) is None and getattr(st, "kind", "") != "no_use"
+                                         and getattr(st, "name", "")})
+                        sites = sorted({str(getattr(st, "name", "") or "").rpartition("::")[2]
+                                        for st in getattr(hh, "stops", None) or [] if getattr(st, "aggregate", None)})
                         later.append(T.Said("combination-aggregate-beyond", {
                             "line": line, "expression": hh.expression, "fn": fn, "column": column,
                             "value": (m.group(hh.group) or "").strip(), "own": own[column],
-                            "side": "later" if fn == "MAX" else "earlier"}))
+                            "side": "later" if fn == "MAX" else "earlier",
+                            "unless": T.Said("combination-aggregate-other-source", {
+                                "sites": sites or ["its selection"], "others": others}) if others else ""}))
             way = (T.Said("combination-turn-went-on", {"calls": sorted(set(calls)), "ways": list(named)}) if reached
                    else T.Said("combination-turn-ended", {"ways": list(named) or ["a way the map does not tell"]}) if read
                    else T.Said("combination-turn-not-read", {"head": head}))
@@ -16016,12 +16028,16 @@ class Rerun:
                 if column.partition(".")[0] != cls or (tl := self._timeline(column, q)) is None:
                     continue
                 arms = {f"{func}:{line}" for line in lines}
-                takes = {w.at for w in tl.writes if set(w.arms) & arms and q.since <= w.at <= q.moved}
+                # a write is the statement's only where every arm that may have written it is one of the statement's:
+                # NJ-pending-late's stateChangeTime at the move, 09:15:01, may be __setattr__:402's, updateJob:509's,
+                # updateJobStatus:230's or updateWorkers:951's as well as lockJobsForReassign:841's, and was read as
+                # 841 taking the row (W19, the investigator's u23)
+                takes = {w.at for w in tl.writes if w.arms and set(w.arms) <= arms and q.since <= w.at <= q.moved}
                 # the row's value names every arm that may have written it; where the records show a write in that
                 # second it is that write, whose own arms say whose it was (NT-running-late: 3744's at 14:20:46.709,
                 # not getAchievedTasks_JEDI:3283's, which writes the clock too)
                 rv = tl.row_value
-                if rv is not None and set(rv[2]) & arms and q.since <= rv[0] <= q.moved and not any(
+                if rv is not None and rv[2] and set(rv[2]) <= arms and q.since <= rv[0] <= q.moved and not any(
                         _same_second(w.at, rv[0]) for w in tl.writes):
                     takes.add(rv[0])
                 if takes:

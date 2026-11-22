@@ -1278,7 +1278,8 @@ def test_p56_a_writer_of_the_observed_value_alone_moves_no_row_off_it(tmp_path):
 def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_write(tmp_path):
     """lockJobsForActivator@946's rows key 941's prodDBUpdateTime=CURRENT_DATE: the row's value 13:20:49, last written
     by 941, says the selection returned the row then (MJ-assigned-late).  A statement the map calls an aggregate is read
-    the same where a KeyFrom keys a write by its rows (W18: sqlEA's 3741 by 3744)."""
+    the same where a KeyFrom keys a write by its rows (W18: sqlEA's 3741 by 3744).  A value or a write some other arm may
+    have made is not the statement's take (W19: NJ-pending-late's stateChangeTime at the move)."""
     out = _ok(
         _run(
             tmp_path,
@@ -1317,6 +1318,11 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
                 r._timeline = lambda column, q, arm=arm: N(writes=(N(at=D("13:20:49.709"), arms=(arm,)),), row_value=both)
                 said = r._took_by_its_writes(st, q)
                 got[name] = None if said is None else T.text(said)
+            # W19 (the investigator's u23, NJ-pending-late): the row's value names this statement's arm among others and no
+            # record shows whose it was: not its take
+            r._timeline = lambda column, q: N(writes=(), row_value=both)
+            said = r._took_by_its_writes(st, q)
+            got["value of several arms"] = None if said is None else T.text(said)
             # P24's interval: the term each call reading settles (the clock less 1 h, datasetManager.py:896 and 996) on
             # the column the statement stamps, beside its IS NULL; every arm of the column writing the clock
             def cmp(text, subject, op, base, off):
@@ -1357,6 +1363,7 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
     assert got["aggregate"] is not None and got["aggregate"].startswith("took it at 2026-10-29 10:00:00"), got
     assert got["same second, another's"] is None, got
     assert got["same second, its own"].startswith("took it at 2026-10-29 13:20:49: lockJobsForActivator:941"), got
+    assert got["value of several arms"] is None, got
     # it takes the row at most once an hour: from 10:05:55, an hour after the row was made, to 13:20:49, its last take
     assert got["interval"] == (
         "took it at 2026-10-29 13:20:49: lockJobsForActivator:941 writes JobSpec.prodDBUpdateTime on each row it returns, "
@@ -21858,7 +21865,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
     to killJobs at 1179: an END, the first turn within the longest gap after the selection began to return the row.
     The ask unanswered is a stop with it; a stuck question with a turn that reached the call, or a first turn long
     after the selection's turn, is no END; nor a last turn that printed 1111 alone before the next pass's start (1090,
-    asked too): an exception may have ended that pass, so the next pass's 1111 does not end the turn."""
+    asked too): an exception may have ended that pass, so the next pass's 1111 does not end the turn.  The aggregate
+    reading names the hole's other source (the activated combinations' statuslog time) as its premise."""
     out = _ok(_run(tmp_path, """
         import datetime
         import json
@@ -21877,8 +21885,12 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
                            hole(6, "computingSite", ["JobSpec.computingSite"])]),
             1133: N(capture=E("    -> skip wait for normal timelimit=") + "([^<]*)<maxModTime=(.*)",
                     holes=[hole(1, "limit"), hole(2, "maxModificationTime", agg=N(fn="MAX", column="JobSpec.creationTime"))]),
+            # the map's stops of 1133's maxModificationTime: the activated combinations' statuslog time, the MAX at 1056
             1157: N(capture=E("    -> rebro for JEDI task"), holes=[]),
             1090: N(capture=E("total combinations = ") + "([0-9]+)", holes=[hole(1, "len(resList)")])}
+        rows[1133].holes[1].stops = [N(kind="no_class", name="jobs_statuslog.modificationtime", aggregate=None),
+                                     N(kind="row_item", name="panda:c.py::main@1056", aggregate=rows[1133].holes[1].aggregate),
+                                     N(kind="no_use", name="", aggregate=None)]
         statements = [N(line=k, rows=[v], log_files=["panda-copyArchive.log"]) for k, v in rows.items()]
         RR.R._prints_of = lambda owner, lines=(): N(statements=statements)
         tnames = [N(line=1111, target=t) for t in ("jobDefinitionID", "jediTaskID", "computingSite")]
@@ -21949,7 +21961,8 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
              "03:40:00 printed 1133 '-> skip wait for normal timelimit=2026-01-01 00:00:00<maxModTime=2026-01-01 01:30:00', "
              "and ended (continue@1134); 1133's maxModificationTime, MAX of JobSpec.creationTime over the combination, "
              "printed 2026-01-01 01:30:00, later than the row's own 2026-01-01 00:00:00: a row of the combination held a "
-             "later one; 1 turn(s) from 2026-01-01 04:20:00 to 2026-01-01 04:20:00 printed 1157 '-> rebro for JEDI task', "
+             "later one, if the combination is one main@1056 gave: the hole has another source too "
+             "(jobs_statuslog.modificationtime), whose value is no such aggregate; 1 turn(s) from 2026-01-01 04:20:00 to 2026-01-01 04:20:00 printed 1157 '-> rebro for JEDI task', "
              "and went on to the call at 1179 (fall after 1179); premise: one run of main at a time on a machine, its "
              "lines in the file's order (not read)")
     assert got["late"] == [True, [turns], [
