@@ -19681,6 +19681,84 @@ class C:
 """
 
 
+def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_and_the_key_s_pushes(tmp_path):
+    """P21 (the investigator's u2 NT-pending-late 3; the map's message_edges): a column of the question's row written in
+    the stay by functions a message's receiver reaches is said with the receiver, the type, its senders, and the key's
+    pushes of the edges' type the records hold under the function the senders' calls reach that marks runs by the key --
+    each record in the window, none in the stay before the passes.  Which push started a pass is not paired.  Nothing
+    for another class's column, a receiver reaching no writer, no receiver reading the key, or a window the records do
+    not hold (and nothing asked)."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime
+            import json
+            from types import SimpleNamespace as N
+            from bamboo.querier import rerun as RR
+            from bamboo.querier import render as T
+
+            t = lambda s: datetime.datetime.fromisoformat(s)
+            edges = [N(receiver="j/msg.py::process", msg_type="gen", sender="j/dog.py::pre_action", line=52,
+                       received_as={"taskid": ["JediTaskSpec.jediTaskID"]}),
+                     N(receiver="j/other.py::process", msg_type="feed", sender="j/x.py::f", line=9,
+                       received_as={"taskid": ["JediTaskSpec.jediTaskID"]})]
+            RR.mapdump.fragment = lambda: N(message_edges=edges)
+            RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+            RR.MR.reached = lambda starts, depth=None, cut=None: (
+                {"p/tcm.py::TCM.lockTask": 3} if starts == ["j/msg.py::process"] else {"p/x.py::X.other": 1})
+            RR.MR.graph = lambda: N(rows={})
+            RR.MR.owners = lambda name, record: [name + "#q"]
+            RR.MR.by_call = lambda owner, depth=None, cut=None: [(N(line=52), {"p/base.py::Base.push": 2}), (N(line=60), {})]
+            RR.key_marks = lambda owner, line, cls, key: (f"jediTaskID={key} >",) if owner.endswith("push") else ()
+            RR.R._prints_of = lambda owner, lines=(): N(log_files=["panda-JediDBProxy.log"])
+            rec = lambda s: N(stamp=s)
+            runs = {"panda-JediDBProxy.log": [
+                N(token="push < msg_type=gen jediTaskID=7 >", machine="m1.cern.ch",
+                  records=[rec("2026-01-01 08:00:00,000"), rec("2026-01-02 04:29:06,100"), rec("2026-01-02 04:29:06,300")]),
+                N(token="push < msg_type=gen jediTaskID=7 >", machine="m2.cern.ch", records=[rec("2026-01-02 05:47:14,000")]),
+                N(token="push < msg_type=feed jediTaskID=7 >", machine="m2.cern.ch", records=[rec("2026-01-02 06:01:00,000")]),
+                N(token="lockTask < jediTaskID=7 >", machine="m2.cern.ch", records=[rec("2026-01-02 06:00:00,000")])]}
+            kept = []
+            unanswered = []
+
+            def rerun(subject="JediTaskSpec.status"):
+                q = RR.Rerun.__new__(RR.Rerun)
+                q.args = N(key="7", subject=subject)
+                q._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: (runs, list(unanswered), {})
+                q._keep_unanswered = kept.append
+                return q
+
+            w = lambda at, arm, m: N(at=t(at), arms=(arm,), machine=m)
+            tl = N(start=t("2026-01-02 05:47:37"), writes=[
+                w("2026-01-02 05:47:30", "lockTask:10", "m1.cern.ch"),
+                w("2026-01-02 06:07:06", "lockTask:10", "m3.cern.ch"), w("2026-01-02 06:07:06.5", "lockTask:11", "m3.cern.ch"),
+                w("2026-01-02 06:26:44", "lockTask:10", "m4.cern.ch"), w("2026-01-02 06:30:00", "update:5", "m4.cern.ch")])
+            got = {"said": [T.text(s) for s in rerun()._message_pushes("JediTaskSpec.modificationTime", tl)], "kept": kept[:]}
+            got["other class"] = rerun("JobSpec.jobStatus")._message_pushes("JediTaskSpec.modificationTime", tl)
+            # the window not in the records: nothing said, and nothing asked (the cut mark would take every line)
+            unanswered.append(("ask", "why"))
+            got["not in the records"] = [rerun()._message_pushes("JediTaskSpec.modificationTime", tl), kept[:]]
+            unanswered.clear()
+            edges[0].received_as = {"taskid": ["JobSpec.PandaID"]}
+            got["no key read"] = rerun()._message_pushes("JediTaskSpec.modificationTime", tl)
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == [
+        "P21: JediTaskSpec.modificationTime's writing passes in the stay at 06:07:06 on m3 (lockTask:10, lockTask:11), "
+        "06:26:44 on m4 (lockTask:10) run functions msg.py::process reaches, which messages of type gen start (sent at "
+        "dog.py::pre_action:52, the key read as the row's); the key's pushes (jediTaskID=7 >) from 2026-01-02 04:17:37 to "
+        "2026-01-02 06:26:44: 04:29:06 m1, 05:47:14 m2; none of them in the stay before the passes (the last at 05:47:14 "
+        "on m2, before the stay began at 05:47:37); which push started each writing pass, if any, and when it was taken, "
+        "is not read"], got
+    # the feed push at 06:01 is another type's, the lockTask run another function's: neither is a push of these edges
+    assert got["kept"] == [] and got["not in the records"] == [[], []], got
+    assert got["other class"] == [] and got["no key read"] == [], got
+
+
 def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path):
     """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job of those it waited on
     that reached a final state last (the lowest PandaID of two), to its longest jobStatus stay from the start of the

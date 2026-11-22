@@ -438,6 +438,14 @@ TEMPLATES: dict[str, str] = {
     "a-legitimate-wait-emptied-at-and-the": "a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time}; each group waited on is a question of its own (not followed){aside}",
     "passes-set-aside": "{n} pass(es) whose way is shown went alike; set aside, no row showing its way: {passes:join=; }",
     "passes-set-aside-premise": "; set aside, no row showing its way: {passes:join=; }",
+    "message-pushes": ("P21: {column}'s writing passes in the stay at {writes:join=, } run functions {receiver} reaches, which "
+                       "messages of type {types:join=, } start (sent at {senders:join=, }, the key read as the row's); the "
+                       "key's pushes ({marks:join=, }) from {lo} to {hi}: {pushes:join=, }; {gaps:join=; }; which push "
+                       "started each writing pass, if any, and when it was taken, is not read"),
+    "message-pushes-in-the-stay": "in the stay before the last pass: {pushes:join=, }",
+    "message-pushes-none-in-the-stay": "none of them in the stay before the passes{last}",
+    "message-push-last-before": " (the last at {at} on {machine}, before the stay began at {start})",
+    "message-pushes-asked": "the key's pushes before the writes {receiver} reaches (P21)",
     "a-legitimate-wait-emptied-next": ("a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time} -- "
                                        "next: {next}, the last of the jobs waited on to reach a final state; each other "
                                        "job waited on is a question of its own (not followed){aside}"),

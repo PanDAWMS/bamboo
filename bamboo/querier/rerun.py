@@ -5487,6 +5487,100 @@ class Rerun:
             out[name] = self._key_runs(log, key)
         return out, unanswered, holes
 
+    #: P21: how many calls a message's receiver may take to a column's writer, and how long before the stay a push of
+    #: the key is looked for (the investigator's u2 NT-pending-late: each pass about 60 minutes after a push)
+    PUSH_DEPTH = 6
+    PUSH_BEFORE = datetime.timedelta(minutes=90)
+
+    def _message_pushes(self, subject: str, tl: TL.Timeline) -> list[T.Said]:
+        """P21 (the investigator's u2 NT-pending-late 3; the map's ``message_edges``, fb09931 and codemap-xxxix's
+        ``received_as``): where a column of the question's row was written in the stay by a function a message's
+        receiver reaches (``map_reach.reached`` within :attr:`PUSH_DEPTH` calls: jedi_job_generator_msg_processor.process
+        reaches _read_task_with_unprocessed_inputs' lock and lockTask_JEDI), the receiver, the message type, where it is
+        sent and as which column the receiver reads its key -- and the key's pushes the records show: the senders' calls
+        at their lines reach a function that marks its runs by the row's key (``key_marks``: "push_task_trigger_message <
+        jediTaskID=N >"), asked by that mark from :attr:`PUSH_BEFORE` before the stay to the last such write.  For each
+        such write, the last push before it and how long before.  That a message started the writing pass, and when
+        the receiver took it, is not read: the receiver's own runs are not asked.  An ask no record answers is kept, not
+        a stop.  Nothing where the column is not the question's row's, no receiver reads the row's key, or none
+        reaches a writer of the stay."""
+        args = getattr(self, "args", None)
+        cls = subject.partition(".")[0]
+        key = str(getattr(args, "key", "") or "")
+        if not key or cls != str(getattr(args, "subject", "") or "").partition(".")[0]:
+            return []
+        ident = set(_identity_attrs(cls))
+        writes = [w for w in tl.writes if w.at >= tl.start]
+        by_receiver: dict[str, list] = {}
+        for e in getattr(mapdump.fragment(), "message_edges", None) or []:
+            if any(ident & set(cols) for cols in (getattr(e, "received_as", None) or {}).values()):
+                by_receiver.setdefault(e.receiver, []).append(e)
+        out: list[T.Said] = []
+        for receiver, edges in sorted(by_receiver.items()):
+            names = {o.rsplit("::", 1)[-1].rpartition(".")[2] for o in MR.reached([receiver], self.PUSH_DEPTH)}
+            hit = [w for w in writes if any(a.partition(":")[0] in names for a in w.arms)]
+            if not hit:
+                continue
+            # the senders' own trace of the key: what each sender's call at its line reaches that marks runs by the key
+            marks: set[str] = set()
+            logs: set[str] = set()
+            methods: set[str] = set()
+            record = MR.graph()
+            for e in edges:
+                senders = MR.owners(e.sender, record) if record is not None else []
+                for call, reached in (x for s in senders for x in MR.by_call(s, 3)):
+                    if getattr(call, "line", None) != e.line:
+                        continue
+                    for owner in reached:
+                        held = key_marks(owner, 0, cls, key)
+                        found = R._prints_of(owner) if held else None
+                        if held and found is not None:
+                            marks |= set(held)
+                            logs |= set(getattr(found, "log_files", None) or [])
+                            methods.add(owner.rsplit("::", 1)[-1].rpartition(".")[2])
+            lo, hi = tl.start - self.PUSH_BEFORE, max(w.at for w in hit)
+            pushes: list[tuple[datetime.datetime, str]] = []
+            if marks and logs:
+                asking = W.Asking((f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}"), None,
+                                  T.Said("message-pushes-asked", {"receiver": receiver.rsplit("/", 1)[-1]}),
+                                  strings=tuple(sorted(marks)))
+                runs, unanswered, _ = self._ask(key, sorted(logs), asking, quiet=True)
+                if unanswered:
+                    # read from the records alone, never asked: the mark cut to the key's hole ("jediTaskID=N >") is
+                    # every marked line of the key, and the mark's other hole (the type) the map ties to no sent value
+                    continue
+                # the key's records under the marked function's own mark of a type these edges send (others' runs of
+                # the key aside), each in the window: a run under one mark on one machine may span days
+                types = {str(e.msg_type) for e in edges}
+                pushes = sorted({(at, r.machine.split(".")[0])
+                                 for rs in runs.values() for r in rs
+                                 if r.token.partition(" <")[0] in methods and any(t in r.token for t in types)
+                                 for rec in r.records if lo <= (at := W.when(rec.stamp)) <= hi})
+            # the writes of one pass: one machine's, each within a minute of the one before
+            passes: list[list] = []
+            for w in sorted(hit, key=lambda x: x.at):
+                if passes and passes[-1][-1].machine == w.machine and w.at - passes[-1][-1].at <= datetime.timedelta(minutes=1):
+                    passes[-1].append(w)
+                else:
+                    passes.append([w])
+            # which push a pass took, and when, the records do not say: only whether any came in the stay before them
+            pushes = sorted({(at.replace(microsecond=0), m) for at, m in pushes})
+            inside = [x for x in pushes if x[0] >= tl.start.replace(microsecond=0)]
+            ahead = [x for x in pushes if x[0] < tl.start.replace(microsecond=0)]
+            gaps = [T.Said("message-pushes-in-the-stay", {"pushes": [f"{at:%H:%M:%S} {m}" for at, m in inside]}) if inside
+                    else T.Said("message-pushes-none-in-the-stay", {
+                        "last": T.Said("message-push-last-before", {"at": f"{ahead[-1][0]:%H:%M:%S}", "machine": ahead[-1][1],
+                                                                    "start": f"{tl.start:%H:%M:%S}"}) if ahead else ""})]
+            out.append(T.Said("message-pushes", {
+                "column": subject, "writes": [f"{p[0].at:%H:%M:%S} on {p[0].machine.split('.')[0]} "
+                                              f"({', '.join(dict.fromkeys(a for w in p for a in w.arms))})" for p in passes],
+                "receiver": receiver.rsplit("/", 1)[-1], "types": sorted({e.msg_type for e in edges}),
+                "senders": [f"{e.sender.rsplit('/', 1)[-1]}:{e.line}" for e in edges],
+                "marks": sorted(marks) or ["none the map places"], "lo": f"{lo:%Y-%m-%d %H:%M:%S}",
+                "hi": f"{hi:%Y-%m-%d %H:%M:%S}",
+                "pushes": [f"{at:%H:%M:%S} {m}" for at, m in pushes] or ["none"], "gaps": gaps}))
+        return out
+
     def _keep_unanswered(self, unanswered: list) -> None:
         """Keep the asks no record answered for the asks file, without a stop: L2's movers are a late answer's context,
         and the walk goes on (judgement 3 for late; tmaeno, 2026-11-01).  None inside a reading that asks nothing
@@ -18822,6 +18916,7 @@ class Rerun:
                 # Q1 part 1: what the records show of it in the stay, said once
                 told.add(x)
                 said.append(T.text(_timeline_said(x, tl)))
+                said += [T.text(s) for s in self._message_pushes(x, tl)]
         for x, terms in sorted(_state_terms(st).items()):
             # K-3 (a): a column tested IS NULL, said no other way: what the records show of its states, said once, where
             # they show a write of it in the stay or a term on it reads something sure (:meth:`_timeline_state_term`)

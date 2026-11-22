@@ -1188,6 +1188,26 @@ another value: eventService's 6, 2 and 4) held that value from the birth.  An ar
 row's own, leaves it not known.  A column read on the way to another's reading is not known (`_held_off`), so no
 reading waits on itself.
 
+*Changed (P21, 2026-11-22, the investigator's u2 NT-pending-late 3; the map's `message_edges`):* a column of the
+question's row that the records show written in the stay is said with its writing passes' sender where a message's
+receiver reaches the writers (`Rerun._message_pushes`).  A pass is one machine's writes, each within a minute of the
+one before.  The receiver reaches a writer within six calls (`map_reach.reached`).  Said: the receiver, the message
+type, where it is sent, and the key as the receiver reads it (`received_as`).  Also the key's pushes in the records:
+each sender's call at its line reaches a function that marks its runs by the key (`key_marks`:
+BaseModule.push_task_trigger_message, "msg_type={} jediTaskID={}").  That function's records of the key are read
+from 90 minutes before the stay to the last pass, each record in that window, since one mark's run on one machine may
+span days.  NT-pending-late: the message-driven JobGenerator's passes at 06:07:06 on aipanda085 and at 06:26:44 and
+06:46:43 on aipanda082.  The key's pushes are at 04:29:06, 05:06:29, 05:26:35 and 05:47:14, none in the stay; the
+last is on aipanda088, 23 s before the stay began.  Which push started which pass, if any, and when the receiver took
+it are not read: the receiver's own runs are not asked, and the records do not pair them (the hand saw each pass about
+60 minutes after a push, as an observation).  Only pushes of a type the edges send count: the type is in the push's
+mark.  The pushes are read from the records alone, and nothing is asked.  The mark cut to the key's hole ("jediTaskID=N
+>") would take every marked line of the key over hours.  The mark's other hole holds the type, which the map ties to no
+sent value, so a narrower string cannot be made.  A window the records do not hold says nothing.  The reach is matched
+by function name, so a name shared with another file's function counts.  It is also matched on any column the
+statement compares, so the line appears beside writes no message drove: MT-scouting-late's hourly lockedTime writes by
+getTaskWithID_JEDI are an example.  It says reach and pushes, not that a message drove the writes.
+
 ### K79. A write a print reached is read as run where the statuslog shows its statement's status, and as none of the row's where its key's selection takes other states
 
 A timeline (Q1) reads a write of a lock or time column as `reached` where a print shows the pass reached it but not its
