@@ -111,6 +111,8 @@ FINAL_STATES = ("finished", "failed", "cancelled", "closed")
 #: the clock an ``as_of`` is on: the machine that called the API, or the database's
 CLIENT = "client"
 DATABASE = "database"
+#: the why of an answer cut at its rows' cap: read in part, unlike one refused or failed
+TRUNCATED = "truncated"
 #: the columns of a job's history row besides its status, times and host, spelt as the job's
 #: attributes they copy: recordStatusChange copies them from the job (base_module.py:589-591)
 JOB_HISTORY_COLUMNS = ("prodSourceLabel", "cloud", "computingSite")
@@ -673,18 +675,21 @@ def joined(
     once, by the class's identity, as the first table read holds it (the live one: a file's row stays in
     filesTable4 for 30 days after it is copied to the archive).  ``not_read`` names each table whose answer is not
     whole and why (refused, failed, truncated), and is absent where every table was read: the entry's rows are
-    the read tables' only, never the whole.  No table read, or a failure naming no table: no entry, and why."""
+    the read tables' only, never the whole.  A truncated table was read in part: its rows are laid, and
+    ``not_read`` says it was cut (a producer's one output row among a dataset's first 1000, rr1).  No table read,
+    or a failure naming no table: no entry, and why."""
     via, element = ask["via"], ask["entity"]
     if len(via) != 1:
         return [], f"a linked entry names one pair, and the ask {len(via)}: {via}"
     laid = Laid({"steps": steps})
     skipped = laid.not_read.get("collection", {})
+    unread = {t: w for t, w in skipped.items() if w != TRUNCATED}
     read_tables = [
         t
         for t in dict.fromkeys(tables_answered(steps, "collection"))
-        if t not in skipped
+        if t not in unread
     ]
-    if "collection" not in laid.rows or None in skipped or not read_tables:
+    if "collection" not in laid.rows or None in unread or not read_tables:
         return [], "; ".join(laid.incomplete.get("collection", ["not asked"]))
     if element not in spellings:
         return [], f"no column list of {element} was read from the pin"
@@ -693,7 +698,7 @@ def joined(
     seen: set[tuple] = set()
     rows = []
     for table, r in laid.rows["collection"]:
-        if table in skipped:
+        if table in unread:
             continue
         row = columns(r, spellings[element], set())
         ident = tuple(row.get(a) for a in identity)

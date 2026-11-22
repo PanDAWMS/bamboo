@@ -757,14 +757,18 @@ async def test_by_the_endpoint_datasets_read_in_pages_are_every_pages_as_of_the_
     )
 
 
-async def test_by_the_endpoint_a_cut_answer_is_left_out_and_said():
+async def test_by_the_endpoint_a_cut_answer_is_laid_in_part_and_named_not_read():
     got = await _endpoint_answer([{"datasetID": 11, "jediTaskID": TID}], truncated=True)
     sections, left_out = RB.answered(
         [_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
     )
-    assert "linked" not in sections and left_out == [
-        "collection JediDatasetSpec: truncated"
-    ]
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert [r["datasetID"] for r in entry["rows"]] == [11]
+    assert (entry["tables"], entry["not_read"]) == (
+        [FE.TASK_DATASET_TABLE],
+        {FE.TASK_DATASET_TABLE: "truncated"},
+    )
 
 
 # ------------------------------------------------------------------ another row by its key (kind "row")
@@ -998,3 +1002,30 @@ def test_no_workers_is_an_entry_with_no_row():
     assert left_out == []
     (entry,) = sections["linked"]
     assert (entry["rows"], "not_read" in entry) == ([], False)
+
+
+async def test_a_table_cut_at_its_rows_cap_is_laid_in_part_beside_a_refused_one():
+    cut = {
+        "status": "done",
+        "truncated": True,
+        "tables": [
+            {
+                "table": "filesTable4",
+                "rows": [_file(1, 7, "output"), _file(2, 8, "input")],
+                "truncated": True,
+            }
+        ],
+    }
+    sections, left_out = await _producer(
+        {"filesTable4": cut, "filesTable_ARCH": NO_INDEX}
+    )
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert [(r["PandaID"], r["type"], r["table"]) for r in entry["rows"]] == [
+        (7, "output", "filesTable4"),
+        (8, "input", "filesTable4"),
+    ]
+    assert (entry["tables"], entry["not_read"]) == (
+        ["filesTable4"],
+        {"filesTable4": "truncated", "filesTable_ARCH": "no_index_key"},
+    )
