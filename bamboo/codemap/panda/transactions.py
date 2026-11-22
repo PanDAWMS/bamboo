@@ -80,26 +80,15 @@ def _function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[Function
         statement = _statement_of(execution.call)
         if statement is None:
             continue
+        began, ended = _around(statement, begins, ends)
         run = LockedRun(
             line=execution.call.lineno,
             verb=verb,
             tables=tables if lock else [],
             lock=lock,
             seconds=seconds,
-            begins=sorted(
-                {
-                    begin.lineno
-                    for begin in begins
-                    if flow.runs_after(begin, statement, [*ends, *(one for one in begins if one is not begin)])
-                }
-            ),
-            ends=sorted(
-                {
-                    end.lineno
-                    for end in ends
-                    if flow.runs_after(statement, end, [*begins, *(one for one in ends if one is not end)])
-                }
-            ),
+            begins=began,
+            ends=ended,
         )
         runs.setdefault(
             (run.line, run.verb, tuple(run.tables), run.lock, run.seconds, tuple(run.begins), tuple(run.ends)), run
@@ -113,6 +102,26 @@ def _function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[Function
         rollbacks=sorted({one.lineno for one in rollbacks}),
         runs=sorted(runs.values(), key=lambda run: run.line),
     )
+
+
+def around(func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.stmt) -> tuple[list[int], list[int]]:
+    """The transaction *statement* of *func* runs in, as :class:`LockedRun` says a statement's: the ``begin()``
+    calls it can run after with no commit, rollback or other begin between, and the commits and rollbacks it can run
+    before with none between."""
+    begins, commits, rollbacks = _ends_of(func)
+    return _around(statement, begins, [*commits, *rollbacks])
+
+
+def _around(statement: ast.stmt, begins: list[ast.stmt], ends: list[ast.stmt]) -> tuple[list[int], list[int]]:
+    began = {
+        begin.lineno
+        for begin in begins
+        if flow.runs_after(begin, statement, [*ends, *(one for one in begins if one is not begin)])
+    }
+    ended = {
+        end.lineno for end in ends if flow.runs_after(statement, end, [*begins, *(one for one in ends if one is not end)])
+    }
+    return sorted(began), sorted(ended)
 
 
 def lock_of(text: str) -> tuple[str, list[str], str, Optional[int]]:

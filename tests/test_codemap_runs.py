@@ -133,6 +133,52 @@ class DBProxy:
         for one in done:  # B3
             self.note_change(one.PandaID, one.jobStatus)  # H6
 
+    def held_back(self, job, c):
+        job.jobStatus = "paused"  # TK_ARM1
+        if c:
+            return
+        self.note_change(job.PandaID, job.jobStatus)  # TK_H1
+
+    def maybe_note(self, job):
+        if job.jobStatus != "queued":
+            self.note_change(job.PandaID, job.jobStatus)
+
+    def always_note(self, job):
+        self.note_change(job.PandaID, job.jobStatus)
+
+    def via(self, job):
+        job.jobStatus = "queued"  # TK_ARM2
+        self.maybe_note(job)  # TK_H2
+        self.always_note(job)  # TK_H3
+
+    def lower_raises(self, job, c):
+        job.jobStatus = "broken"  # TK_ARM3
+        if c:
+            raise RuntimeError("bad")
+
+    def upper(self, job, c):
+        self.lower_raises(job, c)  # TK_UP
+        self.note_change(job.PandaID, job.jobStatus)  # TK_H4
+
+    def kill_job(self, code):
+        self.conn.begin()  # TK_BEGIN
+        updated = False
+        for table in ("jobsDefined4", "jobsActive4"):
+            job = JobSpec()
+            if code:
+                continue
+            job.jobStatus = "closed"  # TK_ARM4
+            updated = True
+            break
+        if updated:
+            self.note_change(job.PandaID, job.jobStatus)  # TK_H5
+        self._commit()  # TK_COMMIT
+
+    def close_all(self, jobs):
+        for job in jobs:
+            job.jobStatus = "done"  # TK_ARM5
+        self.note_change(job.PandaID, job.jobStatus)  # TK_H6
+
     def finish(self, job: JobSpec):
         job.jobStatus = "finished"  # A9
         self.archive_all([job])  # C4
@@ -453,6 +499,61 @@ def test_a_history_call_records_the_arms_that_reach_it_and_a_way_past_them(
     # update prints nothing, so its runs have no node to be on.
     (pair,) = _branch(fragment, "A3").history or []
     assert (pair.runs, pair.run_hole) == ([], runs.RUN_NO_PRINTS)
+
+
+def test_a_pair_says_whether_its_call_runs_on_every_way_and_writes_on_every_way_through_it(
+    tmp_path: Path,
+) -> None:
+    """A history pair is reachable; *taken* says the call runs on every way of the pass after the arm (``archiveJob``'s
+    ``note_change`` below both arms; not ``held_back``'s, which a ``return`` under a test can skip), and
+    *writes_taken* that the call writes on every way through it (``note_change`` inserts, ``always_note`` calls it on
+    every way; ``maybe_note`` only under a test)."""
+    fragment = _proxy(
+        tmp_path, ("DBProxy.archiveJob", "A1"), ("DBProxy.held_back", "TK_ARM1"), ("DBProxy.via", "TK_ARM2")
+    )
+    same, _another = _branch(fragment, "A1").history or []
+    assert (same.call, same.taken, same.writes_taken) == (_line(PROXY, "H1"), True, True)
+    (held,) = _branch(fragment, "TK_ARM1").history or []
+    assert (held.call, held.taken, held.writes_taken) == (_line(PROXY, "TK_H1"), False, True)
+    by_call = {pair.call: (pair.taken, pair.writes_taken) for pair in _branch(fragment, "TK_ARM2").history or []}
+    assert by_call == {_line(PROXY, "TK_H2"): (True, False), _line(PROXY, "TK_H3"): (True, True)}
+
+
+def test_a_pair_after_a_loop_the_arm_s_turn_leaves_by_break_is_on_the_row_and_taken_through_its_flag(
+    tmp_path: Path,
+) -> None:
+    """killJob's shape: each turn of the table loop binds ``job`` anew, and the turn that writes the arm sets
+    ``updated = True`` and leaves by ``break``, so ``note_change`` under ``if updated:`` after the loop records the
+    arm's job (no binding of ``job`` on a way between them) and runs on every way from the arm (the flag decides the
+    test), between the ``begin()`` and the commit that hold the arm.  ``close_all``'s loop binds ``job`` again in the
+    turns after the arm's: not the arm's row, though the call still runs on every way."""
+    fragment = _proxy(tmp_path, ("DBProxy.kill_job", "TK_ARM4"), ("DBProxy.close_all", "TK_ARM5"))
+    (killed,) = _branch(fragment, "TK_ARM4").history or []
+    assert (killed.call, killed.row, killed.taken, killed.writes_taken) == (
+        _line(PROXY, "TK_H5"),
+        HISTORY_ROW_SAME,
+        True,
+        True,
+    )
+    assert (killed.begins, killed.ends) == ([_line(PROXY, "TK_BEGIN")], [_line(PROXY, "TK_COMMIT")])
+    (closed,) = _branch(fragment, "TK_ARM5").history or []
+    assert (closed.call, closed.row, closed.row_why, closed.taken) == (
+        _line(PROXY, "TK_H6"),
+        "",
+        runs.ROW_REBOUND,
+        True,
+    )
+
+
+def test_a_pair_above_the_arm_s_function_is_not_taken_where_a_function_below_can_raise_after_its_point(
+    tmp_path: Path,
+) -> None:
+    """``lower_raises`` writes the arm and may raise after it: ``upper``'s ``note_change`` after its call runs on every
+    way of ``upper``'s pass, but the call into ``lower_raises`` can end by the raise, so the pair is not taken."""
+    fragment = _proxy(tmp_path, ("DBProxy.lower_raises", "TK_ARM3"))
+    (pair,) = _branch(fragment, "TK_ARM3").history or []
+    assert (pair.level, pair.point, pair.call) == (1, _line(PROXY, "TK_UP"), _line(PROXY, "TK_H4"))
+    assert (pair.taken, pair.writes_taken) == (False, True)
 
 
 def test_an_arm_pairs_with_the_writer_called_after_it_on_the_same_row(

@@ -198,9 +198,16 @@ from bamboo.codemap.models import (
     RunStart,
     SourceModule,
 )
-from bamboo.codemap.panda import keycolumns, mustprints, sql, sqltext
+from bamboo.codemap.panda import (
+    flow,
+    keycolumns,
+    mustprints,
+    sql,
+    sqltext,
+    transactions,
+)
 from bamboo.codemap.panda.recognizers import logfile
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.reaching import reaching, reaching_each, reaching_end
 
 #: The tables PanDA keeps a subject's past values in, lower-cased, each with
 #: the subject it records: one row per change, stamped when it is written.
@@ -477,6 +484,8 @@ class _Reader:
         self._runs: dict[str, list[RunStart]] = {}
         self._kills: dict[int, list[ast.stmt]] = {}
         self._afters: dict[tuple[int, int, int], bool] = {}
+        #: (owner, class) -> whether every way through the function writes a history row (:meth:`_always_writes`).
+        self._always: dict[tuple[str, str], bool] = {}
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -1012,6 +1021,45 @@ class _Reader:
             return []
         return call.runs_as or entered.classes or [""]
 
+    def _call_writes(self, call: ReachCall) -> bool:
+        """Whether *call* writes a history row on every way through it: each class its callee runs as always does
+        (:meth:`_always_writes`)."""
+        classes = self._runs_as(call)
+        return bool(classes) and all(self._always_writes(call.to, one) for one in classes)
+
+    def _always_writes(self, owner: str, cls: str) -> bool:
+        """Whether every way through *owner*'s function, run as *cls*, writes a history row: passes its own
+        ``INSERT`` into a history table, or a plain call that always writes one -- ``record_task_status_change``
+        inserts on every way; ``updateTask_JEDI`` calls it only where the status changed.  A function on a cycle of
+        calls back to itself is not read as writing."""
+        key = (owner, cls)
+        held = self._always.get(key)
+        if held is not None:
+            return held
+        self._always[key] = False
+        found = self.funcs.get(owner)
+        if found is None:
+            return False
+        _file, func = found
+        sites: list[ast.stmt] = []
+        if owner in self.writers:
+            for run in sql.executions(func):  # type: ignore[arg-type]
+                if any(HISTORY_TABLES.get(table.rpartition(".")[2].lower()) for table in sqltext.creates(run.reading)):
+                    site = mustprints._statement_at(func, run.call.lineno)
+                    if site is not None:
+                        sites.append(site)
+        row = self.rows.get(owner)
+        for call in row.calls if row is not None else []:
+            if call.how != "call" or call.thread or (call.for_classes and cls not in call.for_classes):
+                continue
+            if self._call_writes(call):
+                for line in call.lines or [call.line]:
+                    site = mustprints._statement_at(func, line)
+                    if site is not None:
+                        sites.append(site)
+        self._always[key] = _always_passes(func, sites)
+        return self._always[key]
+
     def _below(self, call: ReachCall) -> set[str]:
         """The history writes *call* can lead to, below its callee as the classes it runs as."""
         return set().union(
@@ -1195,8 +1243,15 @@ class _Reader:
             step.owner, step.func, step.point, step.level, subject, written, arm
         )
         if found:
+            # Above level 0 the pass reaches the call only where no function below leaves by a raise after its point.
+            below = all(
+                owner in self.funcs and not _raises_after(self.funcs[owner][1], statement)
+                for owner, statement in step.way[:-1]
+            )
             for pair in found:
-                pairs.setdefault((pair.level, pair.caller, pair.point, pair.call), pair)
+                pair.taken = pair.taken and below
+                held = pairs.setdefault((pair.level, pair.caller, pair.point, pair.call), pair)
+                held.taken = held.taken and pair.taken
             return True
         for call in self._unplaced_at(step.owner, step.func, step.point):
             if call not in unplaced:
@@ -1234,6 +1289,14 @@ class _Reader:
             after, before = self._ordered(func, point, site)
             if not (after or before):
                 continue
+            taken = (after and _runs_on_every_way(func, point, site)) or (
+                before and _passes(flow.passes_before, point, [site])
+            )
+            began, ended = (
+                transactions.around(func, site)
+                if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else ([], [])
+            )
             writes: set[str] = set()
             for call in through:
                 writes |= (
@@ -1297,6 +1360,10 @@ class _Reader:
                     runs=runs,
                     runs_in=runs_in,
                     run_hole=run_hole,
+                    taken=taken,
+                    writes_taken=all(self._call_writes(call) for call in through),
+                    begins=began,
+                    ends=ended,
                 )
             )
         return pairs
@@ -1421,14 +1488,19 @@ class _Reader:
         recorded = self.writers[direct[0].to].rpartition(".")[0]
         if root.id != base.id or recorded != subject.rpartition(".")[0]:
             return f"{ROW_ANOTHER}{ast.unparse(first)}", ""
-        sites: list[ast.AST] = [func.args]  # type: ignore[attr-defined]
+        sites: list[ast.AST] = []
         for binding in pathcond.bindings(func, root.id):
             if (
                 not binding.nested
                 and (one := _site_statement(binding.site)) is not None
             ):
                 sites.append(one)
-        if reaching(point, sites) == reaching(site, sites):
+        # Bound again on a way between the two, in the order they run: killJob's ``job = JobSpec()`` heads each turn
+        # of its table loop, but the turn that wrote the arm leaves by ``break`` before ``record_job_status_change``.
+        rebound = (self._after(func, point, site) and _bound_between(point, site, sites)) or (
+            self._after(func, site, point) and _bound_between(site, point, sites)
+        )
+        if not rebound:
             return HISTORY_ROW_SAME, ""
         return "", ROW_REBOUND
 
@@ -2987,6 +3059,125 @@ def _site_statement(site: ast.AST) -> Optional[ast.AST]:
     if isinstance(site, (ast.stmt, ast.ExceptHandler)):
         return site
     return mustprints._statement_of(site)
+
+
+def _passes(ask: Callable[..., bool], point: ast.stmt, site: object) -> bool:
+    """*ask* (:func:`flow.passes_after` or :func:`flow.passes_before`) of *point* and *site*; ``False`` where the flow
+    reads no function's pass of them."""
+    try:
+        return ask(point, site)
+    except ValueError:
+        return False
+
+
+def _bound_between(first: ast.stmt, then: ast.stmt, sites: Sequence[ast.AST]) -> bool:
+    """Whether one of *sites*, a name's bindings, can run after *first* and still hold where *then* reads the name,
+    in one turn of each loop holding both (:func:`flow.turn_loops`).  A way that passes *first* again after the
+    binding still counts: ``for job in jobs: job.jobStatus = ...`` writes each job, and a call after the loop
+    records the last one only."""
+    once = flow.turn_loops(first, then)
+    live = reaching(then, list(sites), once=once)
+
+    def bound_at(site: ast.AST) -> ast.AST:
+        # A loop's target is bound as each turn starts: at its body's first statement, not where its iterable is read.
+        return site.body[0] if isinstance(site, (ast.For, ast.AsyncFor)) and site.body else site
+
+    return any(
+        any(site is one for one in live) and reaching(bound_at(site), [first], entered=[first], once=once)
+        for site in sites
+    )
+
+
+def _under(node: ast.AST, holder: ast.AST) -> bool:
+    return any(one is holder for one in pathcond.ancestors(node))
+
+
+def _in_block(node: ast.AST, block: Sequence[ast.stmt]) -> bool:
+    return any(node is one or _under(node, one) for one in block)
+
+
+def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt) -> bool:
+    """Whether every way of the pass from *first* passes *then*: before the turn of a loop holding both ends
+    (:func:`flow.passes_after`); else before the function ends, by a ``return``, a ``raise`` or its end -- killJob's
+    arm in a turn of its table loop reaches the ``if updatedFlag:`` after the loop by its ``break``."""
+    if any(_under(then, loop) for loop in flow.loops_around(first)):
+        return _passes(flow.passes_after, first, then)
+    ends = [node for node in C.own_nodes(func) if isinstance(node, (ast.Return, ast.Raise))]
+    if any(reaching_each(ends, [first], [then], entered=[first], raised=())):
+        return False
+    return not reaching_end(func, [first], [then], entered=[first], raised=())
+
+
+def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:
+    """Which way *test* goes on every way from *point*: its names hold one literal each there -- bound to it after
+    *point* on every way, or held at *point* where a way binds nothing between (:func:`pathcond.held_at`) -- and
+    those decide it (:func:`pathcond.decided`); ``None`` where they do not.  ``updatedFlag = True`` on every way
+    from killJob's arms decides ``if updatedFlag:``."""
+    values: dict[str, object] = {}
+    for name in sorted({node.id for node in ast.walk(test.test) if isinstance(node, ast.Name)}):
+        literal: dict[int, object] = {}
+        sites: list[ast.AST] = []
+        for binding in pathcond.bindings(func, name):
+            site = _site_statement(binding.site) if not binding.nested else None
+            if site is not None:
+                sites.append(site)
+                if isinstance(binding.value, ast.Constant) and binding.slot is None:
+                    literal[id(site)] = binding.value.value
+        found: list[object] = []
+        for one in reaching(test, [point, *sites]):
+            if one is point:
+                held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
+                if held.kind != pathcond.HELD_CONSTANT:
+                    return None
+                found.append(held.value)
+            elif reaching(one, [point], entered=[point]):
+                if id(one) not in literal:
+                    return None
+                found.append(literal[id(one)])
+        if not found or any(one != found[0] for one in found):
+            return None
+        values[name] = found[0]
+    side = pathcond.decided(test.test, values)
+    return side if isinstance(side, bool) else None
+
+
+def _runs_on_every_way(func: ast.AST, point: ast.stmt, call: ast.stmt) -> bool:
+    """Whether every way of the pass from *point* runs *call* (:func:`_every_way`), an ``if`` holding *call* that
+    the literals every way from *point* binds decide toward it (:func:`_decided_from`) skipping nothing: the way is
+    read to the outermost such ``if``, and from each one's arm to what it holds."""
+    target: ast.stmt = call
+    inner: list[tuple[list[ast.stmt], ast.stmt]] = []
+    for node in pathcond.ancestors(call):
+        if node is func or not isinstance(node, ast.If) or _under(point, node) or node is point:
+            break
+        arm = node.body if _in_block(target, node.body) else node.orelse
+        if _decided_from(func, point, node) is not (arm is node.body):
+            break
+        inner.append((arm, target))
+        target = node
+    if not _every_way(func, point, target):
+        return False
+    return all(arm[0] is held or _every_way(func, arm[0], held) for arm, held in inner)
+
+
+def _raises_after(func: ast.AST, statement: ast.stmt) -> bool:
+    """Whether a way of *func*'s pass from *statement* reaches a ``raise`` of its own: the call into it can end by
+    the raise instead of going back to its caller."""
+    raises = [node for node in C.own_nodes(func) if isinstance(node, ast.Raise)]
+    return any(reaching_each(raises, [statement], entered=[statement], raised=()))
+
+
+def _always_passes(func: ast.AST, sites: Sequence[ast.stmt]) -> bool:
+    """Whether every way through *func* -- from its entry to a ``return``, a ``raise`` or its end -- passes one of
+    *sites*, each passed once entered; a statement raises only where a ``raise`` says so, as
+    :func:`flow.passes_after` reads a way."""
+    if not sites:
+        return False
+    entry = func.args  # type: ignore[attr-defined]
+    ends = [node for node in C.own_nodes(func) if isinstance(node, (ast.Return, ast.Raise))]
+    if any(reaching_each(ends, [entry], list(sites), entered=list(sites), raised=())):
+        return False
+    return not reaching_end(func, [entry], list(sites), entered=list(sites), raised=())
 
 
 def _loops(node: ast.AST, func: ast.AST) -> list[ast.AST]:

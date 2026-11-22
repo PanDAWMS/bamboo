@@ -646,6 +646,8 @@ class HistoryPair(BaseModel):
     ``updateTask_JEDI`` records a task's status only when it changed -- pairs
     as if made on every path, and a function running one of several actions
     per pass pairs each action's arms with the others' history calls.
+    ``taken`` and ``writes_taken`` say where the pair is taken: the call runs
+    on every way of the pass, and writes on every way through it.
     ``writes`` names every history write the call can lead to, not the one it
     made.  Whether the row is the arm's own (``row``) is read in place where
     both are in one function and the arm writes an attribute; otherwise the
@@ -781,6 +783,46 @@ class HistoryPair(BaseModel):
         ),
     )
     run_hole: str = Field(default="", description="Why ``runs`` is empty.")
+    taken: bool = Field(
+        default=False,
+        description=(
+            "The call runs on every way of the pass from the point -- after it, before the turn of a loop holding "
+            "both ends (:func:`~bamboo.codemap.panda.flow.passes_after`) or else before the function ends; or "
+            "before it on every way from the function's entry (:func:`~bamboo.codemap.panda.flow.passes_before`), "
+            "as *order* says -- with no test, ``return`` or ``raise`` that can skip it; a statement raises only "
+            "where a ``raise`` says so, and an ``if`` holding the call whose test the literals every way from the "
+            "point binds decide toward it skips nothing (killJob's ``updatedFlag = True`` before ``if "
+            "updatedFlag:``).  ``kickExhaustedTasks_JEDI`` 1983's arm and its ``record_task_status_change`` at "
+            "1989.  Above level 0, "
+            "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
+            "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
+        ),
+    )
+    writes_taken: bool = Field(
+        default=False,
+        description=(
+            "The call writes a history row on every way through it: each class its callee runs as passes, on "
+            "every way from its entry to its end, its own ``INSERT`` into a history table or a call that always "
+            "writes one.  ``record_task_status_change`` does; ``updateTask_JEDI``, which records only where the "
+            "status changed, does not.  The values the call hands are not read: a test of a parameter the call "
+            "fixes counts as one that can skip the write."
+        ),
+    )
+    begins: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The transaction the call runs in, as :attr:`LockedRun.begins` says a statement's "
+            "(:func:`~bamboo.codemap.panda.transactions.around`): the ``begin()`` calls of the caller it can run "
+            "after with no commit, rollback or other begin between.  Beside the caller's "
+            ":attr:`FunctionTransactions.runs`, the same begins and *ends* as the arm's save say the arm's row and "
+            "the history row commit together -- killJob's arms, its save and ``record_job_status_change`` at 1139 "
+            "between ``begin()`` 898 and the commit at 1141.  Commits inside the callee are not read."
+        ),
+    )
+    ends: list[int] = Field(
+        default_factory=list,
+        description="The commits and rollbacks of the caller the call can run before with none between (*begins*).",
+    )
 
 
 #: Why no row is written from an arm's object (:attr:`OffRow.why`): no function it is held in writes a table of its
