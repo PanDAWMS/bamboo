@@ -3144,3 +3144,64 @@ def test_a_name_a_nested_function_reads_from_its_enclosing_function_is_read_ther
     assert not [one for one in fragment.guard_froms if one.test_line == _line(BASE, "T4", CLOSURE)]
     (parameter,) = [one for one in fragment.parameter_froms if one.owner == f"{BASE}::main"]
     assert parameter.parameter == "tbuf"
+
+
+SEVERAL_RETURNS = {
+    BASE: """\
+        class TaskRefinerBase:
+            def __init__(self):
+                self.a = None
+                self.SC_WAITING = 2
+                self.SC_FAILED = 1
+
+            def broker(self, load):
+                waiting = self.SC_WAITING
+                failed = self.SC_FAILED
+                if load > 90:  # T1
+                    return waiting  # E1
+                if load < 0:  # T2
+                    return failed  # E2
+                return failed  # E3
+
+            def single(self, load):
+                return self.SC_FAILED
+
+            def extractCommon(self, load):
+                status = self.broker(load)
+                if status != 0:  # T3
+                    self.a = 1  # R1
+                other = self.single(load)
+                if other != 0:  # T4
+                    self.a = 2  # R2
+        """,
+}
+
+
+def test_a_way_out_of_one_of_several_returns_chose_it_and_the_tests_on_the_way_to_it_have_guard_froms(
+    tmp_path: Path,
+) -> None:
+    """A call's value left its callee by one of the callee's returns: where the callee has several, the way keeps the
+    return among its *chosen*, as it keeps one of several bindings, and the tests on the way to that return have
+    GuardFroms holding its line (``load > 90`` above ``return waiting``).  Two returns giving the same way are one
+    way choosing both.  A callee with one return chooses nothing."""
+    fragment = _build(tmp_path, SEVERAL_RETURNS, (("extractCommon", "R1"), ("extractCommon", "R2")))
+
+    def place(marker: str) -> str:
+        return f"{BASE}:{_line(BASE, marker, SEVERAL_RETURNS)}"
+
+    def guard(marker: str, name: str) -> GuardFrom:
+        (found,) = [
+            one
+            for one in fragment.guard_froms
+            if one.test_line == _line(BASE, marker, SEVERAL_RETURNS) and one.name == name
+        ]
+        return found
+
+    returned = {place(marker) for marker in ("E1", "E2", "E3")}
+    by_return = {
+        (tuple(one.steps), tuple(sorted(set(one.chosen) & returned))) for one in guard("T3", "status").sources
+    }
+    assert by_return == {((".SC_WAITING",), (place("E1"),)), ((".SC_FAILED",), (place("E2"), place("E3")))}
+    assert not any(set(one.chosen) & returned for one in guard("T4", "other").sources)
+    assert _line(BASE, "E1", SEVERAL_RETURNS) in guard("T1", "load").calls
+    assert _line(BASE, "E2", SEVERAL_RETURNS) in guard("T2", "load").calls

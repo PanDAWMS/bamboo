@@ -2799,6 +2799,32 @@ class RouteKey(BaseModel):
         description="The term is filled by one element of *expression*, not by it (:attr:`RowKeyTie.element`).",
     )
     unread: str = Field(default="", description="Why *expression* is not said: one of :data:`ROUTE_KEY_UNREAD`.")
+    at: str = Field(
+        default="",
+        description=(
+            "``file:line`` of the call holding the value the term is filled from, whose ways *sources* are: the "
+            "route's last call where *expression* is said; where a call of the route hands no parameter of its "
+            "caller alone (:data:`ROUTE_KEY_NO_HOP`), that call -- the value is written there, not at the route's "
+            "end.  Empty where neither is read."
+        ),
+    )
+    steps: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What of the value at *at* fills the term: ``['[*]']`` where one element does, an item's key "
+            "(``[\"['name']\"]``) where a mapping's value at the key does; empty where the value whole does."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description=(
+            "The ways of the value at *at*, as a ParameterFrom's sources are read: ``destination_data_block`` at "
+            "closer.py:185, a loop's target over ``self.destination_data_blocks``, ends at that field with the step "
+            "``[*]`` -- its FieldFrom's bindings read on.  Where a call hands no parameter of its caller alone, what "
+            "that call hands, read in its function."
+        ),
+    )
+    stops: list[KeyStop] = Field(default_factory=list, description="Each way of the value at *at* not read to its end.")
 
 
 #: Why a :class:`RouteKey` says no value.
@@ -4065,7 +4091,7 @@ class RowsWhere(BaseModel):
     only where it holds.
 
     ``updateUnmergedJobs`` puts each PandaID of 1205's rows into ``umPandaIDs`` only under ``if resUMS is not None and
-    resUMS[0] == "merging"``, ``resUMS`` 1216's row of that job: the jobs 1232 and 1253 key by are those 1216 finds
+    resUMS[0] == "merging"``, ``resUMS`` 1216's row of that job: the jobs 1232 and 1243 key by are those 1216 finds
     ``merging`` (``site`` 1216's read site, ``column`` ``jobsactive4.jobstatus``, ``values`` ``[merging]``).
     """
 
@@ -4638,9 +4664,12 @@ class HeldSource(KeySource):
         description=(
             "The bindings the way came from that were one of several reaching their read, ``file:line`` of each "
             "binding's statement, each once: ``itemList = taskParamMap['jobParameters']`` under ``if 'log' not in "
-            "taskParamMap:``, where the bindings under its ``elif`` and ``else`` reach the loop too.  Which of them a "
+            "taskParamMap:``, where the bindings under its ``elif`` and ``else`` reach the loop too; and the "
+            "returns the way left a callee by that were one of several of the callee's: ``return retWaiting`` under "
+            "a throttle test of ``doBrokerage``, where its other returns give the other statuses.  Which of them a "
             "run made is the tests on the way to each, which have GuardFroms (:attr:`GuardFrom.calls`).  Not the "
-            "function's entry, which no statement is; empty where each read on the way had one binding reaching it."
+            "function's entry, which no statement is; empty where each read on the way had one binding reaching it "
+            "and each callee it left one return."
         ),
     )
     keyed: list[HeldKeyed] = Field(
@@ -8197,7 +8226,7 @@ class ParameterFrom(BaseModel):
 
 
 #: What a :class:`WriteFrom` reads of its arm: the object the arm writes a field of, or the value a passthrough arm
-#: hands on.
+#: hands on -- or a runtime arm whose value calls the corpus, read through the callee's returns.
 WRITE_OBJECT = "object"
 WRITE_VALUE = "value"
 #: A value a runtime arm's expression reads, with the calls and operators it goes through to the value written.

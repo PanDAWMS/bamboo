@@ -15,9 +15,11 @@ from bamboo.codemap.models import (
     KEY_CALL,
     KEY_CONSTANT,
     KEY_OBJECT,
+    KEY_PARAMETER,
     KEY_ROWS,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
+    ROUTE_KEY_NO_HOP,
     ROUTE_KEY_NO_ITEM,
     WRITE_OBJECT,
     Anchor,
@@ -27,7 +29,6 @@ from bamboo.codemap.models import (
     KeyFrom,
     MapFragment,
     MustName,
-    RouteKey,
     RowKeyTie,
     SourceModule,
     WriteFrom,
@@ -86,6 +87,13 @@ class DBProxy:
             job.pack(res[0])  # PACK
             return job
         return None
+
+    def datasetOf(self, name, vuid):
+        varMap = {}
+        varMap[":name"] = name
+        varMap[":vuid"] = vuid
+        self.cur.execute("SELECT vuid,name,status FROM ATLAS_PANDA.Datasets WHERE name=:name AND vuid=:vuid", varMap)
+        return self.cur.fetchall()
 
     def lockJobsForFinisher(self, rownum):
         varMap = {}
@@ -169,6 +177,9 @@ class TaskBuffer:
     def queryDatasetWithMap(self, map):
         ret = self.proxy.queryDatasetWithMap(map)
         return ret
+
+    def datasetOf(self, name, vuid):
+        return self.proxy.datasetOf(name, vuid)
 
     def updateDatasets(self, datasets):
         self.proxy.updateDatasets(datasets)
@@ -318,6 +329,19 @@ class Closer:
     def by_map(self, block):
         criteria = {"name": block}
         return self.taskBuffer.queryDatasetWithMap(criteria)  # C_MAP
+
+
+class Lookup:
+    def __init__(self, taskBuffer: TaskBuffer):
+        self.taskBuffer = taskBuffer
+
+    def by_vuid(self, vuid, dataset):
+        name = dataset.name
+        return self.taskBuffer.datasetOf(name, vuid)  # L_HOP
+
+
+def lookup(taskBuffer: TaskBuffer, dataset):
+    return Lookup(taskBuffer).by_vuid("v1", dataset)  # L_LAST
 
 
 def main(taskBuffer: TaskBuffer):
@@ -639,9 +663,47 @@ def test_each_route_running_a_read_says_what_its_last_call_hands_for_the_term(tm
     fragment = _built(tmp_path)
     (site,) = [one for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::queryDatasetWithMap"]
     by_call = {reading.chain[-1]: reading.keys for reading in site.call_readings}
-    assert by_call[f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_CALL')}"] == [
-        RouteKey(column="DatasetSpec.name", expression="block")
+    call = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_CALL')}"
+    by_map = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_MAP')}"
+    ((closed,), (mapped,)) = by_call[call], by_call[by_map]
+    assert (closed.column, closed.expression, closed.unread, closed.at, closed.steps) == (
+        "DatasetSpec.name",
+        "block",
+        "",
+        call,
+        [],
+    )
+    assert [(one.kind, one.name, one.steps) for one in closed.sources] == [("self_field", "self.blocks", ["[*]"])]
+    assert (mapped.column, mapped.expression, mapped.unread, mapped.at, mapped.steps) == (
+        "DatasetSpec.name",
+        "",
+        ROUTE_KEY_NO_ITEM,
+        by_map,
+        ["['name']"],
+    )
+    assert ("container", "{'name': block}") in [(one.kind, one.name) for one in mapped.sources]
+
+
+def test_a_route_key_holds_the_ways_of_its_value_where_a_call_of_the_route_writes_it(tmp_path: Path) -> None:
+    """The ways of what fills a route's term, read as a ParameterFrom's sources are, at the call holding it: the
+    loop's ``block`` at ``Closer.run``'s call ends at the field ``self.blocks`` with ``[*]``, whose FieldFrom is read
+    on.  On the route ``lookup`` -> ``Lookup.by_vuid`` -> the forwarder -> ``datasetOf``, ``by_vuid`` hands its own
+    ``vuid`` on but a local ``name``: the name's value is written at ``by_vuid``'s call, not at the route's end, and
+    the key says that call, with the way of ``name`` to the parameter ``dataset``'s ``.name``, whose ParameterFrom
+    is read on to ``lookup``'s.  The vuid's is the route's last call's constant."""
+    fragment = _built(tmp_path)
+    (site,) = [one for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::datasetOf"]
+    hop = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'L_HOP')}"
+    last = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'L_LAST')}"
+    (reading,) = [one for one in site.call_readings if one.chain[-1] == last]
+    by_column = {key.column: key for key in reading.keys}
+    name, vuid = by_column["DatasetSpec.name"], by_column["DatasetSpec.vuid"]
+    assert (name.expression, name.unread, name.at, name.steps) == ("", ROUTE_KEY_NO_HOP, hop, [])
+    assert [(one.kind, one.name, one.steps) for one in name.sources] == [(KEY_PARAMETER, "dataset", [".name"])]
+    assert (vuid.expression, vuid.unread, vuid.at) == ("'v1'", "", last)
+    assert [(one.kind, one.name) for one in vuid.sources] == [("constant", "'v1'")]
+    (dataset,) = [
+        one for one in fragment.parameter_froms if one.parameter == "dataset" and one.owner.endswith("by_vuid")
     ]
-    assert by_call[f"{PACKAGE}/watcher.py:{_line(WATCHER, 'C_MAP')}"] == [
-        RouteKey(column="DatasetSpec.name", unread=ROUTE_KEY_NO_ITEM)
-    ]
+    assert [(one.kind, one.name, one.route) for one in dataset.sources] == [(KEY_PARAMETER, "dataset", [last])]
+    assert any(field.field == "blocks" for field in fragment.field_froms if field.owner.endswith("::Closer"))

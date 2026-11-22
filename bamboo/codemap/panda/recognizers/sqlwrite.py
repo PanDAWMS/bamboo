@@ -2107,7 +2107,7 @@ def _record(
         tests = path_condition(node)
         # The early exits above the write, as arm_condition adds them, less what the value's own tests say.
         condition = tests + [one for one in exits_above(node) if one not in tests and one not in extra] + extra
-        guards = beside(node) if beside is not None else row_precondition
+        guards = beside(decided_at) if beside is not None else row_precondition
         # The tests the branch's own condition already makes are not what tells
         # one statement from another.
         spelled = sorted(row_precondition_spelled or [])

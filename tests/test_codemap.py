@@ -3762,6 +3762,37 @@ class TaskModule:
     }
 
 
+def test_each_branch_reads_the_prior_value_a_name_its_own_arm_binds_holds():
+    """``getTasksToExecCommand_JEDI`` 4536 / 4539: the resume and the pause arms bind the names, and the map takes
+    them below both.  Each branch's row precondition is read beside the statement deciding its value, not beside the
+    bind below both arms: ``status=paused`` for ``running``, not ``status IN (paused,running)`` for each."""
+    source = '''
+class TaskModule:
+    def command(self, jediTaskID, resume):
+        if resume:
+            newStatus = "running"
+            oldStatus = "paused"
+        else:
+            newStatus = "paused"
+            oldStatus = "running"
+        sqlU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+        sqlU += "SET status=:newStatus,oldStatus=NULL "
+        sqlU += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        varMap[":newStatus"] = newStatus
+        varMap[":oldStatus"] = oldStatus
+        self.cur.execute(sqlU + comment, varMap)
+'''
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (status,) = [j for j in junctions if j.subject == "JediTaskSpec.status"]
+
+    assert {b.outcome: b.row_precondition for b in status.branches} == {
+        "running": ["status=paused"],
+        "paused": ["status=running"],
+    }
+
+
 def test_a_status_bound_for_another_tables_statement_is_no_arm_of_the_task():
     """The querier's round-4 note 9.  ``prepareTasksToBeFinished_JEDI`` binds
     ``:status`` to ``prepared`` for the output datasets and to the task's new

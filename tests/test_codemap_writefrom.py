@@ -169,9 +169,22 @@ SOURCES = {
                 job.computingSite = "x"
                 job.prodUserName = clean_user_id(job.prodUserID)  # P_NAME
 
+            def refine(self, task, params):
+                task.gshare = initial_share(params, task)  # G_ARM
+
 
         def clean_user_id(user):
             return user.strip()
+
+
+        def initial_share(params, task):
+            if "gshare" in params:
+                return params["gshare"]  # G_PARAMS
+            return share_for(task)  # G_SHARE
+
+
+        def share_for(task):
+            return task.prodSourceLabel
         """,
 }
 
@@ -201,6 +214,7 @@ ARMS = (
     (ROWS, "finalize", "ROW_ARM", "RowSpec.jobStatus", "failed"),
     (ROWS, "insert", "P_ID", "RowSpec.prodUserID", "runtime(user)"),
     (ROWS, "insert", "P_NAME", "RowSpec.prodUserName", "runtime(clean_user_id(job.prodUserID))"),
+    (ROWS, "refine", "G_ARM", "RowSpec.gshare", "runtime(initial_share(params, task))"),
 )
 
 
@@ -422,7 +436,9 @@ def test_a_runtime_arm_s_inputs_are_read_as_the_function_stored_them(built: MapF
     """``job.prodUserName = clean_user_id(job.prodUserID)`` (runtime, ``insertNewJob`` 3082): its one input,
     ``job.prodUserID``, is read to the parameter ``job`` with the step ``.prodUserID``, through the call it is
     handed to, and its way keeps the store of that attribute before it, ``job.prodUserID = user`` (3079), whose value
-    is the parameter ``user`` -- not the store of another attribute.  The store's own arm's input is ``user``."""
+    is the parameter ``user`` -- not the store of another attribute.  The store's own arm's input is ``user``.  The
+    arm's value, a call the corpus places, is read too, through the callee's return (``user.strip()``, on the route
+    of the call); the store's arm, calling nothing, has no value."""
     (name,) = [one for one in _writes(built, ROWS, "P_NAME") if one.role == WRITE_INPUT]
     assert name.expression == "job.prodUserID"
     (way,) = name.sources
@@ -433,4 +449,23 @@ def test_a_runtime_arm_s_inputs_are_read_as_the_function_stored_them(built: MapF
     assert [(one.kind, one.name) for one in value] == [(KEY_PARAMETER, "user")]
     (user,) = [one for one in _writes(built, ROWS, "P_ID") if one.role == WRITE_INPUT]
     assert (user.expression, [(one.kind, one.name) for one in user.sources]) == ("user", [(KEY_PARAMETER, "user")])
-    assert not [one for one in _writes(built, ROWS, "P_NAME") if one.role == WRITE_VALUE]
+    (value,) = [one for one in _writes(built, ROWS, "P_NAME") if one.role == WRITE_VALUE]
+    assert [(one.kind, one.name, one.route) for one in value.sources] == [
+        ("call", "user.strip", [f"{ROWS}:{_line(ROWS, 'P_NAME')}"])
+    ]
+    assert not [one for one in _writes(built, ROWS, "P_ID") if one.role == WRITE_VALUE]
+
+
+def test_a_runtime_arm_calling_the_corpus_has_its_value_read_through_each_return_of_the_callee(
+    built: MapFragment,
+) -> None:
+    """``taskSpec.gshare = RefinerUtils.get_initial_global_share(...)`` (``extractCommon`` 501): the value is the task
+    params' ``"gshare"`` at one return of the callee and ``get_share_for_task``'s share at the other.  Each return's
+    way is the arm's value, ending at the caller's parameter it reads -- ``params`` with ``['gshare']``, ``task`` with
+    ``.prodSourceLabel`` through the second call --, and keeps the return it left the callee by among its chosen."""
+    (value,) = [one for one in _writes(built, ROWS, "G_ARM") if one.role == WRITE_VALUE]
+    assert value.stops == []
+    assert {(one.kind, one.name, tuple(one.steps), tuple(one.chosen)) for one in value.sources} == {
+        (KEY_PARAMETER, "params", ("['gshare']",), (f"{ROWS}:{_line(ROWS, 'G_PARAMS')}",)),
+        (KEY_PARAMETER, "task", (".prodSourceLabel",), (f"{ROWS}:{_line(ROWS, 'G_SHARE')}",)),
+    }
