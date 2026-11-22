@@ -66,7 +66,7 @@ from pydantic import BaseModel, Field
 from bamboo.codemap import pathcond
 from bamboo.codemap.astwalk import of_kinds, walk
 from bamboo.codemap.callfacts import LOG_METHODS
-from bamboo.codemap.calls import Target, def_named, spells
+from bamboo.codemap.calls import CallSite, Target, def_named, spells
 from bamboo.codemap.models import (
     EXIT_LINE,
     KEY_PARAMETER,
@@ -1485,9 +1485,9 @@ def _handed_made(
 ) -> dict[tuple[str, int], Optional[list[_Made]]]:
     """Each print with handed runs and none of its own (:attr:`PrintStatement.handed_runs`, a logger handed in): where
     each run's logger is made, in its caller, and the expression of the print's function each hole of its mark is
-    read as there (*kept*, as of the function's entry, :attr:`_Made.entry`) -- by every call from the run's function
-    into the print's handing the hole's root name as one parameter, the hole held from the logger's making to the
-    call.  ``PostProcessorThread.post_process_tasks`` makes ``tmp_log`` with ``task_spec.jediTaskID`` at 143 and calls
+    read as there (*kept*, as of the function's entry, :attr:`_Made.entry`) -- by every chain of calls carrying the
+    logger from the run's function into the print's, each handing the hole's root name as one parameter, the hole
+    held from the logger's making to the first call and in each function after from its entry to its call.  ``PostProcessorThread.post_process_tasks`` makes ``tmp_log`` with ``task_spec.jediTaskID`` at 143 and calls
     ``impl.doPostProcess(task_spec, tmp_log)``: in ``doPostProcess`` the hole is ``taskSpec.jediTaskID``.  ``None``
     where a run is not read; a hole not read so is left out of *kept*.  Only with the corpus's calls."""
     found: dict[tuple[str, int], Optional[list[_Made]]] = {}
@@ -1503,7 +1503,9 @@ def _handed_made(
             for ref in statement.handed_runs:
                 run = starts.get((ref.owner, ref.line))
                 one = (
-                    _handed_run_made(run, node.owner, trees, marks.get((node.owner, statement.line), []), calls)
+                    _handed_run_made(
+                        run, node.owner, statement.line, trees, marks.get((node.owner, statement.line), []), calls
+                    )
                     if run is not None and not run.object
                     else None
                 )
@@ -1515,20 +1517,24 @@ def _handed_made(
     return found
 
 
+#: How many functions a handed logger may pass on, as a parameter, between the run's function and the print's.
+_HANDED_DEPTH = 3
+
+
 def _handed_run_made(
-    run: RunStart, owner: str, trees: dict[str, ast.AST], holes: list[str], calls: "Calls"
+    run: RunStart, owner: str, line: int, trees: dict[str, ast.AST], holes: list[str], calls: "Calls"
 ) -> Optional[_Made]:
-    """:func:`_handed_made` for one run and the print's function *owner*."""
+    """:func:`_handed_made` for one run and the print at *line* of the function *owner*: the chains of calls carrying
+    the run's logger from its function into the print's (:func:`_logger_chains`), each hole mapped along every chain
+    to one expression (:func:`_along`).  ``None`` where no chain carries it."""
     maker = _run_made(run, trees, holes, {})
     caller = _def_of(run.at, trees)
-    file, _, _name = owner.partition("::")
     func = _def_of(owner, trees)
     if maker is None or caller is None or func is None:
         return None
-    owned = calls.types.method_class(file, func)
-    target = Target(file, func, owned[1] if owned else None)
-    sites = [one for one in calls.callers(target) if one.func is caller]
-    if not sites:
+    printed = _statement_at(func, line)
+    chains = _logger_chains(caller, run.logger, func, _logger_parameter(func, printed), calls, _HANDED_DEPTH)
+    if not chains:
         return None
     kept: dict[str, str] = {}
     for hole in holes:
@@ -1536,26 +1542,91 @@ def _handed_run_made(
             read = ast.parse(hole, mode="eval").body
         except SyntaxError:
             continue
-        root = read
-        while isinstance(root, (ast.Attribute, ast.Subscript)):
-            root = root.value
-        if not isinstance(root, ast.Name) or not isinstance(read, (ast.Name, ast.Attribute)):
+        if not isinstance(read, (ast.Name, ast.Attribute)):
             continue
-        mapped: set[str] = set()
-        for site in sites:
-            handed = calls.handed(site, target)
-            parameters = [name for name, given in handed.items() if isinstance(given, ast.Name) and given.id == root.id]
-            statement = _statement_of(site.call)
-            if len(parameters) != 1 or statement is None or not _holds(caller, statement, maker.statement, read):
-                mapped = set()
-                break
-            root_id, root.id = root.id, parameters[0]
-            mapped.add(ast.unparse(read))
-            root.id = root_id
-        if len(mapped) == 1:
-            kept[hole] = mapped.pop()
+        mapped = {_along(read, chain, func, maker.statement, calls) for chain in chains}
+        if len(mapped) == 1 and None not in mapped:
+            kept[hole] = mapped.pop()  # type: ignore[assignment]
     columns = {one.expression: list(one.columns) for one in run.key}
     return _Made(maker.statement, maker.call, kept, columns, entry=True)
+
+
+def _logger_parameter(func: ast.AST, printed: Optional[ast.stmt]) -> Optional[str]:
+    """The parameter of *func* the print *printed* writes through (``tmpLog`` of ``tmpLog.debug(...)``), if it is
+    one."""
+    call = getattr(printed, "value", None)
+    receiver = getattr(getattr(call, "func", None), "value", None)
+    if isinstance(receiver, ast.Name) and receiver.id in _parameter_names_of(func):
+        return receiver.id
+    return None
+
+
+def _parameter_names_of(func: ast.AST) -> set[str]:
+    arguments = func.args  # type: ignore[attr-defined]
+    return {one.arg for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+
+
+def _target_of(func: ast.AST, calls: "Calls") -> Optional[Target]:
+    """*func* as a call target, its class where it is a method."""
+    file = _ACROSS[1].get(id(func)) if _ACROSS is not None else None
+    if file is None:
+        return None
+    owned = calls.types.method_class(file, func)
+    return Target(file, func, owned[1] if owned else None)
+
+
+def _logger_chains(
+    caller: ast.AST, made: str, func: ast.AST, logger: Optional[str], calls: "Calls", depth: int
+) -> list[list[CallSite]]:
+    """Each chain of calls carrying the logger *caller* binds to *made* into *func*, whose parameter *logger* it is,
+    first call first: a call from *caller* handing *made* itself; or a call from another function handing its own
+    parameter on, itself reached by such a chain -- ``post_process_tasks`` hands ``tmp_log`` to ``doPostProcess``,
+    which hands its ``tmpLog`` to ``doBasicPostProcess``.  Where *logger* is not a parameter, each call from
+    *caller* is a chain."""
+    target = _target_of(func, calls)
+    if target is None:
+        return []
+    found: list[list[CallSite]] = []
+    for site in calls.callers(target):
+        given = calls.handed(site, target).get(logger) if logger is not None else None
+        if site.func is caller:
+            if logger is None or (isinstance(given, ast.Name) and given.id == made):
+                found.append([site])
+            continue
+        if logger is None or depth == 0 or not isinstance(given, ast.Name):
+            continue
+        if given.id not in _parameter_names_of(site.func):
+            continue
+        found += [chain + [site] for chain in _logger_chains(caller, made, site.func, given.id, calls, depth - 1)]
+    return found
+
+
+def _along(
+    read: ast.expr, chain: list[CallSite], func: ast.AST, made: ast.stmt, calls: "Calls"
+) -> Optional[str]:
+    """*read*, a hole of a mark in the chain's first function, as the expression of *func* it is handed as: at each
+    call its root name handed as one parameter of the callee, the rest of the chain the same; held in the first
+    function from the logger's making (*made*) to its call and in each function after from its entry to its call.
+    ``None`` where it is not."""
+    expression = ast.parse(ast.unparse(read), mode="eval").body
+    for index, site in enumerate(chain):
+        callee = chain[index + 1].func if index + 1 < len(chain) else func
+        target = _target_of(callee, calls)
+        statement = _statement_of(site.call)
+        root = expression
+        while isinstance(root, (ast.Attribute, ast.Subscript)):
+            root = root.value
+        if target is None or statement is None or not isinstance(root, ast.Name):
+            return None
+        since = made if index == 0 else site.func.args  # type: ignore[attr-defined]
+        if not _holds(site.func, statement, since, expression):
+            return None
+        handed = calls.handed(site, target)
+        parameters = [name for name, given in handed.items() if isinstance(given, ast.Name) and given.id == root.id]
+        if len(parameters) != 1:
+            return None
+        root.id = parameters[0]
+    return ast.unparse(expression)
 
 
 def _def_of(owner: str, trees: dict[str, ast.AST]) -> Optional[ast.AST]:

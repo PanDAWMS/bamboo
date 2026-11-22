@@ -75,6 +75,11 @@ class Poster:
     def process(self, the_job: JobSpec, tmpLog: MsgWrapper):
         tmpLog.debug("processing")  # H1
         the_job.jobStatus = "processed"  # A5
+        self.basic(the_job, tmpLog)
+
+    def basic(self, job_spec: JobSpec, logger: MsgWrapper):
+        logger.debug("basic")  # H4
+        job_spec.jobStatus = "basic"  # A7
 
     def post_other(self, jobs: list[JobSpec], other: JobSpec):
         for job in jobs:
@@ -95,6 +100,7 @@ ARMS = [
     ("marks", "Looker.run", "A4", "JobSpec.jobStatus"),
     ("marks", "Poster.process", "A5", "JobSpec.jobStatus"),
     ("marks", "Poster.process_other", "A6", "JobSpec.jobStatus"),
+    ("marks", "Poster.basic", "A7", "JobSpec.jobStatus"),
 ]
 
 
@@ -212,6 +218,21 @@ def test_a_handed_logger_s_mark_names_the_row_the_call_handed_with_it(tmp_path: 
             expression="job.PandaID",
             column="JobSpec.PandaID",
             why=mustprints.WHY_KEY_UNSHOWN,
+            part=MUST_PART_MARK,
+        )
+    ]
+
+
+def test_a_logger_handed_on_carries_its_mark_through_each_call(tmp_path: Path) -> None:
+    """``process`` hands its ``tmpLog`` and ``the_job`` on to ``basic``: the mark ``post`` made is ``job_spec``'s
+    ``PandaID`` there, held from each function's entry to its call -- it names the row ``basic`` writes."""
+    fragment = _attached(tmp_path)
+    assert _branch(fragment, "A7").must_names == [
+        MustName(
+            line=_line(MARKS, "H4"),
+            expression="job.PandaID",
+            column="JobSpec.PandaID",
+            row=MUST_ROW_WRITTEN,
             part=MUST_PART_MARK,
         )
     ]
