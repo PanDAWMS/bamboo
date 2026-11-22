@@ -54,7 +54,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from bamboo.codemap import evaluate as SE  # noqa: E402
 from bamboo.codemap import (  # noqa: E402
@@ -2200,6 +2200,21 @@ def callers_guards(fn: R.Function) -> list[tuple[str, str]]:
 EMPTY = {"{}", "[]", "()", "set()", ""}
 
 
+def _self_calls(cls: ast.ClassDef) -> dict[str, list[ast.Call]]:
+    """``self.<name>(...)`` calls anywhere in *cls*, by name, in ``ast.walk``'s order: walked once and kept on the class
+    node, as rows.statement_at keeps its index (callee_values asked it of every pass, a walk of the whole class each:
+    NT-throttled-late's 635, ~37 s of 242 under a profile)."""
+    index = getattr(cls, "self_calls", None)
+    if index is None:
+        index = {}
+        for n in ast.walk(cls):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "self"):
+                index.setdefault(n.func.attr, []).append(n)
+        cls.self_calls = index  # type: ignore[attr-defined]
+    return cast("dict[str, list[ast.Call]]", index)
+
+
 def callee_values(fn: R.Function, run: Run, mode: str) -> dict[str, tuple[str, str]]:
     """``param -> (printed value, where)`` from the one ``self.<fn>(...)`` call in its class.
 
@@ -2210,15 +2225,7 @@ def callee_values(fn: R.Function, run: Run, mode: str) -> dict[str, tuple[str, s
     cls = next((a for a in pathcond.ancestors(fn.node) if isinstance(a, ast.ClassDef)), None)
     if cls is None:
         return {}
-    calls = [
-        n
-        for n in ast.walk(cls)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == fn.name
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "self"
-    ]
+    calls = _self_calls(cls).get(fn.name, [])
     if len(calls) != 1:
         return {}
     call = calls[0]

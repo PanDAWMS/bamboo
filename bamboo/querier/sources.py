@@ -137,7 +137,10 @@ def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[s
     the values at ``[i]`` are kept: one exactly there with the steps after ``[i]``, one deeper in it as a part of what
     the read takes.  A value saying no place is the put's value whole, read with the steps as before.
     getTasksToRefine_JEDI's 1340 puts ``(jediTaskID, None, 'registered', parent_tid)``: its ``[0]`` is the rows'
-    jediTaskID alone, not the constants (I-4, NR-T-53646395-assessmentTime)."""
+    jediTaskID alone, not the constants (I-4, NR-T-53646395-assessmentTime).  A place is read whole against the steps,
+    as :func:`_placed_parts` reads a source's: getTasksToBeProcessed_JEDI's return_list holds the task's
+    jobParamsTemplate at ``[1][*][0]``, which doGenerate's cloudName, read at ``[1][*][1]``, does not take (map lane 2,
+    2026-11-22; the first index alone had kept it as a part)."""
     after = rest[1:]
     index = after[0] if after else ""
     if not re.fullmatch(r"\[\d+\]", index):
@@ -147,10 +150,26 @@ def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[s
         paths = [p for p in getattr(v, "paths", None) or [] if p not in ("", "()")]
         if not paths:
             out.append((v, after, False))
-        elif index in paths:
-            out.append((v, after[1:], False))
-        elif any(p.startswith(index) and p[len(index)] in ".[" for p in paths):
-            out.append((v, after[1:], True))
+            continue
+        for p in paths:
+            segs = _SEGMENT.findall(p)
+            if "".join(segs) != p:
+                # a place not spelled in segments: a part where it begins at the index, as before
+                if p.startswith(index) and p[len(index):len(index) + 1] in (".", "["):
+                    out.append((v, after[1:], True))
+                    break
+                continue
+            n = 0
+            same: bool | None = True
+            while n < len(segs) and n < len(after) and (same := _same_place(after[n], segs[n])):
+                n += 1
+            if n == len(segs):
+                out.append((v, after[n:], False))
+                break
+            if n == len(after) or same is None:
+                # the steps end inside the place, or a key neither side spells: a part of what the read takes
+                out.append((v, after[n:], True))
+                break
     return out
 
 

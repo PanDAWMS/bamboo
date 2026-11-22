@@ -21219,7 +21219,10 @@ def test_k0_an_index_after_an_element_step_keeps_the_put_value_parts_at_that_pla
         parts = [N(name="rows", paths=["[0]"]), N(name="None", paths=["[1]"]), N(name="'registered'", paths=["[2]"]),
                  N(name="deeper", paths=["[0].site"]), N(name="whole", paths=[]), N(name="self", paths=["()"])]
         placed = lambda rest: [[v.name, list(steps), part] for v, steps, part in SR._placed(parts, rest)]
+        # getTasksToBeProcessed_JEDI's return_list: the task's template at [1][*][0], the cloud at [1][*][1]
+        tuples = [N(name="template", paths=["[1][*][0].jobParamsTemplate"]), N(name="cloud", paths=["[1][*][1]"])]
         print(json.dumps({
+            "deep places": [[v.name, list(steps), part] for v, steps, part in SR._placed(tuples, ("[*]", "[1]", "[*]", "[1]"))],
             "index": placed(("[*]", "[0]")),
             "index_then_more": placed(("[*]", "[0]", ".x")),
             "no_index": placed(("[*]", ".x")),
@@ -21230,6 +21233,8 @@ def test_k0_an_index_after_an_element_step_keeps_the_put_value_parts_at_that_pla
         """))
     got = json.loads(out.splitlines()[-1])
     assert got["index"] == [["rows", [], False], ["deeper", [], True], ["whole", ["[0]"], False], ["self", ["[0]"], False]], got
+    # a place read whole: [1][*][0] is not on a read of [1][*][1] (the first index alone had kept it as a part)
+    assert got["deep places"] == [["cloud", [], False]], got
     assert got["index_then_more"][0] == ["rows", [".x"], False], got
     assert [name for name, _, _ in got["no_index"]] == ["rows", "None", "'registered'", "deeper", "whole", "self"], got
     assert got["none_stepped"] == [True, False, False], got
