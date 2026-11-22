@@ -942,7 +942,9 @@ TEMPLATES: dict[str, str] = {
     "timeline-term-held-if": "{term}: surely held for the row {spans}, on the writes the records show, where {named:join= and }",
     "none-of-wrote-it": "none of {arms:join=, } wrote {column} in the stay",
     "none-of-began-it": "none of {arms:join=, } began the stay",
-    "timeline-term-not-held": "{term}: surely held at no moment of the stay on the writes the records show (a value not read leaves it open)",
+    "timeline-term-not-held": "{term}: neither surely held nor surely failed at any moment of the stay, on the writes the records show ({why})",
+    "timeline-term-open-start": "its value as the stay began is not read",
+    "timeline-term-open-value": "a value not read leaves it open",
     # K-3 (d): a term comparing a time column with the clock, where it surely failed
     "timeline-term-failed": "{term}: surely false for the row {spans}, on the writes the records show",
     "timeline-term-failed-if": "{term}: surely false for the row {spans}, on the writes the records show, where {named:join= and }",

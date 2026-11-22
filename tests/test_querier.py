@@ -16802,6 +16802,10 @@ def test_timeline_reads_a_columns_writes_from_must_prints_under_any_mark(tmp_pat
             # nobody's print names the row as it began: none is named
             r = rerun({**hits, 3971: ([], False), 742: ([], False)})
             got["p3_none"] = list(RR.Rerun._timeline(r, C, q3).begun_assumed)
+            # nothing sure either way, the value as the stay began open both ways: said so, not "held at no moment"
+            r._assuming = None
+            got["p3_open_start"] = [[str(x) for x in RR.Rerun._timeline(r, C, q3).first],
+                                    [RR.T.text(x) for x in RR.Rerun._timeline_terms(r, st3, q3)]]
             # one whose logs there are not in the records is not named: its ask stays
             r = rerun({**hits, **begin, 742: ([], False)}, missed=(742,))
             got["p3_asked"] = list(RR.Rerun._timeline(r, C, q3).begun_assumed)
@@ -16889,6 +16893,9 @@ def test_timeline_reads_a_columns_writes_from_must_prints_under_any_mark(tmp_pat
                                "on the writes the records show, where none of staged:5710 wrote "
                                "JediTaskSpec.modificationTime in the stay and none of feed:742 began the stay"], got
     assert got["p3_none"] == [] and got["p3_asked"] == [], got
+    assert got["p3_open_start"] == [["0001-01-01 00:00:00", "9999-12-31 23:59:59.999999"], [
+        "modificationtime<:timeLimit: neither surely held nor surely failed at any moment of the stay, on the writes the "
+        "records show (its value as the stay began is not read)"]], got
     assert got["nothing"] is None, got
     assert got["w_write"] == ["2026-11-13 19:23:17.396000", "2026-11-13 20:23:17.396000"], got
     assert got["w"] == [["2026-11-13 20:34:16.423630", "2026-11-13 20:34:45.105988"]], got
@@ -22120,14 +22127,17 @@ def test_p19_a_counter_column_moves_only_under_the_values_its_accumulations_take
     status is written 'finished' when the job's status is 'finished' (or a fine-grained job is 'fg_done'), 'ready'
     otherwise, its output files the job's status itself, and under 'nooutput' its own status -- which the
     accumulation's 'not in nooutput' refuses.  So only 'finished' moves it, row by row; with no row a fine-grained
-    job may make any status move it."""
+    job may make any status move it.  CDF-2: only the branches the written atom's filled_at names fill its bind (an
+    unconditioned 'finished' at 4162, another statement's, is not one); and nFilesFailed, which counts a 'ready' file
+    whose attempts are spent (4153's attempt test, values read from the database), moves by 'failed' and 'merging'
+    only under that read atom, said as the premise: the path's entry holding it, which says which way it goes."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
 
-        def atom(subject, op, values, text, written=False):
-            return N(subject=subject, op=op, values=values, text=text, written=written)
+        def atom(subject, op, values, text, written=False, filled_at=()):
+            return N(subject=subject, op=op, values=values, text=text, written=written, filled_at=list(filled_at), read="")
 
         js = atom("JobSpec.jobStatus", "==", ["'finished'"], "jobSpec.jobStatus == 'finished'")
         fg = atom("JobSpec.jobSubStatus", "==", ["'fg_done'"], "jobSpec.jobSubStatus == 'fg_done'")
@@ -22136,11 +22146,11 @@ def test_p19_a_counter_column_moves_only_under_the_values_its_accumulations_take
         cond = "(jobSpec.jobStatus == 'finished' or jobSpec.jobSubStatus == 'fg_done')"
         P = "j.py::propagate"
         files = N(subject="JediFileSpec.status", owner=P, branches=[
-            N(outcome="'finished'", path_condition=["fileSpec.type in ['input']", cond], condition_atoms=[typ, js, fg]),
-            N(outcome="'ready'", path_condition=["fileSpec.type in ['input']", f"not {cond}"], condition_atoms=[typ, js, fg]),
-            N(outcome="runtime(jobSpec.jobStatus)", path_condition=["not (fileSpec.type in ['input'])", "not (fileSpec.status == 'nooutput')"],
+            N(line=3993, outcome="'finished'", path_condition=["fileSpec.type in ['input']", cond], condition_atoms=[typ, js, fg]),
+            N(line=3998, outcome="'ready'", path_condition=["fileSpec.type in ['input']", f"not {cond}"], condition_atoms=[typ, js, fg]),
+            N(line=4006, outcome="runtime(jobSpec.jobStatus)", path_condition=["not (fileSpec.type in ['input'])", "not (fileSpec.status == 'nooutput')"],
               condition_atoms=[typ, noout]),
-            N(outcome="runtime(fileSpec.status)", path_condition=["not (fileSpec.type in ['input'])", "fileSpec.status == 'nooutput'"],
+            N(line=4008, outcome="runtime(fileSpec.status)", path_condition=["not (fileSpec.type in ['input'])", "fileSpec.status == 'nooutput'"],
               condition_atoms=[typ, noout])])
         acc = N(line=4174, op="+", path_condition=["fileSpec.status not in ['nooutput']", "not (fileStatus == 'ready')", "fileStatus in ['finished', 'lost']"],
                 condition_atoms=[atom("FileSpec.status", "not in", ["'nooutput'"], "fileSpec.status not in ['nooutput']"),
@@ -22148,12 +22158,37 @@ def test_p19_a_counter_column_moves_only_under_the_values_its_accumulations_take
                                  atom("JediFileSpec.status", "in", ["'finished'", "'lost'"], "fileStatus in ['finished', 'lost']", True)])
         counter = N(subject="JediDatasetSpec.nFilesFinished", owner=P, branches=[N(outcome="runtime(nFilesFinished + {})", accumulated=[acc])])
         frag = N(junctions=[files, counter])
+        # CDF-2: another statement's branch of the junction (4162, unconditioned 'finished'), outside the bind's filled_at
+        other = N(line=4162, outcome="'finished'", path_condition=[], condition_atoms=[])
+        filled = [3993, 3998, 4006, 4008]
+        def acc_filled(at):
+            return N(line=4174, op="+", path_condition=acc.path_condition,
+                     condition_atoms=[acc.condition_atoms[0],
+                                      atom("JediFileSpec.status", "==", ["'ready'"], "fileStatus == 'ready'", True, at),
+                                      atom("JediFileSpec.status", "in", ["'finished'", "'lost'"], "fileStatus in ['finished', 'lost']", True, at)])
+        files2 = N(subject="JediFileSpec.status", owner=P, branches=[*files.branches, other])
+        frag_filled = N(junctions=[files2, N(subject="JediDatasetSpec.nFilesFinished", owner=P,
+                                              branches=[N(outcome="runtime(nFilesFinished + {})", accumulated=[acc_filled(filled)])])])
+        frag_unfilled = N(junctions=[files2, N(subject="JediDatasetSpec.nFilesFinished", owner=P,
+                                                branches=[N(outcome="runtime(nFilesFinished + {})", accumulated=[acc_filled(())])])])
+        # 4153: a 'ready' file counts as failed where its attempts are spent, a test on values read from the database
+        spent = N(subject="", op=">", values=[], text="maxAttempt > newAttemptNr", written=False, filled_at=[], entry=2,
+                  read="j.py::propagate@4135", read_column="maxAttempt", against="attemptNr")
+        failed_acc = N(line=4153, op="+", path_condition=["fileSpec.status not in ['nooutput']", "fileStatus == 'ready'", "not (maxAttempt > newAttemptNr)"],
+                       condition_atoms=[acc.condition_atoms[0], atom("JediFileSpec.status", "==", ["'ready'"], "fileStatus == 'ready'", True, filled), spent])
+        frag_failed = N(junctions=[files2, N(subject="JediDatasetSpec.nFilesFailed", owner=P,
+                                              branches=[N(outcome="runtime(nFilesFailed + {})", accumulated=[failed_acc])])])
         car = N(writers=(P,), values=frozenset({"finished", "merging", "failed"}))
         got = {
             "row": sorted(RR.Rerun._carried_values(frag, car, {"JediDatasetSpec.nFilesFinished"}, "JobSpec.jobStatus", {"jobsubstatus": "staged"})[0]),
             "no row": sorted(RR.Rerun._carried_values(frag, car, {"JediDatasetSpec.nFilesFinished"}, "JobSpec.jobStatus")[0]),
             "no counter": sorted(RR.Rerun._carried_values(frag, car, {"JediDatasetSpec.nFilesUsed"}, "JobSpec.jobStatus")[0]),
+            "filled": sorted(RR.Rerun._carried_values(frag_filled, car, {"JediDatasetSpec.nFilesFinished"}, "JobSpec.jobStatus", {"jobsubstatus": "staged"})[0]),
+            "unfilled": sorted(RR.Rerun._carried_values(frag_unfilled, car, {"JediDatasetSpec.nFilesFinished"}, "JobSpec.jobStatus", {"jobsubstatus": "staged"})[0]),
         }
+        moving, left, premised = RR.Rerun._carried_values(frag_failed, car, {"JediDatasetSpec.nFilesFailed"}, "JobSpec.jobStatus", {"jobsubstatus": "staged"})
+        got["failed"] = [sorted(moving), left, premised]
+        got["no premise"] = RR.Rerun._carried_values(frag, car, {"JediDatasetSpec.nFilesFinished"}, "JobSpec.jobStatus", {"jobsubstatus": "staged"})[2]
         print(json.dumps(got))
     """))
     got = json.loads(out.splitlines()[-1])
@@ -22162,6 +22197,12 @@ def test_p19_a_counter_column_moves_only_under_the_values_its_accumulations_take
     assert got["no row"] == ["failed", "finished", "merging"], got
     # a column no counter with accumulations writes: every value, as recorded
     assert got["no counter"] == ["failed", "finished", "merging"], got
+    # CDF-2: 4162's branch is outside the bind's filled_at, so it moves nothing; with no filled_at, every branch fills it
+    assert got["filled"] == ["finished"] and got["unfilled"] == ["failed", "finished", "merging"], got
+    # the entry holding the atom, as the path has it (under its not), with where its values are read
+    said = "not (maxAttempt > newAttemptNr) (read at propagate@4135: maxAttempt; against attemptNr)"
+    assert got["failed"] == [["failed", "merging"], ["finished"], {"failed": [said], "merging": [said]}], got
+    assert got["no premise"] == {}, got
 
 
 def test_p20_the_ways_a_moving_run_came_in_by_its_printed_parameters_the_hop_up_kept_to_them_and_a_bare_key_mark(tmp_path):

@@ -2376,7 +2376,9 @@ def _entries_possible(entries: list[str], atoms: list, fixed: dict[str, str], ro
     placed: dict[str, list[tuple[str, str, set[str]]]] = {}
     for a in atoms:
         subj, op = str(getattr(a, "subject", "") or ""), str(getattr(a, "op", ""))
-        if subj and op in ("==", "!=", "in", "not in"):
+        # a value the pass reads from the database (CDF-2's read atoms) is the row's as it was read, not the row's
+        # columns here: left open, as an atom on nothing placed
+        if subj and op in ("==", "!=", "in", "not in") and not getattr(a, "read", ""):
             placed.setdefault(subj, []).append((_atom_text(str(a.text)), op, {str(x).strip("'\"") for x in getattr(a, "values", None) or []}))
     subjects = sorted(placed)
     row_cls = next(iter(fixed), "").partition(".")[0]
@@ -2400,6 +2402,28 @@ def _entries_possible(entries: list[str], atoms: list, fixed: dict[str, str], ro
         if all(E.shared.truth(t, known, env) is not False for t in trees):
             return True
     return False
+
+
+def _read_premises(parts) -> list[str]:
+    """The premises a path's read atoms make (CDF-2's ``ConditionAtom.read``: comparisons of values the pass reads from
+    the database), one per path condition entry holding any: the entry as it stands in the path, which says which way
+    the atoms must go (4153's ``not (maxAttempt > newAttemptNr and (maxFailure is None or maxFailure > failedAttempt))``
+    -- not the atom alone, which may sit under a ``not``), and where its values are read -- ``(read at
+    propagateResultToJEDI@4135: maxAttempt; against attemptNr)``.  *parts*: ``(path condition, its atoms)`` pairs, an
+    atom's ``entry`` indexing its own pair's condition."""
+    by_entry: dict[str, set[str]] = {}
+    for entries, atoms in parts:
+        for a in atoms:
+            site = str(getattr(a, "read", "") or "")
+            if not site:
+                continue
+            i = getattr(a, "entry", None)
+            entry = entries[i] if isinstance(i, int) and 0 <= i < len(entries) else str(getattr(a, "text", ""))
+            column = str(getattr(a, "read_column", "") or "")
+            against = str(getattr(a, "against", "") or "")
+            by_entry.setdefault(E.shared.strip_annotation(entry).strip(), set()).add(
+                (site.rpartition("::")[2] or site) + (f": {column}" if column else "") + (f"; against {against}" if against else ""))
+    return [f"{entry} (read at {', '.join(sorted(where))})" for entry, where in sorted(by_entry.items())]
 
 
 def _entry_requests(entries: list[str], endpoints: list) -> list[str]:
@@ -10183,11 +10207,25 @@ class Rerun:
                 # linked rows (a fine-grained job's 'fg_done' moves nFilesFinished whatever its status); said where fewer
                 by_column = []
                 for col in sorted(term.tested):
-                    col_moving = frozenset().union(*(self._carried_values(fragment, car, {col}, hist.subject, own_rows.get(k))[0]
-                                                     for k in made)) if made else frozenset(car.values)
-                    if col_moving < frozenset(car.values):
-                        by_column.append(f"{col.partition('.')[2]} by {', '.join(sorted(col_moving)) or 'none of them'}, not by "
-                                         f"{', '.join(sorted(frozenset(car.values) - col_moving))}")
+                    results = [self._carried_values(fragment, car, {col}, hist.subject, own_rows.get(k)) for k in made]
+                    col_moving = frozenset().union(*(r[0] for r in results)) if made else frozenset(car.values)
+                    # a value moving on some row with no read premise moves with none; else its premises, said (CDF-2)
+                    free = {v for r in results for v in r[0] if v not in r[2]}
+                    premised: dict[str, set[str]] = {}
+                    for r in results:
+                        for v, ps in r[2].items():
+                            if v not in free:
+                                premised.setdefault(v, set()).update(ps)
+                    # premises every moving value has are the column's, said once (propagateResultToJEDI's
+                    # 'not (oldFileStatus in ['cancelled'])', read at 3960, is on every accumulation); each value's others after it
+                    shared = set.intersection(*premised.values()) if premised and set(premised) == set(col_moving) else set()
+                    own = {v: ps - shared for v, ps in premised.items() if ps - shared}
+                    if col_moving < frozenset(car.values) or own:
+                        under = "".join(f"; by {v} only where {'; '.join(sorted(ps))}" for v, ps in sorted(own.items()))
+                        others = frozenset(car.values) - col_moving
+                        by_column.append(f"{col.partition('.')[2]} by {', '.join(sorted(col_moving)) or 'none of them'}"
+                                         + (f", not by {', '.join(sorted(others))}" if others else "")
+                                         + (f" (each only where {'; '.join(sorted(shared))})" if shared else "") + under)
                 said_via = f"{via['from']} -> {via['to']}"
                 premises = [T.Said("h-carried-by", {"inner": sorted(term.tested), "writers": [w.split("::")[-1] for w in car.writers],
                                                     "carriers": carriers, "status": hist.subject}),
@@ -10705,45 +10743,60 @@ class Rerun:
 
     @staticmethod
     def _carried_values(fragment, car, tested: set[str], status: str,
-                        row: dict | None = None) -> tuple[frozenset[str], list[str]]:
+                        row: dict | None = None) -> tuple[frozenset[str], list[str], dict[str, list[str]]]:
         """P19 (the investigator's u11 NT-scouting-late 3, MT-scouting-stuck 1; the map's ACC, codemap-xliv 2616f94): of
         the values of *status* the carriers record (``car.values``), those under which a writer's accumulation into a
         *tested* column may move the count -- an increment (op ``+``) of a counter write (``Branch.accumulated``), its
         written atoms (``ConditionAtom.written``: propagateResultToJEDI's ``fileStatus``, JediFileSpec.status) set to
         each value the same owner's junction of that subject writes while *status* holds the candidate, its path read
-        with :func:`_entries_possible`.  A value that junction writes at run time is the candidate where it is *status*
+        with :func:`_entries_possible`.  The junction's branches are those that fill the written atom's bind, where the
+        map says which (CDF-2's ``ConditionAtom.filled_at``: 3993 .. 4017, not 4162's 'notmerged' of another
+        statement), else all of them.  A value that junction writes at run time is the candidate where it is *status*
         itself (4006's ``jobSpec.jobStatus``), else left open to the two paths read together (4008's ``fileSpec.status``
         under ``== 'nooutput'``, which the accumulation's ``not in ('nooutput')`` refuses).  *row*: a linked row's columns (lower case), its
         own atoms read from it as :meth:`_counted_states` reads them (a fine-grained job's jobSubStatus 'fg_done' makes
-        its files 'finished' whatever its status).  ``(moving, left out)``; every value, none left out, where no counter
-        write carries accumulations.  A merging job's input files are written 'ready' (3998), so
-        'merging' moves no nFilesFinished, which counts 'finished' and 'lost'."""
+        its files 'finished' whatever its status).  ``(moving, left out, premised)``; every value, none left out, where
+        no counter write carries accumulations.  A merging job's input files are written 'ready' (3998), so
+        'merging' moves no nFilesFinished, which counts 'finished' and 'lost'.  *premised*: a moving value whose every
+        path holds an atom on a value the pass reads from the database (CDF-2's read atoms, ``ConditionAtom.read``:
+        4153's attempt test on JEDI_Dataset_Contents' attemptNr, maxAttempt, ...) -- the entries holding them, as the
+        path has them, said as the premises it moves under (:func:`_read_premises`); the records do not settle them."""
         values = frozenset(str(v) for v in car.values)
         writers = {_bare(str(w)) for w in car.writers}
         junctions = list(getattr(fragment, "junctions", None) or [])
         counters = [(j, b) for j in junctions if str(getattr(j, "subject", "")) in tested and _bare(str(getattr(j, "owner", ""))) in writers
                     for b in getattr(j, "branches", None) or [] if getattr(b, "accumulated", None)]
         if not counters:
-            return values, []
+            return values, [], {}
         attr = status.partition(".")[2]
         moving: set[str] = set()
+        # per value, the read atoms of each path it moves by; a path with none moves it with no premise
+        paths: dict[str, list[list[str]]] = {}
+
+        def moved(v: str, *parts: tuple[list[str], list]) -> None:
+            # each part a path condition and its atoms (an atom's entry indexes its own part's condition)
+            moving.add(v)
+            paths.setdefault(v, []).append(_read_premises(parts))
+
         for v in sorted(values):
             for j, b in counters:
-                if v in moving:
-                    break
                 for acc in b.accumulated:
                     if str(getattr(acc, "op", "")) != "+":
                         continue
-                    written = [a for a in getattr(acc, "condition_atoms", None) or [] if getattr(a, "written", False)]
+                    acc_atoms = list(getattr(acc, "condition_atoms", None) or [])
+                    written = [a for a in acc_atoms if getattr(a, "written", False)]
+                    acc_part = (list(getattr(acc, "path_condition", None) or []), acc_atoms)
                     if not written:
-                        moving.add(v)
-                        break
+                        moved(v, acc_part)
+                        continue
                     subject = str(written[0].subject)
+                    filled = {int(x) for a in written for x in getattr(a, "filled_at", None) or []}
                     writes = [fb for fj in junctions if str(getattr(fj, "subject", "")) == subject
-                              and _bare(str(getattr(fj, "owner", ""))) == _bare(str(j.owner)) for fb in getattr(fj, "branches", None) or []]
+                              and _bare(str(getattr(fj, "owner", ""))) == _bare(str(j.owner)) for fb in getattr(fj, "branches", None) or []
+                              if not filled or getattr(fb, "line", None) in filled]
                     if not writes:
-                        moving.add(v)
-                        break
+                        moved(v, acc_part)
+                        continue
                     for fb in writes:
                         if not _entries_possible(list(getattr(fb, "path_condition", None) or []),
                                                  list(getattr(fb, "condition_atoms", None) or []), {status: v}, row):
@@ -10756,15 +10809,14 @@ class Rerun:
                             inner = outcome.partition("(")[2].rstrip(")")
                             fixed = {status: v, subject: v} if inner.rpartition(".")[2] == attr else {status: v}
                         entries = [*(getattr(fb, "path_condition", None) or []), *(getattr(acc, "path_condition", None) or [])]
-                        atoms = [*(getattr(fb, "condition_atoms", None) or []), *(getattr(acc, "condition_atoms", None) or [])]
+                        atoms = [*(getattr(fb, "condition_atoms", None) or []), *acc_atoms]
                         if _entries_possible(entries, atoms, fixed, row):
-                            moving.add(v)
-                            break
-                    if v in moving:
-                        break
+                            moved(v, (list(getattr(fb, "path_condition", None) or []), list(getattr(fb, "condition_atoms", None) or [])),
+                                  acc_part)
+        premised = {v: sorted({p for path in ps for p in path}) for v, ps in paths.items() if all(ps)}
         if not moving:
-            return values, []
-        return frozenset(moving), sorted(values - moving)
+            return values, [], {}
+        return frozenset(moving), sorted(values - moving), premised
 
     @staticmethod
     def _counted_states(fragment, car, counted_attr: str, value: str, status: str, row: dict[str, Any]) -> tuple[frozenset[str], list[str]]:
@@ -17685,7 +17737,10 @@ class Rerun:
                     out.append(T.Said("timeline-term-held-if", {"term": t.text, "spans": _spans_words(assumed, whole),
                                                                 "named": _named_open(t.subject, arms, tl)}))
                 elif not failed and not (a_failed and t.subject in f_arms):
-                    out.append(T.Said("timeline-term-not-held", {"term": t.text}))
+                    # nothing sure either way: where the value as the stay began is open both ways, that is what is not read
+                    start_open = tl is not None and tl.first[0] == TL.LOW and tl.first[1] == TL.HIGH
+                    out.append(T.Said("timeline-term-not-held", {"term": t.text, "why": T.Said(
+                        "timeline-term-open-start" if start_open else "timeline-term-open-value")}))
                 if failed:
                     out.append(T.Said("timeline-term-failed", {"term": t.text, "spans": _spans_words(failed, whole)}))
                 elif a_failed and t.subject in f_arms:

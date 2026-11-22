@@ -972,6 +972,19 @@ direction (which columns' increments make it hold: nFilesUsed's ``= 0`` clause t
 move by an input file whose attempts ran out (the database's values) or an output file (the term's dataset type leaves
 it out once the counted file's type is tied to the dataset's).  The reading of which row reached what when still uses
 every recorded value.
+*Changed (P19 on CDF-2's shape, 2026-11-22, the map's CDF-2):* a written atom's junction branches are those its
+``filled_at`` names, the branches that fill its bind (4174's fileStatus: 3993 .. 4017), not every branch of the
+junction (4162's 'notmerged' is another statement's).  A dump without the field reads every branch, as before.  A read
+atom (``ConditionAtom.read``: a comparison of a value the pass reads from the database, 4153's attempt test on
+JEDI_Dataset_Contents) is never placed on a row, even where it names a subject (JobSpec has an attemptNr too), and is
+left open.  A value whose every moving path holds one is said with a premise for each: the path's entry holding the
+atoms, as the path has it, so the premise points the right way.  The atom itself may sit under a `not`: 4153 counts a
+'ready' file only where `not (maxAttempt > newAttemptNr and ...)`, that is, where its attempts are spent.  Then come
+where its values are read (`_read_premises`): "nFilesFailed by failed, merging, not by finished; by merging only where
+not (maxAttempt > newAttemptNr and ...) (read at ...)".  A premise every moving value has is the column's, said once
+("each only where ..."): x18xs puts `not (oldFileStatus in ['cancelled'])` (read at 3960) on every accumulation.  A
+column moving by every value with only such a premise gets no line, as before.  Measured on x18ts (no record carries
+either field yet) as q19a: no output moved.
 
 *Changed (P79's first step, 2026-11-21, the investigator's u20 re-split of X, delegated design; tmaeno 2026-11-21: a
 stage waiting on another PanDA object is a hop to that object's stay):* the count END (P25 (i)'s rest,
@@ -1199,6 +1212,14 @@ value is not in its records: it is said at the print.  *Not read:* a selection's
 the value is (a multi-row select's `lockedBy IS NOT NULL`); a printed value no write the records show matches; an
 entry built under a test every route settles (`if not force_read:`), which `_false_between`/`_false_spans` still leave
 out (the notes read it).
+*Changed (2026-11-22, the P1 walk):* where a term neither surely held nor surely failed at any moment, the line said
+"surely held at no moment of the stay", which reads as "false all the stay".  It now says "neither surely held nor
+surely failed at any moment of the stay".  Where the value as the stay began is open both ways (the timeline's first
+bounds), it also says that this is what is not read.  NT-exhausted-late's kickExhaustedTasks_JEDI@1968 term is such a
+case: the term needs modificationTime older than the clock less 240 h, over an eleven-hour stay.  Its seven open arms
+all have values the map reads (the clock, an hour or a day before it), so they do not decide it; the value as the stay
+began does.  Asking the writers from the stay's start less the width (P1 as first put) would mean ten days of logs.
+Narrowing which arm began the stay, and whether it writes the column with the status, is the way left.
 
 *Changed (W13, the investigator's u10, 2026-11-18):* the IS NULL notes said `lockedBy IS NULL` surely false over
 stretches where the records show JobGenerator's unlocks (updateTask_JEDI's printed binds `:lockedBy None`, 'updated 1
