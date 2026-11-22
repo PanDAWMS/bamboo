@@ -939,6 +939,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.guard_froms,
             fragment.parameter_froms,
             entered=fragment.entered_froms,
+            # The class each argument of a condition's call is placed in, as the arms' objects are.
+            attributor=audited,
         )
         lap("runnables")
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all

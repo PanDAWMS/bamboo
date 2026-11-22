@@ -21320,6 +21320,57 @@ def test_a_key_the_callee_makes_is_filled_in_the_callee_at_the_call():
     assert at_call(KEY_NO_MAP) == KEY_NO_MAP
 
 
+def test_a_condition_s_call_says_the_class_of_each_argument(tmp_path):
+    """``ppEventServiceJob`` tests ``not EventServiceUtils.isEventServiceJob(jobSpec, attempt)`` on the way to an arm,
+    ``jobSpec`` a copy of its ``job: JobSpec``: the helper's record says, at that call, that its first argument is a
+    ``JobSpec`` and its second in no class the build knows -- a reader runs it with the job row's columns."""
+    from bamboo.codemap import reach as reach_mod
+    from bamboo.codemap.models import AskedCall
+    from bamboo.codemap.panda import plugin, runnable
+
+    utils = """
+def isEventServiceJob(job, attempt=0):
+    return job.specialHandling is not None and "es" in job.specialHandling.split(",")
+"""
+    proxy = """
+import copy
+
+from pandaserver.taskbuffer import EventServiceUtils
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class JobComplex:
+    def ppEventServiceJob(self, job: JobSpec, attempt):
+        jobSpec = copy.copy(job)
+        if not EventServiceUtils.isEventServiceJob(jobSpec, attempt):
+            jobSpec.jobStatus = "failed"
+        return jobSpec
+"""
+    modules, calls, _record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/EventServiceUtils.py": utils,
+            "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": proxy,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    trees = {module.rel_path: module.tree for module in modules}
+    line = next(n for n, text in enumerate(proxy.split("\n"), 1) if "isEventServiceJob(jobSpec" in text)
+    with sql.across_calls(calls):
+        record = reach_mod.ReachGraph(reach_mod.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        records = runnable.runnables(arms, trees, calls, record, attributor=attributor)
+        bare = runnable.runnables(arms, trees, calls, record)
+    (helper,) = [one for one in records if one.owner.endswith("::isEventServiceJob")]
+
+    assert helper.asked_at == [f"pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:{line}"]
+    assert helper.asked_with == [AskedCall(at=helper.asked_at[0], arguments=["JobSpec", ""], keywords={})]
+    assert all(one.asked_with == [] for one in bare)
+
+
 def test_an_object_kept_in_what_it_was_handed_names_the_writes_persisting_it_in_the_callers(tmp_path):
     """``extractCommon`` keeps the ``taskSpec`` it made as ``self.taskSpec``; after ``impl.extractCommon(...)``
     ``impl.taskSpec`` holds it, and ``runImpl``'s flush of it persists it -- read by the carry from the call, so a

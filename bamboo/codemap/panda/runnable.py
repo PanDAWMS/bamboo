@@ -45,7 +45,7 @@ import ast
 import builtins
 import re
 import weakref
-from typing import Callable, Iterable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Optional
 
 from bamboo.codemap import callfacts
 from bamboo.codemap.calls import Calls, Target, bind, def_name, own_nodes, spells
@@ -78,6 +78,7 @@ from bamboo.codemap.models import (
     RUN_LIBRARY,
     RUN_OUTSIDE,
     RUN_UNPLACED,
+    AskedCall,
     EnteredFrom,
     GuardFrom,
     HeldSource,
@@ -87,6 +88,10 @@ from bamboo.codemap.models import (
     RunStop,
 )
 from bamboo.codemap.panda import changes as changes_mod
+from bamboo.codemap.pathcond import functions_with_owner
+
+if TYPE_CHECKING:
+    from bamboo.codemap.panda.attribution import SpecAttributor
 
 _CHANGING = (CHANGE_STORE, CHANGE_DELETE, CHANGE_INNER, CHANGE_METHOD)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -736,12 +741,17 @@ _MARK = re.compile(r"\s+\[(in (?P<callee>\w+)\(\)|at \d+)\]$")
 
 
 def asked(
-    junctions: Iterable[JunctionNode], trees: dict[str, ast.AST], calls: Calls, entered: Iterable[EnteredFrom] = ()
+    junctions: Iterable[JunctionNode],
+    trees: dict[str, ast.AST],
+    calls: Calls,
+    entered: Iterable[EnteredFrom] = (),
+    at_calls: Optional[dict[str, tuple[ast.Call, ast.AST]]] = None,
 ) -> tuple[dict[tuple, tuple[Target, list[str]]], int]:
     """Each definition a call in an arm's path condition can land at, or in the conditions of a way into a function
     holding arms (*entered*), with each such call's place; and how many calls of the conditions were found in no
     function they are read in.  A condition is read in the arm's function, one marked ``[in f()]`` in each function
-    of that name the corpus has, and a way in's in its caller."""
+    of that name the corpus has, and a way in's in its caller.  *at_calls*, where given, gets each place's call and
+    the function it is in."""
     from bamboo.codemap.panda.heldfrom import _function_at
 
     by_name: dict[str, list[tuple[str, ast.AST]]] = {}
@@ -789,10 +799,10 @@ def asked(
             if held_in is None:
                 continue
             for condition in branch.path_condition:
-                missed += _read_condition(condition, file, held_in, by_name, calls_in, calls, found)
+                missed += _read_condition(condition, file, held_in, by_name, calls_in, calls, found, at_calls)
     for file, scope, conditions in read:
         for condition in conditions:
-            missed += _read_condition(condition, file, scope, by_name, calls_in, calls, found)
+            missed += _read_condition(condition, file, scope, by_name, calls_in, calls, found, at_calls)
     return found, missed
 
 
@@ -804,9 +814,11 @@ def _read_condition(
     calls_in: Callable[[ast.AST], dict[str, list[ast.Call]]],
     calls: Calls,
     found: dict[tuple, tuple[Target, list[str]]],
+    at_calls: Optional[dict[str, tuple[ast.Call, ast.AST]]] = None,
 ) -> int:
     """Add to *found* each definition a call in *condition*, read in *func* of *file*, can land at; how many of its
-    calls were found in no function it is read in.  One marked ``[in f()]`` is read in each function of that name."""
+    calls were found in no function it is read in.  One marked ``[in f()]`` is read in each function of that name.
+    *at_calls*, where given, gets each place's call and the function it is in."""
     missed = 0
     mark = _MARK.search(condition)
     text = condition[: mark.start()] if mark is not None else condition
@@ -829,6 +841,8 @@ def _read_condition(
                 place = f"{where}:{one.lineno}"
                 if place not in held[1]:
                     held[1].append(place)
+                if at_calls is not None:
+                    at_calls.setdefault(place, (one, scope))
     return missed
 
 
@@ -840,10 +854,12 @@ def runnables(
     guard_froms: Iterable[GuardFrom] = (),
     parameter_froms: Iterable[ParameterFrom] = (),
     entered: Iterable[EnteredFrom] = (),
+    attributor: Optional["SpecAttributor"] = None,
 ) -> list[Runnable]:
     """A :class:`Runnable` for each definition a call in an arm's path condition can land at, each a JSON maker on a
     guard's way is handed as a hook, and each returning a JSON maker's value on a way.  Nothing without *calls* or
-    *record*: the reading places calls, and the record says where the database is reached."""
+    *record*: the reading places calls, and the record says where the database is reached.  With *attributor*, each
+    call in a path condition says the class it places each argument in (:attr:`Runnable.asked_with`)."""
     if calls is None or record is None:
         return []
     wanted: dict[tuple, tuple[Target, list[str], list[str]]] = {}
@@ -856,7 +872,13 @@ def runnables(
         if place and place not in held[2]:
             held[2].append(place)
 
-    conditions, _missed = asked(junctions, trees, calls, entered)
+    at_calls: dict[str, tuple[ast.Call, ast.AST]] = {}
+    conditions, _missed = asked(junctions, trees, calls, entered, at_calls)
+    owners: dict[int, Optional[str]] = {}
+    if attributor is not None:
+        for module_tree in trees.values():
+            for func, held_by in functions_with_owner(module_tree):
+                owners[id(func)] = held_by
     for target, places in conditions.values():
         for place in places:
             add(target, RUN_CONDITION, place)
@@ -884,12 +906,36 @@ def runnables(
                 bound=[f"{file}::{cls.name}" for file, cls in target.bound],
                 asked=why,
                 asked_at=places,
+                asked_with=[
+                    _asked_with(place, *at_calls[place], owners, attributor)
+                    for place in places
+                    if attributor is not None and place in at_calls
+                ],
                 runnable=verdict.runnable,
                 reads=list(verdict.reads),
                 stops=[RunStop(kind=one.kind, at=one.at, what=one.what) for one in verdict.stops],
             )
         )
     return sorted(found, key=lambda one: (one.owner, one.line, one.bound))
+
+
+def _asked_with(
+    place: str, call: ast.Call, scope: ast.AST, owners: dict[int, Optional[str]], attributor: "SpecAttributor"
+) -> AskedCall:
+    """*call* at *place*, each argument with the class *attributor* places it in, in *scope*."""
+
+    func = scope if isinstance(scope, _FUNCTIONS) else None
+
+    def placed(value: ast.expr) -> str:
+        if isinstance(value, ast.Starred):
+            return ""
+        return attributor.class_of(value, func, owners.get(id(scope))) or ""
+
+    return AskedCall(
+        at=place,
+        arguments=[placed(one) for one in call.args],
+        keywords={one.arg: placed(one.value) for one in call.keywords if one.arg is not None},
+    )
 
 
 def condition_fields(

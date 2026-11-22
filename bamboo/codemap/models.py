@@ -8440,6 +8440,21 @@ class EnteredFrom(BaseModel):
     open: list[EnteredOpen] = Field(default_factory=list)
 
 
+class AskedCall(BaseModel):
+    """One call in a path condition a :class:`Runnable` is asked of at, with the class the build places each of its
+    arguments in: ``ppEventServiceJob``'s ``not EventServiceUtils.isEventServiceJob(jobSpec)`` hands a ``JobSpec``
+    (``jobSpec = copy.copy(job)``), so a reader runs it with the job row's columns."""
+
+    at: str = Field(description="``file:line`` of the call, one of :attr:`Runnable.asked_at`.")
+    arguments: list[str] = Field(
+        default_factory=list,
+        description="Each positional argument's class, in order (``JobSpec``); ``\"\"`` where the build places it in none.",
+    )
+    keywords: dict[str, str] = Field(
+        default_factory=dict, description="Each keyword argument's class by its name; ``\"\"`` where none."
+    )
+
+
 class Runnable(BaseModel):
     """Whether a reader may run one definition of the corpus with a run's values and get what the run got
     (:mod:`bamboo.codemap.panda.runnable`): ``DataServiceUtils.is_sub_dataset`` in a test on the way to an arm,
@@ -8462,6 +8477,10 @@ class Runnable(BaseModel):
     asked_at: list[str] = Field(
         default_factory=list,
         description="``file:line`` of each call in a path condition, or of the JSON maker, it is asked of at.",
+    )
+    asked_with: list[AskedCall] = Field(
+        default_factory=list,
+        description="Of *asked_at*, each call in a path condition with its arguments' classes (:class:`AskedCall`).",
     )
     runnable: bool = Field(description="No stop: a reader may run it.")
     reads: list[str] = Field(
