@@ -800,12 +800,13 @@ class HistoryPair(BaseModel):
     taken_if_landed: bool = Field(
         default=False,
         description=(
-            "*taken* where the arm's own statement changed its row: an ``if`` holding the call that tests the row "
-            "count of a statement the arm hands its value to (:mod:`~bamboo.codemap.panda.rowcounts`) skips "
-            "nothing on the side saying it changed a row.  ``kickExhaustedTasks_JEDI``'s arms and their "
-            "``record_task_status_change`` at 1989, under ``if nRow > 0:`` after 1983's ``UPDATE``: not taken, "
-            "taken where the ``UPDATE`` landed.  The same as *taken* above level 0 and for an arm handing its value "
-            "to no statement of its own function."
+            "*taken* where the arm's own statement changed its row: every way from each statement of its function the "
+            "arm hands its value to runs the call, an ``if`` testing the statement's row count "
+            "(:mod:`~bamboo.codemap.panda.rowcounts`) skipping nothing on the side saying it changed a row.  "
+            "``kickExhaustedTasks_JEDI``'s arms and their ``record_task_status_change`` at 1989, under ``if nRow > "
+            "0:`` after 1983's ``UPDATE``: not taken, taken where the ``UPDATE`` landed -- the status binds in the "
+            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  The same "
+            "as *taken* above level 0 and for an arm handing its value to no statement of its own function."
         ),
     )
     writes_taken: bool = Field(
@@ -1342,6 +1343,19 @@ class Branch(BaseModel):
             "guard there as unconditional stays right; read where the "
             "statement was read by running the function, whose pieces say "
             "where each part of the text was written."
+        ),
+    )
+    row_filter: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What else the row had to hold for this write to change it: the statement's tests of columns it does "
+            "not write that name no row (:attr:`bamboo.codemap.panda.sqltext.SqlWrite.filters`), settled as "
+            "``row_precondition`` is -- ``queryTasksToPreassign_JEDI``'s ``status IN ('ready','running','scouting')`` "
+            "beside ``SET site=:site``; ``updateInputFilesStaged_JEDI``'s ``lockedBy IS NULL`` beside ``SET "
+            "modificationTime=CURRENT_DATE-1``.  A row failing one is left as it was, silently, as one failing a "
+            "precondition is; apart from ``row_precondition``, whose readers take a guard on a column the write "
+            "moves.  A term whose bind nothing settles keeps its bind.  Kept where every statement writing the "
+            "value gives it."
         ),
     )
     tags: list[str] = Field(

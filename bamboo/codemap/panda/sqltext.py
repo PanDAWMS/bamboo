@@ -177,6 +177,16 @@ class SqlWrite(BaseModel):
             "Read off the tree only."
         ),
     )
+    filters: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Column -> the ``WHERE`` terms testing it, for the terms on columns this statement does not write that "
+            "name no row (no key, key list or key hole): ``status IN ('ready','running','scouting')`` beside ``SET "
+            "site=:site``, ``lockedBy IS NULL`` beside ``SET modificationTime=CURRENT_DATE-1``.  A row failing one "
+            "is left as it was, as one failing a precondition is, but it is no race on what the statement writes.  "
+            "Read off the tree only."
+        ),
+    )
     precondition_spans: dict[str, list[tuple[int, int]]] = Field(
         default_factory=dict,
         description=(
@@ -1003,9 +1013,11 @@ def _guards(
         dict[str, list[tuple[int, int]]],
         list[tuple[int, str, tuple[int, ...]]],
         dict[str, str],
+        dict[str, str],
     ]
 ]:
-    """``(preconditions, keys, spans, key_holes, key_lists)`` of an ``UPDATE``, off its tree and in its own spelling.
+    """``(preconditions, keys, spans, key_holes, key_lists, filters)`` of an ``UPDATE``, off its tree and in its own
+    spelling.
 
     A term counts only where every row has to meet it -- a conjunct of the
     ``WHERE`` -- and only its own columns do: the text reading took a term
@@ -1019,6 +1031,8 @@ def _guards(
     its bind by holes, ``{}=:cr_{}``, is in *key_holes* (:attr:`SqlWrite.key_holes`),
     a loop's passes' or not: what the holes are says whether it names the row.
     A term naming its rows by an ``IN`` list a helper builds, ``datasetID IN (:dataset__in)``, is in *key_lists*.
+    Any other conjunct on columns the statement does not write names no row and is in *filters*, under each column it
+    tests: ``queryTasksToPreassign_JEDI``'s ``status IN ('ready','running','scouting')`` beside ``SET site=:site``.
     """
     where = node.args.get("where")
     preconditions: dict[str, str] = {}
@@ -1026,8 +1040,9 @@ def _guards(
     spans_of: dict[str, list[tuple[int, int]]] = {}
     key_holes: list[tuple[int, str, tuple[int, ...]]] = []
     key_lists: dict[str, str] = {}
+    filtering: dict[str, list[str]] = {}
     if where is None:
-        return preconditions, keys, spans_of, key_holes, key_lists
+        return preconditions, keys, spans_of, key_holes, key_lists, {}
     at = _at_depth(tokens, (_at_depth(tokens, 0, {_T.SET}) or 0) + 1, {_T.WHERE})
     if at is None:
         return None
@@ -1073,8 +1088,13 @@ def _guards(
             and term.expressions[0].name.endswith(IN_LIST_SUFFIX)
         ):
             key_lists.setdefault(term.this.name, f":{term.expressions[0].name}")
+        elif not hits:
+            # A test naming no row is one every row changed meets all the same: a filter of each column it tests.
+            for column in dict.fromkeys(one.name for one in own):
+                filtering.setdefault(column, []).append(spelled)
     preconditions.update((owner, " AND ".join(dict.fromkeys(said))) for owner, said in testing.items())
-    return preconditions, keys, spans_of, key_holes, key_lists
+    filters = {column: " AND ".join(dict.fromkeys(said)) for column, said in filtering.items()}
+    return preconditions, keys, spans_of, key_holes, key_lists, filters
 
 
 def where_terms(sql: str, deletes: bool = False) -> Optional[dict[str, tuple[str, list[tuple[int, int]]]]]:
@@ -1099,7 +1119,7 @@ def where_terms(sql: str, deletes: bool = False) -> Optional[dict[str, tuple[str
     guarded = _guards(node, sql, tokens, tested)
     if guarded is None:
         return None
-    preconditions, _keys, spans, _key_holes, _key_lists = guarded
+    preconditions, _keys, spans, _key_holes, _key_lists, _filters = guarded
     return {column: (term, spans.get(column, [])) for column, term in preconditions.items()}
 
 
@@ -1211,7 +1231,7 @@ def writes(sql: str) -> list[SqlWrite]:
         guarded = _guards(node, sql, tokens, set(columns))
         if guarded is None:
             return _writes_in_text(plain(sql)) if columns else []
-        preconditions, keys, spans, key_holes, key_lists = guarded
+        preconditions, keys, spans, key_holes, key_lists, filters = guarded
         return [
             SqlWrite(
                 kind="update",
@@ -1221,6 +1241,7 @@ def writes(sql: str) -> list[SqlWrite]:
                 keys=keys,
                 key_holes=key_holes,
                 key_lists=key_lists,
+                filters=filters,
                 column_holes=column_holes,
                 precondition_spans={
                     owner: [(_at_plain(sql, a), _at_plain(sql, b, end=True)) for a, b in found]
@@ -1252,7 +1273,7 @@ def deleted(sql: str) -> list[SqlWrite]:
     guarded = _guards(tree, sql, _tokens(_source(sql)[0]), set())
     if guarded is None:
         return []
-    _preconditions, keys, _spans, key_holes, key_lists = guarded
+    _preconditions, keys, _spans, key_holes, key_lists, _filters = guarded
     return [SqlWrite(kind="delete", table=table, keys=keys, key_holes=key_holes, key_lists=key_lists)]
 
 

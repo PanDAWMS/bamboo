@@ -203,6 +203,17 @@ class DBProxy:
         if nRow > 0:
             self.note_change(panda_id, "holding")  # TK_H7
 
+    def kick_all(self, panda_ids):
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 "
+        sql += "SET jobStatus='holding' WHERE PandaID=:PandaID"  # TK_ARM8
+        for panda_id in panda_ids:
+            varMap = {}
+            varMap[":PandaID"] = panda_id
+            self.cur.execute(sql, varMap)
+            nRow = self.cur.rowcount
+            if nRow > 0:
+                self.note_change(panda_id, "holding")  # TK_H10
+
     def kill_noted(self, job):
         job.jobStatus = "killed"  # TK_ARM7
         self.gated_note(job.PandaID, job.jobStatus, info=job)  # TK_H8
@@ -556,6 +567,17 @@ def test_a_pair_under_a_test_of_its_arm_s_statement_s_row_count_is_taken_where_t
     fragment = _proxy(tmp_path, ("DBProxy.kick", "TK_ARM6"))
     (pair,) = _branch(fragment, "TK_ARM6").history or []
     assert (pair.call, pair.taken, pair.taken_if_landed, pair.writes_taken) == (_line(PROXY, "TK_H7"), False, True, True)
+
+
+def test_a_pair_is_taken_where_the_write_landed_though_the_arm_s_text_comes_before_the_loop_running_it(
+    tmp_path: Path,
+) -> None:
+    """kickExhaustedTasks_JEDI's ``SET`` text at 1963: the arm is a piece of the ``UPDATE``'s text before the loop
+    that runs it, so a way from the arm may run no turn and no call -- but it lands nothing either.  Read from the
+    ``UPDATE`` on, the call under ``if nRow > 0:`` runs on every way where the write landed."""
+    fragment = _proxy(tmp_path, ("DBProxy.kick_all", "TK_ARM8"))
+    (pair,) = _branch(fragment, "TK_ARM8").history or []
+    assert (pair.call, pair.taken, pair.taken_if_landed) == (_line(PROXY, "TK_H10"), False, True)
 
 
 def test_a_call_s_constants_and_the_callee_s_defaults_decide_whether_it_writes_and_configuration_is_a_premise(

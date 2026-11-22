@@ -1317,13 +1317,21 @@ class _Reader:
                 before and _passes(flow.passes_before, point, [site])
             )
             # The statements the arm hands its value to, where the arm's own function runs them: a test of one's row
-            # count holds the call where the arm's write landed.
+            # count holds the call where the arm's write landed.  Read from each such statement on, not from the arm:
+            # a way from the arm that never runs the statement lands nothing (kickExhaustedTasks_JEDI's SET text at
+            # 1963, before the loop running its UPDATE at 1983).
             landed = (
                 [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
                 if level == 0 and owner == arm.owner
                 else []
             )
-            taken_if_landed = taken or bool(landed and after and _runs_on_every_way(func, point, site, landed))
+            taken_if_landed = taken or bool(
+                landed
+                and after
+                and all(
+                    self._after(func, one, site) and _runs_on_every_way(func, one, site, landed) for one in landed
+                )
+            )
             writing = [self._call_writes(func, call, line) for call in through]
             writes_taken = all(writes for writes, _given in writing)
             began, ended = (

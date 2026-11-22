@@ -1519,6 +1519,14 @@ def extract(
                     # (a lock's ``(locked_by IS NULL OR lock_time < :t)``) is
                     # filed under both.
                     terms = sorted(set(statement.preconditions.values()))
+                    # The tests naming no row on columns it does not write, settled as the preconditions are; one
+                    # whose bind stays keeps it, as a precondition does, with no stop: it is no race to settle.
+                    filters = sorted(
+                        {
+                            sql.settled_precondition(term, func, run.varmap, run.window, guard_settle, at=run)[0]
+                            for term in statement.filters.values()
+                        }
+                    )
                     preconditions = []
                     for term in terms:
                         settled, done = sql.settled_precondition(
@@ -1633,6 +1641,7 @@ def extract(
                             row_precondition=preconditions,
                             whens=whens,
                             row_precondition_spelled=terms,
+                            row_filter=filters,
                             call=run.call,
                             column=column,
                             carriers=carriers,
@@ -2037,6 +2046,7 @@ def _record(
     beside=None,
     whens: Optional[list[Optional[list[str]]]] = None,
     row_precondition_spelled: Optional[list[str]] = None,
+    row_filter: Optional[list[str]] = None,
     call: Optional[ast.AST] = None,
     column: str = "",
     carriers: Optional[dict[int, tuple[Branch, list[_Carrier]]]] = None,
@@ -2045,7 +2055,9 @@ def _record(
 
     *beside*, where given, settles the row precondition for one branch from
     the binds that can run with the statement deciding its value -- see
-    :func:`sql.settled_precondition`.
+    :func:`sql.settled_precondition`.  *row_filter* is the statement's tests
+    naming no row on columns it does not write (:attr:`Branch.row_filter`),
+    settled once for the statement.
 
     A branch another statement already made keeps only the terms this one
     gives it too: the write lands under every statement that writes the value,
@@ -2127,6 +2139,7 @@ def _record(
             if held.handed != handed:
                 held.handed = None  # and two parameters, or one and another value, are neither's
             held.row_precondition = [term for term in held.row_precondition if term in guards]
+            held.row_filter = [term for term in held.row_filter if term in (row_filter or [])]
             if decided_at.lineno != held.line and decided_at.lineno not in held.other_lines:
                 held.other_lines = sorted([*held.other_lines, decided_at.lineno])
             if carriers is not None:
@@ -2142,6 +2155,7 @@ def _record(
             outcome=outcome,
             path_condition=condition,
             row_precondition=guards,
+            row_filter=list(row_filter or []),
             order=len(junction.branches),
             tier=tier,
             tags=tags,

@@ -2514,6 +2514,46 @@ def test_a_row_precondition_is_what_every_statement_writing_the_value_requires(g
     assert branch.row_precondition == []
 
 
+def test_a_test_naming_no_row_on_a_column_the_statement_does_not_write_is_a_filter():
+    """``queryTasksToPreassign_JEDI`` 4902 writes ``site`` only where the task is ``ready``, ``running`` or
+    ``scouting``, and ``updateInputFilesStaged_JEDI`` 5710 ``modificationTime`` only where no one holds the task's
+    lock.  Neither tests a column it writes, so neither is a race on what it writes: they are filters, apart from the
+    preconditions, and a row failing one is left as it was all the same.  ``jediTaskID=:jediTaskID`` names the row,
+    and stays a key."""
+    (preassign,) = sqltext.writes(
+        "UPDATE ATLAS_PANDA.JEDI_Tasks SET lockedBy=NULL, lockedTime=NULL, site=:site, "
+        "modificationtime=CURRENT_DATE WHERE jediTaskID=:jediTaskID "
+        "AND status IN ('ready','running','scouting') AND site IS NULL AND lockedBy IS NULL "
+    )
+    (staged,) = sqltext.writes(
+        "UPDATE ATLAS_PANDA.JEDI_Tasks SET modificationTime=CURRENT_DATE-1 "
+        "WHERE jediTaskID=:jediTaskID AND lockedBy IS NULL "
+    )
+
+    assert preassign.preconditions == {"lockedBy": "lockedBy IS NULL", "site": "site IS NULL"}
+    assert preassign.filters == {"status": "status IN ('ready','running','scouting')"}
+    assert preassign.keys == {"jediTaskID": ":jediTaskID"}
+    assert (staged.preconditions, staged.filters) == ({}, {"lockedBy": "lockedBy IS NULL"})
+    assert staged.keys == {"jediTaskID": ":jediTaskID"}
+
+    source = (
+        "class M:\n"
+        "    def f(self, task_id):\n"
+        "        sqlUT = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        "AND lockedBy IS NULL AND NOT oldStatus=:old '\n"
+        "        varMap = {}\n"
+        "        varMap[':jediTaskID'] = task_id\n"
+        "        varMap[':status'] = 'ready'\n"
+        "        varMap[':old'] = 'paused'\n"
+        "        self.cur.execute(sqlUT + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches if one.outcome == "ready"]
+
+    assert branch.row_precondition == []
+    assert branch.row_filter == ["lockedBy IS NULL", "oldStatus<>paused"]
+
+
 def test_a_guard_testing_two_written_columns_is_one_term():
     """``request_lock`` takes the lock where nobody holds it or the holder's time is up -- ``(locked_by IS NULL OR
     locked_by=:locked_by OR lock_time < :min_lock_time)`` -- and the statement files that one test under each
