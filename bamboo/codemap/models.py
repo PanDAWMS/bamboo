@@ -4731,6 +4731,24 @@ class KeptWrite(BaseModel):
 
     statement: int = Field(description="The write's :attr:`KeyFrom.statement` in the caller.")
     object: str = Field(description="Its :attr:`KeyFrom.object`, as the caller's record spells it.")
+    under: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the call making the write runs under in the caller, outermost first "
+            "(:func:`bamboo.codemap.pathcond.arm_condition`)."
+        ),
+    )
+    ruled_out: bool = Field(
+        default=False,
+        description=(
+            f"For a ``{HOP_HANDED}`` hop: whether the constants the calls of *via* hand "
+            "(:meth:`bamboo.codemap.calls.Calls.route_constant`) rule the write out "
+            "(:func:`bamboo.codemap.pathcond.ruled_out_by`): ``insertNewJob``'s write under ``if no_late_bulk_exec:`` "
+            "on the way through ``bulk_insert_new_jobs``, which hands ``no_late_bulk_exec=False``."
+        ),
+    )
+    #: While the build reads it: the call making the write and the function it is in.  Not dumped.
+    _taker: Optional[tuple] = PrivateAttr(default=None)
 
 
 class KeptHop(BaseModel):
@@ -4788,6 +4806,14 @@ class KeptHop(BaseModel):
     open: str = Field(
         default="",
         description=f"Why the hop is not read: ``{KEPT_NO_CALL}``, ``{KEPT_NOT_A_NAME}``, ``{KEPT_TOO_DEEP}``.",
+    )
+    ruled_out_at: str = Field(
+        default="",
+        description=(
+            f"For a ``{HOP_HANDED}`` hop: the first call of *via* (``file:line``) that the constants the calls before "
+            "it hand rule out in its function -- ``TaskBuffer.storeJobs``' per-job insert under ``if not "
+            "bulk_job_insert:`` where ``JobGenerator`` hands ``bulk_job_insert=True``; empty where none is."
+        ),
     )
     #: While the build reads it: ``(file, carry, calls)`` of a caller that hands the object on, where the hops down
     #: start (:func:`bamboo.codemap.panda.recognizers.sqlwrite._down_hops`).  Not dumped.
@@ -8656,6 +8682,43 @@ class RunKey(BaseModel):
         return "; ".join(stop.said() for stop in self.stops)
 
 
+#: How a call hands a parameter a run's tests read (:attr:`RunHanded.how`): a literal written at the call, the
+#: default the call leaves it to, another expression, or not said (a ``*args`` or ``**kwargs`` spread at the call).
+HANDED_LITERAL = "literal"
+HANDED_DEFAULT = "default"
+HANDED_EXPRESSION = "expression"
+HANDED_UNKNOWN = "unknown"
+
+
+class RunHanded(BaseModel):
+    """What one call hands a parameter the tests a run starts under read."""
+
+    parameter: str
+    value: str = Field(default="", description="The expression as source: the call's, or the default's; empty where unknown.")
+    how: str = Field(
+        description=f"``{HANDED_LITERAL}``, ``{HANDED_DEFAULT}``, ``{HANDED_EXPRESSION}`` or ``{HANDED_UNKNOWN}``."
+    )
+
+
+class RunCall(BaseModel):
+    """One placed call of the function a run starts in, and what it hands the parameters of the run's tests.
+
+    ``getTasksToBeProcessed_JEDI`` binds the run marked ``jediTasks={}`` under ``if target_tasks:``; the periodic
+    ``JobGenerator`` call leaves ``target_tasks`` to its default ``None``, so that run never starts from it
+    (*ruled_out*), while the message processors' calls hand a list.
+    """
+
+    at: str = Field(description="The call, ``file:line``.")
+    handed: list[RunHanded] = Field(default_factory=list, description="One per parameter the run's tests read.")
+    ruled_out: bool = Field(
+        default=False,
+        description=(
+            "Whether the constants the call's route hands (:meth:`bamboo.codemap.calls.Calls.route_constant`) rule "
+            "the run's binding out (:func:`bamboo.codemap.pathcond.ruled_out_by`)."
+        ),
+    )
+
+
 class RunStart(BaseModel):
     """Where a run starts: a logger bound with the mark every line printed through it carries.
 
@@ -8688,6 +8751,20 @@ class RunStart(BaseModel):
     )
     key: list[RunKey] = Field(default_factory=list, description="One per hole of the mark, in order; a time stamp's one.")
     object: bool = Field(default=False, description="Whether it is an object's run, bound to ``self`` in ``__init__``.")
+    path_condition: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the binding statement runs under, outermost first (:func:`bamboo.codemap.pathcond.arm_condition`, "
+            "a branch's own): the run starts only on ways passing them."
+        ),
+    )
+    calls: list[RunCall] = Field(
+        default_factory=list,
+        description=(
+            "Each placed call of :attr:`at`, where *path_condition* reads a parameter the function never binds "
+            "again; empty otherwise."
+        ),
+    )
 
 
 class FunctionPrintsNode(BaseNode):
@@ -8774,6 +8851,23 @@ class FunctionPrintsNode(BaseNode):
         return f"{map_id}:{owner}"
 
 
+class CallWay(BaseModel):
+    """One line of a :class:`ReachCall` that runs under a test, and the tests.
+
+    ``JobComplexModule.archiveJob`` calls ``propagateResultToJEDI`` at 1764 under ``if to_propagate:`` (1763): the
+    line's *path_condition* is ``["to_propagate"]``, and which ways give the flag which value is the flag's test's
+    record (:class:`GuardFrom` at ``test_line`` 1763), read beside it.
+    """
+
+    line: int = Field(description="One of :attr:`ReachCall.lines`.")
+    path_condition: list[str] = Field(
+        description=(
+            "The tests the call's statement runs under, outermost first: the ``if`` statements holding it and what "
+            "each early exit above it says (:func:`bamboo.codemap.pathcond.arm_condition`, a branch's own)."
+        ),
+    )
+
+
 class ReachCall(BaseModel):
     """One way a function goes on into another: a call, or a function handed to one.
 
@@ -8833,6 +8927,13 @@ class ReachCall(BaseModel):
     thread: bool = Field(
         default=False,
         description="``thr.start()`` running ``run`` on another thread or process (:attr:`calls.Placed.thread`).",
+    )
+    conditions: list[CallWay] = Field(
+        default_factory=list,
+        description=(
+            "Each of :attr:`lines` that runs under a test, in line order, with the tests; a line not here runs under "
+            "none.  Empty in a dump built before they were recorded."
+        ),
     )
 
 

@@ -167,6 +167,10 @@ from bamboo.codemap.models import (
     BIND_ALIAS,
     BIND_FILL,
     BIND_RESULT,
+    HANDED_DEFAULT,
+    HANDED_EXPRESSION,
+    HANDED_LITERAL,
+    HANDED_UNKNOWN,
     HISTORY_AFTER,
     HISTORY_BEFORE,
     HISTORY_CARRIES_OWN,
@@ -186,6 +190,8 @@ from bamboo.codemap.models import (
     MapFragment,
     PrintStatement,
     ReachCall,
+    RunCall,
+    RunHanded,
     RunKey,
     RunRef,
     RunStart,
@@ -639,12 +645,15 @@ class _Reader:
     ) -> RunStart:
         spec = BUILDERS[bound.builder]
         given, expression = _given(bound.call, spec)
+        tests = pathcond.arm_condition(bound.statement)
         common: dict[str, Any] = {
             "line": bound.statement.lineno,
             "at": at,
             "logger": ast.unparse(bound.target),
             "builder": bound.builder,
             "object": is_object,
+            "path_condition": tests,
+            "calls": self._run_calls(file, func, bound.statement) if tests else [],
         }
         if not given or (
             isinstance(expression, ast.Constant) and expression.value is None
@@ -661,6 +670,51 @@ class _Reader:
             if not isinstance(piece, str)
         ]
         return RunStart(**common, mark=mark, key=key)
+
+    def _run_calls(self, file: str, func: ast.AST, statement: ast.stmt) -> list[RunCall]:
+        """Each placed call of *func* and what it hands the parameters the tests *statement* runs under read.
+
+        Only a parameter *func* never binds again: what a call hands it is what the test reads.  The constants the
+        call's route hands (:meth:`Calls.route_constant`, outward through forwarders) rule the binding out where
+        they decide a test against it (:func:`pathcond.ruled_out_by`).
+        """
+        tested = C.tested_parameters(statement, func)
+        if not tested:
+            return []
+        owned = self.types.method_class(file, func)
+        target = C.Target(file, func, owned[1] if owned else None)
+        arguments = func.args  # type: ignore[attr-defined]
+        defaults = {id(one) for one in [*arguments.defaults, *arguments.kw_defaults] if one is not None}
+        found: list[RunCall] = []
+        for site in self.calls.callers(target):
+            handed = self.calls.handed(site, target)
+            given: list[RunHanded] = []
+            for name in tested:
+                value = handed.get(name)
+                if value is None:
+                    given.append(RunHanded(parameter=name, how=HANDED_UNKNOWN))
+                    continue
+                how = (
+                    HANDED_DEFAULT
+                    if id(value) in defaults
+                    else HANDED_LITERAL
+                    if isinstance(value, ast.Constant)
+                    else HANDED_EXPRESSION
+                )
+                given.append(RunHanded(parameter=name, value=ast.unparse(value), how=how))
+            constants = {
+                name: constant
+                for name in tested
+                if (constant := self.calls.route_constant(name, target, (site,))) is not C.UNSET
+            }
+            found.append(
+                RunCall(
+                    at=f"{site.file}:{site.call.lineno}",
+                    handed=given,
+                    ruled_out=bool(constants) and pathcond.ruled_out_by(statement, func, constants),
+                )
+            )
+        return sorted(found, key=lambda one: (one.at.rsplit(":", 1)[0], int(one.at.rsplit(":", 1)[1])))
 
     def _key(
         self,
@@ -1739,16 +1793,7 @@ class _Reader:
                 continue
             func = self.funcs[owner][1]
             if (owner, id(statement)) not in self._tested:
-                self._tested[(owner, id(statement))] = sorted(
-                    {
-                        name.id
-                        for test in pathcond.tests_on(statement, func)
-                        for name in walk(test)
-                        if isinstance(name, ast.Name)
-                        and keycolumns.is_parameter(func, name.id)
-                        and not C._rebinds(func, name.id)
-                    }
-                )
+                self._tested[(owner, id(statement))] = C.tested_parameters(statement, func)
             tested = self._tested[(owner, id(statement))]
             if not tested:
                 continue

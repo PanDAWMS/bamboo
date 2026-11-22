@@ -2490,6 +2490,28 @@ def _held_by_ifs(node: ast.AST, func: ast.AST) -> bool:
     return parent is func
 
 
+def tested_parameters(statement: ast.AST, func: ast.AST) -> list[str]:
+    """The parameters of *func* the tests deciding whether it runs *statement* read (:func:`pathcond.tests_on`), and
+    that *func* never binds again (:func:`_rebinds`): what a call hands one is what the test reads, so the constants
+    a route hands it (:meth:`Calls.route_constant`) can rule *statement* out (:func:`pathcond.ruled_out_by`)."""
+    arguments = getattr(func, "args", None)
+    if arguments is None:
+        return []
+    parameters = {
+        one.arg
+        for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg)
+        if one is not None
+    }
+    return sorted(
+        {
+            name.id
+            for test in pathcond.tests_on(statement, func)
+            for name in walk(test)
+            if isinstance(name, ast.Name) and name.id in parameters and not _rebinds(func, name.id)
+        }
+    )
+
+
 def _rebinds(func: ast.AST, name: str) -> bool:
     """Whether *func*'s own body binds *name* anywhere -- so a parameter's value may not be the one handed in.
 

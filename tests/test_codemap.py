@@ -25309,3 +25309,85 @@ def test_a_log_file_is_written_by_the_services_whose_processes_import_its_logger
         "panda-datasetManager.log": (["server"], "pandaserver/daemons/datasetManager.py", []),
         "panda-JediMsgProcessor.log": (["jedi", "server"], "pandajedi/jediorder/JediMsgProcessor.py", []),
     }
+
+
+_GATED_HOPS = '''
+class Maker:
+    def gen(self, jediTaskID):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        taskSpec.status = "ready"
+        return taskSpec
+
+    def store(self, spec: JediTaskSpec, jediTaskID, bulk=False):
+        if bulk:
+            self.bulk_store(spec, jediTaskID)
+        else:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": jediTaskID}, ["registered"])  # one by one
+
+    def bulk_store(self, spec: JediTaskSpec, jediTaskID):
+        self.late_store(spec, jediTaskID, now=False)
+
+    def late_store(self, spec: JediTaskSpec, jediTaskID, now=True):
+        if now:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": jediTaskID}, ["registered"])  # late
+
+
+class Runner:
+    def run(self, jediTaskID):
+        maker = Maker()
+        made = maker.gen(jediTaskID)  # gen bulk
+        maker.store(made, jediTaskID, bulk=True)  # bulk
+
+
+class Single:
+    def run(self, jediTaskID):
+        maker = Maker()
+        made = maker.gen(jediTaskID)  # gen single
+        maker.store(made, jediTaskID)  # single
+'''
+
+
+def test_a_hop_down_says_the_tests_its_writes_run_under_and_what_the_constants_handed_rule_out(tmp_path):
+    """``JobGenerator`` hands ``storeJobs`` ``bulk_job_insert=True``, so the per-job insert under ``if not
+    bulk_job_insert:`` never persists its jobs, and ``bulk_insert_new_jobs`` hands ``insertNewJob``
+    ``no_late_bulk_exec=False``, so the write under ``if no_late_bulk_exec:`` does not run on that way: each kept
+    write says the tests its call runs under and whether the constants the hop's calls hand rule it out, and a hop
+    whose call they rule out says which call."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _GATED_HOPS,
+        rel,
+        more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY},
+    )
+    lines = _GATED_HOPS.split("\n")
+    at = {
+        text: f"{rel}:{next(n for n, line in enumerate(lines, 1) if text in line)}"
+        for text in ("# gen bulk", "# gen single", "# bulk", "# single", "self.bulk_store(", "self.late_store(")
+    }
+    one_by_one = next(n for n, line in enumerate(lines, 1) if "# one by one" in line)
+    late = next(n for n, line in enumerate(lines, 1) if "# late" in line)
+    (record,) = [one for one in froms if one.unread == KEY_RETURNED and one.owner.endswith("::gen")]
+    handed = {
+        tuple(hop.via): (
+            hop.owner.rpartition("::")[2],
+            hop.ruled_out_at,
+            [(w.statement, w.under, w.ruled_out) for w in hop.persisted],
+        )
+        for hop in record.kept_hops
+        if hop.way == HOP_HANDED
+    }
+    bulk, single = at["# gen bulk"], at["# gen single"]
+    assert handed == {
+        (bulk, at["# bulk"]): ("store", "", [(one_by_one, ["not (bulk)"], True)]),
+        (bulk, at["# bulk"], at["self.bulk_store("]): ("bulk_store", "", []),
+        (bulk, at["# bulk"], at["self.bulk_store("], at["self.late_store("]): ("late_store", "", [(late, ["now"], True)]),
+        (single, at["# single"]): ("store", "", [(one_by_one, ["not (bulk)"], False)]),
+        (single, at["# single"], at["self.bulk_store("]): ("bulk_store", at["self.bulk_store("], []),
+        (single, at["# single"], at["self.bulk_store("], at["self.late_store("]): (
+            "late_store",
+            at["self.bulk_store("],
+            [(late, ["now"], True)],
+        ),
+    }

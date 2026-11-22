@@ -47,6 +47,7 @@ from bamboo.codemap.lowlink import Lowlink
 from bamboo.codemap.models import (
     Anchor,
     Branch,
+    CallWay,
     JunctionNode,
     Reach,
     ReachCall,
@@ -2634,6 +2635,14 @@ def _reads_self(value: ast.expr) -> bool:
     )
 
 
+def _call_condition(call: ast.AST) -> list[str]:
+    """The tests *call*'s statement runs under (:func:`pathcond.arm_condition`); none where it is in no statement."""
+    statement = call if isinstance(call, ast.stmt) else next(
+        (one for one in pathcond.ancestors(call) if isinstance(one, ast.stmt)), None
+    )
+    return pathcond.arm_condition(statement) if statement is not None else []
+
+
 class _Row:
     """One function's record while it is read: one row per way a call goes, with every line; holes deduplicated, assumptions per call."""
 
@@ -2657,7 +2666,7 @@ class _Row:
         held = self.calls.get(key)
         line = cast("ast.stmt | ast.expr", call).lineno  # a call, a store or a with: each has its line
         if held is None:
-            self.calls[key] = ReachCall(
+            held = self.calls[key] = ReachCall(
                 line=line,
                 lines=[line],
                 callee=_cut(callee),
@@ -2670,6 +2679,12 @@ class _Row:
         elif line not in held.lines:
             held.lines.append(line)
             held.lines.sort()
+        else:
+            return
+        tests = _call_condition(call)
+        if tests:
+            held.conditions.append(CallWay(line=line, path_condition=tests))
+            held.conditions.sort(key=lambda one: one.line)
 
     def hole(self, call: ast.Call, why: str, for_classes: list[str]) -> None:
         key = (call.lineno, _cut(call.func), why, tuple(for_classes))

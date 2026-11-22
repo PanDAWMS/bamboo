@@ -2021,3 +2021,37 @@ def test_a_value_declared_a_collection_is_a_builtin_as_a_sequence_is(tmp_path):
         ("builtin", "defaultdict"),
         ("builtin", "frozenset"),
     ]
+
+
+def test_each_line_of_a_call_says_the_tests_it_runs_under(tmp_path):
+    """``archiveJob`` calls ``propagateResultToJEDI`` under ``if to_propagate:``, past ``if cloning: return``; its
+    history call runs past the exit only; the one ``archive`` makes first runs under no test."""
+    record = _record(
+        tmp_path,
+        jobs=(
+            "def propagate(job):\n"
+            "    pass\n"
+            "def record(job):\n"
+            "    pass\n"
+            "def archive(job, use_jedi):\n"
+            "    record(job)\n"
+            "    to_propagate = True\n"
+            "    if use_jedi and job.es:\n"
+            "        if job.status == 'merging':\n"
+            "            to_propagate = False\n"
+            "    if job.cloning:\n"
+            "        return\n"
+            "    if to_propagate:\n"
+            "        propagate(job)\n"
+            "    record(job)\n"
+        ),
+    )
+
+    calls = {call.to: call for call in record.rows["pkg/jobs.py::archive"].calls}
+    propagated = calls["pkg/jobs.py::propagate"]
+    assert [(way.line, way.path_condition) for way in propagated.conditions] == [
+        (14, ["to_propagate", "not (job.cloning)"])
+    ]
+    recorded = calls["pkg/jobs.py::record"]
+    assert recorded.lines == [6, 15]
+    assert [(way.line, way.path_condition) for way in recorded.conditions] == [(15, ["not (job.cloning)"])]

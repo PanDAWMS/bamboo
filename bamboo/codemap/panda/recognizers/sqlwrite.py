@@ -82,6 +82,7 @@ from bamboo.codemap.calls import (
     own_nodes,
     receiver_parameter,
     spells,
+    tested_parameters,
 )
 from bamboo.codemap.models import (
     CALL_READING_ROUTE,
@@ -9718,7 +9719,13 @@ def _persisting(
                 if ast.unparse(one) == spelled
             ]
             if any(path[:1] in fields for one in objects for path in carry.held(one, taker)):
-                persisted[(writer.statement, writer.object)] = KeptWrite(statement=writer.statement, object=writer.object)
+                if (writer.statement, writer.object) not in persisted:
+                    statement = _statement_of(taker)
+                    kept = KeptWrite(
+                        statement=writer.statement, object=writer.object, under=pathcond.arm_condition(statement)
+                    )
+                    kept._taker = (statement, func)
+                    persisted[(writer.statement, writer.object)] = kept
                 taken.add(id(taker))
     return [persisted[one] for one in sorted(persisted)], taken
 
@@ -9758,14 +9765,31 @@ def _down_hops(
     hops: list[KeptHop] = []
     seen: set[tuple] = set()
     calls_seen: set[tuple] = set()
-    queue = deque((via, file, carry, calls, KEPT_DEPTH) for via, file, carry, calls in starts)
+    Queued = tuple[list[str], str, _PathCarry, list[tuple[ast.Call, Placed]], int, tuple[CallSite, ...], Optional[Target], str]
+    queue: deque[Queued] = deque(
+        (via, file, carry, calls, KEPT_DEPTH, (), None, "") for via, file, carry, calls in starts
+    )
     while queue:
-        via, file, carry, calls, depth = queue.popleft()
+        via, file, carry, calls, depth, route, entered, closed = queue.popleft()
         for call, placed in calls:
             at = [*via, f"{file}:{call.lineno}"]
+            site = CallSite(file, carry.func, call)
+            shut = closed or (
+                f"{file}:{call.lineno}" if entered is not None and _ruled_out_on(reading, call, entered, route) else ""
+            )
+            down = (*route, site)
             for target in placed.targets:
                 given = reading.given(carry, call, placed, target, False)
-                key = (target.file, getattr(target.func, "lineno", 0), frozenset(given.items()))
+                constants = _hop_constants(reading, target, down)
+                # Read again where the constants the route hands its tests differ, or where the route is shut: a
+                # hop's ruled_out_at and its writes' ruled_out are the route's, not the function's.
+                key = (
+                    target.file,
+                    getattr(target.func, "lineno", 0),
+                    frozenset(given.items()),
+                    frozenset((name, repr(value)) for name, value in constants.items()),
+                    bool(shut),
+                )
                 if (id(call), key) in calls_seen:
                     continue
                 calls_seen.add((id(call), key))
@@ -9774,7 +9798,11 @@ def _down_hops(
                 if not given or depth <= 0:
                     hops.append(
                         KeptHop(
-                            way=HOP_HANDED, via=at, owner=target.owner, open=KEPT_TOO_DEEP if given else KEPT_NOT_A_NAME
+                            way=HOP_HANDED,
+                            via=at,
+                            owner=target.owner,
+                            open=KEPT_TOO_DEEP if given else KEPT_NOT_A_NAME,
+                            ruled_out_at=shut,
                         )
                     )
                     continue
@@ -9804,13 +9832,58 @@ def _down_hops(
                             via=at,
                             owner=target.owner,
                             held=held,
-                            persisted=persisted,
+                            persisted=[_ruled_write(one, constants) for one in persisted],
                             handed_to=sorted({one.owner for _call, landed in onward for one in landed.targets}),
+                            ruled_out_at=shut,
                         )
                     )
                 if onward and first:
-                    queue.append((at, target.file, inner, onward, depth - 1))
+                    queue.append((at, target.file, inner, onward, depth - 1, down, target, shut))
     return hops
+
+
+def _hop_constants(reading: _Reading, target: Target, down: tuple[CallSite, ...]) -> dict[str, object]:
+    """The constants the calls *down* (the call into *target* last) hand *target*'s parameters its tests read and it
+    never binds again (:func:`_route_constants`, outward through forwarders)."""
+    return _route_constants(reading.calls, target, tuple(reversed(down)), set(_function_tested(target.func)))
+
+
+def _function_tested(func: ast.AST) -> list[str]:
+    """The parameters any ``if`` or ``while`` test of *func*'s own reads that *func* never binds again."""
+    held = getattr(func, "_kept_tested", None)
+    if held is None:
+        held = sorted(
+            {
+                name
+                for node in own_nodes(func)
+                if isinstance(node, (ast.If, ast.While))
+                for name in tested_parameters(node.body[0], func)
+            }
+        )
+        try:
+            func._kept_tested = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return held
+
+
+def _ruled_out_on(reading: _Reading, call: ast.Call, entered: Target, route: tuple[CallSite, ...]) -> bool:
+    """Whether the constants the calls *route* (the call into *entered* last) hand rule *call* out in *entered*."""
+    constants = _hop_constants(reading, entered, route)
+    return bool(constants) and pathcond.ruled_out_by(_statement_of(call), entered.func, constants)
+
+
+def _ruled_write(kept: KeptWrite, constants: dict[str, object]) -> KeptWrite:
+    """*kept* as a hop reached with *constants* reads it: ruled out where they decide a test against its call."""
+    taker = kept._taker
+    if not constants or taker is None:
+        return kept
+    statement, func = taker
+    if not pathcond.ruled_out_by(statement, func, constants):
+        return kept
+    copied = kept.model_copy(update={"ruled_out": True})
+    copied._taker = taker
+    return copied
 
 
 #: The order a statement's why is told in where several of its key columns are new.

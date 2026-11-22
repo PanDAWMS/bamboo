@@ -15,6 +15,8 @@ from bamboo.codemap.models import (
     COPY_BEFORE,
     COPY_ROW,
     COPY_UNREAD,
+    HANDED_DEFAULT,
+    HANDED_EXPRESSION,
     HISTORY_AFTER,
     HISTORY_BEFORE,
     HISTORY_CARRIES_OWN,
@@ -37,6 +39,7 @@ from bamboo.codemap.models import (
     JunctionNode,
     KeyStop,
     MapFragment,
+    RunHanded,
     RunKey,
     RunRef,
     SkeletonHole,
@@ -3461,3 +3464,48 @@ def test_a_mark_made_from_parts_says_each_way_s_text_and_values(tmp_path: Path) 
     ]
     (named,) = keys[_line(MADE_STRINGS, "M7")]
     assert named.made == [] and any(stop.what == "a value made from parts" for stop in named.stops)
+
+
+GETTER = """\
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+
+_logger = None
+
+
+def get_tasks(vo, target_tasks=None):
+    if target_tasks:
+        log = MsgWrapper(_logger, f"jediTasks={target_tasks}")  # G0
+    else:
+        log = MsgWrapper(_logger, f"vo={vo}")  # G1
+    log.debug("start")
+
+
+def periodic(vo):
+    get_tasks(vo)  # G2
+
+
+def on_message(vo, tasks):
+    get_tasks(vo, target_tasks=tasks)  # G3
+
+
+def once(vo):
+    get_tasks(vo, [1, 2])  # G4
+"""
+
+
+def test_a_run_says_the_tests_it_starts_under_and_what_each_call_hands_them(tmp_path: Path) -> None:
+    """``getTasksToBeProcessed_JEDI``'s two marks start under ``if target_tasks:`` and its else; the periodic call
+    leaves ``target_tasks`` to its default ``None`` and so never starts the first, the message's hands its own."""
+    fragment = _build(tmp_path, [], getter=GETTER)
+    prints = {node.owner: node for node in fragment.function_prints}
+    runs = {run.line: run for run in prints["pkg/getter.py::get_tasks"].runs}
+    targeted, plain = runs[_line(GETTER, "G0")], runs[_line(GETTER, "G1")]
+    assert targeted.path_condition == ["target_tasks"]
+    assert plain.path_condition == ["not (target_tasks)"]
+    periodic, message, once = (f"pkg/getter.py:{_line(GETTER, marker)}" for marker in ("G2", "G3", "G4"))
+    assert [(call.at, call.handed, call.ruled_out) for call in targeted.calls] == [
+        (periodic, [RunHanded(parameter="target_tasks", value="None", how=HANDED_DEFAULT)], True),
+        (message, [RunHanded(parameter="target_tasks", value="tasks", how=HANDED_EXPRESSION)], False),
+        (once, [RunHanded(parameter="target_tasks", value="[1, 2]", how=HANDED_EXPRESSION)], False),
+    ]
+    assert [(call.at, call.ruled_out) for call in plain.calls] == [(periodic, False), (message, False), (once, True)]
