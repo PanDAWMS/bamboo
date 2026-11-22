@@ -167,6 +167,7 @@ from bamboo.codemap.models import (
     BIND_ALIAS,
     BIND_FILL,
     BIND_RESULT,
+    HANDED_BOUND,
     HANDED_DEFAULT,
     HANDED_EXPRESSION,
     HANDED_LITERAL,
@@ -672,49 +673,83 @@ class _Reader:
         return RunStart(**common, mark=mark, key=key)
 
     def _run_calls(self, file: str, func: ast.AST, statement: ast.stmt) -> list[RunCall]:
-        """Each placed call of *func* and what it hands the parameters the tests *statement* runs under read.
+        """Each route of calls into *func* and what it hands the parameters the tests *statement* runs under read.
 
-        Only a parameter *func* never binds again: what a call hands it is what the test reads.  The constants the
-        call's route hands (:meth:`Calls.route_constant`, outward through forwarders) rule the binding out where
-        they decide a test against it (:func:`pathcond.ruled_out_by`).
+        A route goes out through each forwarder handing one of its own parameters on (:meth:`Calls.routes`), so
+        ``JediTaskBuffer``'s ``getTasksToBeProcessed_JEDI`` is no caller of its own: the ``JobGenerator`` and the
+        message processors behind it are.  A parameter the function binds again holds what it was handed where the
+        route's constants rule every such binding out (:meth:`Calls.bound_again`: ``target_tasks = simTasks`` under
+        ``if simTasks is not None`` on a route leaving ``simTasks`` to ``None``), and what the one binding the
+        constants say runs gives otherwise (:meth:`Calls.bound_on_route`).  The constants rule the binding of the
+        run out where they decide a test against it (:func:`pathcond.ruled_out_by`).
         """
-        tested = C.tested_parameters(statement, func)
-        if not tested:
+        parameters = C.parameter_names(func)
+        names = sorted(
+            {
+                name.id
+                for test in pathcond.tests_on(statement, func)
+                for name in walk(test)
+                if isinstance(name, ast.Name) and name.id in parameters
+            }
+        )
+        if not names:
             return []
         owned = self.types.method_class(file, func)
         target = C.Target(file, func, owned[1] if owned else None)
-        arguments = func.args  # type: ignore[attr-defined]
-        defaults = {id(one) for one in [*arguments.defaults, *arguments.kw_defaults] if one is not None}
+        routes, _missed = self.calls.routes(target)
         found: list[RunCall] = []
-        for site in self.calls.callers(target):
-            handed = self.calls.handed(site, target)
+        for route in routes:
             given: list[RunHanded] = []
-            for name in tested:
-                value = handed.get(name)
-                if value is None:
-                    given.append(RunHanded(parameter=name, how=HANDED_UNKNOWN))
+            constants: dict[str, object] = {}
+            for name in names:
+                if self.calls.bound_again(name, target, route.sites):
+                    constant = self.calls.bound_on_route(name, target, route.sites, statement)
+                    if constant is C.UNSET:
+                        given.append(RunHanded(parameter=name, how=HANDED_UNKNOWN))
+                        continue
+                    constants[name] = constant
+                    given.append(RunHanded(parameter=name, value=repr(constant), how=HANDED_BOUND))
                     continue
-                how = (
-                    HANDED_DEFAULT
-                    if id(value) in defaults
-                    else HANDED_LITERAL
-                    if isinstance(value, ast.Constant)
-                    else HANDED_EXPRESSION
-                )
-                given.append(RunHanded(parameter=name, value=ast.unparse(value), how=how))
-            constants = {
-                name: constant
-                for name in tested
-                if (constant := self.calls.route_constant(name, target, (site,))) is not C.UNSET
-            }
+                given.append(self._written(name, target, route))
+                if (constant := self.calls.route_constant(name, target, route.sites)) is not C.UNSET:
+                    constants[name] = constant
             found.append(
                 RunCall(
-                    at=f"{site.file}:{site.call.lineno}",
+                    at=route.chain[0],
+                    chain=list(route.chain),
                     handed=given,
                     ruled_out=bool(constants) and pathcond.ruled_out_by(statement, func, constants),
                 )
             )
-        return sorted(found, key=lambda one: (one.at.rsplit(":", 1)[0], int(one.at.rsplit(":", 1)[1])))
+        return sorted(found, key=lambda one: [(at.rsplit(":", 1)[0], int(at.rsplit(":", 1)[1])) for at in one.chain])
+
+    def _written(self, name: str, target: C.Target, route: C.Route) -> RunHanded:
+        """What *route* hands *target*'s parameter *name*, read at the call it is written at: out through each call
+        handing on its own function's parameter unchanged, as :meth:`Calls.routes` follows a route."""
+        for index, site in enumerate(route.sites):
+            if name not in self.calls.filled(site, target):
+                default = _default_of(target.func, name)
+                return RunHanded(
+                    parameter=name,
+                    value=ast.unparse(default) if default is not None else "",
+                    how=HANDED_DEFAULT if default is not None else HANDED_UNKNOWN,
+                    at=f"{site.file}:{site.call.lineno}",
+                )
+            value = self.calls.handed(site, target).get(name)
+            at = f"{site.file}:{site.call.lineno}"
+            if value is None:
+                return RunHanded(parameter=name, how=HANDED_UNKNOWN, at=at)
+            if (
+                isinstance(value, ast.Name)
+                and index + 1 < len(route.sites)
+                and value.id in C.parameter_names(site.func)
+            ):
+                owned = self.types.method_class(site.file, site.func)
+                name, target = value.id, C.Target(site.file, site.func, owned[1] if owned else None)
+                continue
+            how = HANDED_LITERAL if isinstance(value, ast.Constant) else HANDED_EXPRESSION
+            return RunHanded(parameter=name, value=ast.unparse(value), how=how, at=at)
+        return RunHanded(parameter=name, how=HANDED_UNKNOWN)
 
     def _key(
         self,
@@ -2753,6 +2788,21 @@ def _binding_line(node: ast.AST) -> int:
     """The line of the statement holding *node*: a run's line is its binding statement's (:attr:`RunStart.line`)."""
     statement = mustprints._statement_of(node)
     return statement.lineno if statement is not None else node.lineno  # type: ignore[attr-defined]
+
+
+def _default_of(func: ast.AST, name: str) -> Optional[ast.expr]:
+    """The default *func* states for its parameter *name*; ``None`` where it states none."""
+    arguments = getattr(func, "args", None)
+    if arguments is None:
+        return None
+    positional = [*arguments.posonlyargs, *arguments.args]
+    for parameter, default in zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults, strict=True):
+        if parameter.arg == name:
+            return cast(ast.expr, default)
+    for parameter, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
+        if parameter.arg == name:
+            return cast(Optional[ast.expr], kw_default)
+    return None
 
 
 def _on_self(node: ast.expr) -> bool:

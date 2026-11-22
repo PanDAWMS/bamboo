@@ -8689,15 +8689,33 @@ HANDED_LITERAL = "literal"
 HANDED_DEFAULT = "default"
 HANDED_EXPRESSION = "expression"
 HANDED_UNKNOWN = "unknown"
+#: The function binds the parameter again before the test on the call's route, and *value* is what that binding gives.
+HANDED_BOUND = "bound again"
 
 
 class RunHanded(BaseModel):
     """What one call hands a parameter the tests a run starts under read."""
 
     parameter: str
-    value: str = Field(default="", description="The expression as source: the call's, or the default's; empty where unknown.")
+    value: str = Field(
+        default="",
+        description=(
+            "The expression as source where it is written -- the call's, or the default's -- or the constant a "
+            "binding again gives (``repr``); empty where unknown."
+        ),
+    )
     how: str = Field(
-        description=f"``{HANDED_LITERAL}``, ``{HANDED_DEFAULT}``, ``{HANDED_EXPRESSION}`` or ``{HANDED_UNKNOWN}``."
+        description=(
+            f"``{HANDED_LITERAL}``, ``{HANDED_DEFAULT}``, ``{HANDED_EXPRESSION}``, ``{HANDED_BOUND}`` or "
+            f"``{HANDED_UNKNOWN}``."
+        )
+    )
+    at: str = Field(
+        default="",
+        description=(
+            "The call of the route the value is written at, ``file:line``: past each forwarder handing its own "
+            "parameter on unchanged; the call into the function where it is left to the default."
+        ),
     )
 
 
@@ -8709,7 +8727,14 @@ class RunCall(BaseModel):
     (*ruled_out*), while the message processors' calls hand a list.
     """
 
-    at: str = Field(description="The call, ``file:line``.")
+    at: str = Field(description="The call placed at the function, ``file:line``: the route's first.")
+    chain: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The route's calls, ``file:line``, the call into the function first, out through each forwarder handing "
+            "one of its own parameters on (:meth:`bamboo.codemap.calls.Calls.routes`)."
+        ),
+    )
     handed: list[RunHanded] = Field(default_factory=list, description="One per parameter the run's tests read.")
     ruled_out: bool = Field(
         default=False,
@@ -8762,8 +8787,8 @@ class RunStart(BaseModel):
     calls: list[RunCall] = Field(
         default_factory=list,
         description=(
-            "Each placed call of :attr:`at`, where *path_condition* reads a parameter the function never binds "
-            "again; empty otherwise."
+            "Each route of calls into :attr:`at`, where *path_condition* reads one of its parameters; empty "
+            "otherwise."
         ),
     )
 

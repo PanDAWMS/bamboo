@@ -15,6 +15,7 @@ from bamboo.codemap.models import (
     COPY_BEFORE,
     COPY_ROW,
     COPY_UNREAD,
+    HANDED_BOUND,
     HANDED_DEFAULT,
     HANDED_EXPRESSION,
     HISTORY_AFTER,
@@ -3472,7 +3473,9 @@ from pandajedi.jedicore.MsgWrapper import MsgWrapper
 _logger = None
 
 
-def get_tasks(vo, target_tasks=None):
+def get_tasks(vo, target_tasks=None, sim_tasks=None):
+    if sim_tasks is not None:
+        target_tasks = sim_tasks
     if target_tasks:
         log = MsgWrapper(_logger, f"jediTasks={target_tasks}")  # G0
     else:
@@ -3480,32 +3483,39 @@ def get_tasks(vo, target_tasks=None):
     log.debug("start")
 
 
+def forward(vo, target_tasks=None):
+    return get_tasks(vo, target_tasks=target_tasks)  # G5
+
+
 def periodic(vo):
     get_tasks(vo)  # G2
 
 
 def on_message(vo, tasks):
-    get_tasks(vo, target_tasks=tasks)  # G3
+    forward(vo, tasks)  # G3
 
 
-def once(vo):
-    get_tasks(vo, [1, 2])  # G4
+def dry_run(vo):
+    get_tasks(vo, sim_tasks=[1, 2])  # G4
 """
 
 
 def test_a_run_says_the_tests_it_starts_under_and_what_each_call_hands_them(tmp_path: Path) -> None:
-    """``getTasksToBeProcessed_JEDI``'s two marks start under ``if target_tasks:`` and its else; the periodic call
-    leaves ``target_tasks`` to its default ``None`` and so never starts the first, the message's hands its own."""
+    """``getTasksToBeProcessed_JEDI``'s two marks start under ``if target_tasks:`` and its else.  The periodic call
+    leaves ``target_tasks`` to its default ``None`` and never starts the first; the message's goes through a
+    forwarder handing its own parameter on, and is read where the value is written; the dry run's hands
+    ``sim_tasks``, which binds ``target_tasks`` again to a list display, and never starts the second."""
     fragment = _build(tmp_path, [], getter=GETTER)
     prints = {node.owner: node for node in fragment.function_prints}
     runs = {run.line: run for run in prints["pkg/getter.py::get_tasks"].runs}
     targeted, plain = runs[_line(GETTER, "G0")], runs[_line(GETTER, "G1")]
-    assert targeted.path_condition == ["target_tasks"]
-    assert plain.path_condition == ["not (target_tasks)"]
-    periodic, message, once = (f"pkg/getter.py:{_line(GETTER, marker)}" for marker in ("G2", "G3", "G4"))
-    assert [(call.at, call.handed, call.ruled_out) for call in targeted.calls] == [
-        (periodic, [RunHanded(parameter="target_tasks", value="None", how=HANDED_DEFAULT)], True),
-        (message, [RunHanded(parameter="target_tasks", value="tasks", how=HANDED_EXPRESSION)], False),
-        (once, [RunHanded(parameter="target_tasks", value="[1, 2]", how=HANDED_EXPRESSION)], False),
+    assert targeted.path_condition == ["target_tasks  [target_tasks := sim_tasks]"]
+    assert plain.path_condition == ["not (target_tasks)  [target_tasks := sim_tasks]"]
+    forward, periodic, message, dry = (f"pkg/getter.py:{_line(GETTER, marker)}" for marker in ("G5", "G2", "G3", "G4"))
+    assert [(call.chain, call.handed, call.ruled_out) for call in targeted.calls] == [
+        ([forward, message], [RunHanded(parameter="target_tasks", value="tasks", how=HANDED_EXPRESSION, at=message)], False),
+        ([periodic], [RunHanded(parameter="target_tasks", value="None", how=HANDED_DEFAULT, at=periodic)], True),
+        ([dry], [RunHanded(parameter="target_tasks", value="[..., ...]", how=HANDED_BOUND)], False),
     ]
-    assert [(call.at, call.ruled_out) for call in plain.calls] == [(periodic, False), (message, False), (once, True)]
+    assert [call.at for call in targeted.calls] == [forward, periodic, dry]
+    assert [(call.chain[-1], call.ruled_out) for call in plain.calls] == [(message, False), (periodic, False), (dry, True)]

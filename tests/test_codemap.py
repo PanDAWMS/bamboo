@@ -25321,12 +25321,14 @@ class Maker:
 
     def store(self, spec: JediTaskSpec, jediTaskID, bulk=False):
         if bulk:
-            self.bulk_store(spec, jediTaskID)
+            self.bulk_store(spec, jediTaskID, {})
         else:
             self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": jediTaskID}, ["registered"])  # one by one
 
-    def bulk_store(self, spec: JediTaskSpec, jediTaskID):
-        self.late_store(spec, jediTaskID, now=False)
+    def bulk_store(self, spec: JediTaskSpec, jediTaskID, extra):
+        new = {"now": False}
+        extra.update(new)
+        self.late_store(spec, jediTaskID, **extra)
 
     def late_store(self, spec: JediTaskSpec, jediTaskID, now=True):
         if now:
@@ -25391,3 +25393,45 @@ def test_a_hop_down_says_the_tests_its_writes_run_under_and_what_the_constants_h
             [(late, ["now"], True)],
         ),
     }
+
+
+_DELETING = '''
+class TaskModule:
+    def kill_unused(self, pandaID):
+        comment = " /* kill */"
+        sqlDJS = "SELECT PandaID FROM ATLAS_PANDA.{0} WHERE PandaID=:PandaID"
+        sqlDJD = "DELETE FROM ATLAS_PANDA.{0} WHERE PandaID=:PandaID"
+        for tableName in ["jobsActive4", "jobsDefined4"]:
+            varMap = {}
+            varMap[":PandaID"] = pandaID
+            self.cur.execute(sqlDJS.format(tableName) + comment, varMap)  # SELECT
+            varMap = {}
+            varMap[":PandaID"] = pandaID
+            self.cur.execute(sqlDJD.format(tableName) + comment, varMap)  # DELETE
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsArchived4 WHERE PandaID=:PandaID", {":PandaID": pandaID})  # PLAIN
+'''
+
+
+def test_a_delete_names_the_rows_it_removes_as_a_write_names_its_row(tmp_path):
+    """``killUnusedEventServiceConsumers`` deletes the job's row from the table it was found in, ``DELETE FROM
+    ATLAS_PANDA.{0} WHERE PandaID=:PandaID`` for each of two tables, and a literal ``DELETE`` names one: each is a key
+    record of its table and term, as the ``SELECT`` beside it is, and writes no column."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _DELETING})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list[KeyFrom] = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+    lines = _DELETING.split("\n")
+
+    def at(text: str) -> int:
+        return next(number for number, line in enumerate(lines, 1) if line.endswith(text))
+
+    found = sorted((one.statement, one.table, one.term, one.writes) for one in froms if one.owner.endswith("::kill_unused"))
+    assert found == [
+        (at("# DELETE"), "jobsActive4", "PandaID=:PandaID", {}),
+        (at("# DELETE"), "jobsDefined4", "PandaID=:PandaID", {}),
+        (at("# PLAIN"), "jobsArchived4", "PandaID=:PandaID", {}),
+    ]
+    assert not [j for j in junctions if j.owner.endswith("::kill_unused")]

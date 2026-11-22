@@ -139,7 +139,7 @@ def assigns_in(fragment: str) -> list[tuple[str, ColumnValue]]:
 class SqlWrite(BaseModel):
     """One ``UPDATE ... SET`` or ``INSERT``, as far as it could be read."""
 
-    kind: str = Field(..., description="update | insert")
+    kind: str = Field(..., description="update | insert | delete (:func:`deleted`, never from :func:`writes`)")
     table: str = Field(..., description="Table name, schema stripped.")
     columns: dict[str, ColumnValue] = Field(
         default_factory=dict,
@@ -995,7 +995,7 @@ def _conjunct_spans(tokens: list, lo: int, hi: int) -> list[tuple[int, int]]:
 
 
 def _guards(
-    node: exp.Update, sql: str, tokens: list, written: set[str]
+    node: exp.Update | exp.Delete, sql: str, tokens: list, written: set[str]
 ) -> Optional[
     tuple[
         dict[str, str],
@@ -1233,6 +1233,27 @@ def writes(sql: str) -> list[SqlWrite]:
         return _writes_in_text(plain(sql))
     columns = {name: value for name, _end, value in pairs}
     return [SqlWrite(kind="insert", table=table, columns=columns)] if columns and table is not None else []
+
+
+def deleted(sql: str) -> list[SqlWrite]:
+    """The ``DELETE`` in *sql* as a :class:`SqlWrite` of kind ``delete``: no columns, every ``WHERE`` term on a column
+    of the row a key (:attr:`SqlWrite.keys`, ``key_lists``, ``key_holes``), read as :func:`writes` reads an
+    ``UPDATE``'s.  The rows it removes are named as a write's: ``killUnusedEventServiceConsumers``' ``DELETE FROM
+    ATLAS_PANDA.{0} WHERE PandaID=:PandaID``.  Kept apart from :func:`writes`, whose readers take a write's columns;
+    empty where *sql* is no ``DELETE`` read so."""
+    tree = parsed(sql).tree
+    while isinstance(tree, exp.Subquery):
+        tree = tree.this
+    if not isinstance(tree, exp.Delete):
+        return []
+    table = _named_table(tree.this, set())
+    if table is None:
+        return []
+    guarded = _guards(tree, sql, _tokens(_source(sql)[0]), set())
+    if guarded is None:
+        return []
+    _preconditions, keys, _spans, key_holes, key_lists = guarded
+    return [SqlWrite(kind="delete", table=table, keys=keys, key_holes=key_holes, key_lists=key_lists)]
 
 
 def unread_columns(sql: str) -> list[tuple[str, str]]:

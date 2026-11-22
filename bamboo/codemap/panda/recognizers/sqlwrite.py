@@ -1678,6 +1678,13 @@ def extract(
                                     wrote, set_froms, func, _owner, run, made_of, statement.table, statement.columns,
                                     module.rel_path, attributor, False,
                                 )
+                # A DELETE names the rows it removes as a write names its row (sqltext.deleted): its key records,
+                # though it writes no column -- no junction, no print of a write.
+                if key_froms is not None:
+                    for statement in sqltext.deleted(run.reading):
+                        spec_class = attributor.class_for_table(statement.table)
+                        for one, lines in _each_call(attributor, func, run, statement, spec_class, settle, {}):
+                            _key_froms(keyed, key_froms, func, one, statement, module.rel_path, lines)
             # The executions nothing was read out of, last: they have no run
             # to hang on, and saying them is what tells "read in full" from
             # "never read".

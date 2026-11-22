@@ -1796,8 +1796,17 @@ class Calls:
         return kept
 
     def handed(self, site: CallSite, target: Target) -> dict[str, Optional[ast.expr]]:
-        """:func:`bind` for *site*, its method read off a class where :meth:`callees` placed it so."""
-        return bind(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        """:func:`bind` for *site*, its method read off a class where :meth:`callees` placed it so; a parameter a
+        ``**`` spread may fill holds the constant the spread mapping certainly holds under its name
+        (:func:`spread_constant`)."""
+        bound = bind(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        spreads = [keyword.value for keyword in site.call.keywords if keyword.arg is None]
+        if not spreads or len(spreads) > 1 or not isinstance(spreads[0], ast.Name):
+            return bound
+        for name, value in bound.items():
+            if value is None and (constant := spread_constant(site.func, site.call, spreads[0].id, name)) is not None:
+                bound[name] = constant
+        return bound
 
     def handed_classes(self, file: str, func: ast.AST, name: str, depth: int) -> Optional[Classes]:
         """The classes every call of *func* hands its parameter *name*, declared ``Any``; ``None`` where one is not declared.
@@ -2463,6 +2472,118 @@ def _on(receivers: dict[str, int]) -> str:
     ranked = sorted(receivers.items(), key=lambda one: (-one[1], one[0]))
     said = ", ".join(f"{receiver} {count}" for receiver, count in ranked[:_RECEIVERS])
     return said + (f", … {len(ranked) - _RECEIVERS} more" if len(ranked) > _RECEIVERS else "")
+
+
+def spread_constant(func: ast.AST, call: ast.Call, mapping: str, key: str) -> Optional[ast.Constant]:
+    """The constant *call*'s ``**mapping`` certainly hands its callee's parameter *key*; ``None`` where unknown.
+
+    ``bulk_insert_new_jobs`` calls ``self.insertNewJob(*args, **kwargs)`` right after ``kwargs.update(new_kwargs)``,
+    ``new_kwargs`` a dict display holding ``"no_late_bulk_exec": False``: whatever ``kwargs`` held before, the
+    parameter is given ``False`` -- a ``*args`` filling it too would be a ``TypeError``.  Read back from *call*
+    through the statements before it in its block: the nearest one touching *mapping* other than by spreading it
+    into a call decides -- an ``update`` with a dict display, or a name bound once to one, holding *key* (a constant,
+    else unknown) or not holding it (read on), or a store at a literal key (*key*: its constant; another: read on);
+    anything else, or none, is unknown.
+    A display's name stored into at another literal key keeps *key*; any other change to it is unknown.
+    """
+    statement: Optional[ast.AST] = call
+    while not isinstance(statement, ast.stmt):
+        statement = getattr(statement, "parent", None)
+        if statement is None:
+            return None
+    block = next(
+        (
+            held
+            for field in ("body", "orelse", "finalbody")
+            if isinstance(held := getattr(getattr(statement, "parent", None), field, None), list)
+            and any(one is statement for one in held)
+        ),
+        None,
+    )
+    if block is None:
+        return None
+    index = next(at for at, one in enumerate(block) if one is statement)
+    for before in reversed(block[:index]):
+        touched = [node for node in walk(before) if isinstance(node, ast.Name) and node.id == mapping]
+        spread = {
+            id(keyword.value)
+            for node in walk(before)
+            if isinstance(node, ast.Call)
+            for keyword in node.keywords
+            if keyword.arg is None
+        }
+        if all(id(node) in spread for node in touched):
+            continue  # untouched, or only spread into a call: the callee gets a new mapping
+        if (
+            isinstance(before, ast.Expr)
+            and isinstance(before.value, ast.Call)
+            and isinstance(before.value.func, ast.Attribute)
+            and before.value.func.attr == "update"
+            and isinstance(before.value.func.value, ast.Name)
+            and before.value.func.value.id == mapping
+            and len(before.value.args) == 1
+            and not before.value.keywords
+            and len(touched) == 1
+        ):
+            held = _display_item(func, before.value.args[0], key)
+            if held is _ABSENT:
+                continue
+            return held if isinstance(held, ast.Constant) else None
+        if (
+            isinstance(before, ast.Assign)
+            and len(before.targets) == 1
+            and isinstance(target := before.targets[0], ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == mapping
+            and isinstance(target.slice, ast.Constant)
+            and len(touched) == 1
+        ):
+            if target.slice.value != key:
+                continue
+            return before.value if isinstance(before.value, ast.Constant) else None
+        return None
+    return None
+
+
+#: :func:`_display_item`'s answer where the display holds no item under the key.
+_ABSENT = object()
+
+
+def _display_item(func: ast.AST, node: ast.expr, key: str) -> object:
+    """The value a dict display -- *node*, or the one display a name of *func* is bound to -- holds under *key*;
+    :data:`_ABSENT` where it holds none; ``None`` where that is not known."""
+    display: Optional[ast.expr] = node
+    if isinstance(node, ast.Name):
+        display = pathcond.single_definition(func, node.id)
+        changes = [
+            one
+            for one in walk(func)
+            if isinstance(one, ast.Subscript)
+            and isinstance(one.value, ast.Name)
+            and one.value.id == node.id
+            and not isinstance(one.ctx, ast.Load)
+        ]
+        if any(not (isinstance(one.slice, ast.Constant) and one.slice.value != key) for one in changes):
+            return None
+        if any(
+            isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == node.id
+            and one.attr in ("update", "setdefault", "pop", "popitem", "clear")
+            for one in walk(func)
+        ):
+            return None
+    if not isinstance(display, ast.Dict) or any(one is None for one in display.keys):
+        return None
+    for item, value in zip(display.keys, display.values, strict=True):
+        if isinstance(item, ast.Constant) and item.value == key:
+            return value
+        if not isinstance(item, ast.Constant):
+            return None
+    return _ABSENT
+
+
+def parameter_names(func: ast.AST) -> set[str]:
+    """*func*'s parameters that a call names or places: positional-only, positional and keyword-only."""
+    return _parameter_names(func)
 
 
 def _parameter_names(func: ast.AST) -> set[str]:

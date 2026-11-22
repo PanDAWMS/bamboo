@@ -4420,3 +4420,36 @@ def test_an_owner_names_a_function_bare_where_its_module_defines_the_name_once_e
         "value",
         "solo",
     ]
+
+
+def test_a_spread_mapping_hands_the_constant_it_certainly_holds_under_a_name():
+    """``bulk_insert_new_jobs`` calls ``insertNewJob(*args, **kwargs)`` right after ``kwargs.update(new_kwargs)``,
+    ``new_kwargs`` a display holding ``"no_late_bulk_exec": False`` and stored into at another key: the spread hands
+    that ``False``.  A store at the key decides too; a statement touching the mapping otherwise says nothing."""
+    from bamboo.codemap import calls as C
+    from bamboo.codemap.pathcond import attach_parents
+
+    text = (
+        "def bulk(self, args, kwargs, more):\n"
+        "    new_kwargs = {'no_late_bulk_exec': False, 'extracted': {}}\n"
+        "    if more:\n"
+        "        new_kwargs['new_jobset_id'] = 1\n"
+        "    kwargs.update(new_kwargs)\n"
+        "    self.insert(*args, **kwargs)\n"
+        "    kwargs['flag'] = True\n"
+        "    self.insert(**kwargs)\n"
+        "    kwargs.pop('flag')\n"
+        "    self.insert(**kwargs)\n"
+    )
+    tree = ast.parse(text)
+    attach_parents(tree)
+    func = tree.body[0]
+    first, second, third = [node for node in ast.walk(func) if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "insert"]
+    held = C.spread_constant(func, first, "kwargs", "no_late_bulk_exec")
+    assert isinstance(held, ast.Constant) and held.value is False
+    assert C.spread_constant(func, first, "kwargs", "new_jobset_id") is None
+    assert C.spread_constant(func, first, "kwargs", "absent") is None
+    flag = C.spread_constant(func, second, "kwargs", "flag")
+    assert isinstance(flag, ast.Constant) and flag.value is True
+    assert C.spread_constant(func, second, "kwargs", "no_late_bulk_exec").value is False
+    assert C.spread_constant(func, third, "kwargs", "no_late_bulk_exec") is None
