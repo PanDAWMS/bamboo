@@ -21270,6 +21270,9 @@ def test_k4a_prime_a_container_the_dump_gives_is_the_value_whole_and_its_parts_a
         pw = lambda steps: [[w.end, w.why, list(w.route)] for w in SR.param_ways("o", "oldStatus", steps=steps)]
         got = {}
         for given in (True, False):
+            # a dump with containers and one without: two dumps (param_ways reads each once)
+            dump = N(given=given)
+            SR.mapdump.fragment = lambda dump=dump: dump
             SR._containers_given = lambda given=given: given
             got[str(given)] = {"whole": pw(()), "elements": pw(("[*]",))}
         print(json.dumps(got))
@@ -22234,6 +22237,49 @@ def test_p10_a_flush_into_a_birth_persists_the_object_as_the_birth_does(tmp_path
     assert got["made"] == [True, True, False, False], got
     assert got["births"] == [["d.py::insertNewJob", 3200]], got
     assert got["flush"] == [True, False, False, False], got
+
+
+def test_a_repeated_reading_is_read_once_and_says_the_same(tmp_path):
+    """Speed (NT-throttled-late's profile, 2026-11-22): three readings each pass asked again with the same answer are
+    read once.  param_ways per arguments and dump, the ways its reading cut said again at each ask (take_cuts says
+    them once, and a later ask must say them as the first did); a function's binding counts kept on its node; a
+    KeyFrom list indexed by bare owner, in the list's order."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rows as R, sources as SR
+        import bamboo.querier.rerun as RR
+
+        reads = []
+        def read(owner, parameter, seen, entered, steps, truth):
+            reads.append((owner, parameter))
+            SR._CUTS.append(f"cut {owner} {parameter}")
+            return [SR.Way(SR.CONSTANT, "'x'", "", ("a.py:1",))]
+        SR._param_ways_read = read
+        mapdump.fragment = lambda: "dump one"
+        first = [w.value for w in SR.param_ways("a.py::f", "p")]
+        cuts_first = SR.take_cuts()
+        again = [w.value for w in SR.param_ways("a.py::f", "p")]
+        cuts_again = SR.take_cuts()
+        mapdump.fragment = lambda: "dump two"
+        SR.param_ways("a.py::f", "p")
+
+        func = ast.parse("def f(a, b, *c):\\n    x = 1\\n    x = 2\\n    try:\\n        pass\\n    except E as e:\\n        a = 3\\n"
+                         "    def g():\\n        x = 4\\n").body[0]
+        counts = [R.binding_count(func, n) for n in ("a", "b", "c", "x", "e", "g", "y")]
+        counts_again = [R.binding_count(func, n) for n in ("a", "x")]
+
+        RR.R.named = lambda owner: owner.replace("C.", "")
+        kfs = [N(owner="m.py::C.f", n=1), N(owner="m.py::g", n=2), N(owner="m.py::f", n=3)]
+        print(json.dumps({"ways": [first, again], "cuts": [cuts_first, cuts_again], "reads": len(reads),
+                          "counts": counts + counts_again, "kfs": [kf.n for kf in RR._kfs_of(kfs, "m.py::C.f")]}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["ways"] == [["'x'"], ["'x'"]], got
+    assert got["cuts"] == [["cut a.py::f p"], ["cut a.py::f p"]], got
+    assert got["reads"] == 2, got  # once per dump
+    assert got["counts"] == [2, 1, 1, 2, 1, 0, 0, 2, 2], got
+    assert got["kfs"] == [1, 3], got
 
 
 def test_p43_an_arm_writing_as_the_row_is_made_is_read_at_the_birth_with_the_run_that_made_it(tmp_path):

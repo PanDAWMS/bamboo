@@ -1088,6 +1088,11 @@ def take_cuts() -> list[str]:
     return got
 
 
+#: ``[the dump read, {param_ways' arguments: (its ways, the cuts its reading said)}]`` -- the dump held so that a new
+#: one is never taken for it
+_WAYS: list = [None, {}]
+
+
 @functools.cache
 def _guarded(fragment_id: int) -> dict[tuple[str, int], list]:
     """The map's GuardFroms by each line on the way to which their test is (``(file, line)``, from their *calls*)."""
@@ -1258,7 +1263,26 @@ def param_ways(owner: str, parameter: str, seen: frozenset = frozenset(), entere
     adder_gen 226, among others.  With *entered*, only the ways that come in by those calls (S4b's (e): the calls the
     run's path entered *owner* by).  *steps* are what the read still takes off the parameter's value (Q2's (c)): each
     source is read with them (:func:`_param_source_ways`).  *truth*: the read takes the value's truth alone (Q6's (a),
-    :func:`truth_only`)."""
+    :func:`truth_only`).
+
+    Read once per arguments and dump, the ways the reading cut (:func:`_cut`, said by :func:`take_cuts`) said again
+    at each ask: NT-throttled-late asked it 9060 times for K-4b's persisted writes, 49 s of ~400 under a profile."""
+    fragment = mapdump.fragment()
+    if _WAYS[0] is not fragment:
+        _WAYS[:] = [fragment, {}]
+    key = (owner, parameter, seen, tuple(entered), tuple(steps), truth)
+    got = _WAYS[1].get(key)
+    if got is None:
+        before = len(_CUTS)
+        ways = _param_ways_read(owner, parameter, seen, tuple(entered), tuple(steps), truth)
+        got = _WAYS[1][key] = (tuple(ways), tuple(_CUTS[before:]))
+    else:
+        _CUTS.extend(got[1])
+    return list(got[0])
+
+
+def _param_ways_read(owner: str, parameter: str, seen: frozenset, entered: tuple[str, ...], steps: tuple[str, ...],
+                     truth: bool) -> list[Way]:
     params, _entries = _callers()
     pf = params.get((owner, parameter))
     if pf is None:

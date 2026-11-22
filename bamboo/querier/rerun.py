@@ -2375,6 +2375,23 @@ def _bare(owner: str) -> str:
     return R.named(owner)
 
 
+#: ``{id(a KeyFrom list): (the list, {bare owner: its records})}`` -- each list held so that its id is never another's
+_BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
+
+
+def _kfs_of(kfs: list, owner: str) -> list:
+    """*kfs*' records whose owner is *owner*'s (by :func:`_bare`), in their order: indexed once per list.
+    ``_selection_false`` and ``_persisted_false`` took them by a scan of every record at each ask (21 M names of
+    NT-throttled-late's ~400 s under a profile)."""
+    got = _BY_OWNER.get(id(kfs))
+    if got is None or got[0] is not kfs:
+        index: dict[str, list] = {}
+        for kf in kfs:
+            index.setdefault(_bare(kf.owner), []).append(kf)
+        got = _BY_OWNER[id(kfs)] = (kfs, index)
+    return got[1].get(_bare(owner), [])
+
+
 def _same_second(a: datetime.datetime, b: datetime.datetime) -> bool:
     """*a* and *b* in one second: a row's value read back (a DATE column, no fraction) and the write the records show
     at 14:20:46.709 are one write."""
@@ -8672,8 +8689,8 @@ class Rerun:
         history = PT.history_of_class(subject.partition(".")[0])
         if fragment is None or history is None:
             return None
-        writes = [kf for kf in getattr(fragment, "key_froms", None) or []
-                  if _bare(kf.owner) == _bare(owner) and line in (kf.writes.get(subject) or [])]
+        writes = [kf for kf in _kfs_of(getattr(fragment, "key_froms", None) or [], owner)
+                  if line in (kf.writes.get(subject) or [])]
         sites = {rs.name: rs for rs in getattr(fragment, "read_sites", None) or []}
         names = [s.name for kf in writes for s in getattr(kf, "sources", None) or [] if s.kind == "rows" and not s.via]
         if not names:
@@ -8718,7 +8735,7 @@ class Rerun:
             return None
         state = states[-1].get("status")
         kfs = key_froms()
-        kept = [kf for kf in kfs if _bare(kf.owner) == _bare(owner) and not getattr(kf, "term", "")
+        kept = [kf for kf in _kfs_of(kfs, owner) if not getattr(kf, "term", "")
                 and getattr(kf, "unread", "") == KEY_KEPT and line in (kf.writes.get(subject) or [])]
         hops = [h for kf in kept for h in getattr(kf, "kept_hops", None) or []]
         if not kept or not hops or any(getattr(h, "open", "") for h in hops):

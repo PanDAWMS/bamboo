@@ -1685,17 +1685,24 @@ def prefix_holes(fn: Function, row: Row, record: Record) -> dict[str, str]:
 
 
 def binding_count(func: ast.AST, name: str) -> int:
-    """How many places in *func* (not in nested defs) bind the bare *name*."""
-    count = 0
-    args = func.args if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-    if args is not None:
-        count += sum(1 for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg] if a is not None and a.arg == name)
-    for node in own_nodes(func):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
-            count += 1
-        elif isinstance(node, ast.ExceptHandler) and node.name == name:
-            count += 1
-    return count
+    """How many places in *func* (not in nested defs) bind the bare *name*.  Counted for every name once and kept on
+    the function's node, as :func:`statement_at` keeps its index: ``which_ran.stable_holes`` asks it of each hole of
+    each pass (NT-throttled-late's 96 passes walked updateTask_JEDI 24255 times, 80 s of its ~400 under a profile)."""
+    counts = getattr(func, "binding_counts", None)
+    if counts is None:
+        counts = {}
+        args = func.args if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        if args is not None:
+            for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
+                if a is not None:
+                    counts[a.arg] = counts.get(a.arg, 0) + 1
+        for node in own_nodes(func):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                counts[node.id] = counts.get(node.id, 0) + 1
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                counts[node.name] = counts.get(node.name, 0) + 1
+        func.binding_counts = counts  # type: ignore[attr-defined]
+    return int(counts.get(name, 0))
 
 
 def reads_bound_once(func: ast.AST, expr: str) -> bool:
