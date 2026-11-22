@@ -20743,11 +20743,12 @@ def _flushed(
     caller: str,
     rel: str = "pandajedi/jediorder/Knight.py",
     more: dict | None = None,
+    table_keys: dict | None = None,
 ):
     """The build's steps a flush call's records come out of, over *caller* and the proxies (and *more* modules): the
     attribute slice's arms, the SQL slice's records of the methods' own statements, the calls' (flush.attach), then
-    their sources and writes and the objects no write persists (sqlwrite.attach_key_sources).
-    ``(KeyFroms, RowKeySources)``."""
+    their sources and writes and the objects no write persists (sqlwrite.attach_key_sources).  *table_keys*, the
+    tables' keys as the schema gives them (an INSERT's records are its key columns').  ``(KeyFroms, RowKeySources)``."""
     modules, calls, record = _keyed_corpus(
         tmp_path,
         {
@@ -20769,7 +20770,7 @@ def _flushed(
     keys: list[RowKeySource] = []
     with (
         sql.across_calls(calls),
-        sqltext.with_schema(None, {}, {}),
+        sqltext.with_schema(None, table_keys or {}, {}),
         _records_held(modules, calls, record),
     ):
         _subjects, junctions, *_rest = sqlwrite.extract(
@@ -21161,6 +21162,126 @@ class Runner:
         self.taskBufferIF.setTaskStatus_JEDI(other, {"jediTaskID": jediTaskID}, self.statusList)
         note(impl.taskSpec)
 '''
+
+
+#: A proxy whose methods write the whole job they are handed: ``activateJob`` a flush too, its INSERT not run on a
+#: dry run; ``archiveJob`` no flush.
+_WHOLE_PROXY = '''
+class JobStandaloneModule:
+    def activateJob(self, job: JobSpec, dryRun=False):
+        if not dryRun:
+            sql1 = f"INSERT INTO ATLAS_PANDA.jobsActive4 ({JobSpec.columnNames()}) "
+            sql1 += JobSpec.bindValuesExpression()
+            self.cur.execute(sql1 + comment, job.valuesMap())
+        sql2 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        self.cur.execute(sql2 + comment, varMap)
+
+    def archiveJob(self, job: JobSpec):
+        sql1 = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) "
+        sql1 += JobSpec.bindValuesExpression()
+        self.cur.execute(sql1 + comment, job.valuesMap())
+'''
+
+_WHOLE_BUFFER = """
+from pandaserver.taskbuffer.db_proxy_mods.job_standalone_module import JobStandaloneModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def activateJobs(self, jobs: list[JobSpec]):
+        proxy = JobStandaloneModule()
+        for job in jobs:
+            proxy.activateJob(job)
+
+    def dryActivate(self, job: JobSpec):
+        proxy = JobStandaloneModule()
+        proxy.activateJob(job, dryRun=True)
+
+    def archive(self, job: JobSpec):
+        proxy = JobStandaloneModule()
+        proxy.archiveJob(job)
+
+
+class Closer:
+    def close(self, task_buffer: TaskBuffer, spec: JobSpec):
+        spec.jobStatus = "closed"
+        task_buffer.archive(spec)
+"""
+
+
+def test_a_call_names_the_callee_s_whole_write_of_what_it_hands(tmp_path):
+    """A call handing an object to a function writing the whole of that parameter (``INSERT ... job.valuesMap()``)
+    gets a record of that write, as a flush call does of the flush: ``activateJobs``' call of ``activateJob`` names
+    its INSERT beside its flush, the call handing ``dryRun=True`` only the flush (the INSERT does not run there);
+    ``archive``'s call of ``archiveJob``, no flush, names its INSERT; ``close`` handing its spec to ``archive`` names
+    it a call further up, with the arm whose status reaches the call.  The key the INSERT takes from the object's
+    field is read at each call as the same field of what the call hands."""
+    rel = "pandaserver/taskbuffer/TaskBuffer.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _WHOLE_BUFFER,
+        rel,
+        more={
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_standalone_module.py": _WHOLE_PROXY,
+        },
+        table_keys={table: frozenset({"pandaid"}) for table in ("jobsactive4", "jobsarchived4", "jobsdefined4")},
+    )
+    proxy = _WHOLE_PROXY.split("\n")
+    insert = {
+        name: next(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql1"))
+        for name in ("activateJob",)
+    }
+    archived = max(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql1"))
+    update = next(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql2"))
+    buffer = _WHOLE_BUFFER.split("\n")
+    at = {
+        "activateJobs": next(n for n, line in enumerate(buffer, 1) if "proxy.activateJob(job)" in line),
+        "dryActivate": next(n for n, line in enumerate(buffer, 1) if "dryRun=True" in line),
+        "archive": next(n for n, line in enumerate(buffer, 1) if "proxy.archiveJob(job)" in line),
+        "close": next(n for n, line in enumerate(buffer, 1) if "task_buffer.archive(spec)" in line),
+    }
+    calls = sorted(
+        (
+            one.owner.rpartition("::")[2],
+            one.statement,
+            one.table,
+            one.takes,
+            one.object,
+            one.flushed_in.rpartition("::")[2],
+            one.flushed_lines,
+        )
+        for one in froms
+        if one.flushed_in and one.owner.rpartition("::")[2] in at
+    )
+    tables = {(owner, table) for owner, _line, table, *_rest in calls}
+
+    assert ("activateJobs", "jobsActive4") in tables
+    assert ("activateJobs", "jobsDefined4") in tables
+    assert ("dryActivate", "jobsDefined4") in tables
+    assert ("dryActivate", "jobsActive4") not in tables
+    whole = [one for one in calls if one[3] == TAKES_ALL]
+    assert sorted((owner, line, table, obj, method, lines) for owner, line, table, _t, obj, method, lines in whole) == [
+        ("activateJobs", at["activateJobs"], "jobsActive4", "job", "activateJob", [insert["activateJob"]]),
+        ("archive", at["archive"], "jobsArchived4", "job", "archiveJob", [archived]),
+        ("close", at["close"], "jobsArchived4", "spec", "archiveJob", [archived]),
+    ]
+    assert all(lines == [update] for owner, _l, table, takes, _o, _m, lines in calls if takes == TAKES_CHANGED)
+    sources = {
+        one.owner.rpartition("::")[2]: (one.term, one.unread, [(source.kind, source.name) for source in one.sources])
+        for one in froms
+        if one.flushed_in and one.takes == TAKES_ALL
+    }
+    assert sources == {
+        "activateJobs": ("PandaID=job.PandaID", "", sources["activateJobs"][2]),
+        "archive": ("PandaID=job.PandaID", "", [("parameter", "job")]),
+        "close": ("PandaID=job.PandaID", "", [("parameter", "spec")]),
+    }
+    assert sources["activateJobs"][2]
+    (closed,) = [one for one in froms if one.owner.endswith("::close") and one.flushed_in]
+    assert closed.writes.get("JobSpec.jobStatus") == [next(n for n, line in enumerate(buffer, 1) if '"closed"' in line)]
 
 
 def test_an_object_kept_in_what_it_was_handed_names_the_writes_persisting_it_in_the_callers(tmp_path):
