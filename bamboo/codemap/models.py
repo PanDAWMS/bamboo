@@ -4060,6 +4060,31 @@ class ReadingStop(BaseModel):
     )
 
 
+class RowsWhere(BaseModel):
+    """A test on the way to a hand-on that a key's rows come through, reading a row's column: the rows are handed on
+    only where it holds.
+
+    ``updateUnmergedJobs`` puts each PandaID of 1205's rows into ``umPandaIDs`` only under ``if resUMS is not None and
+    resUMS[0] == "merging"``, ``resUMS`` 1216's row of that job: the jobs 1232 and 1253 key by are those 1216 finds
+    ``merging`` (``site`` 1216's read site, ``column`` ``jobsactive4.jobstatus``, ``values`` ``[merging]``).
+    """
+
+    rows: str = Field(
+        description=(
+            "The ``rows`` source whose hand-on the test is on the way to (:attr:`KeySource.name`, its "
+            ":attr:`KeySource.through_hand_ons`)."
+        )
+    )
+    site: str = Field(description="The read site whose row's column the test reads (:attr:`ReadSiteNode.name`).")
+    column: str = Field(description="That column, ``table.column`` lowered, as :attr:`RowKeySource.column` spells one.")
+    attr: str = Field(default="", description="The column as a subject, where its table's spec class has it.")
+    values: list[str] = Field(default_factory=list, description="The constants the test compares it with, as written.")
+    negated: bool = Field(
+        default=False, description="The hand-on runs where the column is none of *values*, not one of them."
+    )
+    line: int = Field(description="The line of the ``if`` holding the test.")
+
+
 class RowKeySource(BaseModel):
     """How one guarded write names the rows it lands on.
 
@@ -4914,6 +4939,16 @@ class KeyFrom(BaseModel):
         ),
     )
     sources: list[KeySource] = Field(default_factory=list)
+    only_where: list[RowsWhere] = Field(
+        default_factory=list,
+        description=(
+            "For each ``rows`` source handed on through hand-ons (:attr:`KeySource.through_hand_ons`), each test on "
+            "the way to such a hand-on that compares a row's column with constants -- the source's rows' or another "
+            "read site's -- under which alone those rows are handed on (:class:`RowsWhere`).  A test that is one way "
+            "of an ``or``, or under a ``not``, is not read.  On the record, not on each source: a source is a way's "
+            "end the held records repeat."
+        ),
+    )
     each_element: bool = Field(
         default=False,
         description=(

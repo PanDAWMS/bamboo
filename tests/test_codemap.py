@@ -25460,3 +25460,118 @@ def test_an_arms_save_says_where_the_constants_its_way_hands_rule_it_out(tmp_pat
         (single, at["# one by one"], "", False),
         (single, at["# late"], shut, True),
     ]
+
+
+def test_an_exit_under_a_test_that_holds_on_a_row_is_no_no_rows_exit():
+    """``updateUnmergedJobs`` reads each job's status and breaks only on a ``merging`` row: ``if resUMS is not None and
+    resUMS[0] == "merging": ... break``.  Filed as ``no-rows:break`` it said the opposite; the test with nothing back
+    takes the ``else``, and an exit there is the no-rows one."""
+    source = (
+        "class JobModule:\n"
+        "    def unmerge(self, ids):\n"
+        "        for pandaID in ids:\n"
+        "            varMap = {':PandaID': pandaID}\n"
+        "            sqlS = 'SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID '\n"
+        "            self.cur.execute(sqlS + comment, varMap)\n"
+        "            res = self.cur.fetchone()\n"
+        "            if res is not None and res[0] == 'merging':\n"
+        "                self.found.append(pandaID)\n"
+        "                break\n"
+        "            else:\n"
+        "                continue\n"
+    ) + _EXIT_TAIL
+    _modules, nodes = _read_nodes(source)
+
+    (node,) = [n for n in nodes if n.anchor.line_start == 6]
+    assert node.exits == ["no-rows:continue@12"]
+
+
+_UNMERGED = '''
+class JobModule:
+    def update_unmerged(self, fileIDs):
+        umPandaIDs = []
+        for fileID in fileIDs:
+            varMap = {":fileID": fileID}
+            sqlUMP = "SELECT PandaID FROM ATLAS_PANDA.filesTable4 WHERE fileID=:fileID "
+            self.cur.execute(sqlUMP + comment, varMap)  # UMP
+            resUMP = self.cur.fetchall()
+            for (tmpPandaID,) in resUMP:
+                varMap = {":PandaID": tmpPandaID}
+                sqlUMS = "SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+                self.cur.execute(sqlUMS + comment, varMap)  # UMS
+                resUMS = self.cur.fetchone()
+                if resUMS is not None and resUMS[0] == "merging":  # TEST
+                    umPandaIDs.append(tmpPandaID)  # PUT
+                    break
+        for tmpPandaID in umPandaIDs:
+            varMap = {":PandaID": tmpPandaID}
+            sqlJFJ = "SELECT PandaID, jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+            self.cur.execute(sqlJFJ + comment, varMap)  # JFJ
+'''
+
+
+def test_rows_handed_on_under_a_test_of_a_rows_column_say_it(tmp_path):
+    """``updateUnmergedJobs`` puts each PandaID of 1205's rows into ``umPandaIDs`` only where 1216, run with that
+    PandaID, finds the job ``merging``: the statement keyed by ``umPandaIDs`` says its rows came through that put only
+    where 1216's ``jobStatus`` is ``merging``."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _UNMERGED})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list[KeyFrom] = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        sqlwrite.attach_key_sources(
+            [], junctions, calls, record, key_froms=froms, read_sites=sites, modules=modules, attributor=attributor
+        )
+    lines = _UNMERGED.split("\n")
+
+    def at(text: str) -> int:
+        return next(number for number, line in enumerate(lines, 1) if line.endswith(text))
+
+    site = {s.anchor.line_start: s.name for s in sites if s.owner.endswith("::update_unmerged")}
+    (keyed,) = [one for one in froms if one.owner.endswith("::update_unmerged") and one.statement == at("# JFJ")]
+    assert [(s.kind, s.name, s.through_hand_ons) for s in keyed.sources] == [("rows", site[at("# UMP")], [at("# PUT")])]
+    assert [(w.rows, w.site, w.column, w.values, w.negated, w.line) for w in keyed.only_where] == [
+        (site[at("# UMP")], site[at("# UMS")], "jobsactive4.jobstatus", ["merging"], False, at("# TEST"))
+    ]
+
+
+def test_a_bind_holding_a_name_bound_in_each_arm_is_read_beside_the_arm():
+    """``getTasksToExecCommand_JEDI`` binds ``oldJobStatus`` in the resume arm and in the pause arm and puts it into the
+    map below both: beside the resume arm (``newJobStatus = 'activated'``) the row must be ``throttled``, beside the
+    pause arm ``activated`` -- not ``IN (activated,throttled)`` for both."""
+    source = (
+        "def f(self, commandStr, PandaID):\n"
+        "    if commandStr == 'resume':\n"
+        "        newJobStatus = 'activated'\n"
+        "        oldJobStatus = 'throttled'\n"
+        "    else:\n"
+        "        newJobStatus = 'throttled'\n"
+        "        oldJobStatus = 'activated'\n"
+        "    sqlJT = 'UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newJobStatus '\n"
+        "    sqlJT += 'WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus '\n"
+        "    varMap = {}\n"
+        "    varMap[':PandaID'] = PandaID\n"
+        "    varMap[':newJobStatus'] = newJobStatus\n"
+        "    varMap[':oldJobStatus'] = oldJobStatus\n"
+        "    self.cur.execute(sqlJT + comment, varMap)\n"
+    )
+    func = _func(source)
+    (run,) = sql.executions(func)
+    (statement,) = sqltext.writes(run.sql)
+    resume, pause = func.body[0].body[0], func.body[0].orelse[0]
+
+    def settle(value, _func):
+        return [value.value] if isinstance(value, ast.Constant) else []
+
+    term = statement.preconditions["jobStatus"]
+    assert sql.settled_precondition(term, func, run.varmap, run.window, settle, beside=resume) == (
+        "jobStatus=throttled",
+        True,
+    )
+    assert sql.settled_precondition(term, func, run.varmap, run.window, settle, beside=pause) == (
+        "jobStatus=activated",
+        True,
+    )

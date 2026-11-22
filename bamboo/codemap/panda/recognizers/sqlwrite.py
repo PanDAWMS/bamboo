@@ -173,6 +173,7 @@ from bamboo.codemap.models import (
     RowKeySource,
     RowLoop,
     RowsTerm,
+    RowsWhere,
     SetFrom,
     SourceModule,
     SubjectNode,
@@ -2578,6 +2579,24 @@ def _statement_of(node: ast.AST) -> ast.AST:
     return next((one for one in ancestors(node) if isinstance(one, ast.stmt)), node)
 
 
+#: What a result holds where nothing came back: ``fetchone()``'s ``None``, ``fetchall()``'s ``[]``, ``rowcount``'s 0.
+_NOTHING_BACK: tuple[object, ...] = (None, [], 0)
+
+
+def _no_rows_branch(test: ast.If, names: set[str]) -> list[ast.stmt]:
+    """The statements of *test*'s branch that runs where the result its *names* hold came back empty: the body where
+    the test holds with nothing back (``if res is None``), the ``else`` where it fails (``if res is not None and
+    ...``), the body where the result's emptiness decides nothing -- as read before.  Empty is ``fetchone()``'s
+    ``None``, ``fetchall()``'s ``[]`` or ``rowcount``'s 0, the one the test decides on (``res[0]`` of ``[]`` decides
+    nothing)."""
+    held = [pathcond.decided(test.test, dict.fromkeys(names, value)) for value in _NOTHING_BACK]
+    if any(one is True for one in held):
+        return list(test.body)
+    if any(one is False for one in held):
+        return list(test.orelse)
+    return list(test.body)
+
+
 def _guards_between(node: ast.AST, below: ast.AST) -> list[tuple[str, str, int, Optional[ast.expr]]]:
     """``(kind, test, line, expression)`` for each ``if``, loop and handler above *node* and not above *below*, outermost first.
 
@@ -4859,12 +4878,14 @@ def read_side(
                 tested = {n.id for n in walk(node.test) if isinstance(n, ast.Name)}
                 if not tested & names:
                     continue
-                # The guarded branch only.  A test on the result splits the
-                # code in two, and the ``else`` is the branch where the rows
-                # *did* come back -- ``if resF is None or len(resF) == 0:``
-                # logs "no files" and its ``else`` works through them, ending
-                # in a ``break`` that means the opposite of this field.
-                for inner in node.body:
+                # The branch the test takes when nothing came back.  A test on
+                # the result splits the code in two -- ``if resF is None or
+                # len(resF) == 0:`` logs "no files" and its ``else`` works
+                # through them, ending in a ``break`` that means the opposite
+                # of this field -- and which half is the empty one is the
+                # test's to say: ``if resUMS is not None and resUMS[0] ==
+                # "merging": ... break`` breaks on a row (updateUnmergedJobs).
+                for inner in _no_rows_branch(node, tested & names):
                     if not isinstance(inner, (ast.Return, ast.Continue, ast.Break, ast.Raise)):
                         continue
                     # And inside the region, like every other exit: the guard
@@ -7698,6 +7719,36 @@ class _Filled:
             return ""
         return _spec_attr(self.attributor, *cast("tuple[str, str]", column.split(".", 1)), self.class_of)
 
+    def rows_where(self, put: ast.stmt, rows: str) -> list[RowsWhere]:
+        """Each test deciding whether *put* runs that compares a column of a read site's rows with constants: where
+        *put* runs on the test holding, each conjunct of an ``and`` it is; where on its failing, the test alone
+        (:class:`RowsWhere`).  The column as :meth:`column` reads the compared value at the ``if``."""
+        found: list[RowsWhere] = []
+        for guard in pathcond.guards(put, self.func):
+            parts = _conjuncts(guard.test) if guard.runs_on else [guard.test]
+            for part in parts:
+                compared = _compared_constants(part)
+                if compared is None:
+                    continue
+                value, values, negated = compared
+                for site in self.sites:
+                    if site.anchor.line_start >= put.lineno:
+                        continue
+                    column, attr, _why = self.column(site, value, guard.at)
+                    if column:
+                        found.append(
+                            RowsWhere(
+                                rows=rows,
+                                site=site.name,
+                                column=column,
+                                attr=attr,
+                                values=values,
+                                negated=negated != (not guard.runs_on),
+                                line=guard.at.lineno,
+                            )
+                        )
+        return found
+
     def never_at(self, site: ReadSiteNode, places: list[ast.AST]) -> list[str]:
         """The values *site* selects (its *selects*) for which no node of *places* runs: a test on the way to each
         (``pathcond.ruled_out_at``) on a name holding the column of that subject in *site*'s rows."""
@@ -8303,6 +8354,60 @@ def _drawn_reads(func: ast.FunctionDef | ast.AsyncFunctionDef, value: ast.expr, 
                     (one.id, site) for one in walk(source) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Load)
                 )
     return found
+
+
+def _conjuncts(test: ast.expr) -> list[ast.expr]:
+    """*test*'s parts that each hold wherever it holds: the operands of a top-level ``and``, nested; else itself."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return [part for one in test.values for part in _conjuncts(one)]
+    return [test]
+
+
+def _compared_constants(test: ast.expr) -> Optional[tuple[ast.expr, list[str], bool]]:
+    """``(value, constants, negated)`` where *test* compares *value* with constants: ``x == 'merging'``, ``'a' == x``,
+    ``x in ('a', 'b')``; *negated* for ``!=`` and ``not in``.  ``None`` for any other test."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return None
+    operation, left, right = test.ops[0], test.left, test.comparators[0]
+    if isinstance(operation, (ast.Eq, ast.NotEq)):
+        if isinstance(right, ast.Constant) and not isinstance(left, ast.Constant):
+            return left, [str(right.value)], isinstance(operation, ast.NotEq)
+        if isinstance(left, ast.Constant) and not isinstance(right, ast.Constant):
+            return right, [str(left.value)], isinstance(operation, ast.NotEq)
+        return None
+    if isinstance(operation, (ast.In, ast.NotIn)) and isinstance(right, (ast.Tuple, ast.List, ast.Set)):
+        if right.elts and all(isinstance(one, ast.Constant) for one in right.elts):
+            return left, [str(one.value) for one in right.elts], isinstance(operation, ast.NotIn)  # type: ignore[attr-defined]
+    return None
+
+
+def _attach_where(
+    froms: list[KeyFrom], sites: dict[str, ReadSiteNode], of: Callable[[ast.FunctionDef | ast.AsyncFunctionDef, str], "_Filled"]
+) -> None:
+    """Give each KeyFrom whose ``rows`` sources come through hand-ons (:attr:`KeySource.through_hand_ons`) the tests on
+    the way to those hand-ons comparing a row's column with constants (:attr:`KeyFrom.only_where`)."""
+    puts: dict[int, dict[int, ast.stmt]] = {}
+    for key_from in froms:
+        where: dict[tuple, RowsWhere] = {}
+        for source in key_from.sources:
+            if not source.through_hand_ons or source._drawn_from is None or source.name not in sites:
+                continue
+            func, _value, _at = source._drawn_from
+            by_line = puts.get(id(func))
+            if by_line is None:
+                by_line = puts[id(func)] = {
+                    statement.lineno: statement
+                    for statement, _value, _key, _into in _puts_into(func)
+                    if enclosing_function(statement) is func
+                }
+            reader = of(func, key_from.file)
+            for line in source.through_hand_ons:
+                put = by_line.get(line)
+                if put is None:
+                    continue
+                for one in reader.rows_where(put, source.name):
+                    where[(one.rows, one.site, one.column, tuple(one.values), one.negated, one.line)] = one
+        key_from.only_where = [where[key] for key in sorted(where)]
 
 
 def _attach_through(froms: list[KeyFrom], sites: dict[str, ReadSiteNode]) -> None:
@@ -8953,6 +9058,8 @@ def attach_key_sources(
         _attach_falls(sites, froms, junctions, {module.rel_path: module.tree for module in modules}, of)
         # Which of those hand-ons a key drawn from the rows comes through.
         _attach_through(froms, sites)
+        # And the tests on the way to those hand-ons that read a row's column: the rows handed on only where they hold.
+        _attach_where(froms, sites, of)
     _same_rows(froms, sites)
     if landings:
         _attach_reaches(froms, sites, _Reading(calls, {junction.owner for junction in junctions}, record, True))

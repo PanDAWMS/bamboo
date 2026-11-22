@@ -2560,13 +2560,27 @@ def settled_precondition(
         for bind in bound_values(func, varmap, key, window, at=at):
             if beside is not None and parted(bind.site, beside, exits=False):
                 continue
-            settled = settle(bind.value, func) or tested_values(bind.value, bind.site, func)
-            if not settled:
-                return None
-            held.update(settled)
+            for value in _beside_values(func, bind.value, bind.site, beside):
+                settled = settle(value, func) or tested_values(value, bind.site, func)
+                if not settled:
+                    return None
+                held.update(settled)
         return held or None
 
     return settled_term(term, held_by)
+
+
+def _beside_values(func: ast.AST, value: ast.expr, site: ast.AST, beside: Optional[ast.stmt]) -> list[ast.expr]:
+    """*value* as read beside the branch deciding *beside*: where it is a name, the expressions bound to it that reach
+    *site* and can run with *beside* -- ``getTasksToExecCommand_JEDI`` binds ``oldJobStatus = "throttled"`` in the
+    resume arm and ``"activated"`` in the pause arm, and binds ``varMap[":oldJobStatus"] = oldJobStatus`` below both,
+    so beside the resume arm the bind holds ``throttled``.  *value* itself where no binding is parted from it, or
+    every one is."""
+    if beside is None or not isinstance(value, ast.Name):
+        return [value]
+    reached = reaching_definitions(func, value.id, site)
+    kept = [one for one in reached if not parted(site_of(one), beside, exits=False)]
+    return kept if kept and len(kept) < len(reached) else [value]
 
 
 def precondition_binds(term: str) -> list[str]:
