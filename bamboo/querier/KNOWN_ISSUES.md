@@ -2459,6 +2459,15 @@ read as one the records cannot speak to (the map's reading of rnd15's empty Pilo
 alone it dropped files whose rows print the key under a logger the caller hands in (PostProcessor's doPostProcess) or
 in a hole the map ties to no column (datasetManager's main): four of 48 cases lost readings.  It waits on a fact the
 map gives of a hole: that it holds no row's key.
+*Changed (P24's interval, 2026-11-22, the investigator's u3 MJ-assigned-late 4):* where the selection's condition
+needs the column it stamps to be more than a width before the clock -- its own trees, or every call reading the map
+gives (`call_readings`: lockJobsForActivator@932's `prodDBUpdateTime<:timeLimit`, settled at datasetManager.py 896
+and 996 as naive_utcnow less 3600 s), a branch beside it testing the column `IS NULL` aside -- and every arm writing
+the column writes the clock (the timeline's row value in its every-arm-the-clock form), the take says it takes the
+row at most once every width, from the write before its first take plus the width, and the row's value as its last
+take (`_take_interval`): MJ-assigned-late's "after the write at 09:05:55 (insertNewJob:3053, ppEventServiceJob:5509),
+from 10:05:55 on; 13:20:49, the row's value, its last take".  How many takes there were between is not read (the
+records show none of 941's writes in the stay).
 
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at

@@ -15062,8 +15062,74 @@ class Rerun:
                     takes.add(tl.row_value[0])
                 if takes:
                     return T.Said("took-it-by-its-writes", {"at": list(dict.fromkeys(f"{t:%Y-%m-%d %H:%M:%S}" for t in sorted(takes))),
-                                                            "arms": sorted(arms), "column": column})
+                                                            "arms": sorted(arms), "column": column,
+                                                            "every": self._take_interval(st, column, tl, takes) or ""})
         return None
+
+    @staticmethod
+    def _stamp_terms(tree, column: str) -> list[tuple[str, float]] | None:
+        """P24's interval: where *tree* (one entry of a statement's condition; the entries are ANDed) needs *column*
+        less than the clock less a settled width on each branch of its top ``any``, but a branch testing *column*
+        ``IS NULL`` -- the terms' texts and widths in seconds; None where a branch has none, or the tree is deeper than
+        an ``any`` of ``all``s.  lockJobsForActivator@932's ``prodDBUpdateTime IS NULL OR prodDBUpdateTime<:timeLimit``,
+        which the map's call reading at datasetManager.py:896 settles as naive_utcnow less 3600 s:
+        ``[("prodDBUpdateTime<:timeLimit", 3600.0)]``."""
+        branches = tree.items if tree.node == "any" else [tree]
+        out: list[tuple[str, float]] = []
+        for b in branches:
+            leaves = b.items if b.node == "all" else [b]
+            if any(n.node in ("any", "all") for n in leaves):
+                return None
+            if any(n.node == "null" and n.subject == column for n in leaves):
+                continue
+            mine = [(n.text, -v.offset_seconds) for n in leaves
+                    if n.node == "compare" and n.settled and n.subject == column and n.op in ("<", "<=") and n.values
+                    for v in n.values
+                    if v.base in UTC_CLOCKS and v.offset_seconds is not None and v.offset_seconds < 0
+                    and not getattr(v, "scale_seconds", None) and not getattr(v, "needs", None)]
+            if not mine:
+                return None
+            out += mine
+        return out or None
+
+    def _take_interval(self, st, column: str, tl, takes: set) -> T.Said | None:
+        """P24's interval (the investigator's u3 MJ-assigned-late 4): a statement that stamps *column* with the clock on
+        each row it returns, and takes a row only where *column* is less than the clock less a width, takes the row at
+        most once every width -- where every arm writing *column* writes the clock (``Timeline.row_value`` read so, no
+        form of it naming arms that write another value: nothing nulls it after a stamp, so an ``IS NULL`` beside the
+        term no longer holds; an arm put apart writes the clock too).  The width is the statement's own where its trees
+        settle it, else every call reading's (the map's ``call_readings``, one for each way it is called), the least of
+        them.  The words: the term, the width, the ways, the write before the first take and when the row could first
+        be taken after it, and the row's value where it is the last take.  None where any of it is not read."""
+        if tl.row_value is None or len(tl.row_value) >= 6:
+            return None
+
+        def width_of(trees) -> tuple[str, float] | None:
+            got = [t for r in trees or [] if getattr(r, "tree", None) is not None
+                   for t in (self._stamp_terms(r.tree, column) or [])]
+            return min(got, key=lambda t: t[1]) if got else None
+
+        own = width_of(getattr(st, "condition_trees", None))
+        ways: list[str] = []
+        if own is None:
+            readings = list(getattr(st, "call_readings", None) or [])
+            per = [width_of(getattr(cr, "condition_trees", None)) for cr in readings]
+            settled = [p for p in per if p is not None]
+            if not readings or len(settled) < len(per):
+                return None
+            own = min(settled, key=lambda t: t[1])
+            ways = [str(cr.chain[-1]) for cr in readings if getattr(cr, "chain", None)]
+        term, seconds = own
+        span = datetime.timedelta(seconds=seconds)
+        before = [w for w in tl.writes if w.at < min(takes)]
+        prior = max(before, key=lambda w: w.at) if before else None
+        return T.Said("take-interval", {
+            "term": term, "width": str(span), "column": column,
+            "ways": T.Said("take-interval-ways", {"ways": ways}) if ways else "",
+            "prior": T.Said("take-interval-from", {"at": f"{prior.at:%Y-%m-%d %H:%M:%S}", "arms": list(prior.arms),
+                                                   "first": f"{prior.at + span:%Y-%m-%d %H:%M:%S}"}) if prior else "",
+            "last": T.Said("take-interval-last", {"at": f"{tl.row_value[0]:%Y-%m-%d %H:%M:%S}"})
+            if tl.row_value[0] == max(takes) else ""})
 
     def _took_by_its_loop(self, st, q: Missed) -> T.Said | None:
         """P56 (the investigator's u4 NT-defined-late 3): a statement L2 leaves not settled whose rows a loop of its

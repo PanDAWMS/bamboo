@@ -966,7 +966,11 @@ TEMPLATES: dict[str, str] = {
     "guard-read-by-the-handed-value": "{guard!r} read {got}: every way of {name} hands {value} (the map's ParameterFrom; a caller leaving it hands its default)",
     # P24: a selection whose rows key a write of a time column, read as having returned the row at that write
     "took-it-in-its-loop": "took it at {at:join=, }: a print of its loop over its rows, with the row's key in the loop's name, is in the records then (P56)",
-    "took-it-by-its-writes": "took it at {at:join=, }: {arms:join=, } writes {column} on each row it returns, and the column's writes read in the stay show it then",
+    "took-it-by-its-writes": "took it at {at:join=, }: {arms:join=, } writes {column} on each row it returns, and the column's writes read in the stay show it then{every}",
+    "take-interval": "; its term {term} takes a row only where {column} is more than {width} before the clock{ways}, and every arm writing {column} writes the clock, so it takes the row at most once every {width}{prior}{last} (P24)",
+    "take-interval-ways": " on every way it is called ({ways:join=, })",
+    "take-interval-from": ": after the write at {at} ({arms:join=, }), from {first} on",
+    "take-interval-last": "; {at}, the row's value, its last take",
     # P56: a writer of the observed value alone
     "writes-only-the-value": "every write of {subject} the map reads in it writes {observed!r} (at {lines:join=, }): it moves no row off {observed!r}",
     # P70: a mover read from its last take on

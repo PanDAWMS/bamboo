@@ -1305,6 +1305,35 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
                 said = r._took_by_its_writes(st, q)
                 got[name] = None if said is None else T.text(said)
             got["other statement"] = r._took_by_its_writes(N(owner="j.py::lockJobsForActivator", line=999, result=""), q)
+            # P24's interval: the term each call reading settles (the clock less 1 h, datasetManager.py:896 and 996) on
+            # the column the statement stamps, beside its IS NULL; every arm of the column writing the clock
+            def cmp(text, subject, op, base, off):
+                return N(node="compare", text=text, subject=subject, op=op, settled=True, items=[],
+                         values=[N(base=base, offset_seconds=off, scale_seconds=None, needs=[])])
+            null = N(node="null", text="prodDBUpdateTime IS NULL", subject="JobSpec.prodDBUpdateTime", items=[], values=[])
+            stamp = cmp("prodDBUpdateTime<:timeLimit", "JobSpec.prodDBUpdateTime", "<", "naive_utcnow", -3600.0)
+            param = cmp("prodDBUpdateTime<:timeLimit", "JobSpec.prodDBUpdateTime", "<", "lockJobsForActivator.timeLimit", 0.0)
+            tree = lambda leaf: N(node="any", items=[N(node="all", items=[null]), N(node="all", items=[leaf])])
+            ways = [N(chain=["TaskBuffer.py:611", "datasetManager.py:896"], condition_trees=[N(tree=tree(stamp))]),
+                    N(chain=["TaskBuffer.py:611", "datasetManager.py:996"], condition_trees=[N(tree=tree(stamp))])]
+            st2 = N(owner="j.py::lockJobsForActivator", line=946, result="", condition_trees=[N(tree=tree(param))],
+                    call_readings=ways)
+            born = N(at=D("09:05:55"), arms=("insertNewJob:3053",))
+            value = (D("13:20:49"), "x", ("lockJobsForActivator:941",), None, (("getCoJumbo:1422", "not in the stay"),))
+            r._timeline = lambda column, q: N(writes=(born,), row_value=value)
+            got["interval"] = T.text(r._took_by_its_writes(st2, q))
+            # a way whose reading does not settle the width; an arm writing another value than the clock: no interval
+            st3 = N(owner="j.py::lockJobsForActivator", line=946, result="", condition_trees=[N(tree=tree(param))],
+                    call_readings=ways[:1] + [N(chain=["x.py:1"], condition_trees=[N(tree=tree(param))])])
+            got["one way open"] = T.text(r._took_by_its_writes(st3, q))
+            r._timeline = lambda column, q: N(writes=(born,), row_value=value + (("other:1",),))
+            got["not every arm the clock"] = T.text(r._took_by_its_writes(st2, q))
+            # the term under an any whose other branch is not the column's IS NULL: not needed, no interval
+            r._timeline = lambda column, q: N(writes=(born,), row_value=value)
+            other = N(node="compare", text="x=1", subject="JobSpec.x", op="=", settled=True, items=[], values=[])
+            st4 = N(owner="j.py::lockJobsForActivator", line=946, result="", call_readings=[],
+                    condition_trees=[N(tree=N(node="any", items=[N(node="all", items=[other]), N(node="all", items=[stamp])]))])
+            got["or another term"] = T.text(r._took_by_its_writes(st4, q))
             print(json.dumps(got))
             """,
         )
@@ -1313,6 +1342,16 @@ def test_p24_a_selection_whose_rows_key_a_clock_write_returned_the_row_at_that_w
     assert got["value"].startswith("took it at 2026-10-29 13:20:49: lockJobsForActivator:941 writes JobSpec.prodDBUpdateTime"), got
     assert got["a write"].startswith("took it at 2026-10-29 10:00:00"), got
     assert got["before"] is None and got["none"] is None and got["other statement"] is None, got
+    # it takes the row at most once an hour: from 10:05:55, an hour after the row was made, to 13:20:49, its last take
+    assert got["interval"] == (
+        "took it at 2026-10-29 13:20:49: lockJobsForActivator:941 writes JobSpec.prodDBUpdateTime on each row it returns, "
+        "and the column's writes read in the stay show it then; its term prodDBUpdateTime<:timeLimit takes a row only where "
+        "JobSpec.prodDBUpdateTime is more than 1:00:00 before the clock on every way it is called (datasetManager.py:896, "
+        "datasetManager.py:996), and every arm writing JobSpec.prodDBUpdateTime writes the clock, so it takes the row at "
+        "most once every 1:00:00: after the write at 2026-10-29 09:05:55 (insertNewJob:3053), from 2026-10-29 10:05:55 "
+        "on; 2026-10-29 13:20:49, the row's value, its last take (P24)"), got["interval"]
+    plain = got["value"]
+    assert got["one way open"] == plain and got["not every arm the clock"] == plain and got["or another term"] == plain, got
 
 
 def test_p65_a_guard_on_a_parameter_is_read_with_the_one_literal_its_ways_hand(tmp_path):
