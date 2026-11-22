@@ -7622,6 +7622,14 @@ class SkeletonLine(BaseModel):
             "does not say the line starts with the message."
         ),
     )
+    prefix_stamp: bool = Field(
+        default=False,
+        description=(
+            "Every mark the logger is made with on the row's paths is a time stamp or none -- ``LogWrapper(_logger, "
+            "None)``: ``prefix_hole`` says the stamp, and the mark holds no value of the run.  False where another "
+            "mark is made on a path too: that mark is not read."
+        ),
+    )
     prefix_holes: list[SkeletonHole] = Field(
         default_factory=list,
         description=(
@@ -7676,6 +7684,7 @@ class PrintRow(BaseModel):
     capture: str = Field(default="", description="As :attr:`SkeletonLine.capture`.")
     prefix: str = Field(default="", description="As :attr:`SkeletonLine.prefix`.")
     prefix_hole: str = Field(default="", description="As :attr:`SkeletonLine.prefix_hole`.")
+    prefix_stamp: bool = Field(default=False, description="As :attr:`SkeletonLine.prefix_stamp`.")
     prefix_holes: list[SkeletonHole] = Field(
         default_factory=list, description="As :attr:`SkeletonLine.prefix_holes`."
     )

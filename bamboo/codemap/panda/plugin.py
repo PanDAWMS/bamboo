@@ -994,6 +994,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # Which of those prints every path to an arm passes, and which of their
         # holes hold a column of the row the arm writes: what tells the run that
         # wrote a value from the runs that only printed the same lines.
+        # Where each function's runs start, read before the must prints: a print's mark is read where its run's logger
+        # is made.
+        run_reader = (
+            runs.start(fragment, self._modules, self._calls, values.binding_rows if values is not None else None)
+            if self._calls is not None
+            else None
+        )
         self._must_prints = mustprints.attach(
             fragment.junctions,
             fragment.function_prints,
@@ -1002,6 +1009,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.key_froms,
             fragment.tables,
             self._calls,
+            fragment.field_froms,
         )
         logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
         lap("prints")
@@ -1033,6 +1041,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 self._modules,
                 self._calls,
                 values.binding_rows if values is not None else None,
+                reader=run_reader,
             )
             logger.info(
                 "PandaCodeMapPlugin: %d function(s) start a run, %d history call(s), %d branch(es) with a history pair, "

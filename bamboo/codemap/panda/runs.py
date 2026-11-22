@@ -366,16 +366,31 @@ class _Reached(NamedTuple):
     below: dict[str, frozenset[str]]
 
 
+def start(
+    fragment: MapFragment,
+    modules: list[SourceModule],
+    calls: C.Calls,
+    row_items: Optional[keycolumns.RowItems] = None,
+) -> "_Reader":
+    """Read the runs into *fragment*'s print nodes (:meth:`_Reader.attach_runs`) and give the reader that read them,
+    for :func:`attach` to go on with: the runs are read before the must prints, which read a print's mark where its
+    run's logger is made (:mod:`bamboo.codemap.panda.mustprints`)."""
+    reader = _Reader(fragment, modules, calls, row_items)
+    reader.attach_runs()
+    return reader
+
+
 def attach(
     fragment: MapFragment,
     modules: list[SourceModule],
     calls: C.Calls,
     row_items: Optional[keycolumns.RowItems] = None,
+    reader: Optional["_Reader"] = None,
 ) -> tuple[int, int, int, int, int]:
     """Read the runs, the history calls, the pairs, the columns of the messages' holes and the arms' later writes
     (:mod:`bamboo.codemap.panda.rewrites`, on the same walk up) into *fragment*'s nodes and branches.  *row_items*:
     how the guards' ways read a binding as a statement's rows, for the keys' columns
-    (:attr:`keycolumns.Reader.row_items`).
+    (:attr:`keycolumns.Reader.row_items`).  *reader*: one :func:`start` read the runs with, which are not read again.
 
     Returns how many functions have a run, how many history calls there are,
     how many branches have a pair, how many holes name a column, and how many
@@ -383,9 +398,13 @@ def attach(
     """
     from bamboo.codemap.panda import rewrites
 
-    reader = _Reader(fragment, modules, calls, row_items)
+    if reader is None:
+        reader = _Reader(fragment, modules, calls, row_items)
+        started = reader.attach_runs()
+    else:
+        started = sum(1 for node in fragment.function_prints if node.runs)
     return (
-        reader.attach_runs(),
+        started,
         reader.attach_history_calls(),
         reader.attach_pairs(),
         reader.attach_hole_columns(),

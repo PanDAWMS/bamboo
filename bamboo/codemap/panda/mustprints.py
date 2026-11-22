@@ -66,15 +66,17 @@ from pydantic import BaseModel, Field
 from bamboo.codemap import pathcond
 from bamboo.codemap.astwalk import of_kinds, walk
 from bamboo.codemap.callfacts import LOG_METHODS
-from bamboo.codemap.calls import spells
+from bamboo.codemap.calls import def_named, spells
 from bamboo.codemap.models import (
     EXIT_LINE,
+    KEY_PARAMETER,
     LOG_FILES_FOLLOWED,
     MUST_PART_BIND,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
     AfterPrint,
     Branch,
+    FieldFrom,
     FunctionPrintsNode,
     JunctionNode,
     KeyFrom,
@@ -82,6 +84,7 @@ from bamboo.codemap.models import (
     MapEntry,
     MustName,
     PrintRow,
+    RunStart,
     SourceModule,
     TableRecord,
     TakenBack,
@@ -158,6 +161,7 @@ def attach(
     key_froms: Sequence[KeyFrom] = (),
     tables: Sequence[TableRecord] = (),
     calls: Optional["Calls"] = None,
+    field_froms: Sequence[FieldFrom] = (),
 ) -> int:
     """Read every branch's must prints and names into it.  Returns how many branches have a must print.
 
@@ -167,7 +171,9 @@ def attach(
     held in a hole of the logger's mark, or by a name bound to it, and an SQL
     arm's (:func:`_key_names`).  With *calls*, a call between a print and the
     arm changes a value only where :func:`changes.may_change` says it may;
-    without, every call on the object or handed it may.
+    without, every call on the object or handed it may.  With *field_froms*, the
+    hole of an object's mark made in ``__init__`` is read as the field its
+    parameter is kept in (:func:`_runs_made`).
     """
     global _ACROSS
     files = {
@@ -182,10 +188,11 @@ def attach(
         kept.clear()
     try:
         return _attach(
-            junctions, function_prints, modules, declarations, key_froms, tables
+            junctions, function_prints, modules, declarations, key_froms, tables, field_froms
         )
     finally:
         _ACROSS = None
+        _RUNS.clear()
         _ASSIGNMENTS.clear()
         _SINGLES.clear()
         for kept in _KEPT:
@@ -199,6 +206,7 @@ def _attach(
     declarations: dict[str, set[str]],
     key_froms: Sequence[KeyFrom],
     tables: Sequence[TableRecord],
+    field_froms: Sequence[FieldFrom] = (),
 ) -> int:
     trees = {module.rel_path: module.tree for module in modules}
     initial = progress.spec_initial_values(modules)
@@ -217,11 +225,13 @@ def _attach(
             marks[(node.owner, statement.line)] = [
                 hole.expression for row in statement.rows for hole in row.prefix_holes
             ]
-            # A row whose message, or whose logger's mark, this reading has no text of.
+            # A row whose message, or whose logger's mark, this reading has no text of; a time stamp is no mark of
+            # the run's (:attr:`PrintRow.prefix_stamp`).
             unread[(node.owner, statement.line)] = any(
-                row.refused or (not row.prefix and row.prefix_hole)
+                row.refused or (not row.prefix and row.prefix_hole and not row.prefix_stamp)
                 for row in statement.rows
             )
+    _RUNS.update(_runs_made(function_prints, trees, marks, field_froms))
     identity: dict[str, set[str]] = {}
     for table in tables:
         if table.rows_of:
@@ -689,8 +699,12 @@ def _read_whole(
         printed = statements.get(line)
         if printed is None or unread.get(where, True):
             return False
-        if marks.get(where) and _logger_made(site.func, printed) is None:
-            return False
+        if marks.get(where):
+            made = _makers(site, line, printed)
+            if made is None or any(
+                one.kept is not None and any(hole not in one.kept for hole in marks[where]) for one in made
+            ):
+                return False
         for expression in holes.get(where, ()):
             name = _printed_map(expression)
             if (
@@ -1053,7 +1067,7 @@ def _key_names(
         printed = statements.get(line)
         if printed is None:
             continue
-        made = _logger_made(site.func, printed)
+        made = _makers(site, line, printed)
         for key in keys:
             spelled = ast.unparse(key.expression)
             for expression in dict.fromkeys(holes.get((site.owner, line), ())):
@@ -1113,11 +1127,10 @@ def _key_names(
                     )
             if made is None:
                 continue
-            statement, call = made
             for expression in dict.fromkeys(marks.get((site.owner, line), ())):
-                if not any(ast.unparse(node) == expression for node in walk(call)):
+                if not all(any(ast.unparse(node) == expression for node in walk(one.call)) for one in made):
                     continue
-                if _holds_key(site.func, key, statement, expression):
+                if all(_mark_holds_key(site, key, printed, one, expression) for one in made):
                     names.append(
                         MustName(
                             line=line,
@@ -1127,7 +1140,7 @@ def _key_names(
                             part=MUST_PART_MARK,
                         )
                     )
-                elif _spells_key(site.func, key, expression):
+                elif any(_mark_may_hold_key(site, key, one, expression) for one in made):
                     names.append(
                         MustName(
                             line=line,
@@ -1324,6 +1337,165 @@ def _single_bindings(func: ast.AST, target: str, spelled: str) -> list[ast.Assig
                 ).append(node)
         _SINGLES[id(func)] = (func, found)
     return list(_SINGLES[id(func)][1].get((target, spelled), ()))
+
+
+class _Made(NamedTuple):
+    """Where the logger a print writes through is made, for its mark's holes: the statement and the call.  For an
+    object's run (:attr:`RunStart.object`) they are ``__init__``'s, and *kept* says, of each hole, the field of the
+    object its parameter is kept in, as the print's function reads it: ``Watcher.__init__``'s
+    ``self.logger = LogWrapper(_logger, str(pandaID))`` after ``self.pandaID = pandaID``, ``str(pandaID)`` ->
+    ``self.pandaID``; and *columns* the columns the run's key reads each hole to be (:attr:`RunKey.columns`)."""
+
+    statement: ast.stmt
+    call: ast.Call
+    kept: Optional[dict[str, str]] = None
+    columns: Optional[dict[str, list[str]]] = None
+
+
+#: Each print's makers read off its runs (:attr:`PrintStatement.runs`) while :func:`attach` runs, by owner and line;
+#: ``None`` where a run is not read.  A print with no runs -- a logger handed in, a module's -- is read by
+#: :func:`_logger_made`.
+_RUNS: dict[tuple[str, int], Optional[list[_Made]]] = {}
+
+
+def _makers(site: _Site, line: int, printed: ast.stmt) -> Optional[list[_Made]]:
+    """Where the logger the print at *line* writes through is made, on each run it can be in: its runs
+    (:func:`_runs_made`), else a local bound once by a call (:func:`_logger_made`); ``None`` where one is not read."""
+    if (site.owner, line) in _RUNS:
+        return _RUNS[(site.owner, line)]
+    made = _logger_made(site.func, printed)
+    return [_Made(*made)] if made is not None else None
+
+
+def _mark_read(made: _Made, expression: str) -> str:
+    """What the print's function reads the mark's hole *expression* as: the hole itself where the logger is made in
+    the function, the field its parameter is kept in for an object's run ("" where none is)."""
+    return expression if made.kept is None else made.kept.get(expression, "")
+
+
+def _mark_may_hold_key(site: _Site, key: _Key, made: _Made, expression: str) -> bool:
+    """Whether the mark's hole *expression* may hold the written row's key, not shown to: it spells the key or a name
+    bound to it (:func:`_spells_key`), or, for an object's run, the run's key reads it to be the key's column --
+    ``Watcher``'s ``str(pandaID)``, a ``JobSpec.PandaID`` its callers hand, while the row ``run`` writes is the one
+    ``peekJobs`` returns."""
+    if _spells_key(site.func, key, _mark_read(made, expression)):
+        return True
+    return made.kept is not None and key.column in (made.columns or {}).get(expression, [])
+
+
+def _mark_holds_key(site: _Site, key: _Key, printed: ast.stmt, made: _Made, expression: str) -> bool:
+    """Whether the mark's hole *expression* holds the written row's key: read where the logger is made, or, for an
+    object's run, as the field its parameter is kept in, read at the print."""
+    if made.kept is None:
+        return _holds_key(site.func, key, made.statement, expression)
+    read = made.kept.get(expression)
+    return read is not None and _holds_key(site.func, key, printed, read)
+
+
+def _runs_made(
+    function_prints: list[FunctionPrintsNode],
+    trees: dict[str, ast.AST],
+    marks: dict[tuple[str, int], list[str]],
+    field_froms: Sequence[FieldFrom],
+) -> dict[tuple[str, int], Optional[list[_Made]]]:
+    """Each print with runs (:attr:`PrintStatement.runs`): where the logger of each run is made (:attr:`RunStart.line`,
+    in :attr:`RunStart.at`) -- the run a local bound twice is in, ``JobGeneratorThread.runImpl``'s ``tmpLog`` at 602 or
+    at 622, which a single binding cannot say -- and, for an object's run, the field each hole's parameter is kept in:
+    a field of the class one assignment binds, in that ``__init__``, from the parameter (its :class:`FieldFrom`).
+    ``None`` where a run's statement is not found."""
+    kept_in: dict[tuple[str, str, str], list[str]] = {}
+    for field in field_froms:
+        if len(field.bindings) != 1:
+            continue
+        (binding,) = field.bindings
+        if binding.how != "assign" or len(binding.sources) != 1:
+            continue
+        (source,) = binding.sources
+        if source.kind == KEY_PARAMETER and not source.steps:
+            kept_in.setdefault((field.owner, source.name, binding.at), []).append(field.field)
+    found: dict[tuple[str, int], Optional[list[_Made]]] = {}
+    for node in function_prints:
+        starts = {run.line: run for run in node.runs}
+        for statement in node.statements:
+            if not statement.runs:
+                continue
+            made: Optional[list[_Made]] = []
+            for line in statement.runs:
+                run = starts.get(line)
+                one = (
+                    _run_made(run, trees, marks.get((node.owner, statement.line), []), kept_in)
+                    if run is not None
+                    else None
+                )
+                if one is None or made is None:
+                    made = None
+                    break
+                made.append(one)
+            found[(node.owner, statement.line)] = made
+    return found
+
+
+def _run_made(
+    run: RunStart, trees: dict[str, ast.AST], holes: list[str], kept_in: dict[tuple[str, str, str], list[str]]
+) -> Optional[_Made]:
+    """Where *run*'s logger is made, and for an object's run the field each of *holes* is kept in."""
+    file, _, name = run.at.partition("::")
+    tree = trees.get(file)
+    if tree is None:
+        return None
+    func = def_named(tree, name)
+    if func is None:
+        return None
+    statement = next(
+        (
+            node
+            for node in walk(func)
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.lineno == run.line and isinstance(node.value, ast.Call)
+        ),
+        None,
+    )
+    if statement is None or not isinstance(statement.value, ast.Call):
+        return None
+    if not run.object:
+        return _Made(statement, statement.value)
+    cls = pathcond.class_of(tree, func)
+    parameters = {one.arg for one in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)}
+    kept: dict[str, str] = {}
+    for hole in holes:
+        parameter = _parameter_held(hole, parameters)
+        if cls is None or parameter is None:
+            continue
+        fields = [
+            field
+            for (owner, name_, at), held in kept_in.items()
+            if owner == f"{file}::{cls.name}" and name_ == parameter and _within(func, file, at)
+            for field in held
+        ]
+        if fields:
+            kept[hole] = f"self.{sorted(fields)[0]}"
+    return _Made(statement, statement.value, kept, {one.expression: list(one.columns) for one in run.key})
+
+
+def _parameter_held(hole: str, parameters: set[str]) -> Optional[str]:
+    """The parameter a mark's hole holds as it is or as a text of it: ``pandaID``, ``str(pandaID)``."""
+    try:
+        read = ast.parse(hole, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(read, ast.Call) and isinstance(read.func, ast.Name) and read.func.id in ("str", "int"):
+        if len(read.args) == 1 and not read.keywords:
+            read = read.args[0]
+    return read.id if isinstance(read, ast.Name) and read.id in parameters else None
+
+
+def _within(func: ast.AST, file: str, at: str) -> bool:
+    """Whether the place *at* (``file:line``) is in *func*."""
+    where, _, line = at.rpartition(":")
+    return (
+        where == file
+        and line.isdigit()
+        and getattr(func, "lineno", 0) <= int(line) <= (getattr(func, "end_lineno", None) or 0)
+    )
 
 
 def _logger_made(
