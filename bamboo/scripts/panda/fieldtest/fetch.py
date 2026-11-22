@@ -70,8 +70,9 @@ class Tables:
     ``jediTaskID``).  A table is spelled as PanDA's
     code spells it, as ``db_read`` takes it, in the order of its name.  A class
     the dump gives none of these, or no one family spelled one way, has no
-    entry.  The rules are the harness's reading of the dump, which the map
-    confirmed (to-map-28).
+    entry; spellings that differ only in case are one way (:func:`_spelled`).
+    The rules are the harness's reading of the dump, which the map confirmed
+    (to-map-28).
     """
 
     key: dict[str, str]
@@ -124,9 +125,18 @@ def _one(values) -> str | None:
 
 
 def _spelled(table: dict) -> str | None:
-    """The table as PanDA's code spells it besides the dump's name; None where the code spells it several ways."""
-    code = sorted(set(table["spellings"]) - {table["name"]})
-    return table["name"] if not code else code[0] if len(code) == 1 else None
+    """The table as PanDA's code spells it besides the dump's name; None where the code spells it several ways.
+
+    Spellings that differ only in case name one table: Oracle does not tell
+    them apart, and ``db_read`` takes a table name in any case (panda-server's
+    ``get_allowed_table`` lowercases it).  The first of them, sorted, is taken
+    (``filesTable_ARCH`` of ``filesTable_ARCH``, ``filesTable_Arch``,
+    ``filesTable_arch``)."""
+    name: str = table["name"]
+    code = sorted(set(table["spellings"]) - {name})
+    if not code:
+        return name
+    return code[0] if len({s.lower() for s in code}) == 1 else None
 
 
 @dataclass(frozen=True)
