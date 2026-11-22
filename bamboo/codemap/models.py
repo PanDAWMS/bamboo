@@ -1140,6 +1140,39 @@ class ConditionAtom(BaseModel):
             "branches fill that bind: the value this run writes there, not the row's current one."
         ),
     )
+    filled_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "For a ``written`` atom, the lines of the branches of ``subject``'s junction whose statements fill the "
+            "bind -- propagateResultToJEDI's ``varMap[':status'] = ...`` at 3993 to 4017, not the junction's other "
+            "statements: each branch's outcome is a value this run may write there, under that branch's path "
+            "condition and atoms, the later stores of the bind it does not survive said there."
+        ),
+    )
+    read: str = Field(
+        default="",
+        description=(
+            "Where the local compared is read from the database in this run, not written by it: the read site whose "
+            "fetched row every way of the local at an enclosing test ends at (its :class:`GuardFrom`'s sources) -- "
+            "propagateResultToJEDI's ``maxAttempt`` from the row fetched after the select at 4135.  A reader holds "
+            "the comparison as a premise on the row read, not as the run's write."
+        ),
+    )
+    read_column: str = Field(
+        default="",
+        description=(
+            "For a ``read`` atom, the column of the read site's rows the local holds, as the rows source names it "
+            "(``jedi_dataset_contents.maxattempt``); empty where the local holds the fetched row itself "
+            "(``resAttNr is not None``)."
+        ),
+    )
+    against: str = Field(
+        default="",
+        description=(
+            "For a ``read`` atom comparing two locals read from one site's row (``maxAttempt > newAttemptNr``), the "
+            "other's column, as ``read_column`` names it; ``values`` is then empty."
+        ),
+    )
 
 
 class Accumulation(BaseModel):

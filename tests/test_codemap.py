@@ -24220,6 +24220,115 @@ def test_a_counter_write_says_the_statements_adding_to_the_count_it_takes_and_wh
     assert accumulation.per == []
 
 
+_ATTEMPTED = """
+class Proxy:
+    def propagate(self, jobSpec: JobSpec, fileSpec: JediFileSpec):
+        stat = {}
+        varMap = {}
+        if jobSpec.jobStatus == "finished":
+            varMap[":status"] = "finished"  # FINISHED
+        else:
+            varMap[":status"] = "ready"  # READY
+        self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Dataset_Contents SET status=:status", varMap)
+        fileStatus = varMap[":status"]
+        stat[fileSpec.fileID] = {"nFilesFinished": 0, "nFilesFailed": 0}
+        if fileStatus == "ready":  # READY_TEST
+            self.cur.execute("SELECT attemptNr,maxAttempt FROM ATLAS_PANDA.JEDI_Dataset_Contents", {})  # SELECT
+            resAttNr = self.cur.fetchone()
+            if resAttNr is not None:  # ROW_TEST
+                newAttemptNr, maxAttempt = resAttNr
+                if maxAttempt > newAttemptNr:  # ATTEMPT_TEST
+                    pass
+                else:
+                    stat[fileSpec.fileID]["nFilesFailed"] += 1  # FAILED
+                    other = {":status": "notmerged"}
+                    self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Dataset_Contents SET status=:status", other)  # NOTMERGED
+        elif fileStatus in ["finished", "lost"]:
+            stat[fileSpec.fileID]["nFilesFinished"] += 1  # COUNTED
+        for key in stat[fileSpec.fileID]:
+            self.cur.execute(f"UPDATE ATLAS_PANDA.JEDI_Datasets SET {key}={key}+{stat[fileSpec.fileID][key]}")  # WRITE
+"""
+
+
+def test_a_count_s_written_status_says_its_filling_branches_and_a_test_of_a_fetched_row_says_it_is_read():
+    """propagateResultToJEDI's counts, read back as P19 reads them: ``fileStatus``, the status the run writes, says
+    the branches filling ``:status`` -- not the junction's other statement, 4162's 'notmerged' --, so a reader takes
+    the job statuses writing each value off those branches; and the attempt test of nFilesFailed's ``+= 1`` compares
+    locals the guards read from the row fetched after the select (``maxAttempt > newAttemptNr``, ``resAttNr is not
+    None``): read atoms, a premise on the row read, not the run's write."""
+    from bamboo.codemap.models import KEY_ROWS, GuardFrom
+
+    rel = "pandaserver/taskbuffer/Proxy.py"
+    owner = f"{rel}::propagate"
+    modules = [_module(_SPECS, "pandaserver/taskbuffer/Specs.py"), _module(_ATTEMPTED, rel)]
+
+    def line(marker: str) -> int:
+        (found,) = [n for n, text in enumerate(_ATTEMPTED.splitlines(), 1) if text.rstrip().endswith(f"# {marker}")]
+        return found
+
+    def junction(subject: str, branches: list[Branch]) -> JunctionNode:
+        return JunctionNode(
+            map_id=MAP_ID, derived_from=VERSION, name=f"n:{subject}", subject=subject, owner=owner,
+            branches=branches, anchor=Anchor(package="p", file=rel, line_start=3),
+        )
+
+    written = junction(
+        "JediFileSpec.status",
+        [
+            Branch(outcome="finished", line=line("FINISHED")),
+            Branch(outcome="ready", line=line("READY")),
+            Branch(outcome="notmerged", line=line("NOTMERGED")),
+        ],
+    )
+    finished = junction(
+        "JediDatasetSpec.nFilesFinished", [Branch(outcome="runtime(nFilesFinished + {})", line=line("WRITE"))]
+    )
+    failed = junction("JediDatasetSpec.nFilesFailed", [Branch(outcome="runtime(nFilesFailed + {})", line=line("WRITE"))])
+    site = f"panda:{rel}::propagate@{line('SELECT')}"
+
+    def guard(marker: str, name: str, column: str, kind: str = KEY_ROWS) -> GuardFrom:
+        return GuardFrom(
+            owner=owner,
+            test_line=line(marker),
+            test="",
+            name=name,
+            sources=[HeldSource(kind=kind, name=site, column=column)],
+        )
+
+    guards = [
+        guard("ROW_TEST", "resAttNr", ""),
+        guard("ATTEMPT_TEST", "maxAttempt", "jedi_dataset_contents.maxattempt"),
+        guard("ATTEMPT_TEST", "newAttemptNr", "jedi_dataset_contents.attemptnr"),
+        # The same name read otherwise at another test says nothing of the one around the count.
+        guard("READY_TEST", "newAttemptNr", "", kind="constant"),
+    ]
+    declarations = progress.spec_attributes(modules)
+    attributor = progress.equipped_attributor(modules, declarations)
+    progress.attach_condition_atoms([written, finished, failed], modules, attributor, declarations, guards)
+
+    (counted,) = finished.branches[0].accumulated
+    assert counted.line == line("COUNTED")
+    assert [(a.entry, a.object, a.subject, a.filled_at) for a in counted.condition_atoms if a.written] == [
+        (0, "fileStatus", "JediFileSpec.status", [line("FINISHED"), line("READY")]),
+        (1, "fileStatus", "JediFileSpec.status", [line("FINISHED"), line("READY")]),
+    ]
+    (fails,) = failed.branches[0].accumulated
+    assert fails.line == line("FAILED")
+    assert [(a.text, a.read, a.read_column, a.against, a.values) for a in fails.condition_atoms if a.read] == [
+        ("resAttNr is not None", site, "", "", ["None"]),
+        ("maxAttempt > newAttemptNr", site, "jedi_dataset_contents.maxattempt", "jedi_dataset_contents.attemptnr", []),
+    ]
+    assert [a.filled_at for a in fails.condition_atoms if a.written] == [[line("FINISHED"), line("READY")]]
+    # Without the guards' records no atom is said read, and the written one keeps its branches.
+    progress.attach_condition_atoms([written, finished, failed], modules, attributor, declarations)
+    (fails,) = failed.branches[0].accumulated
+    assert [a for a in fails.condition_atoms if a.read] == []
+    for branch in (*written.branches, *finished.branches, *failed.branches):
+        for one in branch.accumulated:
+            for atom in one.condition_atoms:
+                assert atom.text in one.path_condition[atom.entry]
+
+
 _COUNTER_SPECS = """
 class FileSpec(object):
     _attributes = ("lfn", "type", "dataset")

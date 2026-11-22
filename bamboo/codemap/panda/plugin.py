@@ -881,7 +881,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         )
         # Each branch's comparisons of an object's attribute with constants, the object placed in its class, now that
         # every recognizer has made its branches: read by the progress slice's own attributor.
-        atoms = progress.attach_condition_atoms(fragment.junctions, self._modules, audited, declarations)
+        atoms = progress.attach_condition_atoms(
+            fragment.junctions, self._modules, audited, declarations, fragment.guard_froms
+        )
         logger.info("PandaCodeMapPlugin: %d branch(es) compare an attribute with constants", atoms)
         # What the function prints under a test of the row count of a run each write lands at: whether it landed.
         sqlwrite.attach_count_prints(
