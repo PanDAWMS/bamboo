@@ -75,6 +75,7 @@ class JediDatasetSpec:
 
 PROXY = """\
 from pandacommon.pandalogger.LogWrapper import LogWrapper
+from pandaserver.config import panda_config
 
 from pkg.spec import JobSpec
 
@@ -178,6 +179,34 @@ class DBProxy:
         for job in jobs:
             job.jobStatus = "done"  # TK_ARM5
         self.note_change(job.PandaID, job.jobStatus)  # TK_H6
+
+    def gated_note(self, panda_id, status, info=None, extra={}, now=True):
+        if not hasattr(panda_config, "record_statuschange") or panda_config.record_statuschange is not True:  # TK_CFG
+            return
+        if info is not None:
+            status = info.jobStatus
+        elif extra is not None:
+            status = extra.get("jobStatus", status)
+        else:
+            return
+        if now:
+            self.note_change(panda_id, status)
+
+    def kick(self, panda_id):
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newStatus WHERE PandaID=:PandaID AND jobStatus=:oldStatus"
+        varMap = {}
+        varMap[":PandaID"] = panda_id
+        varMap[":oldStatus"] = "running"
+        varMap[":newStatus"] = "holding"  # TK_ARM6
+        self.cur.execute(sql, varMap)
+        nRow = self.cur.rowcount
+        if nRow > 0:
+            self.note_change(panda_id, "holding")  # TK_H7
+
+    def kill_noted(self, job):
+        job.jobStatus = "killed"  # TK_ARM7
+        self.gated_note(job.PandaID, job.jobStatus, info=job)  # TK_H8
+        self.gated_note(job.PandaID, job.jobStatus, info=job, now=False)  # TK_H9
 
     def finish(self, job: JobSpec):
         job.jobStatus = "finished"  # A9
@@ -517,6 +546,34 @@ def test_a_pair_says_whether_its_call_runs_on_every_way_and_writes_on_every_way_
     assert (held.call, held.taken, held.writes_taken) == (_line(PROXY, "TK_H1"), False, True)
     by_call = {pair.call: (pair.taken, pair.writes_taken) for pair in _branch(fragment, "TK_ARM2").history or []}
     assert by_call == {_line(PROXY, "TK_H2"): (True, False), _line(PROXY, "TK_H3"): (True, True)}
+
+
+def test_a_pair_under_a_test_of_its_arm_s_statement_s_row_count_is_taken_where_the_write_landed(
+    tmp_path: Path,
+) -> None:
+    """kickExhaustedTasks_JEDI's shape: the history call runs under ``if nRow > 0:`` after the arm's ``UPDATE``, so not
+    on every way from the arm, but on every way where the ``UPDATE`` changed the row."""
+    fragment = _proxy(tmp_path, ("DBProxy.kick", "TK_ARM6"))
+    (pair,) = _branch(fragment, "TK_ARM6").history or []
+    assert (pair.call, pair.taken, pair.taken_if_landed, pair.writes_taken) == (_line(PROXY, "TK_H7"), False, True, True)
+
+
+def test_a_call_s_constants_and_the_callee_s_defaults_decide_whether_it_writes_and_configuration_is_a_premise(
+    tmp_path: Path,
+) -> None:
+    """record_job_status_change's shape: ``gated_note`` returns at once unless the configuration says to record, and
+    inserts only ``if now:``.  Handed nothing for ``now`` (its default ``True``) and ``extra`` left at ``{}``, the call
+    writes on every way, given the configuration; handed ``now=False``, it never writes.  ``info``, handed a name, is
+    not read, and neither side of its test leaves."""
+    fragment = _proxy(tmp_path, ("DBProxy.kill_noted", "TK_ARM7"))
+    by_call = {
+        pair.call: (pair.taken, pair.writes_taken, pair.writes_given) for pair in _branch(fragment, "TK_ARM7").history or []
+    }
+    premise = (
+        f"pkg/proxy.py:{_line(PROXY, 'TK_CFG')} not hasattr(panda_config, 'record_statuschange') or "
+        "panda_config.record_statuschange is not True is False"
+    )
+    assert by_call == {_line(PROXY, "TK_H8"): (True, True, [premise]), _line(PROXY, "TK_H9"): (True, False, [])}
 
 
 def test_a_pair_after_a_loop_the_arm_s_turn_leaves_by_break_is_on_the_row_and_taken_through_its_flag(

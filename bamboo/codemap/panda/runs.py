@@ -179,6 +179,8 @@ from bamboo.codemap.models import (
     HISTORY_EITHER,
     HISTORY_ROW_CAN,
     HISTORY_ROW_SAME,
+    ROWS_ONE,
+    ROWS_SOME,
     RUN_KEY_TIME,
     Branch,
     FunctionPrintsNode,
@@ -202,6 +204,7 @@ from bamboo.codemap.panda import (
     flow,
     keycolumns,
     mustprints,
+    rowcounts,
     sql,
     sqltext,
     transactions,
@@ -484,8 +487,9 @@ class _Reader:
         self._runs: dict[str, list[RunStart]] = {}
         self._kills: dict[int, list[ast.stmt]] = {}
         self._afters: dict[tuple[int, int, int], bool] = {}
-        #: (owner, class) -> whether every way through the function writes a history row (:meth:`_always_writes`).
-        self._always: dict[tuple[str, str], bool] = {}
+        #: (owner, class, the values its parameters hold) -> whether every way through the function writes a history
+        #: row, and the tests of configuration that rests on (:meth:`_always_writes`).
+        self._always: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[bool, tuple[str, ...]]] = {}
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -1021,26 +1025,42 @@ class _Reader:
             return []
         return call.runs_as or entered.classes or [""]
 
-    def _call_writes(self, call: ReachCall) -> bool:
-        """Whether *call* writes a history row on every way through it: each class its callee runs as always does
-        (:meth:`_always_writes`)."""
+    def _call_writes(self, caller: ast.AST, call: ReachCall, line: int) -> tuple[bool, tuple[str, ...]]:
+        """Whether *call*, as *caller* makes it at *line*, writes a history row on every way through it -- each class
+        its callee runs as always does with the values the call there hands (:meth:`_always_writes`,
+        :func:`_handed_values`) -- and the tests of configuration that rests on."""
         classes = self._runs_as(call)
-        return bool(classes) and all(self._always_writes(call.to, one) for one in classes)
+        if not classes:
+            return False, ()
+        found = self.funcs.get(call.to)
+        values = _handed_values(caller, [line], call.callee, found[1]) if found else {}
+        given: set[str] = set()
+        for one in classes:
+            writes, premises = self._always_writes(call.to, one, values)
+            if not writes:
+                return False, ()
+            given.update(premises)
+        return True, tuple(sorted(given))
 
-    def _always_writes(self, owner: str, cls: str) -> bool:
-        """Whether every way through *owner*'s function, run as *cls*, writes a history row: passes its own
-        ``INSERT`` into a history table, or a plain call that always writes one -- ``record_task_status_change``
-        inserts on every way; ``updateTask_JEDI`` calls it only where the status changed.  A function on a cycle of
+    def _always_writes(
+        self, owner: str, cls: str, values: Optional[dict[str, object]] = None
+    ) -> tuple[bool, tuple[str, ...]]:
+        """Whether every way through *owner*'s function, run as *cls* with its parameters holding *values*, writes a
+        history row: passes its own ``INSERT`` into a history table, or a plain call that always writes one --
+        ``record_task_status_change`` inserts on every way; ``updateTask_JEDI`` calls it only where the status
+        changed -- and the tests of configuration that rests on (:func:`_always_passes`).  A function on a cycle of
         calls back to itself is not read as writing."""
-        key = (owner, cls)
+        values = values or {}
+        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())))
         held = self._always.get(key)
         if held is not None:
             return held
-        self._always[key] = False
+        self._always[key] = (False, ())
         found = self.funcs.get(owner)
         if found is None:
-            return False
-        _file, func = found
+            return False, ()
+        file, func = found
+        given: set[str] = set()
         sites: list[ast.stmt] = []
         if owner in self.writers:
             for run in sql.executions(func):  # type: ignore[arg-type]
@@ -1052,12 +1072,14 @@ class _Reader:
         for call in row.calls if row is not None else []:
             if call.how != "call" or call.thread or (call.for_classes and cls not in call.for_classes):
                 continue
-            if self._call_writes(call):
-                for line in call.lines or [call.line]:
-                    site = mustprints._statement_at(func, line)
-                    if site is not None:
-                        sites.append(site)
-        self._always[key] = _always_passes(func, sites)
+            for line in call.lines or [call.line]:
+                writes, premises = self._call_writes(func, call, line)
+                site = mustprints._statement_at(func, line) if writes else None
+                if site is not None:
+                    given.update(premises)
+                    sites.append(site)
+        passes, own = _always_passes(func, sites, values, file)
+        self._always[key] = (passes, tuple(sorted(given | set(own)))) if passes else (False, ())
         return self._always[key]
 
     def _below(self, call: ReachCall) -> set[str]:
@@ -1250,8 +1272,10 @@ class _Reader:
             )
             for pair in found:
                 pair.taken = pair.taken and below
+                pair.taken_if_landed = pair.taken_if_landed and below
                 held = pairs.setdefault((pair.level, pair.caller, pair.point, pair.call), pair)
                 held.taken = held.taken and pair.taken
+                held.taken_if_landed = held.taken_if_landed and pair.taken_if_landed
             return True
         for call in self._unplaced_at(step.owner, step.func, step.point):
             if call not in unplaced:
@@ -1292,6 +1316,16 @@ class _Reader:
             taken = (after and _runs_on_every_way(func, point, site)) or (
                 before and _passes(flow.passes_before, point, [site])
             )
+            # The statements the arm hands its value to, where the arm's own function runs them: a test of one's row
+            # count holds the call where the arm's write landed.
+            landed = (
+                [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
+                if level == 0 and owner == arm.owner
+                else []
+            )
+            taken_if_landed = taken or bool(landed and after and _runs_on_every_way(func, point, site, landed))
+            writing = [self._call_writes(func, call, line) for call in through]
+            writes_taken = all(writes for writes, _given in writing)
             began, ended = (
                 transactions.around(func, site)
                 if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1361,7 +1395,9 @@ class _Reader:
                     runs_in=runs_in,
                     run_hole=run_hole,
                     taken=taken,
-                    writes_taken=all(self._call_writes(call) for call in through),
+                    taken_if_landed=taken_if_landed,
+                    writes_taken=writes_taken,
+                    writes_given=sorted({one for _writes, given in writing for one in given}) if writes_taken else [],
                     begins=began,
                     ends=ended,
                 )
@@ -3141,23 +3177,138 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
     return side if isinstance(side, bool) else None
 
 
-def _runs_on_every_way(func: ast.AST, point: ast.stmt, call: ast.stmt) -> bool:
+def _runs_on_every_way(
+    func: ast.AST, point: ast.stmt, call: ast.stmt, landed: Sequence[ast.stmt] = ()
+) -> bool:
     """Whether every way of the pass from *point* runs *call* (:func:`_every_way`), an ``if`` holding *call* that
     the literals every way from *point* binds decide toward it (:func:`_decided_from`) skipping nothing: the way is
-    read to the outermost such ``if``, and from each one's arm to what it holds."""
+    read to the outermost such ``if``, and from each one's arm to what it holds.  With *landed*, the statements the
+    arm hands its value to, an ``if`` testing one's row count holds *call* on the side saying it changed a row
+    (:func:`_changed_side`): every way where the arm's write landed."""
     target: ast.stmt = call
     inner: list[tuple[list[ast.stmt], ast.stmt]] = []
     for node in pathcond.ancestors(call):
         if node is func or not isinstance(node, ast.If) or _under(point, node) or node is point:
             break
         arm = node.body if _in_block(target, node.body) else node.orelse
-        if _decided_from(func, point, node) is not (arm is node.body):
+        on_body = arm is node.body
+        if _decided_from(func, point, node) is not on_body and not _changed_side(func, node, on_body, landed):
             break
         inner.append((arm, target))
         target = node
     if not _every_way(func, point, target):
         return False
     return all(arm[0] is held or _every_way(func, arm[0], held) for arm, held in inner)
+
+
+def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt]) -> bool:
+    """Whether *test* reads the row count of one of *landed* (:func:`rowcounts.tests_of`) and its body (*on_body*)
+    or its ``else`` is the side saying the statement changed a row: ``if nRow > 0:`` after ``nRow =
+    self.cur.rowcount``."""
+    for statement in landed:
+        for node, body, other in rowcounts.tests_of(func, statement):
+            if node is test:
+                return (body if on_body else other) in (ROWS_SOME, ROWS_ONE)
+    return False
+
+
+#: The configuration objects PanDA reads its settings off; a test reading nothing else is a premise of a reading,
+#: not a value a call can hand.
+_CONFIG_NAMES = frozenset({"panda_config", "jedi_config"})
+_CONFIG_HELPERS = frozenset({"hasattr", "getattr", "True", "False", "None"})
+
+
+def _config_only(test: ast.expr) -> bool:
+    """Whether *test* reads configuration and nothing else: ``not hasattr(panda_config, "record_statuschange") or
+    panda_config.record_statuschange is not True``."""
+    names = {node.id for node in ast.walk(test) if isinstance(node, ast.Name)}
+    return bool(names & _CONFIG_NAMES) and names <= _CONFIG_NAMES | _CONFIG_HELPERS
+
+
+def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, callee: ast.AST) -> dict[str, object]:
+    """The literals the call of *callee* at *lines* of *caller* hands its parameters, and the callee's literal
+    defaults for those it hands nothing: ``record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)``
+    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name, is not read.
+    Empty where no one call is found there or the call spreads ``*`` or ``**``."""
+    if not isinstance(callee, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return {}
+    found = [
+        node
+        for node in C.own_nodes(caller)
+        if isinstance(node, ast.Call) and node.lineno in lines and ast.unparse(node.func)[:80] == callee_name
+    ]
+    if len(found) != 1:
+        return {}
+    call = found[0]
+    if any(isinstance(one, ast.Starred) for one in call.args) or any(one.arg is None for one in call.keywords):
+        return {}
+    args = callee.args
+    positional = [*args.posonlyargs, *args.args]
+    defaults: dict[str, ast.expr] = dict(
+        zip([one.arg for one in positional[len(positional) - len(args.defaults) :]], args.defaults, strict=True)
+    )
+    defaults.update(
+        (one.arg, default) for one, default in zip(args.kwonlyargs, args.kw_defaults, strict=True) if default is not None
+    )
+    names = [one.arg for one in positional]
+    if isinstance(call.func, ast.Attribute) and names and names[0] in ("self", "cls"):
+        names = names[1:]
+    handed: dict[str, ast.expr] = dict(zip(names, call.args, strict=False))
+    handed.update((one.arg, one.value) for one in call.keywords if one.arg is not None)
+    values: dict[str, object] = {}
+    for name in [*names, *(one.arg for one in args.kwonlyargs)]:
+        expression = handed.get(name, defaults.get(name))
+        if expression is None:
+            continue
+        try:
+            values[name] = ast.literal_eval(expression)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            continue
+    return values
+
+
+def _lifted(func: ast.AST, site: ast.stmt, values: dict[str, object], given: list[str], file: str) -> ast.stmt:
+    """*site*, or the outermost ``if`` holding it that *values* decide toward it (:func:`pathcond.decided`) or that
+    tests configuration alone (:func:`_config_only`, named into *given* as going toward it): reached, it runs
+    *site*: every way from the first statement of its arm passes what it holds (:func:`_every_way`)."""
+    target = site
+    for node in pathcond.ancestors(site):
+        if node is func or not isinstance(node, ast.If):
+            break
+        on_body = _in_block(target, node.body)
+        arm = node.body if on_body else node.orelse
+        if not (arm[0] is target or _every_way(func, arm[0], target)):
+            break
+        if pathcond.decided(node.test, values) is on_body:
+            target = node
+        elif _config_only(node.test):
+            given.append(f"{file}:{node.lineno} {ast.unparse(node.test)} is {on_body}")
+            target = node
+        else:
+            break
+    return target
+
+
+def _excused(
+    func: ast.AST, end: ast.stmt, values: dict[str, object], given: list[str], file: str, sites: Sequence[ast.stmt]
+) -> bool:
+    """Whether the ``return`` or ``raise`` *end* is no way out for *values*: a test *values* decide rules it out
+    (:func:`pathcond.ruled_out_by`), or it is on a side holding none of *sites* of a test of configuration alone,
+    which the reading takes as not going (named into *given*): ``if not hasattr(panda_config,
+    "record_statuschange") or ...: return``."""
+    if values and pathcond.ruled_out_by(end, func, values):
+        return True
+    for node in pathcond.ancestors(end):
+        if node is func:
+            break
+        if isinstance(node, ast.If) and _config_only(node.test):
+            on_body = _in_block(end, node.body)
+            arm = node.body if on_body else node.orelse
+            if any(_in_block(site, arm) for site in sites):
+                return False
+            given.append(f"{file}:{node.lineno} {ast.unparse(node.test)} is {not on_body}")
+            return True
+    return False
 
 
 def _raises_after(func: ast.AST, statement: ast.stmt) -> bool:
@@ -3167,17 +3318,30 @@ def _raises_after(func: ast.AST, statement: ast.stmt) -> bool:
     return any(reaching_each(raises, [statement], entered=[statement], raised=()))
 
 
-def _always_passes(func: ast.AST, sites: Sequence[ast.stmt]) -> bool:
+def _always_passes(
+    func: ast.AST, sites: Sequence[ast.stmt], values: Optional[dict[str, object]] = None, file: str = ""
+) -> tuple[bool, list[str]]:
     """Whether every way through *func* -- from its entry to a ``return``, a ``raise`` or its end -- passes one of
-    *sites*, each passed once entered; a statement raises only where a ``raise`` says so, as
-    :func:`flow.passes_after` reads a way."""
+    *sites*, each passed once entered, its parameters holding *values*; a statement raises only where a ``raise``
+    says so, as :func:`flow.passes_after` reads a way.  A site under an ``if`` the values decide toward it is passed
+    where the ``if`` is (:func:`_lifted`); a way out they rule out is none (:func:`_excused`).  Beside it, the tests
+    of configuration alone the answer takes as going the way that writes."""
     if not sites:
-        return False
+        return False, []
+    values = values or {}
+    given: list[str] = []
+    lifted = [_lifted(func, site, values, given, file) for site in sites]
     entry = func.args  # type: ignore[attr-defined]
-    ends = [node for node in C.own_nodes(func) if isinstance(node, (ast.Return, ast.Raise))]
-    if any(reaching_each(ends, [entry], list(sites), entered=list(sites), raised=())):
-        return False
-    return not reaching_end(func, [entry], list(sites), entered=list(sites), raised=())
+    ends = [
+        node
+        for node in C.own_nodes(func)
+        if isinstance(node, (ast.Return, ast.Raise)) and not _excused(func, node, values, given, file, sites)
+    ]
+    if any(reaching_each(ends, [entry], lifted, entered=lifted, raised=())):
+        return False, []
+    if reaching_end(func, [entry], lifted, entered=lifted, raised=()):
+        return False, []
+    return True, sorted(set(given))
 
 
 def _loops(node: ast.AST, func: ast.AST) -> list[ast.AST]:

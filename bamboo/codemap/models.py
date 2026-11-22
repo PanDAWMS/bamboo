@@ -792,10 +792,20 @@ class HistoryPair(BaseModel):
             "as *order* says -- with no test, ``return`` or ``raise`` that can skip it; a statement raises only "
             "where a ``raise`` says so, and an ``if`` holding the call whose test the literals every way from the "
             "point binds decide toward it skips nothing (killJob's ``updatedFlag = True`` before ``if "
-            "updatedFlag:``).  ``kickExhaustedTasks_JEDI`` 1983's arm and its ``record_task_status_change`` at "
-            "1989.  Above level 0, "
+            "updatedFlag:``).  Above level 0, "
             "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
             "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
+        ),
+    )
+    taken_if_landed: bool = Field(
+        default=False,
+        description=(
+            "*taken* where the arm's own statement changed its row: an ``if`` holding the call that tests the row "
+            "count of a statement the arm hands its value to (:mod:`~bamboo.codemap.panda.rowcounts`) skips "
+            "nothing on the side saying it changed a row.  ``kickExhaustedTasks_JEDI``'s arms and their "
+            "``record_task_status_change`` at 1989, under ``if nRow > 0:`` after 1983's ``UPDATE``: not taken, "
+            "taken where the ``UPDATE`` landed.  The same as *taken* above level 0 and for an arm handing its value "
+            "to no statement of its own function."
         ),
     )
     writes_taken: bool = Field(
@@ -804,8 +814,20 @@ class HistoryPair(BaseModel):
             "The call writes a history row on every way through it: each class its callee runs as passes, on "
             "every way from its entry to its end, its own ``INSERT`` into a history table or a call that always "
             "writes one.  ``record_task_status_change`` does; ``updateTask_JEDI``, which records only where the "
-            "status changed, does not.  The values the call hands are not read: a test of a parameter the call "
-            "fixes counts as one that can skip the write."
+            "status changed, does not.  The constants the call hands and the callee's literal defaults decide "
+            "the callee's tests of its parameters (:func:`~bamboo.codemap.pathcond.decided`): "
+            "``record_job_status_change``'s ``if no_late_bulk_exec:`` runs its ``INSERT`` where the call hands "
+            "nothing for it.  A parameter the call hands any other value is not read: its test can skip the "
+            "write.  A test of configuration alone is a premise (*writes_given*)."
+        ),
+    )
+    writes_given: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests of configuration alone (``panda_config`` / ``jedi_config``) *writes_taken* takes as going "
+            "the way that writes, each as ``<file>:<line> <test> is <True|False>``: "
+            "``record_job_status_change`` returns at once unless ``panda_config.record_statuschange`` is True.  "
+            "Empty where *writes_taken* is False or rests on no such test."
         ),
     )
     begins: list[int] = Field(
