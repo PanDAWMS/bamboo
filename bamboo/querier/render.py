@@ -161,11 +161,16 @@ TEMPLATES: dict[str, str] = {
     "clock-writers": "; chosen over the other positive arms, each writing the clock: {others:join=; }",
     "clock-writer-in": "{name} was last only where its write fell within {second} (its run {first} .. {last})",
     "clock-writer-off": "{name}'s run ({first} .. {last}) holds no write at {second}",
-    "counted-over-linked": ("; the rows file's {cls} rows linked by {via} count it: {n} of {m} with {atoms:join= and } "
-                            "({per:join=, } read as those rows), {base} {op} {n} x {amount} = {total}, {match}; its "
-                            "condition as the map writes it, {rest:join=; }, read in those atoms alone"),
+    "counted-over-linked": ("; the rows file's {cls} rows linked by {via} count it: {n} of {m}{unread} with "
+                            "{atoms:join= and } ({per:join=, } read as those rows), {base} {op} {n} x {amount} = "
+                            "{bound}{total}, {match}; its condition as the map writes it, {rest:join=; }, read in those "
+                            "atoms alone"),
     "the-observed-value": "the observed value",
     "not-the-observed-value": "not the observed value {observed!r}",
+    "the-observed-value-or-not": "the observed value {observed!r} or not, by the rows not read",
+    "tables-not-read": " read ({tables})",
+    "at-least": "at least ",
+    "at-most": "at most ",
     "by-elimination": "by elimination: ",
     "not-searched-there": "; not searched there: {holes:join=; }",
     "its-conditions": " (its conditions: {unread:join=, })",

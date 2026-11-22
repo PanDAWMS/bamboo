@@ -244,6 +244,16 @@ read as a row's attribute asks nothing.
 place's answer is many rows of a class (a task's datasets), and S1 compares one row of each class: reading it needs
 a comparison that takes the row where some joined row holds the terms, which is not built.
 
+*Changed (the harness's linked entry, 2026-11-22):* the harness lays a collection ask's answer as one `linked`
+entry, every table's rows, each row with its `table`, and `not_read` naming each table it could not read and why
+(fieldtest 455447e; `filesTable_ARCH` has no index on `dataset`, so a FileSpec ask by dataset is refused there).
+Such an entry's rows are the read tables' only.  The readers that count rows or say none read it so: P58's count is
+a bound (at least, where the rows not read can only add) and says not the observed value only past it; H's terms
+and O1's count over linked rows read a class with a table not read as no rows linked (the last row to move, or a
+row not moved, may be in it), said with the tables; P14's producer says none of the rows read, with the tables;
+a 4th-place ask holding such an entry says the tables.  The readers that only name a class or take values from
+the rows (`_element_rows`, `_linked_marks`) are unchanged.
+
 ## S1, S2 -- the movers of a stuck value (`Rerun.stuck`, `Rerun.passes`)
 
 ### K14. A mover that writes through what it calls is not followed
@@ -1840,7 +1850,9 @@ of that class linked to the row (`_counted_over_linked`) and says whether the co
 1343 `= 0` and 1350 `+= 1` for each `tmp_file in tmp_job.Files` with `tmp_file.type == 'input'`, over the job's three
 FileSpec rows (log, output, input): 1.  The loop is read as those rows (a premise said); the condition's terms the map
 holds as no atom (`dataset.startswith('ddo')`, `lfn.endswith('.lib.tgz')`) are not read.  A dump before f6b45d8, atoms
-over several classes or with another test than == and !=, or no linked rows: nothing is said.
+over several classes or with another test than == and !=, or no linked rows: nothing is said.  Since CDF-2 (codemap-xlvii
+61f7ad6) the atoms may hold read atoms, tests on a value the function read with no class (`maxAttempt > attemptNr`);
+they are left out of the count with the terms not read (2026-11-22), so one of them no longer silences the count.
 
 Measured as km1 (this on pm1's tree: codemap-xxiv bf88f71 + K60 + K61 + K62, dump x13xxivXm) against pm1:
 - No run crashed; the asks and rows_asks files hold the same lines.

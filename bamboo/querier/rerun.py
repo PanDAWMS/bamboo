@@ -2667,8 +2667,8 @@ def _counted_over_linked(subject: str, owner: str, line: int, observed: str, dat
     that class linked to the row, the atoms read on each: correct_lfn's ``tmp_job.nInputDataFiles = 0`` at 1343, ``+= 1``
     at 1350 for each ``tmp_file in tmp_job.Files`` with ``tmp_file.type == 'input'``: the job's three FileSpec rows
     (log, output, input) count 1.  Said with whether it is the observed value, the loop read as those rows and the rest
-    of the condition not read; nothing where the map holds no such count (a dump before it), the atoms span classes or
-    use another test than == and !=, or the rows file links no such rows."""
+    of the condition not read (its read atoms among it); nothing where the map holds no such count (a dump before it),
+    the atoms span classes or use another test than == and !=, or the rows file links no such rows."""
     file, _, qual = owner.partition("::")
     name = qual.rpartition(".")[2]
     cls = subject.partition(".")[0]
@@ -2677,7 +2677,9 @@ def _counted_over_linked(subject: str, owner: str, line: int, observed: str, dat
             continue
         for b in j.branches:
             for acc in getattr(b, "accumulated", None) or []:
-                atoms = list(getattr(acc, "condition_atoms", None) or [])
+                # a read atom (CDF-2: a test on a value the function read, its subject empty) is not on the rows
+                # counted: left to the rest of the condition, said as not read, as the map writes it
+                atoms = [a for a in getattr(acc, "condition_atoms", None) or [] if not getattr(a, "read", "")]
                 if line not in (b.line, acc.line) or not atoms:
                     continue
                 classes = {a.subject.partition(".")[0] for a in atoms}
@@ -2705,14 +2707,42 @@ def _counted_over_linked(subject: str, owner: str, line: int, observed: str, dat
                 n = sum(all(holds(r, a) for a in atoms) for r in rows)
                 total = base + n * amount if acc.op == "+" else base - n * amount
                 via = links[0].get("via") or {}
+                # a table not read: the rows read are some of the row's, so the count is a bound -- the rows not read
+                # can only add (or, counting down, only take away); it says not the observed value only past the bound
+                skipped = _not_read(links)
+                rises = (acc.op == "+") == (amount >= 0)
+                seen = observed.strip().strip("'\"")
+                if not skipped:
+                    match = "the-observed-value" if str(total) == seen else "not-the-observed-value"
+                elif seen.lstrip("-").isdigit() and (int(seen) < total if rises else int(seen) > total):
+                    match = "not-the-observed-value"
+                else:
+                    match = "the-observed-value-or-not"
                 return T.Said("counted-over-linked", {
                     "cls": each, "via": f"{via.get('from', '')} = {via.get('to', '')}", "n": n, "m": len(rows),
                     "atoms": [a.text for a in atoms], "per": list(getattr(acc, "per", None) or []), "base": base,
                     "op": acc.op, "amount": amount, "total": total,
-                    "match": T.Said("the-observed-value" if str(total) == observed.strip().strip("'\"") else "not-the-observed-value",
-                                    {"observed": observed}),
+                    "bound": T.Said("at-least" if rises else "at-most") if skipped else "",
+                    "unread": T.Said("tables-not-read", {"tables": _said_not_read(skipped)}) if skipped else "",
+                    "match": T.Said(match, {"observed": observed}),
                     "rest": list(acc.path_condition or [])})
     return ""
+
+
+def _not_read(entries: list[dict]) -> dict[str, str]:
+    """The tables the asks of linked *entries* did not read, and why (the harness's ``not_read``, fieldtest 455447e:
+    ``{"filesTable_ARCH": "no_index_key"}``, a refused db_read).  An entry holding it has the read tables' rows only,
+    never the whole: a count over them is a bound, and no row among them is no absence."""
+    out: dict[str, str] = {}
+    for e in entries:
+        for table, why in (e.get("not_read") or {}).items():
+            out.setdefault(str(table), str(why))
+    return out
+
+
+def _said_not_read(skipped: dict[str, str]) -> str:
+    """*skipped* (:func:`_not_read`) said: ``filesTable_ARCH not read (no_index_key)``."""
+    return "; ".join(f"{table} not read ({why})" for table, why in sorted(skipped.items()))
 
 
 def tree_stamp(path: Path) -> str:
@@ -5530,11 +5560,13 @@ class Rerun:
                 if None in by.values():
                     continue
                 via = [{"from": frm, "to": to} for frm, to in pairs]
-                held = next((e["via"] for e in self.data.get("linked") or [] if e.get("class") == lacked and e.get("via") in via
-                             and self._row_value(e["via"]["from"], q) in (e.get("asked") or [])), None)
-                if held:
-                    notes.append(f"the rows file's linked holds {lacked}'s rows by {held['from']} -> {held['to']}, which this step "
-                                 "does not compare (KNOWN_ISSUES.md K36)")
+                entry = next((e for e in self.data.get("linked") or [] if e.get("class") == lacked and e.get("via") in via
+                              and self._row_value(e["via"]["from"], q) in (e.get("asked") or [])), None)
+                if entry:
+                    held, skipped = entry["via"], _not_read([entry])
+                    notes.append(f"the rows file's linked holds {lacked}'s rows by {held['from']} -> {held['to']}"
+                                 + (f", of the tables read ({_said_not_read(skipped)})" if skipped else "")
+                                 + ", which this step does not compare (KNOWN_ISSUES.md K36)")
                     continue
                 self.ask_rows({"kind": "collection", "row": {"entity": cls, "key": key}, "attr": None, "entity": lacked, "where": by,
                                "via": via},
@@ -10175,6 +10207,13 @@ class Rerun:
             for cls in sorted({str(e.get("class", "")) for e in entries}):
                 hist = PT.history_of_class(cls)
                 log = statuslogs.get(cls) or {}
+                # some tables' rows only: the last row to reach the values, or a row not reaching them, may be in a
+                # table not read -- read as no rows linked, as when the whole ask was refused
+                skipped = _not_read([e for e in entries if e.get("class") == cls])
+                if skipped:
+                    self.say(f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links {cls}'s rows "
+                             f"of some tables only ({_said_not_read(skipped)}): not read")
+                    continue
                 if hist is None or not log.get("by_key"):
                     self.say(f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links {cls}'s rows "
                              "but holds no history of them: not read")
@@ -10607,6 +10646,12 @@ class Rerun:
             hist = PT.history_of_class(other)
             log = statuslogs.get(other) or {}
             if hist is None or not log.get("by_key"):
+                continue
+            skipped = _not_read([e for e in entries if e.get("class") == other])
+            if skipped:
+                # the count's turn is over every row it counts; some tables' rows say no turn (as H's terms)
+                self.say(f"H: {where}'s count at {line} ({test}): the rows file links {other}'s rows of some tables only "
+                         f"({_said_not_read(skipped)}): when it turned is not read")
                 continue
             car = HOP.carriers(getattr(fragment, "junctions", None) or [], getattr(fragment, "reach_graph", None) or [],
                               {counted_attr}, hist.subject)
@@ -12605,8 +12650,12 @@ class Rerun:
         if told and len(held) < len(rows):
             head += f" (of the other {owner_cls}s' {len(rows)} row(s), {len(rows) - len(held)} not holding {said_told}: copies)"
         if not others:
-            return [f"{head}: of the {len(answer.get('rows') or [])} {kc} row(s) holding it, none is another {owner_cls}'s"
-                    + (f" holding {said_told}" if told else "")]
+            # a table not read (the archive's, refused by dataset) may hold the producer's row: none of those read
+            skipped = _not_read([answer])
+            read = ", ".join(str(t) for t in answer.get("tables") or [])
+            return [f"{head}: of the {len(answer.get('rows') or [])} {kc} row(s) holding it"
+                    + (f" in the tables read ({read}{'; ' if read else ''}{_said_not_read(skipped)})" if skipped else "")
+                    + f", none is another {owner_cls}'s" + (f" holding {said_told}" if told else "")]
         out = []
         hist = PT.history_of_class(owner_cls)
         for other in others[:4]:

@@ -19481,6 +19481,11 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
                                   {**hist, "3": h(("running", "2026-01-01 00:04:00"))})
             got["open at the move"] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30",
                                                    "2026-01-01 04:00:35", None, "sel"), ends, said]
+            # a table of the ask not read (the harness's not_read): the rows read are not all the row's, nothing read
+            q, said, ends = rerun(moved, jobs, hist)
+            q.data["linked"][0]["not_read"] = {"jobsArchived4": "refused"}
+            got["not read"] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30",
+                                           "2026-01-01 04:00:35", None, "sel"), ends, said]
             # the last move before the stay: it held from the stay's start
             q, said, ends = rerun(moved, jobs, hist)
             got["before the stay"] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 04:00:10",
@@ -19547,6 +19552,10 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
                                     ["activated", "2026-01-01 00:05:00.273456", "2026-01-01 01:00:00.500000"]], got
     ok, ends, said = got["open at the move"]
     assert ok is False and ends == [] and any("1 JobSpec row(s)" in s and "3 running" in s for s in said), got
+    ok, ends, said = got["not read"]
+    assert ok is False and ends == [] and (
+        "H: sel@10's NOT EXISTS term on JediDatasetSpec: the rows file links JobSpec's rows of some tables only "
+        "(jobsArchived4 not read (refused)): not read") in said, got
     ok, ends, said = got["before the stay"]
     assert ok is False and ends == [] and any("held from the stay's start" in s for s in said), got
     code, text = got["stuck"]
@@ -22627,6 +22636,16 @@ def test_p58_a_count_the_map_reads_per_a_loop_is_counted_over_the_rows_files_lin
                 return T.text(got) if got else ""
 
             got = {"one": said("1"), "two": said("2"), "no rows": said("1", {"linked": []}), "other line": said("1", line=9)}
+            # a table not read: the count over the read rows is a bound (here at least 1)
+            partial = {"linked": [dict(data["linked"][0], not_read={"filesTable_ARCH": "no_index_key"})]}
+            got["partial two"] = said("2", partial)
+            got["partial zero"] = said("0", partial)
+            # a read atom (CDF-2, subject empty) beside it: not on the rows, left to the rest; the count stands
+            read = N(subject="", op=">", values=[], text="maxAttempt > attemptNr", read="panda:p/x.py::f@9",
+                     read_column="t.maxattempt")
+            acc.condition_atoms = [atom, read]
+            got["with a read atom"] = said("1")
+            acc.condition_atoms = [atom]
             atom.op = "in"
             got["other test"] = said("1")
             atom.op = "=="
@@ -22642,6 +22661,11 @@ def test_p58_a_count_the_map_reads_per_a_loop_is_counted_over_the_rows_files_lin
                           "observed value; its condition as the map writes it, tmp_file.type == 'input' and (not "
                           "tmp_file.dataset.startswith('ddo')), read in those atoms alone"), got
     assert ", not the observed value '2';" in got["two"], got
+    assert got["with a read atom"] == got["one"], got
+    assert ("count it: 1 of 3 read (filesTable_ARCH not read (no_index_key)) with tmp_file.type == 'input' (tmp_file in "
+            "tmp_job.Files read as those rows), 0 + 1 x 1 = at least 1, the observed value '2' or not, by the rows not "
+            "read;") in got["partial two"], got
+    assert "= at least 1, not the observed value '0';" in got["partial zero"], got
     assert got["no rows"] == got["other line"] == got["other test"] == got["no atoms"] == "", got
 
 
@@ -24024,6 +24048,9 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         got["owner_asks"] = [a["rows"] for a in r.rows_asks.values()]
         own = dict(answer, rows=[{"row_ID": 11, "PandaID": 7}])
         got["own"] = rerun([mine, own])._producer_reads(q, "p/js.py::activateJob", {72: None})
+        # the archive refused (the harness's not_read): none of the live table's rows, not none
+        partial = dict(own, tables=["filesTable4"], not_read={"filesTable_ARCH": "no_index_key"})
+        got["own_partial"] = rerun([mine, partial])._producer_reads(q, "p/js.py::activateJob", {72: None})
         # no constant tells the producer's object from the copy (2134 not in the map): every other job's row is read
         junctions[:] = [j for j in junctions if j is not typed]
         r = rerun([mine, answer])
@@ -24065,6 +24092,8 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
     assert got["owner_asked"] == [f"{came}{copies}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["owner_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}}], got
     assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's holding type 'output'"], got
+    assert got["own_partial"] == [f"{came}: of the 1 FileSpec row(s) holding it in the tables read (filesTable4; filesTable_ARCH "
+                                  "not read (no_index_key)), none is another JobSpec's holding type 'output'"], got
     assert got["untold"] == [f"{came}: it is JobSpec 8's; its row and history asked (P14)",
                              f"{came}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["sites"] == ["panda:p/js.py::peekJob@511", "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"], got
