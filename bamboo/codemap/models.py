@@ -8071,6 +8071,15 @@ class FieldBinding(BaseModel):
     how: str = Field(description=f"How: one of {', '.join(FIELD_BINDS)}; ``augmented``'s ways are the operand's.")
     sources: list[HeldSource] = Field(default_factory=list)
     stops: list[KeyStop] = Field(default_factory=list)
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For an object filled from the rows of one statement on every way, the value the binding's method handed "
+            "to pick those rows, as :attr:`WriteFrom.row_keys` says it of an arm's object: ``AdderGen.run``'s "
+            "``self.job = self.taskBuffer.peekJobs([self.job_id], ...)[0]`` at 111, ``JobSpec.PandaID`` and "
+            "``self.job_id``."
+        ),
+    )
 
 
 class FieldFrom(BaseModel):

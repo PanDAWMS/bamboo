@@ -156,6 +156,46 @@ class Watcher:
         job.jobStatus = "failed"  # W_ARM
 
 
+class Adder:
+    def __init__(self, taskBuffer: TaskBuffer, job_id):
+        self.taskBuffer = taskBuffer
+        self.job = None
+        self.job_id = job_id
+        self.logger = LogWrapper(_logger, str(self.job_id))  # AD0
+
+    def run(self):
+        self.job = self.taskBuffer.peekJobs([self.job_id])[0]  # AD_CALL
+        if self.job is None:
+            return
+        self.process()
+
+    def process(self):
+        self.logger.debug("processing")  # AD1
+        self.job.jobStatus = "added"  # AD_ARM
+
+
+class Renamer:
+    def __init__(self, taskBuffer: TaskBuffer, job_id):
+        self.taskBuffer = taskBuffer
+        self.job = None
+        self.job_id = job_id
+        self.logger = LogWrapper(_logger, str(self.job_id))
+
+    def run(self):
+        self.job = self.taskBuffer.peekJobs([self.job_id])[0]
+        if self.job is None:
+            return
+        self.rename()
+        self.process()
+
+    def rename(self):
+        self.job.PandaID = 0
+
+    def process(self):
+        self.logger.debug("processing")  # RN1
+        self.job.jobStatus = "renamed"  # RN_ARM
+
+
 class Dumper:
     def __init__(self, taskBuffer: TaskBuffer, pandaID):
         self.taskBuffer = taskBuffer
@@ -183,6 +223,8 @@ ARMS = [
     ("watcher", "Dumper.run", "D_ARM", "JobSpec.jobStatus"),
     ("watcher", "Dumper.two", "T_ARM", "JobSpec.jobStatus"),
     ("watcher", "Dumper.sized", "S_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Adder.process", "AD_ARM", "JobSpec.jobStatus"),
+    ("watcher", "Renamer.process", "RN_ARM", "JobSpec.jobStatus"),
 ]
 
 
@@ -380,3 +422,36 @@ def test_a_way_is_ruled_on_each_place_it_passes_in_the_callee() -> None:
     way = heldfrom._Way("constant", "1", line=3, end_file="x.py", chosen=("x.py:5",), put_at=("x.py:7",))
     assert heldfrom._places_in(way) == ["x.py:3", "x.py:5", "x.py:7"]
     assert heldfrom._places_in(way._replace(route=("x.py:9",))) == ["x.py:9", "x.py:5", "x.py:7"]
+
+
+def test_a_field_s_row_tied_by_a_field_bound_once_names_the_row_in_every_method(tmp_path: Path) -> None:
+    """``Adder.run`` stores ``peekJobs([self.job_id])[0]`` in ``self.job``: the binding's row is picked by
+    ``self.job_id`` (:attr:`FieldBinding.row_keys`), bound once in ``__init__``.  ``process`` writes ``self.job`` and
+    prints through the logger ``__init__`` made with ``str(self.job_id)``: the mark names the written row, though the
+    row was fetched in another method."""
+    fragment = _built(tmp_path)
+    (job,) = [one for one in fragment.field_froms if one.owner == f"{PACKAGE}/watcher.py::Adder" and one.field == "job"]
+    ((binding_ties),) = [one.row_keys for one in job.bindings if one.row_keys]
+    assert [(one.column, one.expression, one.at) for one in binding_ties] == [
+        ("JobSpec.PandaID", "self.job_id", f"{PACKAGE}/watcher.py:{_line(WATCHER, 'AD_CALL')}")
+    ]
+    (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "AD_ARM"]
+    assert branch.must_names == [
+        MustName(
+            line=_line(WATCHER, "AD1"),
+            expression="str(self.job_id)",
+            column="JobSpec.PandaID",
+            row=MUST_ROW_WRITTEN,
+            part=MUST_PART_MARK,
+        )
+    ]
+
+
+def test_a_field_s_row_tie_does_not_hold_where_the_class_stores_the_key(tmp_path: Path) -> None:
+    """``Renamer.rename`` stores ``self.job.PandaID``: the job ``process`` writes may hold another key than the row
+    ``self.job_id`` picked, so the mark is said with why, not as the written row."""
+    fragment = _built(tmp_path)
+    (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "RN_ARM"]
+    assert [(one.line, one.expression, one.row, one.why) for one in branch.must_names] == [
+        (_line(WATCHER, "RN1"), "str(self.job_id)", "", mustprints.WHY_KEY_UNSHOWN)
+    ]

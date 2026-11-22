@@ -69,6 +69,7 @@ from bamboo.codemap.callfacts import LOG_METHODS
 from bamboo.codemap.calls import CallSite, Target, def_named, spells
 from bamboo.codemap.models import (
     EXIT_LINE,
+    KEY_CONSTANT,
     KEY_PARAMETER,
     LOG_FILES_FOLLOWED,
     MUST_PART_BIND,
@@ -156,7 +157,7 @@ class _Key(NamedTuple):
     map: str = ""
     #: What the arm's function handed a call to pick the rows the object is filled from, and the statement of the
     #: call, where it holds the key's value (:class:`RowKeyTie`): ``self.pandaID`` at ``Watcher.run``'s 51.
-    tied: Optional[tuple[str, ast.stmt]] = None
+    tied: Optional[tuple[str, Optional[ast.stmt]]] = None
 
 
 def attach(
@@ -225,6 +226,7 @@ def _attach(
     for write in write_froms:
         if write.role == WRITE_OBJECT and write.row_keys:
             ties[(write.owner, write.line, write.expression)] = {one.column: one for one in write.row_keys}
+    field_ties = _field_ties(field_froms)
     initial = progress.spec_initial_values(modules)
     printed: dict[str, list[int]] = {}
     holes: dict[tuple[str, int], list[str]] = {}
@@ -389,7 +391,15 @@ def _attach(
                     declarations,
                 )
                 keys = _attribute_keys(
-                    site, written, junction.subject, identity, ties.get((junction.owner, site.line, ast.unparse(written)), {})
+                    site,
+                    written,
+                    junction.subject,
+                    identity,
+                    ties.get((junction.owner, site.line, ast.unparse(written)), {}),
+                    field_ties,
+                    pathcond.class_of(trees[site.owner.partition("::")[0]], site.func)
+                    if site.owner.partition("::")[0] in trees
+                    else None,
                 )
             else:
                 names = []
@@ -940,22 +950,40 @@ def _attribute_keys(
     subject: str,
     identity: dict[str, set[str]],
     ties: Optional[dict[str, RowKeyTie]] = None,
+    field_ties: Optional[dict[tuple[str, str], dict[str, str]]] = None,
+    owner_class: Optional[ast.ClassDef] = None,
 ) -> list[_Key]:
     """The written object's identity attributes, as the arm spells the object: ``job.PandaID``; each with what the
-    arm's function handed to pick the object's row by it, where the records say (*ties*, :class:`RowKeyTie`)."""
+    arm's function handed to pick the object's row by it, where the records say (*ties*, :class:`RowKeyTie`) -- or,
+    for a field of ``self`` (``self.job``), the field of ``self`` every binding of it picked the row by, bound once
+    in ``__init__`` (*field_ties*, :func:`_field_ties`), where no method of the class (*owner_class*) stores the
+    attribute of the field: a tie with no statement, held wherever the object is."""
     cls = subject.rpartition(".")[0]
     spelled = ast.unparse(written)
+    held_field = (
+        written.attr
+        if isinstance(written, ast.Attribute) and isinstance(written.value, ast.Name) and written.value.id == "self"
+        else None
+    )
+    by_field = (
+        (field_ties or {}).get((site.owner.rpartition(".")[0], held_field), {}) if held_field is not None else {}
+    )
     keys: list[_Key] = []
     for attribute in sorted(identity.get(cls, ())):
         column = f"{cls}.{attribute}"
         tie = (ties or {}).get(column)
         statement = _tie_statement(site, tie) if tie is not None else None
+        tied: Optional[tuple[str, Optional[ast.stmt]]] = (
+            (tie.expression, statement) if tie is not None and statement is not None else None
+        )
+        if tied is None and column in by_field and not _stores_field_attribute(owner_class, held_field or "", attribute):
+            tied = (by_field[column], None)
         keys.append(
             _Key(
                 column,
                 ast.parse(f"{spelled}.{attribute}", mode="eval").body,
                 site.statement,
-                tied=(tie.expression, statement) if tie is not None and statement is not None else None,
+                tied=tied,
             )
         )
     return keys
@@ -1664,6 +1692,18 @@ def _run_made(
     kept: dict[str, str] = {}
     for hole in holes:
         parameter = _parameter_held(hole, parameters)
+        field = _field_held(hole)
+        if cls is not None and parameter is None and field is not None:
+            # A field the mark reads itself (``str(self.job_id)``), kept from a parameter before the logger is made.
+            if any(
+                owner == f"{file}::{cls.name}"
+                and field in held
+                and _within(func, file, at)
+                and int(at.rpartition(":")[2]) < statement.lineno
+                for (owner, _name, at), held in kept_in.items()
+            ):
+                kept[hole] = f"self.{field}"
+            continue
         if cls is None or parameter is None:
             continue
         fields = [
@@ -1687,6 +1727,96 @@ def _parameter_held(hole: str, parameters: set[str]) -> Optional[str]:
         if len(read.args) == 1 and not read.keywords:
             read = read.args[0]
     return read.id if isinstance(read, ast.Name) and read.id in parameters else None
+
+
+def _field_held(hole: str) -> Optional[str]:
+    """The field of ``self`` a mark's hole reads as it is or as a text of it: ``job_id`` of ``str(self.job_id)``."""
+    try:
+        read = ast.parse(hole, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(read, ast.Call) and isinstance(read.func, ast.Name) and read.func.id in ("str", "int"):
+        if len(read.args) == 1 and not read.keywords:
+            read = read.args[0]
+    if isinstance(read, ast.Attribute) and isinstance(read.value, ast.Name) and read.value.id == "self":
+        return read.attr
+    return None
+
+
+def _field_ties(field_froms: Sequence[FieldFrom]) -> dict[tuple[str, str], dict[str, str]]:
+    """``{(class, field): {column: expression}}``: a field every binding of which (but one storing ``None``) holds a
+    row picked by the same field of ``self`` (:attr:`FieldBinding.row_keys`), that field bound once, in ``__init__``,
+    from a parameter -- one value over the object's life after it.  ``AdderGen.job``'s three bindings tie
+    ``JobSpec.PandaID`` to ``self.job_id``, bound at ``__init__`` 69 from ``job_id``.  A field with a store the records
+    do not read (a stop) has none."""
+    constant = {
+        (field.owner, field.field)
+        for field in field_froms
+        if not field.stops
+        and len(field.bindings) == 1
+        and field.bindings[0].how == "assign"
+        and field.bindings[0].owner.endswith("__init__")
+        and len(field.bindings[0].sources) == 1
+        and field.bindings[0].sources[0].kind == KEY_PARAMETER
+        and not field.bindings[0].sources[0].steps
+    }
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for field in field_froms:
+        if field.stops:
+            continue
+        common: Optional[dict[str, str]] = None
+        for binding in field.bindings:
+            if not binding.stops and all(one.kind == KEY_CONSTANT and one.name == "None" for one in binding.sources):
+                continue
+            ties = {one.column: one.expression for one in binding.row_keys}
+            common = ties if common is None else {c: e for c, e in common.items() if ties.get(c) == e}
+            if not common:
+                break
+        kept = {
+            column: expression
+            for column, expression in (common or {}).items()
+            if expression.startswith("self.") and (field.owner, expression[len("self.") :]) in constant
+        }
+        if kept:
+            found[(field.owner, field.field)] = kept
+    return found
+
+
+def _stores_field_attribute(cls: Optional[ast.ClassDef], field: str, attribute: str) -> bool:
+    """Whether a method of *cls* stores *attribute* of ``self.field`` (``self.job.PandaID = ...``, ``+=``, or
+    ``setattr(self.job, "PandaID", ...)``); where *cls* is not read, it may.  A store through another name for the
+    object is not seen, as :func:`_unbound_since` does not."""
+    if cls is None:
+        return True
+
+    def ours(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == field
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+        )
+
+    for node in walk(cls):
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and node.args
+            and ours(node.args[0])
+            and not (len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value != attribute)
+        ):
+            return True
+        for target in targets:
+            for part in walk(target):
+                if isinstance(part, ast.Attribute) and part.attr == attribute and ours(part.value):
+                    return True
+    return False
 
 
 def _within(func: ast.AST, file: str, at: str) -> bool:
@@ -1737,11 +1867,11 @@ def _holds_key(func: ast.AST, key: _Key, at: ast.stmt, expression: str) -> bool:
         tuple(id(one) for one in key.filled),
         id(at),
         expression,
-        (key.tied[0], id(key.tied[1])) if key.tied is not None else None,
+        (key.tied[0], id(key.tied[1]) if key.tied[1] is not None else None) if key.tied is not None else None,
     )
     kept = _HOLDS_KEY.get(asked)
     if kept is None:
-        nodes = (func, key.at, *key.filled, at, *((key.tied[1],) if key.tied is not None else ()))
+        nodes = (func, key.at, *key.filled, at, *((key.tied[1],) if key.tied is not None and key.tied[1] is not None else ()))
         kept = _HOLDS_KEY[asked] = (nodes, _read_holds_key(func, key, at, expression))
     return kept[1]
 
@@ -1821,6 +1951,9 @@ def _bound_from(func: ast.AST, key: _Key, at: ast.stmt, read: ast.expr) -> bool:
     returns at 51, and its mark ``self.pandaID`` holds the job's ``PandaID`` where nothing binds either between."""
     made: list[ast.stmt] = list(_single_bindings(func, ast.unparse(key.expression), ast.unparse(read)))
     if not made and key.tied is not None and key.tied[0] == ast.unparse(read):
+        if key.tied[1] is None:
+            # A field's tie: the field read is bound once in __init__ and the key's attribute never stored.
+            return True
         made = [key.tied[1]]
     if len(made) != 1:
         return False

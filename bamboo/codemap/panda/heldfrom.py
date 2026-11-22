@@ -4458,6 +4458,15 @@ def guard_froms(
     handing = _parameters_by_owner(reader.parameters.values())
     for write_key, (part_id, file, func) in objects_at.items():
         written[write_key].row_keys = _row_keys(*uncut[part_id], file, func, terms, handing, calls)
+    # And of each field's binding, off its ways (a binding's keep their changes): the object a method stores in it.
+    for field_from in reader.fields.values():
+        for binding in field_from.bindings:
+            where, _, number = binding.at.rpartition(":")
+            tree = trees.get(where)
+            method = binding.owner.partition("::")[2]
+            bound_in = _function_at(tree, method, int(number)) if tree is not None and number.isdigit() else None
+            if binding.how == FIELD_ASSIGN and binding.sources and bound_in is not None:
+                binding.row_keys = _row_keys(binding.sources, binding.stops, where, bound_in, terms, handing, calls)
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()
