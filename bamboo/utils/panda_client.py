@@ -874,6 +874,24 @@ async def get_task_dataset_rows(task_id: int) -> dict[str, Any]:
     return {**first, "data": data, "pages": len(calls), "calls": calls}
 
 
+async def get_job_worker_rows(job_id: int) -> dict[str, Any]:
+    """Every Harvester_Workers column of the workers related to one job: job/get_worker_rows.
+
+    panda-server 3fb47d6a (tmaeno/panda-server), asked for the querier's P80.
+    One call, the whole response: ``data`` holds ``rows`` (one per worker,
+    keyed as WorkerSpec spells its columns plus pilotStartTime, pilotEndTime,
+    pilotStatus and pilotStatusSyncTime, None for NULL, in harvesterID and
+    workerID order; [] for a job with no worker, or no such job),
+    ``truncated`` and ``max_rows`` (1000), and ``as_of``, the database's
+    time of the read.  A database error gives ``{"error": code}`` in
+    ``data``.  A row is the worker's current state only: PanDA keeps no
+    history of a worker's status.
+    """
+    return await asyncio.to_thread(
+        _call_api_full, "get", "job/get_worker_rows", {"job_id": int(job_id)}
+    )
+
+
 async def db_read(
     queries: list[dict[str, Any]],
     poll_seconds: float = 10.0,
