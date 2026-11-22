@@ -1836,14 +1836,18 @@ def _outcomes(
     ``:errDiag`` and could belong to any statement in the method.
     """
     if supplied.kind == "bind":
-        if run.varmap is None:
+        # A map written into the call names no varmap: its entries are the binds (``sendCommandTaskPanda``'s
+        # ``execute(sql, {":comm_cmd": comStr, ...})``), as every other reader of a run's binds reads them.
+        inline = sql.inline_binds(run.call, supplied.text) if run.varmap is None else []
+        if run.varmap is None and not inline:
             why.append(NO_VARMAP)
             return []
-        scan = sql.scan_binds(func, run.varmap, supplied.text, run.window, at=run)
-        # A later bind of the key the run still holds replaces this one where it runs.
-        replaced = sql.bind_replacements(func, run, supplied.text, scan.binds)
+        scan = sql.scan_binds(func, run.varmap, supplied.text, run.window, at=run) if run.varmap is not None else None
+        # A later bind of the key the run still holds replaces this one where it runs; a map written into the call
+        # is made where it runs.
+        replaced = sql.bind_replacements(func, run, supplied.text, scan.binds) if scan is not None else {}
         found: list[_Outcome] = []
-        for bind in scan.binds:
+        for bind in scan.binds if scan is not None else inline:
             value, site = bind.value, bind.site
             later = entries(replaced.get(id(site), ()), arm_condition(site))
             settled = settle(value, func)
@@ -1916,7 +1920,9 @@ def _outcomes(
                     *values.written(value, func),
                 )
             )
-        if not found:
+        if not found and scan is None:
+            why.append(NOTHING_BINDS_IT)
+        elif not found and scan is not None:
             # Which of the several reasons, from the walk that failed rather
             # than from a second walk asking why -- see ``sql.BindScan``.
             if _runs_many(run):

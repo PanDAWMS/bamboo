@@ -5704,6 +5704,35 @@ def test_a_bind_filled_by_a_dict_literal_is_read():
     assert [(b.outcome, b.tier) for b in junctions[0].branches] == [("Y", 1)]
 
 
+def test_a_bind_map_written_into_the_execute_call_is_read():
+    """``sendCommandTaskPanda`` hands ``execute`` its map as a dict display written into the call.  The value
+    reader of a written column read only a named varmap ('the execute call names no varmap'), while the readers of
+    the run's keys and sets read the display (:func:`sql.inline_binds`): PRODSYS_COMM's command had no junction."""
+    source = (
+        "class M:\n"
+        "    def f(self, jediTaskID, comStr):\n"
+        "        sql_insert_command = (\n"
+        "            f'INSERT INTO {panda_config.schemaDEFT}.PRODSYS_COMM (COMM_TASK, COMM_OWNER, COMM_CMD, COMM_COMMENT) '\n"
+        "            'VALUES (:jediTaskID, :comm_owner, :comm_cmd, :comm_comment) '\n"
+        "        )\n"
+        "        self.cur.execute(\n"
+        "            sql_insert_command + comment,\n"
+        "            {\n"
+        "                ':jediTaskID': jediTaskID,\n"
+        "                ':comm_owner': 'DEFT',\n"
+        "                ':comm_cmd': comStr,\n"
+        "                ':comm_comment': 'by hand',\n"
+        "            },\n"
+        "        )\n"
+    )
+    _subjects, junctions, _c, _uncovered, _conf, _a = _sql_extract(source)
+    by_subject = {one.subject: [(b.outcome, b.tier) for b in one.branches] for one in junctions}
+
+    assert by_subject["PRODSYS_COMM.COMM_OWNER"] == [("DEFT", 1)]
+    assert by_subject["PRODSYS_COMM.COMM_CMD"] == [("runtime(comStr)", 2)]
+    assert by_subject["PRODSYS_COMM.COMM_TASK"] == [("runtime(jediTaskID)", 2)]
+
+
 def test_a_dict_literal_bind_carries_the_guard_that_chose_the_dict():
     """The condition on the write is the one on the statement holding the dict."""
     source = (
