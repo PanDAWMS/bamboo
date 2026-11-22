@@ -512,7 +512,10 @@ TEMPLATES: dict[str, str] = {
     # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
     "own-selects-cannot-pick-the-row": "its arms write only rows its own select picks, and that select cannot pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
     "own-select-refuses": "at {line} (for {arms:join=, }) {why}",
-    "key-selects-cannot-pick-the-row": "its arms write only rows the selects their keys come from pick, and none can pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
+    "key-made-by": "{func}'s key {column} is {expression} at {at}: it reaches the row only where the {cls} running it holds the row's {column} in its {field}, and the {cls} is handed its {field} at {makers:join=; }{more} (P13)",
+    "key-maker": "{call} (the {entity} row {site} picks by {keys:join=, } at {at})",
+    "key-maker-ways-stopped": "; {n} other way(s) of it the map stops ({whys:join=, })",
+    "key-selects-cannot-pick-the-row":"its arms write only rows the selects their keys come from pick, and none can pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
     "key-select-refuses": "{owner}@{line}, its rows handed in by {via:join= -> } (for {arms:join=, }) {why}",
     "own-select-read-refused": "L2 reads it refused for the row all the window, as said above",
     "refusal-contradicted-by-a-take": "the reading below refuses it, yet a run shows it returned the row in the stay: a premise of that reading (a route's constants, or a value read as the row's) does not hold here (W18)",
@@ -771,7 +774,7 @@ TEMPLATES: dict[str, str] = {
     "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "
                                        "write saving it, {n} way(s) of the object not followed (as {first}) (KNOWN_ISSUES.md K41)"),
     # P57: the map's saves of the arm's column (rerun._row_saves_said)
-    "row-saved-by": "; its row is written by {saves}{history}{dropping}{open}",
+    "row-saved-by": "; its row is written by {saves}{history}{dropping}{ruled}{open}",
     # P57 (walk w5's W5-c): the saves narrowed by the writers of the pass's history row
     "saves-by-the-history": ("; of the saves, only these reach {writers:join=, }, the only writer(s) of {value!r} on a "
                              "row at {before!r}, the state before the pass's row in the row's history (their row "
@@ -791,6 +794,22 @@ TEMPLATES: dict[str, str] = {
     "saves-dropping": "; {saves:join=, } take(s) the field back out before writing",
     "saves-all-drop": "; the writes persisting its object ({saves:join=, }) take the field back out: none writes its column (KNOWN_ISSUES.md K41)",
     "saves-open": "; {n} way(s) of the object not followed (as {first})",
+    # P80: the rows of the object a stay waited on, as answered (rerun.Rerun._hop_rows_said)
+    "hop-row-read": ("{cls}{ident} ({table}), the object it waited on, as last written: {times:join=, }; "
+                     "{states:join=, }; in the stay ({since} .. {until}) the longest wait was from {from} to {to} "
+                     "({wait}){unread} (P80)"),
+    "hop-no-row-read": "no {cls} row holds it in {tables:join=, }{unread} (P80)",
+    "hop-tables-not-read": "; of its tables, {tables}",
+    # P55's shape (walk w6's W6-a): a pass whose turn of a loop did not end (rerun.Rerun._turn_unended)
+    "turn-did-not-end": ("the exits it may have left by ({exits:join=, }) end no turn of the loop at {loop}; that turn's "
+                         "other exits are excluded above, and every way it falls off prints {ends:join=, }, none of which "
+                         "is in its run (its last record at {last}): its turn did not end -- an exception no handler of "
+                         "it caught, or its process stopped{calls} (P55)"),
+    "turn-calls-unrun": "; the call(s) every such way makes ({calls:join=, }) did not run",
+    "every-turn-unended": "every pass ({n}) of {func} on the row ran none of its arms and did not end its turn: {turns:join=; }; none of them moved the value (P55)",
+    # P87: saves the map marks as not running on their way (959abb7's RowSave.ruled_out / ruled_out_at)
+    "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
+    "saves-all-ruled-out": "; every write the map names as persisting its object is ruled out on its way ({saves:join=, }): the write that saved it is not read (P87){open}",
     "failure-caught-not-read": "; its statement's failure is caught in {fn} (except at {line}) and the call returns: that it "
                                "wrote is not read (KNOWN_ISSUES.md K41)",
     "the-answer-to-holding-the-column-s": "the answer to {ask!r} holding the column(s) {lacking} (it holds {held}; run the SQL above)",

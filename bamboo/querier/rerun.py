@@ -2739,6 +2739,23 @@ def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tupl
         # no save named: K41's sentence, with where the map's reading of the object stopped where it says so
         return T.Said("row-written-later-not-followed", {"n": len(opened), "first": first}) if opened else None
 
+    # P87 (the map's 959abb7, Y1's marks on a hop's save): a save on a way the constants its calls hand shut
+    # (ruled_out_at: bulk_insert_new_jobs' way past storeJobs' 455) or whose write they rule out (ruled_out: insertNewJob's
+    # 3200 under `if no_late_bulk_exec:`) does not run there; a statement is said ruled out only where every way of it is
+    out_of: dict[tuple[str, int], list[str]] = {}
+    for save in found:
+        if getattr(save, "ruled_out", False):
+            out_of.setdefault((save.owner, save.statement), []).append("its write ruled out by the constants its way hands")
+        elif at := getattr(save, "ruled_out_at", ""):
+            out_of.setdefault((save.owner, save.statement), []).append(f"its way shut at {Path(at.rpartition(':')[0]).name}:{at.rpartition(':')[2]}")
+    standing = [save for save in found if not getattr(save, "ruled_out", False) and not getattr(save, "ruled_out_at", "")]
+    ruled_out = [f"{shown(o)}:{statement} ({'; '.join(dict.fromkeys(whys))})" for (o, statement), whys in out_of.items()
+                 if not any((save.owner, save.statement) == (o, statement) for save in standing)]
+    found = standing
+    if not found:
+        return T.Said("saves-all-ruled-out", {"saves": ruled_out,
+                                              "open": T.Said("saves-open", {"n": len(opened), "first": first}) if opened else ""})
+
     # P57 (walk w5's W5-c): the saves reaching a writer of the pass's history row -- their own function, the one they
     # flush into (activateJobs' 803 -> activateJob), or one of the writer's own saves or what those flush into
     # (doBasicPostProcess's 'done' is saved by updateTask_JEDI's 1484) -- where some do and some do not
@@ -2799,6 +2816,7 @@ def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tupl
         "saves": kept[0] if len(kept) == 1 else T.Said("saves-several", {"saves": kept}),
         "history": noted,
         "dropping": T.Said("saves-dropping", {"saves": dropping}) if dropping else "",
+        "ruled": T.Said("saves-ruled-out", {"saves": ruled_out}) if ruled_out else "",
         "open": T.Said("saves-open", {"n": len(opened), "first": first}) if opened else ""})
 
 
@@ -2896,8 +2914,10 @@ def _not_read(entries: list[dict]) -> dict[str, str]:
 
 
 def _said_not_read(skipped: dict[str, str]) -> str:
-    """*skipped* (:func:`_not_read`) said: ``filesTable_ARCH not read (no_index_key)``."""
-    return "; ".join(f"{table} not read ({why})" for table, why in sorted(skipped.items()))
+    """*skipped* (:func:`_not_read`) said: ``filesTable_ARCH not read (no_index_key)``; a table the harness lays in part,
+    cut at its limit (``truncated``, its rows the first ones only): ``filesTable4 read in part (truncated)``."""
+    return "; ".join(f"{table} read in part ({why})" if why == "truncated" else f"{table} not read ({why})"
+                     for table, why in sorted(skipped.items()))
 
 
 def tree_stamp(path: Path) -> str:
@@ -3062,6 +3082,9 @@ class Blocked:
     chosen_by: tuple[ExitBy | None, ...] = ()
     #: P79's fourth step: the passes S3 set aside, their way not shown, as said (what ends after says them)
     aside: tuple[str, ...] = ()
+    #: P55's shape (walk w6's W6-a): each pass's reading that its turn of a loop did not end
+    #: (:meth:`Rerun._turn_unended`), None for one not so read; empty where none is
+    unended: tuple[T.Said | None, ...] = ()
 
 
 def key_call(run: Run, lo: str, hi: str) -> Run | None:
@@ -10355,6 +10378,17 @@ class Rerun:
             if not by:
                 continue
             method = str(rs.owner).rpartition("::")[2].rpartition(".")[2]
+            # answered (the harness's linked entry, fieldtest cb67896: WorkerSpec via JobSpec.PandaID ->
+            # Harvester_Rel_Jobs_Workers.PandaID): its rows read, not asked again
+            answer = next((e for e in (getattr(self, "data", None) or {}).get("linked") or [] if e.get("class") in mine
+                           and str(key) in {str(a) for a in e.get("asked") or []}
+                           and str((e.get("via") or {}).get("to", "")).lower() == str(by[0]).lower()), None)
+            if answer is not None:
+                for said in self._hop_rows_said(answer, since, until):
+                    self.say(f"  {T.text(said)}")
+                asked.append(f"{method}@{rs.anchor.line_start} (answered)")
+                waited |= mine
+                continue
             # the site as the harness's rowsask finds a read site: "<file>:<line>" of its anchor
             site = f"{getattr(rs.anchor, 'file', '') or str(rs.owner).partition('::')[0]}:{rs.anchor.line_start}"
             self.ask_rows({"kind": "statement", "method": method, "site": [site], "tables": list(rs.tables),
@@ -10367,6 +10401,45 @@ class Rerun:
             self.say(f"  {', '.join(sorted(waited))}: the object it waited on, its rows asked by {key} at "
                      f"{', '.join(asked)} (P80)")
         return asked
+
+    @staticmethod
+    def _hop_rows_said(answer: dict, since: str, until: str) -> list[T.Said]:
+        """P80's reading of the answer (the investigator's u20 NJ-starting-late 4: read the worker's stay, its
+        submitted, running and failed times, and its diag): each row of the object the stay waited on, its time columns
+        in time order and its status and code columns (a column named ``...Status`` or ``...Code``), and of the stay
+        (*since* .. *until*, the move) the longest wait between two of those times, the stay's ends among them --
+        NJ-starting-late's worker submitted two minutes into the stay and its pilot starting 23 h 43 m later.  The
+        object keeps no history of its own (the harness: PanDA keeps none of a worker's status), so its row is read as
+        it was last written.  The tables not read, or read in part, are said; no row in the tables read is said so."""
+        cls = str(answer.get("class", ""))
+        skipped = _not_read([answer])
+        part = T.Said("hop-tables-not-read", {"tables": _said_not_read(skipped)}) if skipped else ""
+        rows = answer.get("rows") or []
+        if not rows:
+            return [T.Said("hop-no-row-read", {"cls": cls, "tables": list(answer.get("tables") or []), "unread": part})]
+        stay = (W.when(since[:26]), W.when(until[:26]))
+        out: list[T.Said] = []
+        for row in rows:
+            times: list[tuple[datetime.datetime, str]] = []
+            for col, value in row.items():
+                if isinstance(value, dict) and "__datetime__" in value:
+                    value = value["__datetime__"]
+                if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?", value):
+                    times.append((W.when(value.replace("T", " ")), str(col)))
+            times.sort()
+            states = [f"{col} {value}" for col, value in row.items()
+                      if str(col).lower().endswith(("status", "code")) and value not in (None, "")]
+            marks = sorted([(stay[0], "the stay's start"), *((t, c) for t, c in times if stay[0] <= t <= stay[1]),
+                            (stay[1], "the move")])
+            (t0, c0), (t1, c1) = max(zip(marks, marks[1:], strict=False), key=lambda ab: ab[1][0] - ab[0][0])
+            ident = "".join(f" {a.partition('.')[2]} {row[a.partition('.')[2]]}" for a in _identity_attrs(cls)
+                            if row.get(a.partition(".")[2]) is not None)
+            out.append(T.Said("hop-row-read", {
+                "cls": cls, "ident": ident, "table": str(row.get("table", "")),
+                "times": [f"{c} {t:%Y-%m-%d %H:%M:%S}" for t, c in times], "states": states,
+                "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}", "until": f"{stay[1]:%Y-%m-%d %H:%M:%S}",
+                "from": c0, "to": c1, "wait": str(t1 - t0).split(".")[0], "unread": part}))
+        return out
 
     def _waker_by_row_values(self, wakers: list) -> tuple[str, int, str, int, str, list[str]] | None:
         """P45 (out/gm/qk-design.md, the P45 walk section; the investigator's u20 NJ-starting-late 2): of *wakers* whose
@@ -11745,6 +11818,7 @@ class Rerun:
         unhanded: list[str] = []  # D-4: a pass every arm of which was a call handing no element of the key's turn
         stopped: list[str] = []  # P55: the call each pass stopped in, "" for one that did not
         chosen_by: list[ExitBy | None] = [None] * len(found)  # P50: each pass's exit read off the test holding it
+        unended: list[T.Said | None] = [None] * len(found)  # P55's shape: a pass whose turn did not end
         arm_lines = {a.line for a in arms}
         for n, p in enumerate(found, 1):
             stopped.append("")
@@ -11767,7 +11841,11 @@ class Rerun:
             elif (way := ran_no_arm(j, {a.line for a in arms})) is not None:
                 # S-2a: every arm excluded, so the pass ran none, the exit it took shown or not
                 shown, left = way
-                if shown is None and left and (read := self._exit_by_printed(fn, p, env, left)) is not None:
+                if shown is None and left and (gone := self._turn_unended(fn, p, left)) is not None:
+                    # walk w6's W6-a: the exits left end no turn, and the turn's end is not in the run
+                    unended[n - 1] = gone
+                    self.say(f"  pass {n} ran no arm of {func} that moves the value: every arm excluded; {T.text(gone)}")
+                elif shown is None and left and (read := self._exit_by_printed(fn, p, env, left)) is not None:
                     # P50: the test holding one of the exits, on the values printed before it, sent the pass there
                     shown = read.exit
                     chosen_by[n - 1] = read
@@ -11806,7 +11884,46 @@ class Rerun:
         return Blocked(fn, exit_line, found, envs, arms, tuple(sorted(left_by)),
                        tuple(took) if exit_line is None and any(x is not None for x in took) else (), tuple(unhanded),
                        tuple(stopped) if any(stopped) else (),
-                       tuple(chosen_by) if exit_line is None and any(chosen_by) else ())
+                       tuple(chosen_by) if exit_line is None and any(chosen_by) else (),
+                       unended=tuple(unended) if exit_line is None and any(unended) else ())
+
+    def _turn_unended(self, fn: R.Function, p, left: list[int]) -> T.Said | None:
+        """P55's shape (walk w6's W6-a, the investigator's u4 NT-defined-late 2): a pass that ran none of the arms, whose
+        exits left (*left*) end no turn of a loop around them -- a raise caught inside it, an inner loop's ``break`` or
+        ``continue`` (the map's ``ExitKeeps.turns[].ends`` empty: ContentsFeeder.feed_contents_to_tasks' raise@415,
+        caught at 457, and its dataset loop's break@658, both inside the task loop at 146) -- goes on in that turn, and
+        ends it only by an exit the run excluded or by falling off the body, every way of which prints rows the run
+        would show (the map's ``FallOff.before``: 790 'done').  Where no such way's rows are in the run, the turn did
+        not end: an exception no handler of the function caught, or the process stopped -- which, not read here.  The
+        calls every way off the body makes (``FallOff.must_calls``: unlockSingleTask_JEDI at 777 / 781, the task's
+        lock) did not run.  The outermost such loop's sentence; None where an exit left ends a turn of every loop
+        around it, the map has no fall-off of the loop, or a way off it prints no row the run would show or one it
+        holds."""
+        fragment = mapdump.fragment()
+        if fragment is None or not left or not getattr(p, "records", None):
+            return None
+        key = LK.norm(fn.owner)
+        keeps = {int(line): k for k in getattr(fragment, "exit_keeps", None) or []
+                 if LK.norm(k.owner) == key and (line := str(k.exit).rpartition("@")[2]).isdigit()}
+        if any(x not in keeps for x in left):
+            return None
+        going = set.intersection(*({t.loop for t in keeps[x].turns or [] if not t.ends} for x in left))
+        rows = {r.line: r for r in getattr(fn, "rows", None) or []}
+        sn = R.seen(fn, p, self.mode)
+        hits = getattr(sn, "hits", None) or {}
+        for loop in sorted(going):
+            offs = [fo for fo in getattr(fragment, "fall_offs", None) or [] if LK.norm(fo.owner) == key and fo.loop == loop]
+            shown = [[b for b in fo.before or [] if b in rows and sn.would_show(rows[b])] for fo in offs]
+            if not offs or not all(shown) or any(hits.get(b) for bs in shown for b in bs):
+                continue
+            names = set.intersection(*(set(fo.must_calls or {}) for fo in offs))
+            calls = [f"{name.rpartition('::')[2].rpartition('.')[2]} at {', '.join(str(x) for x in sorted({x for fo in offs for x in fo.must_calls[name]}))}"
+                     for name in sorted(names)]
+            return T.Said("turn-did-not-end", {
+                "exits": [str(keeps[x].exit) + (f" (caught at {keeps[x].caught})" if keeps[x].caught else "") for x in left],
+                "loop": loop, "ends": sorted({b for bs in shown for b in bs}), "last": str(p.last)[:23],
+                "calls": T.Said("turn-calls-unrun", {"calls": calls}) if calls else ""})
+        return None
 
     def _exit_by_printed(self, fn: R.Function, run, env: E.Env, exits: list[int]) -> ExitBy | None:
         """P50 (out/gm/qk-design.md, D-3's rest): the one exit of *exits* -- those a pass *run* that ran no arm may
@@ -12864,6 +12981,84 @@ class Rerun:
                         if w.end == SR.DATABASE and w.site and any(len(set(w.route) & r) >= 2 for r in arm_routes):
                             out.setdefault(w.site, w.route)
         return out
+
+    def _key_makers(self, q: Missed, owner: str, arms: dict) -> list[T.Said]:
+        """P13 (u1 NJ-defined-late 9; out/gm/qk-design.md, the P13 walk; walk w1's W1-a): where *owner* takes the row
+        by a key a read site picks its rows by (:meth:`_key_sites`: activateJob's from updateInFilesReturnPandaIDs@1448
+        by FileSpec.dispatchDBlock), what the route into that site hands for the key (the map's B2,
+        ``CallReading.keys``: ``self.dataset.name`` at activator.py:70) and, where that is a field of ``self`` that one
+        class of the call's file holds (the map's FieldFrom), the calls that made the object and handed the field its
+        value (:func:`sources.field_ways` to its binding's parameter, :func:`sources.param_ways` up its callers:
+        ``Activator(...)`` at closer.py:150, AtlasAnalWatchDog.py:119, ddm_handler.py:95 / 99).  Where such a way starts
+        with the chain of a read site's route (the object that site's rows fill), that route's own B2 keys say what the
+        maker picked it by (queryDatasetWithMap by DatasetSpec.name = destination_data_block at closer.py:185).  So the
+        writer reaches the row only where a maker was handed what names the key.  A key the maker's call hands as a
+        local name (closer.py:185's loop target) is not followed: that is the map's (Z).  The maker's ways no read
+        site's route starts are counted by the map's stop; its empty constants (a select that found no row) are not.
+        One sentence per key so read; none where no route's key is a field of ``self``."""
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return []
+        sites = {rs.name: rs for rs in getattr(fragment, "read_sites", None) or []}
+        starts = [(tuple(cr.chain), rs, cr) for rs in sites.values() for cr in getattr(rs, "call_readings", None) or []
+                  if getattr(cr, "chain", None)]
+        out: dict[str, T.Said] = {}
+        for name, route in self._key_sites(q, owner, arms).items():
+            for cr in getattr(sites.get(name), "call_readings", None) or []:
+                if not cr.chain or not set(cr.chain) <= set(route):
+                    continue
+                for key in cr.keys or []:
+                    m = re.fullmatch(r"self\.(\w+)(?:\.\w+)*", key.expression or "")
+                    if key.unread or m is None:
+                        continue
+                    at = cr.chain[-1]
+                    holders = sorted(c for c, f in SR._field_froms() if f == m[1] and c.startswith(at.rpartition(":")[0] + "::"))
+                    if len(holders) != 1:
+                        continue
+                    makers, stopped = self._makers_of(holders[0], m[1], starts)
+                    if not makers:
+                        continue
+                    more = (T.Said("key-maker-ways-stopped", {"n": sum(stopped.values()),
+                                                              "whys": [f"{w} {n}" for w, n in sorted(stopped.items())]})
+                            if stopped else "")
+                    said = T.Said("key-made-by", {
+                        "func": owner.split("::")[-1], "column": key.column, "expression": key.expression,
+                        "at": at.rpartition("/")[2], "cls": holders[0].rpartition("::")[2], "field": m[1],
+                        "makers": makers, "more": more})
+                    out.setdefault(T.text(said), said)
+        return list(out.values())
+
+    @staticmethod
+    def _makers_of(cls: str, field: str, starts: list) -> tuple[list[T.Said], dict[str, int]]:
+        """:meth:`_key_makers` for the *field* of an object of *cls*: each call that made one, handing the field an
+        object a read site's rows fill (its way starts with the chain of one of that site's routes, *starts*), with
+        what that route picks it by; and the maker's other ways, but its empty constants, counted by the map's stop."""
+        picks: dict[tuple, list[str]] = {}  # (entity, site, keys, at) -> the maker calls picking so
+        stopped: dict[str, int] = {}
+        for w in SR.field_ways(cls, field):
+            if w.end != SR.STOP or not w.of:
+                continue  # a change of the object or a constant binding: no maker handing it in
+            for w2 in SR.param_ways(w.of, w.value):
+                picked = [(rs, cr) for chain, rs, cr in starts if chain == tuple(w2.route[:len(chain)])]
+                if not picked:
+                    if w2.end != SR.CONSTANT:
+                        stopped[w2.why or w2.end] = stopped.get(w2.why or w2.end, 0) + 1
+                    continue
+                if w2.end == SR.CONSTANT:
+                    continue  # the site's empty answer on the same route
+                for rs, cr in picked:
+                    keys = tuple(f"{k.column} = {k.expression}" for k in cr.keys or [] if k.expression and not k.unread)
+                    if not keys:
+                        continue
+                    calls = picks.setdefault((keys[0].partition(".")[0], rs.name.rpartition("::")[2], keys,
+                                              cr.chain[-1].rpartition("/")[2]), [])
+                    if (call := w2.route[-1].rpartition("/")[2]) not in calls:
+                        calls.append(call)
+        # the calls of one file picking alike are said together: ddm_handler.py:95 / 99
+        return [T.Said("key-maker", {"call": " / ".join([calls[0]] + [c.rpartition(":")[2] if c.rpartition(":")[0] == calls[0].rpartition(":")[0] else c
+                                                                       for c in calls[1:]]),
+                                     "entity": entity, "site": site, "keys": list(keys), "at": at})
+                for (entity, site, keys, at), calls in picks.items()], stopped
 
     def _producer_reads(self, q: Missed, owner: str, arms: dict) -> list[str]:
         """P14 (the investigator's u21 NJ-defined-late 10; out/gm/qk-design.md, the P14 walk): where a read site the
@@ -15559,6 +15754,11 @@ class Rerun:
             # pass from taking the row between is the next question (the lock timeline, not built yet)
             self.need(self._lock_timeline(q) or T.Said("every-pass-stopped-in-a-call", {
                 "n": len(q.passes), "func": fn.shown, "calls": sorted(set(q.stopped))}), None)
+        if q.unended and all(q.unended):
+            # walk w6's W6-a: every pass's turn on the row did not end, so none moved it, and no guard is to be read
+            self.end(T.Said("every-turn-unended", {"n": len(q.passes), "func": fn.shown,
+                                                   "turns": [T.text(u) for u in q.unended if u is not None]}))
+            return None
         if q.chosen_by and all(q.chosen_by) and self._left_on_values(q):
             return None
         if q.exit_line is None and q.left_by and self._rewrote_observed(q):
@@ -15646,7 +15846,7 @@ class Rerun:
             def keep(xs):
                 return type(xs)(xs[k] for k in way_shown) if len(xs) == n_all else xs
             q = replace(q, passes=keep(q.passes), envs=keep(q.envs), took=keep(q.took), unhanded=keep(q.unhanded),
-                        stopped=keep(q.stopped), chosen_by=keep(q.chosen_by), aside=aside)
+                        stopped=keep(q.stopped), chosen_by=keep(q.chosen_by), unended=keep(q.unended), aside=aside)
             per_pass = [per_pass[k] for k in way_shown]
             self.say(T.text(T.Said("passes-set-aside", {"n": len(way_shown), "passes": list(aside)})))
         by_exit, fixed, ways, blocking = per_pass[0]
@@ -16662,7 +16862,11 @@ class Rerun:
                         said += [f"{where}: {note}" for note in self.ask_linked(st, lacked, q)]
             self.say(f"  {name}: {verdict} -- {'; '.join(map(T.text, said)) if said else q.movers.get(owner, 'a writer of another value')}")
             if armed and verdict not in ("moved it", "write refuses", "refused", "not reached", "writes only it", "reaches no write"):
-                # P14: an arm keyed through another class's rows, whose linked row's value is another object's field
+                # P13: the makers of the object whose field the key comes as; P14: an arm keyed through another
+                # class's rows, whose linked row's value is another object's field
+                for by_makers in self._key_makers(q, owner, armed):
+                    self.say(f"  {name}: {T.text(by_makers)}")
+                    reasons.append({"code": "P13", "record": by_makers})
                 for line in self._producer_reads(q, owner, armed):
                     self.say(f"  {name}: {line}")
                     reasons.append({"code": "P14", "record": line})

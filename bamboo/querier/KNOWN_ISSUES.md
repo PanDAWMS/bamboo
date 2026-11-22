@@ -701,6 +701,21 @@ key after either there -- the pass that took the lock ended there and the lock s
 their times (090 once, at 15:46:25,017, a second after 098's take).  Where each taker's pass stopped is S2's reading
 (098's in the call at 472); 093's run is not shown to be a pass of process_job_report (K69), and its stop is not said.
 
+*Changed (P55's shape, 2026-11-22, walk w6's W6-a, the investigator's u4 NT-defined-late 2):* the first CF pass that
+made the task's inputs ready left the task defined.  S2 read that it ran no arm (746, 765 and 774 are not in its run)
+and that it left by raise@415 or break@658 "or ran on past them", and S3 stopped on "a guard the passes made false
+against every arm".  The walk showed that neither exit leaves the turn.  415 is caught at 457 inside the task loop, and
+658 breaks the dataset loop; both go on to 739-748 and would print 746.  `Rerun._turn_unended` reads this from the
+map alone: an exit whose `ExitKeeps.turns[].ends` is empty for a loop goes on in that loop's turn.  The turn then ends
+only by one of its other exits (excluded above) or by falling off the body.  Every way off the body prints the
+`FallOff.before` rows (790 'done').  Where none of those rows is in the run, the turn did not end.  The cause was an
+exception no handler caught (runImpl's mark-less 139) or the process stopping, and which one is not read.  The calls
+every way off the body makes (`FallOff.must_calls`: unlockSingleTask_JEDI at 777 / 781) did not run, so the task's
+lock stayed.  S2 says this per pass, and where every pass is so read, S3 ends: none of them moved the value.  *Not
+read:* that the lock then kept CF's next selection off the row until the watchdog's unlock (the next stage), and
+whether 139 is in the machine's log.  The map's AB (an uncaught exception's exit in exit_keeps) would let the second
+be read.
+
 ## L2 -- the movers of a late value (`Rerun.missed`, `Rerun._movers_in_window`)
 
 ### K15. A writer that takes a row by its key is ruled out only by judgement 3, and one that ran is followed alone
@@ -987,6 +1002,25 @@ change; the querier's ask does not change.  The harness's other way in, through 
 built.  It rests on facts the querier reads from no map record today (the job file's JEDI ids copied from the lib
 file, and insertNewJob setting outPandaID to the inserting job), and the dataset tie is expected to reach the same
 build job.  It stays a second way if the dataset tie's answer is refused or holds no producer's row.
+
+*Changed (P13, 2026-11-22, the investigator's u1 NJ-defined-late 9, walk w1's W1-a; the map's B2,
+`CallReading.keys`):* the writer that would have activated the job is the Activator a Closer makes when the build job
+closes, and the END named only the key's route.  `Rerun._key_makers` reads, at a key site's route
+(`_key_sites`), what the route hands for the key: on activator.py:70, FileSpec.dispatchDBlock = `self.dataset.name`.
+Where that is a field of `self` that one class of the call's file holds (the map's FieldFrom), the field is read to
+its binding's parameter (`sources.field_ways`) and up its callers (`sources.param_ways`) to the calls that made the
+object: `Activator(...)` at closer.py:150, AtlasAnalWatchDog.py:119 and ddm_handler.py:95 / 99.  A maker whose way
+starts with the chain of a read site's route was handed an object that site's rows fill, and that route's own B2 keys
+say what it picked the row by: queryDatasetWithMap by DatasetSpec.name = destination_data_block at closer.py:185, =
+datasetName at AtlasAnalWatchDog.py:112, = self.dataset at ddm_handler.py:87, by DatasetSpec.vuid = self.vuid at 85.
+The line says the writer reaches the row only where the Activator running it holds the row's dispatchDBlock as its
+dataset, and names those makers.  The maker's ways that no read site's route starts are counted by the map's stop
+(the place-less 'container' stops lane 2's H1 added).  The empty constant a select hands where it finds no row is
+not counted.  *Not read:* what a maker's call hands as a local name: closer.py:185's destination_data_block is the
+loop target over the Closer's destination_data_blocks, which adder_gen.py:553 fills from the closing job's
+FileSpec.destinationDBlock.  Joining a name to its loop is a static reading, so it is asked of the map (Z, with B2b).
+With it the line can say that the Closer of the job whose output is the lib dataset is the maker; until then P14's
+producer line says which job writes that dataset.
 
 *Changed (A and C, the r10 miss, 2026-11-19):* A2's and P14's reading of a waker's writes (`_waker_writes`) counted a
 write only where a row prints on a path through its line alone (`implying_rows`).  updateUnmergedDatasets' 1971
@@ -1991,6 +2025,15 @@ the saves stay, said with the writers they miss.  Not read: which caller hands a
 'assigned' job (asked, W): after 'assigned' the 'activated' row is an activator's copy, the value saved in the
 'assigned' pass.
 
+*Changed (P87, 2026-11-22, the investigator's u24 NR-J cloud; walk w5's W5-c; the map's 959abb7):* the map marks a
+hop's save that does not run on its way: `RowSave.ruled_out_at`, the first call of the way the handed constants shut
+(storeJobs' 455 past bulk_insert_new_jobs' call), and `RowSave.ruled_out`, the write itself ruled out by them
+(insertNewJob's 3200 under `if no_late_bulk_exec:`).  The map says these and does not drop them; `_row_saves_said`
+drops them before the history narrowing and says them apart ("ruled out on the object's way: ... (P87)").  A
+statement stays where any of its ways stands.  Where every save is ruled out, the END says so and that the write that
+saved the row is not read.  The bulk way's executemany at 3732, the write that ran, is the map's X (KeyFrom.deferred),
+not built yet.
+
 *Shows:* H2's verdicts: P's reason, and "read with the other verdicts: a call reaching no writer of '<value>' left
 standing does not write it" for a positive of the second P; an attribute's END, the writes saving its row or what it
 leaves unread of it.
@@ -2403,6 +2446,17 @@ column named as the question's identity (`_ask_hop_rows`: getWorkersForJob@1491,
 with Harvester_Workers) -- a statement rows ask of place `hop`, over the stay, which stops no step.  The harness's
 panda-server endpoint for those rows (job/get_worker_rows) is not built; until it is, the ask has no rule there.  What
 the answer says of the worker's stay (submitTime, startTime, endTime, its status now; no history) is not read yet.
+
+*Changed (P80's reader, 2026-11-22, round rr1; the harness's fieldtest cb67896 laying the worker's rows as a linked
+entry, WorkerSpec via JobSpec.PandaID -> Harvester_Rel_Jobs_Workers.PandaID):* where the ask is answered,
+`_hop_rows_said` reads it and does not ask again.  For each row it says the time columns in time order, the columns
+named `...Status` or `...Code`, and the longest wait inside the stay between two of those times, counting the stay's
+ends as times too.  NJ-starting-late's worker was submitted two minutes into the job's starting.  Its pilot ran a day
+later, from 15:00:51 to 15:02:09.  Harvester marked the worker failed at 15:10:53 (errorCode 2080, nativeExitCode 80),
+eight seconds before the job's move.  The longest wait, 23 h 43 m from submitTime to pilotStartTime, is the batch
+queue's.  PanDA keeps no history of a worker's status, so the row is read as last written.  An empty answer, and
+tables not read or read in part, are said.  *Not read:* why the batch system held the pilot, which is outside PanDA,
+and the diag text.  The column names (Status, Code) are a reading of the answer's own columns, not a map fact.
 
 *Changed (P25 (i)'s rest, 2026-11-18, out/gm/qk-design.md, the section on P25 (i)'s rest, delegated design; the investigator's u11
 NT-scouting-late u3:4):* where F-4 reads a pass that took the row by the row's time-column value and that pass printed

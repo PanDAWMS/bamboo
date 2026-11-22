@@ -6814,14 +6814,39 @@ def test_p80_the_object_a_waker_s_pass_ran_on_is_asked_by_the_question_s_key_thr
             r.rows_asks, r.hop, said = {}, "A2", []
             r.say = said.append
             got = {"asked": r._ask_hop_rows("w.py::WorkerModule.updateWorkers", "7", "2026-11-15 04:00:00", "2026-11-15 05:00:00"),
-                   "asks": [dict(a["rows"], place=a["place"]) for a in r.rows_asks.values()], "said": said,
+                   "asks": [dict(a["rows"], place=a["place"]) for a in r.rows_asks.values()], "said": list(said),
                    "code": r.rows_code()}
             got["no other class"] = r._ask_hop_rows("w.py::Other.f", "7", "a", "b")
+            # answered (the harness's linked entry): read, not asked again -- times in order, status and code columns,
+            # the stay's longest wait; a table read in part said
+            worker = {"workerID": 41, "status": "failed", "pilotStatus": "finished", "errorCode": 2080, "nativeExitCode": 80,
+                      "submitTime": "2026-11-13 15:17:32", "pilotStartTime": "2026-11-14 15:00:51",
+                      "pilotEndTime": "2026-11-14 15:02:09", "endTime": "2026-11-14 15:10:53", "queueName": None,
+                      "diagMessage": "x", "table": "Harvester_Workers"}
+            entry = {"class": "WorkerSpec", "via": {"from": "JobSpec.PandaID", "to": "Harvester_Rel_Jobs_Workers.PandaID"},
+                     "asked": [7], "tables": ["Harvester_Workers"], "rows": [worker]}
+            RR._identity_attrs = lambda cls: {"JobSpec": ["JobSpec.PandaID"], "WorkerSpec": ["WorkerSpec.workerID"]}.get(cls, [])
+            r.rows_asks, said[:] = {}, []
+            r.data = {"linked": [entry]}
+            got["answered"] = r._ask_hop_rows("w.py::WorkerModule.updateWorkers", "7", "2026-11-13 15:15:24.123", "2026-11-14 15:11:01.5")
+            got["answered asks"], got["answered said"] = len(r.rows_asks), list(said)
+            r.data = {"linked": [dict(entry, rows=[], not_read={"Harvester_Workers": "truncated"})]}
+            said[:] = []
+            r._ask_hop_rows("w.py::WorkerModule.updateWorkers", "7", "2026-11-13 15:15:24", "2026-11-14 15:11:01")
+            got["none"] = said[0]
             print(json.dumps(got))
             """,
         )
     )
     got = json.loads(out.splitlines()[-1])
+    assert got["answered"] == ["getWorkersForJob@1491 (answered)"] and got["answered asks"] == 0, got
+    assert got["answered said"][0] == (
+        "  WorkerSpec workerID 41 (Harvester_Workers), the object it waited on, as last written: submitTime 2026-11-13 "
+        "15:17:32, pilotStartTime 2026-11-14 15:00:51, pilotEndTime 2026-11-14 15:02:09, endTime 2026-11-14 15:10:53; "
+        "status failed, pilotStatus finished, errorCode 2080, nativeExitCode 80; in the stay (2026-11-13 15:15:24 .. "
+        "2026-11-14 15:11:01) the longest wait was from submitTime to pilotStartTime (23:43:19) (P80)"), got
+    assert got["none"] == ("  no WorkerSpec row holds it in Harvester_Workers; of its tables, Harvester_Workers read in part "
+                           "(truncated) (P80)"), got
     assert got["asked"] == ["getWorkersForJob@1491"], got
     assert got["asks"] == [{"kind": "statement", "method": "getWorkersForJob", "site": ["w.py:1491"],
                             "tables": ["Harvester_Rel_Jobs_Workers", "Harvester_Workers"], "binds": {"PandaID": ["7"]},
@@ -12950,6 +12975,43 @@ class Proxy:
             newTaskStatus = "prepared"
         self.logger.debug(f"end new status={newTaskStatus}")
 """
+
+
+def test_p87_saves_the_map_marks_ruled_out_on_their_way_are_said_apart_not_as_the_rows_writer(tmp_path):
+    """P87 (u24 NR-J cloud; the map's 959abb7): on bulk_insert_new_jobs' way the constants handed rule insertNewJob's
+    3200 out (RowSave.ruled_out) and shut storeJobs' way at TaskBuffer.py:504 (ruled_out_at): neither is the row's
+    writer, both said apart; a statement with another way standing stays.  Every save ruled out: said so, the writer
+    not read."""
+    out = _ok(_run(tmp_path, """
+        import json, sys
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+
+        def save(owner, statement, tables, via=("p/s.py:4",), ruled_out=False, ruled_out_at=""):
+            return N(kind="hop", owner=owner, statement=statement, tables=tuple(tables), takes="all", dropped=False,
+                     way="handed", via=via, ruled_out=ruled_out, ruled_out_at=ruled_out_at)
+
+        saves = {"J.cloud": [save("p/c.py::insertNewJob", 3200, ["jobsDefined4"], ruled_out=True),
+                             save("p/tb.py::storeJobs", 455, ["jobsDefined4"], ruled_out_at="p/tb.py:504"),
+                             save("p/t.py::activateJobs", 803, ["jobsActive4"], ruled_out_at="p/tb.py:9"),
+                             save("p/t.py::activateJobs", 803, ["jobsActive4"], via=("p/s.py:7",))],
+                 "J.gshare": [save("p/c.py::insertNewJob", 3200, ["jobsDefined4"], ruled_out=True)]}
+        sys.modules["bamboo.codemap.saves"] = N(row_saves=lambda fragment, subject, owner, line: (saves[subject], []))
+        junctions = [N(subject=a, owner="p/s.py::C.correct", branches=[N(line=5, rewrites_open=[N(why="row_key")])])
+                     for a in ("J.cloud", "J.gshare")]
+        mapdump._FRAGMENT[:] = [N(junctions=junctions, key_froms=[])]
+        rerun.key_froms = lambda: []
+        said = lambda subject: rerun.T.text(rerun._store_unread(subject, "p/s.py::C.correct", 5, None, None, None))
+        print(json.dumps({"some": said("J.cloud"), "all": said("J.gshare")}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["some"] == (
+        "; its row is written by t.py::activateJobs:803 (jobsActive4), the object handed via s.py:7; ruled out on the "
+        "object's way: c.py::insertNewJob:3200 (its write ruled out by the constants its way hands), tb.py::storeJobs:455 "
+        "(its way shut at tb.py:504) (P87)"), got
+    assert got["all"] == (
+        "; every write the map names as persisting its object is ruled out on its way (c.py::insertNewJob:3200 (its write "
+        "ruled out by the constants its way hands)): the write that saved it is not read (P87)"), got
 
 
 def test_a_kept_arm_binding_a_local_to_the_value_a_row_of_the_keys_turn_printed_is_positive_where_only_it_gives_it(tmp_path):
@@ -23069,6 +23131,47 @@ def test_p55_a_pass_whose_run_ends_before_the_print_after_a_call_stopped_in_that
     assert got["following"] == [5, None], got
 
 
+def test_p55_a_pass_whose_exits_left_end_no_turn_and_whose_turn_end_is_not_in_its_run_did_not_end_its_turn(tmp_path):
+    """P55's shape (walk w6's W6-a, u4 NT-defined-late 2): feed_contents_to_tasks' pass ran no arm and may have left by
+    raise@415 (caught at 457) or the dataset loop's break@658; neither ends a turn of the task loop at 146 (the map's
+    ExitKeeps.turns[].ends empty), and every way off that loop's body prints 790, not in the run: the turn did not end,
+    and the unlock every way off makes did not run.  790 in the run, an exit ending the task loop's turn, or a loop the
+    map has no fall-off of: not said."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        O = "p/cf.py::feed_contents_to_tasks"
+        turn = lambda loop, ends="": N(loop=loop, ends=ends)
+        keeps = [N(owner=O, exit="raise@415", caught=457, turns=[turn(251), turn(146)]),
+                 N(owner=O, exit="break@658", caught=0, turns=[turn(251, "loop"), turn(146)]),
+                 N(owner=O, exit="continue@159", caught=0, turns=[turn(146, "turn")])]
+        offs = [N(owner=O, loop=146, before=[790], must_calls={"p/tsm.py::unlockSingleTask_JEDI": [777, 781]}),
+                N(owner=O, loop=251, before=[252, 280, 707], must_calls={})]
+        RR.mapdump.fragment = lambda: N(exit_keeps=keeps, fall_offs=offs)
+        fn = N(owner=O, rows=[N(line=x) for x in (252, 280, 357, 612, 707, 790)])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = None
+        p = N(records=list(range(5)), first="2026-11-14 14:56:41,618", last="2026-11-14 15:10:03,950")
+
+        def go(hits, left=(415, 658)):
+            RR.R.seen = lambda fn, p, mode: N(hits={k: [(0, 9, "")] for k in hits}, would_show=lambda row: True)
+            got = r._turn_unended(fn, p, list(left))
+            return RR.T.text(got) if got else None
+
+        print(json.dumps({"unended": go([252, 280, 357, 612]), "ended": go([252, 280, 357, 612, 790]),
+                          "a turn's continue": go([252], (415, 159)), "no fall-off": go([252], (658,)) if offs.pop(0) else None}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["unended"] == (
+        "the exits it may have left by (raise@415 (caught at 457), break@658) end no turn of the loop at 146; that turn's "
+        "other exits are excluded above, and every way it falls off prints 790, none of which is in its run (its last "
+        "record at 2026-11-14 15:10:03,950): its turn did not end -- an exception no handler of it caught, or its process "
+        "stopped; the call(s) every such way makes (unlockSingleTask_JEDI at 777, 781) did not run (P55)"), got
+    assert got["ended"] is None and got["a turn's continue"] is None and got["no fall-off"] is None, got
+
+
 def test_p55_the_lock_function_s_rows_printed_only_after_its_lock_write_tell_a_take(tmp_path):
     """P55: a lock function's execute of a SQL text setting lockedBy is its lock write; the rows every way to which runs
     it first (later in the same block) are a take's; a row after the loop holding it, or in the refusal's branch, is not."""
@@ -24706,6 +24809,8 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         # the archive refused (the harness's not_read): none of the live table's rows, not none
         partial = dict(own, tables=["filesTable4"], not_read={"filesTable_ARCH": "no_index_key"})
         got["own_partial"] = rerun([mine, partial])._producer_reads(q, "p/js.py::activateJob", {72: None})
+        # a table the harness lays in part, cut at its limit: read in part, not "not read"
+        got["truncated"] = RR._said_not_read({"filesTable4": "truncated", "filesTable_ARCH": "no_index_key"})
         # no constant tells the producer's object from the copy (2134 not in the map): every other job's row is read
         junctions[:] = [j for j in junctions if j is not typed]
         r = rerun([mine, answer])
@@ -24753,6 +24858,64 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
                              f"{came}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["sites"] == ["panda:p/js.py::peekJob@511", "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"], got
     assert got["sites_one_call"] == ["panda:p/js.py::peekJob@511"], got
+    assert got["truncated"] == "filesTable4 read in part (truncated); filesTable_ARCH not read (no_index_key)", got
+
+
+def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what_they_pick_it_by(tmp_path):
+    """P13 (u1 NJ-defined-late 9): activateJob's key comes from updateInFilesReturnPandaIDs@1448 by FileSpec.dispatchDBlock,
+    which the Activator's route hands as ``self.dataset.name`` (the map's B2 keys); Activator.dataset is __init__'s
+    dataset, made at closer.py:150 from the DatasetSpec row queryDatasetWithMap picks by name = destination_data_block on
+    the route through closer.py:185, and at ddm.py:95 by vuid = self.vuid.  The empty constant on the same route is
+    not a maker, the place-less container stop is counted, the object's escape (a way of no maker) is neither.  A key
+    handed as a constant, and a field two classes of the file hold, say nothing."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import sources as SR
+
+        S1 = "panda:p/misc.py::updateInFilesReturnPandaIDs@1448"
+        S2 = "panda:p/misc.py::queryDatasetWithMap@1181"
+        key = lambda column, expression, unread="": N(column=column, expression=expression, unread=unread)
+        act = N(chain=["p/tb.py:1236", "p/activator.py:70"],
+                keys=[key("FileSpec.dispatchDBlock", "self.dataset.name"), key("FileSpec.lfn", "''")])
+        sites = [N(name=S1, call_readings=[act]),
+                 N(name=S2, call_readings=[
+                     N(chain=["p/tb.py:1304", "p/closer.py:185"],
+                       keys=[key("DatasetSpec.name", "destination_data_block"), key("DatasetSpec.vuid", "", "no dict")]),
+                     N(chain=["p/tb.py:1304", "p/ddm.py:85"],
+                       keys=[key("DatasetSpec.name", "", "no dict"), key("DatasetSpec.vuid", "self.vuid")])])]
+        RR.mapdump.fragment = lambda: N(read_sites=sites)
+        holders = {("p/activator.py::Activator", "dataset"): N(), ("p/other.py::Other", "dataset"): N()}
+        SR._field_froms = lambda: holders
+        SR.field_ways = lambda cls, field: [
+            SR.Way(SR.STOP, "dataset", "parameter", ("p/activator.py:56", "p/activator.py:43"), of="p/activator.py::__init__"),
+            SR.Way(SR.STOP, "", "outside", ("p/dc.py:389",))]
+        closer = ("p/tb.py:1304", "p/closer.py:185", "p/closer.py:229", "p/closer.py:150")
+        SR.param_ways = lambda owner, p: [SR.Way(SR.STOP, "", "object", closer), SR.Way(SR.CONSTANT, "None", "constant", closer),
+                                          SR.Way(SR.STOP, "", "container", ("p/closer.py:54", "p/closer.py:229", "p/closer.py:150")),
+                                          SR.Way(SR.STOP, "", "object", ("p/tb.py:1304", "p/ddm.py:85", "p/ddm.py:95")),
+                                          SR.Way(SR.STOP, "", "object", ("p/tb.py:1304", "p/ddm.py:85", "p/ddm.py:99"))]
+        r = object.__new__(RR.Rerun)
+        r._key_sites = lambda q, owner, arms: {S1: ("p/tb.py:1236", "p/activator.py:70", "p/activator.py:74", "p/tb.py:982")}
+        got = {"made": [T.text(s) for s in r._key_makers(None, "p/js.py::activateJob", {72: None})]}
+        act.keys = [key("FileSpec.dispatchDBlock", "dataset_name")]
+        got["local"] = [T.text(s) for s in r._key_makers(None, "p/js.py::activateJob", {72: None})]
+        act.keys = [key("FileSpec.dispatchDBlock", "self.dataset.name")]
+        holders[("p/activator.py::Other", "dataset")] = N()
+        got["two_holders"] = [T.text(s) for s in r._key_makers(None, "p/js.py::activateJob", {72: None})]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["made"] == [
+        "activateJob's key FileSpec.dispatchDBlock is self.dataset.name at activator.py:70: it reaches the row only where the "
+        "Activator running it holds the row's FileSpec.dispatchDBlock in its dataset, and the Activator is handed its dataset at "
+        "closer.py:150 (the DatasetSpec row queryDatasetWithMap@1181 picks by DatasetSpec.name = destination_data_block at "
+        "closer.py:185); ddm.py:95 / 99 (the DatasetSpec row queryDatasetWithMap@1181 picks by DatasetSpec.vuid = self.vuid at "
+        "ddm.py:85); 1 other way(s) of it the map stops (container 1) (P13)"], got
+    assert got["local"] == [], got
+    assert got["two_holders"] == [], got
 
 
 def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the_select_cannot_pick_the_row(tmp_path):
