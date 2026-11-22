@@ -19374,7 +19374,8 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
 
             def rerun(states, linked_rows, by_key):
                 q = RR.Rerun.__new__(RR.Rerun)
-                q.args = N(observed="running", key="100")
+                q.args = N(observed="running", key="100", subject="JediTaskSpec.status")
+                q.result, q.hop = {}, "H"
                 q.logs = N(needs_window=True)
                 q.data = {"statuslog": {"states": states},
                           "linked": [{"class": "JobSpec", "via": {"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"},
@@ -19399,6 +19400,14 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
             q, said, ends = rerun(moved, jobs, hist)
             ok = q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", "2026-01-01 04:00:35", None, "sel")
             got["late"] = [ok, ends, said]
+            got["late next"] = q.result.get("next")
+            got["next question"] = [HOP.next_question(hist["2"], "2026-01-01 00:05:00.000"),
+                                    HOP.next_question(hist["2"], "2026-01-01 04:00:02.000"),
+                                    HOP.next_question(hist["2"], "2026-01-01 00:00:01.000"),
+                                    # a row's microseconds past the millisecond the words keep: still that row
+                                    HOP.next_question(h(("defined", "2026-01-01 00:01:00.100000"),
+                                                        ("activated", "2026-01-01 00:05:00.273456"),
+                                                        ("running", "2026-01-01 01:00:00.500000")), "2026-01-01 00:05:00.273")]
             # a linked row not moved on at the move: the term is not read as having held
             q, said, ends = rerun(moved, [*jobs, {"PandaID": 3, "creationTime": "2026-01-01T00:03:00"}],
                                   {**hist, "3": h(("running", "2026-01-01 00:04:00"))})
@@ -19415,6 +19424,12 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
                 got["stuck"] = ["no stop", said]
             except Stopped as e:
                 got["stuck"] = list(e.args)
+            got["stuck next"] = q.result.get("next")
+            q, _, _ = rerun(moved, jobs, hist)
+            RR.T.text = (lambda real: lambda said: "x" if said == "S" else real(said))(RR.T.text)
+            q._note_next("JobSpec.jobStatus", "3", h(("running", "2026-01-01 00:04:00")), "2026-01-01 03:30:00.000", "S")
+            q._note_next("JobSpec.jobStatus", "3", h(("running", "2026-01-01 00:04:00")), "2026-01-01 03:40:00.000", "S")
+            got["held next"] = q.result.get("next")
             # stuck with every row moved on: not read here
             q, said, ends = rerun(moved[:1], jobs, hist)
             got["stuck, all moved on"] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", None,
@@ -19449,6 +19464,19 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     assert ("next: why JobSpec 2 (made at 2026-01-01 00:02:00, after the stay began) held activated from "
             "2026-01-01 00:05:00.000 to 2026-01-01 03:00:00.000, the longest of its JobSpec.jobStatus stays") in ends[0], got
     assert "written by propagate, which archive (failed, finished) reach as they record JobSpec.jobStatus" in ends[0], got
+    # P79's next case: the harness's late question, since the row that began the stay to the microsecond, the stay's
+    # end and its site beside, and where it came from
+    nxt = got["late next"]
+    assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "activated",
+                                             "key": "2", "since": "2026-01-01 00:05:00.000000"}], got
+    assert nxt[0]["until"] == "2026-01-01 03:00:00.000000" and "site" not in nxt[0], got
+    assert nxt[0]["from"]["question"] == {"subject": "JediTaskSpec.status", "key": "100", "observed": "running"}, got
+    assert nxt[0]["from"]["step"] == "H" and nxt[0]["from"]["why"].startswith("why JobSpec 2 (made at"), got
+    # the stay a time is in, the row that began it, and the row that ended it; none before the first row; a stay held
+    # still has no end (a stuck question)
+    assert got["next question"] == [["activated", "2026-01-01 00:05:00.000000", "2026-01-01 03:00:00.000000"],
+                                    ["failed", "2026-01-01 04:00:00.000000", None], None,
+                                    ["activated", "2026-01-01 00:05:00.273456", "2026-01-01 01:00:00.500000"]], got
     ok, ends, said = got["open at the move"]
     assert ok is False and ends == [] and any("1 JobSpec row(s)" in s and "3 running" in s for s in said), got
     ok, ends, said = got["before the stay"]
@@ -19456,6 +19484,15 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     code, text = got["stuck"]
     assert code == "K77" and "did not hold up to 2026-01-01 03:30:00, the window's end: 1 of the row's 2 JobSpec" in text, got
     assert "(2 running): it waits on them -- next: why JobSpec 2 has not left running since 2026-01-01 03:00:00.000" in text, got
+    # a stuck question's next is late where the row's history shows it moved on after the window
+    nxt = got["stuck next"]
+    assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running",
+                                             "key": "2", "since": "2026-01-01 03:00:00.000000"}], got
+    # one still held: stuck, no since in the question (the harness's run.py refuses one there), its start beside
+    assert got["held next"] == [{"question": {"kind": "stuck", "subject": "JobSpec.jobStatus", "observed": "running",
+                                              "key": "3"}, "stay_from": "2026-01-01 00:04:00.000000",
+                                 "from": {"question": {"subject": "JediTaskSpec.status", "key": "100", "observed": "running"},
+                                          "step": "H", "why": "x"}}], got
     ok, said = got["stuck, all moved on"]
     assert ok is False and any("and the value has not moved on" in s for s in said), got
 

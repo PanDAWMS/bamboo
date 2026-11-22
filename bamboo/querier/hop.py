@@ -218,6 +218,26 @@ def stay_site(history: list[dict], since: str) -> str:
     return str((rows[-1].get("computingSite") or "") if rows else "")
 
 
+def next_question(history: list[dict], since: str) -> tuple[str, str, str | None] | None:
+    """P79's next case (the harness's case question, cases/h): the stay the row was in at *since* -- its value, the
+    time of the history row that began it, as the statuslog has it to the microsecond (``time_extended``), and the
+    time of the first later row holding another value, or None where none does (the row holds it still: a stuck
+    question).  None where no row is at or before *since*.  *since* as the next question's words give it, to the
+    millisecond (:func:`longest_stay`): a row within that millisecond is at it."""
+    rows = sorted(history, key=_when)
+    at = _when({"time": since}) + datetime.timedelta(microseconds=999)
+    held = [i for i, r in enumerate(rows) if _when(r) <= at]
+    if not held:
+        return None
+    k = held[-1]
+    value = rows[k].get("status")
+    while k > 0 and rows[k - 1].get("status") == value:
+        k -= 1
+    later = next((r for r in rows[k:] if r.get("status") != value), None)
+    return (str(value), f"{_when(rows[k]):%Y-%m-%d %H:%M:%S.%f}",
+            f"{_when(later):%Y-%m-%d %H:%M:%S.%f}" if later is not None else None)
+
+
 def longest_stay(history: list[dict], start: datetime.datetime, at: datetime.datetime) -> tuple[str, str, str] | None:
     """The next question's (H-d): of the values a row held from *start* (or its first row, if later) to *at*, the one
     it held longest without a break, ``(value, since, until)``; None where it held none in that span.  The row's delay

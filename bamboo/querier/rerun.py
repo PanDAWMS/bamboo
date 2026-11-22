@@ -5578,6 +5578,8 @@ class Rerun:
             "moved_by": self.result.get("moved_by"),
             "movers": _movers_json(self.result.get("movers")),
             "held_before": self.result.get("held_before"),
+            # P79: the stays an END goes on to, as the harness's case questions (cases/h)
+            **({"next": self.result["next"]} if self.result.get("next") else {}),
         }
 
     def looked_up_with(self, side: V.Side, step, depth: int = 2, seen: set[str] | None = None) -> list[str]:
@@ -9865,6 +9867,33 @@ class Rerun:
                            if via else [])]}))
         return True
 
+    def _note_next(self, subject: str, key: str, history: list[dict], since: str, said: T.Said) -> None:
+        """P79's second step (the harness's cases/h, its answer to to-harness-p79-next.txt): the stay an END goes on to
+        (``h-next-late``, ``h-next-stuck``) kept in result.json's ``next`` as a case question the harness can make a case
+        of at a round -- ``{"question": {"kind": "late", "subject", "observed", "key", "since"}, "until", "site",
+        "from"}``, *since* the history row that began the stay to the microsecond; ``stuck`` where no later row holds
+        another value, its start then ``stay_from``, outside the question.  One entry per stay."""
+        found = HOP.next_question(history, since)
+        if found is None:
+            return
+        value, began, ended = found
+        question: dict = {"kind": "late" if ended else "stuck", "subject": subject, "observed": value, "key": str(key)}
+        entry: dict = {"question": question}
+        if ended:
+            question["since"] = began
+            entry["until"] = ended
+        else:
+            entry["stay_from"] = began
+        if site := HOP.stay_site(history, since):
+            entry["site"] = site
+        args = getattr(self, "args", None)
+        entry["from"] = {"question": {"subject": getattr(args, "subject", None), "key": str(getattr(args, "key", "")),
+                                      "observed": getattr(args, "observed", None)},
+                         "step": getattr(self, "hop", ""), "why": T.text(said)}
+        kept = self.__dict__.setdefault("result", {}).setdefault("next", [])
+        if all(e["question"] != question for e in kept):
+            kept.append(entry)
+
     def _ask_hop_rows(self, waker: str, key: str, since: str, until: str) -> list[str]:
         """P80 (the investigator's u20 X re-split: NJ-starting-late waits on its harvester worker): the rows of the other
         classes the waker's function writes (the map's KeyFrom writes: updateWorkers' WorkerSpec), by the question's
@@ -10102,13 +10131,14 @@ class Rerun:
                     shown = [f"{k} {v or 'no row'}" for k, v in reading.open[:6]] + (["..."] if len(reading.open) > 6 else [])
                     first = reading.open[0][0]
                     nxt = HOP.current_stay(history.get(first, []), end)
+                    said_next = (T.Said("h-next-stuck", {"status": hist.subject, "cls": cls, "key": first, "value": nxt[0], "since": nxt[1][:23]})
+                                 if nxt else T.Said("h-next-none", {"cls": cls, "key": first}))
+                    if nxt:
+                        self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
                     self.need(T.Said("h-rows-it-waits-on", {
                         "where": term.where, "polarity": term.polarity, "inner": ", ".join(inner_cls), "until": until,
                         "n": len(reading.open), "total": len(made) - reading.made_later, "cls": cls, "via": said_via, "values": values,
-                        "open": shown,
-                        "next": T.Said("h-next-stuck", {"status": hist.subject, "cls": cls, "key": first, "value": nxt[0], "since": nxt[1][:23]})
-                        if nxt else T.Said("h-next-none", {"cls": cls, "key": first}),
-                        "premises": premises}), None, "K77")
+                        "open": shown, "next": said_next, "premises": premises}), None, "K77")
                 if reading.open:
                     shown = [f"{k} {v or 'no row'}" for k, v in reading.open[:6]]
                     self.say(f"H: {term.where}'s {term.polarity} term: {len(reading.open)} {cls} row(s) by {said_via} not in {values} at "
@@ -10126,18 +10156,20 @@ class Rerun:
                 born = made.get(key)
                 delta = (moved - at).total_seconds()
                 premises.append(T.Said("h-a-later-write-not-read", {"delta": f"{delta:.1f}"}))
+                said_next = (T.Said("h-next-late", {"status": hist.subject, "cls": cls, "key": key, "held": stay[0], "since": stay[1],
+                                                    "until": stay[2], "site": _stay_site_said(history.get(key, []), stay[1]),
+                                                    "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
+                                                    if born is not None and born > start else ""})
+                             if stay else T.Said("h-next-none", {"cls": cls, "key": key}))
+                if stay:
+                    self._note_next(hist.subject, key, history.get(key, []), stay[1], said_next)
                 self.end(T.Said("h-ran-after-other-rows-moved-on", {
                     "mover": func, "delta": f"{delta:.1f}", "where": term.where, "polarity": term.polarity,
                     "inner": ", ".join(inner_cls), "at": f"{at:%Y-%m-%d %H:%M:%S.%f}"[:23],
                     "n": len(reading.reached), "cls": cls, "via": said_via, "values": values, "key": key, "value": value,
                     "machine": host.split(".")[0] or "an unnamed host", "since": since[:19],
                     "later": T.Said("h-made-later", {"n": reading.made_later, "cls": cls}) if reading.made_later else "",
-                    "next": T.Said("h-next-late", {"status": hist.subject, "cls": cls, "key": key, "held": stay[0], "since": stay[1],
-                                                   "until": stay[2], "site": _stay_site_said(history.get(key, []), stay[1]),
-                                                   "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
-                                                   if born is not None and born > start else ""})
-                    if stay else T.Said("h-next-none", {"cls": cls, "key": key}),
-                    "premises": premises}))
+                    "next": said_next, "premises": premises}))
                 if born is not None and born > start:
                     # P14's first form: the row it waited on, made inside the stay -- its birth and its life
                     for said in self._waited_birth(cls, key, born, history.get(key, []), str(self._row_value(str(via["from"]))),
@@ -10527,6 +10559,8 @@ class Rerun:
                                           "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
                                           if born is not None and born > start else ""})
                    if stay else T.Said("h-next-none", {"cls": other, "key": key}))
+            if stay:
+                self._note_next(hist.subject, key, states_by.get(key, []), stay[1], nxt)
             self.end(T.Said("h-count-turned", {
                 "mover": func, "delta": f"{delta:.1f}", "where": where, "line": line, "test": test, "name": name, "k": k,
                 "less": k - 1, "printed": took.text, "n": total, "cls": other, "via": said_via, "counted": counted_attr,

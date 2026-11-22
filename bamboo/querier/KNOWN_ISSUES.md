@@ -943,6 +943,14 @@ scout job that brought the count to 5 held activated from 08:33:33 to 12:03:20 a
 MJ-activated-late.  NT-running-late and NT-scouting-late gain the site (UNIBE-LHEP, Vega).  Why a job held a status at
 a site (the batch system, the site's queue) is outside PanDA and the next question is not run; MT-finishing-late,
 MT-scouting-stuck and NT-finishing-late, which P79 also names, stop before such an END and are not moved.
+*Changed (P79's second step, 2026-11-22, the harness's answer to to-harness-p79-next.txt):* each next question an
+END (or a K77 stop) names is kept in result.json's `next` as a question of the harness's case files (`_note_next`,
+`hop.next_question`): `{"question": {"kind": "late", "subject", "observed", "key", "since"}, "until", "site", "from"}`,
+*since* the statuslog row that began the stay to the microsecond (its `time_extended`), *until* the first later row
+holding another value; `stuck` where none does, with no *since* in the question (the harness's run.py refuses one on
+a question that is not late) and the stay's start as `stay_from` beside it.  The harness makes a case of each
+distinct question at a round (cases/h, production, on tmaeno's OK), one hop per round: the stay is read there, with
+its own records, not inside this run.
 
 ## Row values at a step's time (`held.py`)
 
