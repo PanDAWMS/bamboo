@@ -5919,6 +5919,10 @@ class Rerun:
                 counted = _counted_over_linked(q.subject, chosen.candidate.owner, chosen.line, str(q.observed), self.data)
                 # P71: the other positives writing the clock that H2 chose this one over, as premises
                 clock = _clock_premise(chosen)
+                # P58: an attribute's value, what the arm made it of and where that came from
+                if attribute:
+                    for words in self._value_inputs(chosen.candidate.owner, chosen.line):
+                        self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
                 if shown:
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
                                                          "store": store, "counted": counted, "clock": clock}))
@@ -8212,6 +8216,63 @@ class Rerun:
         lo, hi = cast("tuple[str, str]", around.window)
         return (f"and its runs are marked by the object's key: {', '.join(sorted(runs))}, in the records from {lo} to {hi} "
                 f"and searched whole there, hold no run of {func}")
+
+    @staticmethod
+    def _ends_said(ways: list) -> str:
+        """P58: a parameter's ways (:func:`sources.param_ways`) by where they end, each end once with how many ways and
+        the outermost call of one: the rows of a read site, a constant, an API's caller, a clock, or a stop."""
+        by: dict[str, list] = {}
+        for w in ways:
+            end = (f"the rows of {str(w.site).rpartition('::')[2]}" if w.end == SR.DATABASE and w.site else
+                   f"the constant {w.value}" if w.end == SR.CONSTANT and w.value else
+                   "an API caller" if w.end == SR.API else
+                   f"the clock {w.value or w.why}" if w.end == SR.CLOCK else f"{w.end} ({w.why})")
+            by.setdefault(end, []).append(w)
+        return "; ".join(f"{end} ({len(ws)} way(s), from {ws[0].route[0] if ws[0].route else 'here'})"
+                         for end, ws in by.items())
+
+    def _value_inputs(self, owner: str, line: int) -> list[str]:
+        """P58 (the investigator's u4 NR-J-7424719827-prodUserName 2; the map's P58, codemap 751cbfc): what the arm's
+        value is made of -- each input its expression reads (the map's WriteFrom of role ``input``, or the value read
+        whole, role ``value``), the calls it goes through, and where it came from: a store of the attribute in the
+        function before the write (a change of kind ``store`` keyed by the input's first step) and that store's value,
+        or the input as it came in, each parameter read up its ways to their ends.  insertNewJob's 3082:
+        job.prodUserID through CoreUtils.clean_user_id, stored at 3079 from the parameter user, which comes from
+        getTasksToBeProcessed_JEDI@3457's rows on the JobGenerator ways.  The words, one per input."""
+        fragment = mapdump.fragment()
+        out = []
+        for wf in getattr(fragment, "write_froms", None) or []:
+            if (_bare(wf.owner) != _bare(owner) or wf.line != line or getattr(wf, "role", "") not in ("input", "value")
+                    or (wf.role == "value" and not any(getattr(s, "changes", None) for s in wf.sources))):
+                continue
+            for s in wf.sources:
+                through = [t.get("call") if isinstance(t, dict) else getattr(t, "call", "") for t in getattr(s, "through", None) or []]
+                steps = list(getattr(s, "steps", None) or [])
+                stores = [c for c in getattr(s, "changes", None) or []
+                          if (c.get("kind") if isinstance(c, dict) else getattr(c, "kind", "")) == "store"
+                          and (c.get("key") if isinstance(c, dict) else getattr(c, "key", "")) == (steps[0] if steps else None)]
+                said = f"its value reads {wf.expression}" + (f" through {', '.join(x for x in through if x)}" if any(through) else "")
+                if stores:
+                    c = stores[-1]
+                    at = c.get("at") if isinstance(c, dict) else getattr(c, "at", "")
+                    values = c.get("value") if isinstance(c, dict) else getattr(c, "value", [])
+                    parts = []
+                    for v in values or []:
+                        kind = v.get("kind") if isinstance(v, dict) else getattr(v, "kind", "")
+                        name = v.get("name") if isinstance(v, dict) else getattr(v, "name", "")
+                        site = (v.get("site_owner") if isinstance(v, dict) else getattr(v, "site_owner", "")) or owner
+                        if kind == "parameter":
+                            parts.append(f"the parameter {name}, which comes from {self._ends_said(SR.param_ways(site, str(name)))}")
+                        else:
+                            parts.append(f"{kind} {name}")
+                    said += f": {wf.expression} was set at {str(at).rpartition('/')[2]} from " + ("; ".join(parts) or "a value not read")
+                elif s.kind == "parameter":
+                    said += (f": {wf.expression} as the parameter {s.name} came in, which comes from "
+                             f"{self._ends_said(SR.param_ways(getattr(s, 'site_owner', '') or owner, s.name, steps=tuple(steps)))}")
+                else:
+                    said += f": from {s.kind} {s.name}"
+                out.append(said + " (P58)")
+        return list(dict.fromkeys(out))
 
     def _key_selection_held(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
         """P25 (the investigator's u4 NR-T-53646395-assessmentTime 1): the selection whose rows the arm's key comes

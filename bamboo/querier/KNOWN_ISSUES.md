@@ -3764,6 +3764,18 @@ at 02:06:38, so walltimeUnit, lockedBy and assessmentTime stay not read there, a
 `_truth` says false only (true decides nothing there); this reader says what holds too, for the words alone -- no
 writer is put in or out by it.
 
+*Changed (P58, the investigator's u4 NR-J-7424719827-prodUserName 2, 2026-11-22; the map's P58, codemap 751cbfc):*
+where H2's END names an attribute's writer, a line before it says what the arm's value is made of
+(`_value_inputs`): each input its expression reads (the map's WriteFrom of role `input`; a role `value` record only
+where it keeps a change), the calls it goes through, and where it came from -- the store of that attribute in the
+function before the write (a change of kind `store` keyed by the input's first step) and the store's value, or the
+input as it came in -- each parameter read up its ways to their ends (`sources.param_ways`, grouped by end in
+`_ends_said`).  insertNewJob's 3082: job.prodUserID through CoreUtils.clean_user_id, stored at 3079 from the
+parameter user, which comes from getTasksToBeProcessed_JEDI@3457's rows on three JobGenerator ways, and from the
+API's ways besides (a constant, a call, an object, a spread).  Which way this job came by is not read (a JEDI job's
+are the JobGenerator ones; the API ways are listed as the map has them), nor what getTasksToBeProcessed_JEDI put in
+the task's userName (the hand's DN from the users table).
+
 ### K50. A row before the site implies it only where nothing on its way to the site may leave
 
 `rows.implying_rows` reads a row before the site as proof only where nothing on its way to the site can leave: no

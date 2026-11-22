@@ -6619,6 +6619,52 @@ def test_p25_the_selection_an_arm_s_key_came_from_is_read_entry_by_entry_on_the_
             "the row's value not known)") in got["no walltimeUnit"], got["no walltimeUnit"]
 
 
+def test_p58_an_attribute_s_value_is_said_from_its_inputs_their_stores_and_the_parameters_ways(tmp_path):
+    """insertNewJob's 3082 writes clean_user_id(job.prodUserID): the map's role input record reads job.prodUserID
+    through the call, stored at 3079 from the parameter user, whose ways end at getTasksToBeProcessed_JEDI@3457's rows
+    and an API caller.  An input with no store is read as its parameter came in; a role value record with no change
+    adds nothing (a passthrough H2 already reads)."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            store = N(kind="store", key=".prodUserID", at="p/j.py:3079",
+                      value=[N(kind="parameter", name="user", site_owner="j.py::insertNewJob")])
+            wfs = [N(owner="j.py::insertNewJob", line=3082, role="input", expression="job.prodUserID",
+                     sources=[N(kind="parameter", name="job", steps=[".prodUserID"], through=[N(call="CoreUtils.clean_user_id")],
+                                changes=[store])]),
+                   N(owner="j.py::insertNewJob", line=3079, role="input", expression="user",
+                     sources=[N(kind="parameter", name="user", steps=[], through=[], changes=[], site_owner="j.py::insertNewJob")]),
+                   N(owner="j.py::insertNewJob", line=3082, role="value", expression="x",
+                     sources=[N(kind="parameter", name="job", steps=[], through=[], changes=[])])]
+            RR.mapdump.fragment = lambda: N(write_froms=wfs)
+            RR._bare = lambda o: o
+            ways = [N(end="database", site="p::getTasksToBeProcessed_JEDI@3457", value="", why="rows", route=("b.py:272", "g.py:1")),
+                    N(end="database", site="p::getTasksToBeProcessed_JEDI@3457", value="", why="rows", route=("b.py:272", "g.py:2")),
+                    N(end="api", site="", value="", why="no_caller", route=("api.py:688",))]
+            asked = []
+            RR.SR.param_ways = lambda owner, name, steps=(): asked.append((owner, name, steps)) or ways
+            r = RR.Rerun.__new__(RR.Rerun)
+            print(json.dumps({"3082": r._value_inputs("j.py::insertNewJob", 3082), "3079": r._value_inputs("j.py::insertNewJob", 3079),
+                              "other": r._value_inputs("j.py::insertNewJob", 1), "asked": asked}))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["3082"] == [
+        "its value reads job.prodUserID through CoreUtils.clean_user_id: job.prodUserID was set at j.py:3079 from the "
+        "parameter user, which comes from the rows of getTasksToBeProcessed_JEDI@3457 (2 way(s), from b.py:272); an API "
+        "caller (1 way(s), from api.py:688) (P58)"], got
+    assert got["3079"] == [
+        "its value reads user: user as the parameter user came in, which comes from the rows of "
+        "getTasksToBeProcessed_JEDI@3457 (2 way(s), from b.py:272); an API caller (1 way(s), from api.py:688) (P58)"], got
+    assert got["other"] == [] and got["asked"] == [["j.py::insertNewJob", "user", []], ["j.py::insertNewJob", "user", []]], got
+
+
 def test_p80_the_object_a_waker_s_pass_ran_on_is_asked_by_the_question_s_key_through_the_map_s_read_site(tmp_path):
     """NJ-starting-late's END names updateWorkers (P45), whose function writes WorkerSpec rows: the worker's rows are
     asked by the job's PandaID through getWorkersForJob@1491 (Harvester_Rel_Jobs_Workers.PandaID) -- a statement ask
