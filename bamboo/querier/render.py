@@ -435,7 +435,12 @@ TEMPLATES: dict[str, str] = {
     "a-guard-the-passes-made-false-against": "a guard the passes made false against every arm (none shown against arm {unshown:join=, })",
     "a-history-of-to-ask-the-window": "a history of {subject} to ask the window of",
     "a-job-in-at-the-value-not": "a job in {at_call} at {tables_at}, the value not moved by {as_of} (none: the arm kept off was open)",
-    "a-legitimate-wait-emptied-at-and-the": "a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time}; each group waited on is a question of its own (not followed)",
+    "a-legitimate-wait-emptied-at-and-the": "a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time}; each group waited on is a question of its own (not followed){aside}",
+    "passes-set-aside": "{n} pass(es) whose way is shown went alike; set aside, no row showing its way: {passes:join=; }",
+    "passes-set-aside-premise": "; set aside, no row showing its way: {passes:join=; }",
+    "a-legitimate-wait-emptied-next": ("a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time} -- "
+                                       "next: {next}, the last of the jobs waited on to reach a final state; each other "
+                                       "job waited on is a question of its own (not followed){aside}"),
     "a-log-of-to-hand": "a log of {func} to hand ({files})",
     "a-log-to-look-for-a-run": "a log to look for a run of a writer of {subject} in ({funcs}: the map names none; KNOWN_ISSUES.md K25)",
     "a-make-call-whose-function-printed-the": "a make call whose function printed the object's name, in a run holding one of the job's rows and naming the job",
@@ -608,7 +613,7 @@ TEMPLATES: dict[str, str] = {
     "a-hand-on-the-pass-printed": "a hand-on of {func}'s selections whose print pass {n} ({first}) made for the key, its arms in loops that never came to it",
     "the-worker-the-call-hands-its-rows-to": "the worker the call(s) at {calls:join=, } hand {func}'s rows to, alone filling its list, as the mover that moved it on",
     "the-worker-s-pass-after-the-hand-on": "{worker}'s pass on {machine} after {stamp}, before {func}'s next pass there",
-    "handed-on-to-the-mover": "{func} ran none of its arms that move it, in {loops:join=; }, none of whose turns came to the key; each of its {n} pass(es) handed the row on -- {handed:join=; } -- through {agent}'s call at {call}, whose worker {worker}, the mover that moved it on, took it each time (P75)",
+    "handed-on-to-the-mover": "{func} ran none of its arms that move it, in {loops:join=; }, none of whose turns came to the key; each of its {n} pass(es) handed the row on -- {handed:join=; } -- through {agent}'s call at {call}, whose worker {worker}, the mover that moved it on, took it each time (P75){aside}",
     "kick-mark-object-state": "the write ran under {cls} {key}'s mark: its last status before it was {status} at {time} on {machine}, {gap} s before (P77)",
     "kick-mark-object-asked": "the write ran under {cls} {key}'s mark: its row and history are not in the rows file: asked (P77)",
     "kick-mark-object-missing": "the write ran under {cls} {key}'s mark: its row and history are not in the rows file (P77)",
@@ -707,7 +712,7 @@ TEMPLATES: dict[str, str] = {
     "a-term-of-the-call-s-where": "a term of the call's WHERE on {subject} alone, which the history's value stands for ({f} reads {fact} too)",
     "a-time-for": "a time for {value}: {asking_why}",
     "a-traceback-through-in-the-run": "a traceback through {fn_name} in the run",
-    "a-wait-still-open-no-statuslog-row": "a wait still open: no statuslog row after {after} by {as_of}, and {q_name} would hold the {n_named} job(s) in {at_call} at {tables_at}: {named_item}{fact}; each is a question of its own (not followed)",
+    "a-wait-still-open-no-statuslog-row": "a wait still open: no statuslog row after {after} by {as_of}, and {q_name} would hold the {n_named} job(s) in {at_call} at {tables_at}: {named_item}{fact}; each is a question of its own (not followed){aside}",
     "a-way-on-from": "a way on from {name} = {step_value}",
     "a-way-to-compare-the-operands-of": "a way to compare the operands of {fg_kind!r}",
     "a-window-to-ask-the-logs-over": "a window to ask the logs over: {asking_why}",
@@ -894,7 +899,7 @@ TEMPLATES: dict[str, str] = {
     "for-the-column-s-writes": "for the writes of {where} over {start} .. {end}",
     # S-3: a tested name's value, read off its callee's print inside the pass (rerun._callee_print)
     "for-a-callee-s-print": "for {callee}'s print at {line} of what its call at {at} gives, inside the pass {first} .. {last}",
-    "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here",
+    "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here{aside}",
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
     # P53's rest: every pass that ran no arm handed the key at once to a function that writes only the observed value
     "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): it kept the value, or its call refused the row; why it took that way is not read here",

@@ -1014,6 +1014,21 @@ holding another value; `stuck` where none does, with no *since* in the question 
 a question that is not late) and the stay's start as `stay_from` beside it.  The harness makes a case of each
 distinct question at a round (cases/h, production, on tmaeno's OK), one hop per round: the stay is read there, with
 its own records, not inside this run.
+*Changed (P79's third step, 2026-11-22, the investigator's u4 NT-finishing-late 4):* S5's legitimate wait (a
+command's arm kept off while the list of the task's jobs held one not final, `rows`) goes on to the job that emptied
+the list: of the jobs it waited on, the one reaching a final state last (the lowest PandaID of two), its longest
+jobStatus stay from the start of the task's stay to then (its rows file `job_statuslog`), with the site and its birth
+where inside the stay, said as `h-next-late` and kept in `next`.  The other jobs waited on stay questions of their own.
+`hop.longest_stay` gave a ValueError on an empty history (a zip of no rows with one None); it returns None now.
+*Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
+against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
+and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,
+pandaIDs not empty).  Its loop's except past the turn (349) prints with no key, so a raise there leaves no row of the
+key; that is not read here.  Where the passes whose way is shown (`Blocked.took`) agree on the guards, those that show
+none are set aside, said, and carried (`Blocked.aside`, then `Input`, `Rows`) to the END after, which says them; S4
+and S5 read the others.  Where no pass's way is shown, or the shown ones disagree, S3 stops as before.  Premise: a pass
+set aside did not move the value (the statuslog shows no move at its time), so what kept it off is the only thing not
+read; asking the handler's print in its second on its machine would read it, and is not built.
 
 ## Row values at a step's time (`held.py`)
 

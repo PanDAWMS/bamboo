@@ -2077,6 +2077,12 @@ def _turn_printed(fragment: Any, owner: str, line: int, names: set[str]) -> set[
     return set.intersection(*sets) if sets else set()
 
 
+def _aside_said(aside: tuple[str, ...]) -> T.Said | str:
+    """P79's fourth step: the passes S3 set aside (:attr:`Blocked.aside`), said after an END they did not read; ""
+    where none was."""
+    return T.Said("passes-set-aside-premise", {"passes": list(aside)}) if aside else ""
+
+
 def _stay_site_said(history: list[dict], since: str) -> T.Said | str:
     """P79: " at <site>" for the next question's stay, where the row's history says where it was (a job's
     ``computingSite``); "" where it does not."""
@@ -2905,6 +2911,8 @@ class Blocked:
     #: P50: each pass's exit read off the test holding it on the values printed before it (:meth:`Rerun.
     #: _exit_by_printed`), None for one not so read; empty where none is
     chosen_by: tuple[ExitBy | None, ...] = ()
+    #: P79's fourth step: the passes S3 set aside, their way not shown, as said (what ends after says them)
+    aside: tuple[str, ...] = ()
 
 
 def key_call(run: Run, lo: str, hi: str) -> Run | None:
@@ -3105,6 +3113,7 @@ class Input:
     passes: list
     envs: list
     outcomes: list[str]  # what the arm(s) it kept the passes from would have written
+    aside: tuple[str, ...] = ()  # the passes S3 set aside (:attr:`Blocked.aside`)
 
 
 @dataclass
@@ -3117,6 +3126,7 @@ class Rows:
     passes: list
     envs: list
     outcomes: list[str]
+    aside: tuple[str, ...] = ()  # the passes S3 set aside (:attr:`Blocked.aside`)
 
 
 @dataclass
@@ -14870,6 +14880,23 @@ class Rerun:
                     and E.truth(ast.parse(E.strip_annotation(g), mode="eval").body, fixed, env) is False
                 ]
             per_pass.append((by_exit, fixed, ways, blocking))
+        n_all = len(per_pass)
+        way_shown: list[int] = [k for k, x in enumerate(q.took) if x is not None] if q.exit_line is None else []
+        if (way_shown and len(way_shown) < n_all and any(b != per_pass[0][3] for *_, b in per_pass)
+                and all(per_pass[k][3] == per_pass[way_shown[0]][3] for k in way_shown)):
+            # P79's fourth step (the investigator's u3 MT-finishing-late 5): a pass no row shows the way of (runImpl's
+            # pass 82, two rows at one millisecond, 'start for finish' and 'executing finish', then none of the key's;
+            # the except past its loop prints with no key) is set aside, not read as kept off by other guards: the
+            # passes whose way is shown, alike, go on, and what ends after says the ones set aside
+            aside = tuple(f"pass {k + 1} at {q.passes[k].first} ({len(q.passes[k].records)} record(s))"
+                          for k in range(n_all) if k not in way_shown)
+
+            def keep(xs):
+                return type(xs)(xs[k] for k in way_shown) if len(xs) == n_all else xs
+            q = replace(q, passes=keep(q.passes), envs=keep(q.envs), took=keep(q.took), unhanded=keep(q.unhanded),
+                        stopped=keep(q.stopped), chosen_by=keep(q.chosen_by), aside=aside)
+            per_pass = [per_pass[k] for k in way_shown]
+            self.say(T.text(T.Said("passes-set-aside", {"n": len(way_shown), "passes": list(aside)})))
         by_exit, fixed, ways, blocking = per_pass[0]
         self.need(T.Said("the-same-guards-against-the-arms-in"), all(b == blocking for *_, b in per_pass))
         self.say(f"settled by the exit taken: {by_exit}")
@@ -14915,7 +14942,7 @@ class Rerun:
         arm_stmt = cast(ast.stmt, R.statement_at(fn.node, nearest[0].line))
         where = guard_if(arm_stmt, guard) or early_exit_if(fn.node, arm_stmt, guard)
         where = self.need(T.Said("the-if-whose-test-is", {"guard": guard}), where)
-        return Input(fn, guard, where.lineno, q.passes, q.envs, sorted({o for a in nearest for o in a.outcomes}))
+        return Input(fn, guard, where.lineno, q.passes, q.envs, sorted({o for a in nearest for o in a.outcomes}), q.aside)
 
     def _loop_not_at_key(self, fn: R.Function, line: int, passes: list) -> LoopOff | None:
         """P75's rest (out/gm/qk-design.md, P75's rest): the arm at *line*, which S3 shows no guard false against, kept
@@ -15070,7 +15097,7 @@ class Rerun:
         self.end(T.Said("handed-on-to-the-mover", {
             "func": fn.shown, "loops": sorted({_loop_words(fn, off) for off in looped.values()}), "n": len(q.passes),
             "handed": said, "agent": sel.agent_name, "call": f"{sel.rel.rpartition('/')[2]}:{sel.call}",
-            "worker": wfn.shown}))
+            "worker": wfn.shown, "aside": _aside_said(q.aside)}))
 
     def _rows_of_one_call(self, fn: R.Function, run) -> set[int]:
         """The rows of *fn* one call's pass *run* printed: none of a run of several calls, another of which may have
@@ -15151,7 +15178,7 @@ class Rerun:
         if not step.terminal:
             self.need(T.Said("a-way-on-from", {"name": name, "step_value": step.value}), None)
         self.say(f"stops: {step.terminal} -- {step.detail}")
-        return Rows(fn, name, step, q.passes, q.envs, q.outcomes)
+        return Rows(fn, name, step, q.passes, q.envs, q.outcomes, q.aside)
 
     def _false_on_values(self, fn: R.Function, q: Input, test: ast.AST, by: list) -> None:
         """S-3b: the guard S3 handed is false in every pass on the values read (:func:`false_by_values`), so no name it
@@ -15175,7 +15202,7 @@ class Rerun:
                 self.say(f"  pass {n}: {text} is {value!r}: {read}")
         self.end(T.Said("false-on-the-values-read", {
             "fn_name": fn.shown, "line": q.line, "n": len(q.passes), "parts": deciding,
-            "whatever": T.Said("whatever-they-held", {"unread": unread}) if unread else ""}))
+            "whatever": T.Said("whatever-they-held", {"unread": unread}) if unread else "", "aside": _aside_said(q.aside)}))
 
     # ------------------------------------------------------------ Rows: what the call returned
     def rows(self, q: Rows):
@@ -15329,7 +15356,7 @@ class Rerun:
             self.need(T.Said("the-job-rows-to-hold-the-row", {"n_held": n_held, "at_call": at_call, "n_open_rows": len(open_rows)}),
                       len(open_rows) == n_held)
             named = [f"{pid} {status}" for pid, status in open_rows]
-            self.end(T.Said("a-wait-still-open-no-statuslog-row", {"after": after, "as_of": as_of, "q_name": q.name, "n_named": len(named), "at_call": at_call, "tables_at": tables_at, "named_item": named[:6], "fact": ' ...' if len(named) > 6 else ''}))
+            self.end(T.Said("a-wait-still-open-no-statuslog-row", {"after": after, "as_of": as_of, "q_name": q.name, "n_named": len(named), "at_call": at_call, "tables_at": tables_at, "named_item": named[:6], "fact": ' ...' if len(named) > 6 else '', "aside": _aside_said(q.aside)}))
             return None
         # every job made before the move and not yet final at the first pass, not only the last pass's:
         # a job made after the passes also holds the list open
@@ -15344,8 +15371,35 @@ class Rerun:
                  f"not final at the first pass ({len(made_later)} made after the last pass), the last reached a final state at {last}")
         if last > moved["time"]:
             self.need(T.Said("empty-before-the-value-moved", {"q_name": q.name}), None)
-        self.end(T.Said("a-legitimate-wait-emptied-at-and-the", {"q_name": q.name, "last": last, "moved_time": moved['time']}))
+        said_next = self._last_waited_next(waited, finals, created, history, last)
+        self.end(T.Said("a-legitimate-wait-emptied-next" if said_next else "a-legitimate-wait-emptied-at-and-the",
+                        {"q_name": q.name, "last": last, "moved_time": moved['time'], "next": said_next,
+                         "aside": _aside_said(q.aside)}))
         return None
+
+    def _last_waited_next(self, waited: list[str], finals: dict, created: dict, history: dict, last: str) -> T.Said | str:
+        """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job that emptied the list
+        -- of the jobs it waited on, the one reaching a final state at *last* (the lowest PandaID where two did) -- and
+        to its longest jobStatus stay from the start of the row's stay that waited (the statuslog's, at *last*) to
+        *last*, said as H's END says the last row to move (``h-next-late``) and kept in result.json's ``next``
+        (:meth:`_note_next`).  "" where that job's history holds no row in the span."""
+        pid = min((p for p in waited if finals.get(p) == last), key=lambda p: (len(p), p))
+        states = HOP.states_of(history.get(pid))
+        at = W.when(last)
+        began = HOP.current_stay(self.data.get("statuslog", {}).get("states", []), at)
+        start = W.when(began[1]) if began else datetime.datetime.min
+        stay = HOP.longest_stay(states, start, at)
+        if stay is None:
+            return ""
+        hist = PT.history_of_class("JobSpec")
+        status = hist.subject if hist is not None else "JobSpec.jobStatus"
+        born = W.when(str(created[pid]).replace("T", " ")) if created.get(pid) else None
+        said = T.Said("h-next-late", {"status": status, "cls": "JobSpec", "key": pid, "held": stay[0], "since": stay[1],
+                                      "until": stay[2], "site": _stay_site_said(states, stay[1]),
+                                      "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
+                                      if born is not None and born > start else ""})
+        self._note_next(status, pid, states, stay[1], said)
+        return said
 
     # ------------------------------------------------------------ Late: the value moved on, late
     def late(self, q: Late):

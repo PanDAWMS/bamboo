@@ -243,6 +243,9 @@ def longest_stay(history: list[dict], start: datetime.datetime, at: datetime.dat
     it held longest without a break, ``(value, since, until)``; None where it held none in that span.  The row's delay
     in reaching what it reached at *at* is the sum of its stays, and the longest is where the question goes on."""
     rows = sorted(history, key=_when)
+    if not rows:
+        # no row: no stay (and the zip below would pair the one None with nothing)
+        return None
     stays = []
     for r, nxt in zip(rows, [*rows[1:], None], strict=True):
         a, b = _when(r), (_when(nxt) if nxt is not None else at)

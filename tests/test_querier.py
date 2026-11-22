@@ -11122,6 +11122,58 @@ class Mover:
 """
 
 
+def test_p79_s3_sets_aside_a_pass_no_row_shows_the_way_of_where_the_shown_ones_agree(tmp_path):
+    """P79's fourth step (the investigator's u3 MT-finishing-late 5): of the passes that ran no arm, one no row shows the
+    way of (runImpl's pass 82, two rows and then none of the key's) is set aside where the passes whose way is shown
+    agree on the guards: those go on to S4, and the one set aside is said and carried to what ends after."""
+    (_corpus(tmp_path) / "pandaserver" / "m.py").write_text(_NONE_TAKEN)
+    lines = _NONE_TAKEN.splitlines()
+    arm = lines.index('            job.jobStatus = "failed"') + 1
+    done = lines.index('        self.logger.debug("done")') + 1
+    (tmp_path / "x.log").write_text("".join(f"2026-01-01 00:00:0{n},000 panda.log.X: DEBUG    <PandaID=1> {t}\n"
+                                            for n, t in enumerate(["flag=False", "done"])))
+    (tmp_path / "y.log").write_text("2026-01-01 00:10:00,000 panda.log.X: DEBUG    <PandaID=1> done\n")
+    code = """
+        import json
+        from bamboo.querier import evaluate as E
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log, runs_for
+        from bamboo.querier.which_ran import class_of, stable_holes
+
+        R.ROWS_FROM = "walk"
+        fn = R.function("pandaserver/m.py", "run", within=[ARM])
+        runs, envs = [], []
+        for name in ("x.log", "y.log"):
+            run, = runs_for(read_log(name), "1")
+            env = E.Env()
+            stable_holes([R.seen(fn, run, "outside")], env, class_of(fn), local_to=fn.owner)
+            runs.append(run)
+            envs.append(env)
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used = [], "outside", [], {}, []
+        arms = [rerun.Arm(ARM, ["failed"], ["job.flag"])]
+        got = r.blocked(rerun.Blocked(fn, None, runs, envs, arms, left_by=(DONE,), took=(DONE, None)))
+        # no pass's way shown: as before, nothing set aside
+        r2 = object.__new__(rerun.Rerun)
+        r2.lines, r2.mode, r2.opened, r2.hand, r2.hand_used = [], "outside", [], {}, []
+        try:
+            r2.blocked(rerun.Blocked(fn, None, runs, envs, arms, left_by=(DONE,), took=(None, None)))
+            stopped = None
+        except Exception as e:
+            stopped = type(e).__name__
+        print(json.dumps([got.guard, len(got.passes), list(got.aside), [x for x in r.lines if "set aside" in x],
+                          stopped, [x for x in r2.lines if "set aside" in x]]))
+    """
+    out = _ok(_run(tmp_path, code.replace("ARM", str(arm)).replace("DONE", str(done))))
+    guard, n, aside, said, stopped, said2 = json.loads(out.splitlines()[-1])
+    assert guard == "job.flag" and n == 1, out
+    assert aside == ["pass 2 at 2026-01-01 00:10:00,000 (1 record(s))"], aside
+    assert said == ["1 pass(es) whose way is shown went alike; set aside, no row showing its way: pass 2 at "
+                    "2026-01-01 00:10:00,000 (1 record(s))"], said
+    assert stopped is not None and said2 == [], (stopped, said2)
+
+
 def test_a_pass_that_took_none_of_the_candidates_did_not_move_the_value_and_s3_reads_why(tmp_path):
     # setupper_atlas_plugin's run: its one arm 212, which the row 206 its pass printed excludes, is no way the pass
     # went, and S2 stopped "which way pass 1 went"
@@ -19627,6 +19679,61 @@ class C:
             for iLoop in range(2):
                 tmpLog.debug(f"loop {iLoop}")
 """
+
+
+def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path):
+    """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job of those it waited on
+    that reached a final state last (the lowest PandaID of two), to its longest jobStatus stay from the start of the
+    task's stay to then, with its site and its birth where inside the stay, as H's END does; kept in result.json's
+    next.  Nothing where that job's history holds no row in the span."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from bamboo.querier import rerun as RR
+            from bamboo.querier import render as T
+
+            h = lambda *xs: [{"status": s, "time": a[:19], "time_extended": a, "computingSite": c} for s, a, c in xs]
+            history = {"10": h(("activated", "2026-01-01 00:05:00", "S1"), ("running", "2026-01-01 01:00:00", "S1"),
+                               ("finished", "2026-01-01 08:00:00", "S1")),
+                       "9": h(("running", "2026-01-01 00:30:00", "S2"), ("finished", "2026-01-01 08:00:00", "S2")),
+                       "8": h(("running", "2026-01-01 00:30:00", "S2"), ("failed", "2026-01-01 03:00:00", "S2"))}
+            finals = {"10": "2026-01-01 08:00:00", "9": "2026-01-01 08:00:00", "8": "2026-01-01 03:00:00"}
+            created = {"10": "2026-01-01T00:01:00", "9": "2026-01-01T00:20:00", "8": "2026-01-01T00:20:00"}
+
+            def rerun():
+                q = RR.Rerun.__new__(RR.Rerun)
+                q.result, q.hop = {}, "S5"
+                q.data = {"statuslog": {"states": [
+                    {"status": "running", "time": "2026-01-01 00:00:00", "time_extended": "2026-01-01 00:00:00.0"},
+                    {"status": "finishing", "time": "2026-01-01 00:10:00", "time_extended": "2026-01-01 00:10:00.0"}]}}
+                return q
+
+            got = {}
+            q = rerun()
+            said = q._last_waited_next(["8", "9", "10"], finals, created, history, "2026-01-01 08:00:00")
+            got["last"] = [T.text(said), q.result.get("next")]
+            q = rerun()
+            said = q._last_waited_next(["8", "10"], finals, created, history, "2026-01-01 08:00:00")
+            got["made before"] = T.text(said)
+            q = rerun()
+            got["no history"] = [q._last_waited_next(["8", "9"], finals, created, {}, "2026-01-01 08:00:00"), q.result]
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    said, nxt = got["last"]
+    assert said == ("why JobSpec 9 (made at 2026-01-01 00:20:00, after the stay began) held running from 2026-01-01 "
+                    "00:30:00.000 to 2026-01-01 08:00:00.000 at S2, the longest of its JobSpec.jobStatus stays in that span"), got
+    assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
+                                            "since": "2026-01-01 00:30:00.000000"}], got
+    assert nxt[0]["until"] == "2026-01-01 08:00:00.000000" and nxt[0]["site"] == "S2", got
+    # made before the stay: no birth said; its activated before the stay's start is cut off
+    assert got["made before"] == ("why JobSpec 10 held running from 2026-01-01 01:00:00.000 to 2026-01-01 08:00:00.000 at "
+                                  "S1, the longest of its JobSpec.jobStatus stays in that span"), got
+    assert got["no history"] == ["", {}], got
 
 
 def test_p35_the_arms_of_a_write_statement_are_read_off_its_printed_bind_map_in_the_keys_turn(tmp_path):
