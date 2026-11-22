@@ -29,7 +29,10 @@ writes the round's answers to ``rows-r<n>.json`` there, ``n`` one past the direc
   ones the call's constants leave -- by them: the rows, and their number by status; the rows' histories
   follow once the rows are in.  An archive table is bounded by the read site's own clock term on the
   partition column (``modificationTime>(CURRENT_DATE-30)``) before the first pass, else by
-  :data:`~bamboo.scripts.panda.fieldtest.fetch.NO_CREATION`.
+  :data:`~bamboo.scripts.panda.fieldtest.fetch.NO_CREATION`.  A statement selecting a job's harvester workers
+  by the relation's ``PandaID`` (getWorkersForJob's, :data:`~bamboo.scripts.panda.fieldtest.fetch.JOB_WORKER_KEY`)
+  is read by job/get_worker_rows instead, once per job the call was handed: the same two tables, every
+  ``Harvester_Workers`` column (P80; no history follows, PanDA keeps none of a worker's status).
 - ``sql`` -- an answer L3 lacks (``{"name", "sql", "binds", "question"}``), a window over the history no call
   reads: listed for a hand, whose answer goes in the records directory as ``hand-r<n>.json``
   (:func:`~bamboo.scripts.panda.fieldtest.rows.hand_answers`).
@@ -59,6 +62,9 @@ from bamboo.scripts.panda.fieldtest.fetch import (
     DEFAULT_VIA,
     HISTORY,
     JOB_ROW_COLUMNS,
+    JOB_WORKER_KEY,
+    JOB_WORKER_ROWS,
+    JOB_WORKER_TABLE,
     KEY_REQUEST,
     NO_CREATION,
     TASK_DATASET_ROWS,
@@ -89,6 +95,7 @@ CALLS = {
     "jobs": lambda parts, request: parts.jobs(request["job_ids"]),
     "task": lambda parts, request: parts.task(request["task_id"]),
     TASK_DATASET_ROWS: lambda parts, request: parts.dataset_rows(request["task_id"]),
+    JOB_WORKER_ROWS: lambda parts, request: parts.job_workers(request["job_id"]),
 }
 #: the row in the answer of a part reading a row by its key (fetch.KEY_REQUEST), from its request; None where none
 KEY_ANSWER = {
@@ -269,6 +276,8 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
             why=f"the read sites select by {keys or 'no column'}, not by columns of one class",
         )
     (cls,) = classes
+    if {k.lower() for k in keys} == {JOB_WORKER_KEY.lower()}:
+        return _workers(ask)
     if cls not in COLUMNS:
         return Plan(ask, why=f"no columns are read of {cls}'s rows yet")
     own = tables.live.get(cls, ()) + tables.archive.get(cls, ())
@@ -314,6 +323,28 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
                 )
             )
     return Plan(ask, calls, histories=cls, rows_role=rows_role)
+
+
+def _workers(ask: dict) -> Plan:
+    """A statement selecting a job's harvester workers by the relation's PandaID: job/get_worker_rows once per job
+    the call was handed, which reads the same two tables (the relation, then every Harvester_Workers column)."""
+    relation, _, column = JOB_WORKER_KEY.partition(".")
+    read = {t.lower() for t in ask.get("tables") or []}
+    if not read or not read <= {relation.lower(), JOB_WORKER_TABLE.lower()}:
+        return Plan(
+            ask,
+            why=f"the tables {ask.get('tables')} are not the ones job/get_worker_rows reads",
+        )
+    binds = {name.lower(): values for name, values in ask.get("binds", {}).items()}
+    jobs = sorted({int(v) for v in binds.get(column.lower(), []) if v != UNKNOWN})
+    if not jobs:
+        return Plan(
+            ask,
+            why=f"no argument of {ask.get('method')} gives a value of {JOB_WORKER_KEY}",
+        )
+    return Plan(
+        ask, [Call(JOB_WORKER_ROWS, "worker_rows", {"job_id": j}) for j in jobs]
+    )
 
 
 def _archive_bound(cls: str, found: list[dict], ask: dict, tables: Tables) -> list:

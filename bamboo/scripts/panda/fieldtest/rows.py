@@ -87,6 +87,9 @@ from typing import Any
 
 from bamboo.scripts.panda.fieldtest.fetch import (
     FILES,
+    JOB_WORKER_KEY,
+    JOB_WORKER_ROWS,
+    JOB_WORKER_TABLE,
     TASK_DATASET_ROWS,
     TASK_DATASET_TABLE,
     TASK_JOB_ROWS,
@@ -552,7 +555,8 @@ def answered(
     earlier's), and what is left out and why.
 
     A statement's rows, their histories and counts are the sections a task's fetch gives (``job_rows``,
-    ``job_statuslog``, ``counts``); the key's job's ``Files``, its ``files`` and ``collections``; the rows of
+    ``job_statuslog``, ``counts``), and a job's harvester workers ``linked`` entries (:func:`workers`); the key's
+    job's ``Files``, its ``files`` and ``collections``; the rows of
     a class joined to a row by the ask's one pair (``via``), ``linked`` entries (:func:`joined`); another row
     a row ask read by its key, in ``rows_by_key`` (:func:`_row_by_key`).  The rows of another row's attribute
     have no section yet, and are left out; an sql ask no call answers is left out with
@@ -573,7 +577,14 @@ def answered(
                 continue
             laid = Laid({"steps": a["steps"]})
             logs = lay_statuslogs(logs, statuslogs(a["steps"], key, tables))
-            if ask["kind"] == "statement":
+            if ask["kind"] == "statement" and any(
+                s["part"] == JOB_WORKER_ROWS for s in a["steps"]
+            ):
+                entries, whys = workers(a["steps"])
+                left_out += [f"{name}: {w}" for w in whys]
+                for e in entries:
+                    linked_by[_linked_key(e)] = e
+            elif ask["kind"] == "statement":
                 _task_sections(out, laid, left_out)
             elif ask["kind"] == "row":
                 _row_by_key(out, laid, ask["row"], spellings, left_out)
@@ -706,6 +717,47 @@ def joined(
             ),
         }
     ], ""
+
+
+def workers(steps: list[dict]) -> tuple[list[dict], list[str]]:
+    """The harvester workers job/get_worker_rows read, a ``linked`` entry per job asked (P80), and why for each job
+    with none.  The rows are as the endpoint spells them (WorkerSpec's columns and the pilot's four), each of
+    ``Harvester_Workers``, as of the database's time of the read; an entry says the job's workers now, since PanDA
+    keeps no history of a worker's status.  A truncated answer names the table as not read whole; a failed one
+    gives no entry, and why."""
+    relation, _, column = JOB_WORKER_KEY.partition(".")
+    out, whys = [], []
+    for step in steps:
+        if step["part"] != JOB_WORKER_ROWS:
+            continue
+        job = step["request"]["job_id"]
+        response = step["response"]
+        data = response.get("data") if response.get("success") else None
+        if not isinstance(data, dict) or "rows" not in data:
+            whys.append(f"job {job}: {_why(response)}")
+            continue
+        as_of = text(data.get("as_of"))
+        out.append(
+            {
+                "class": "WorkerSpec",
+                "via": {"from": "JobSpec.PandaID", "to": JOB_WORKER_KEY},
+                "asked": [job],
+                "tables": [JOB_WORKER_TABLE],
+                "source": f"job/get_worker_rows as of {as_of}, the workers whose {relation} row holds {column} {job}",
+                "as_of": down_to_second(as_of),
+                "clock": DATABASE,
+                "rows": [
+                    {**{k: text(v) for k, v in r.items()}, "table": JOB_WORKER_TABLE}
+                    for r in data["rows"]
+                ],
+                **(
+                    {"not_read": {JOB_WORKER_TABLE: "truncated"}}
+                    if data.get("truncated")
+                    else {}
+                ),
+            }
+        )
+    return out, whys
 
 
 def tables_answered(steps: list[dict], role: str) -> list[str]:

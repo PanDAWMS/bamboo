@@ -204,6 +204,7 @@ class Parts:
     task_history: Callable[[int], Awaitable[dict]] = PC.get_task_status_history
     job_rows: Callable[..., Awaitable[dict]] = PC.get_task_job_rows
     dataset_rows: Callable[[int], Awaitable[dict]] = PC.get_task_dataset_rows
+    job_workers: Callable[[int], Awaitable[dict]] = PC.get_job_worker_rows
 
 
 @dataclass
@@ -361,6 +362,11 @@ TASK_JOB_ROWS = "task_job_rows"
 #: the part reading a task's datasets through task/get_dataset_rows (rowsask), and the one table it reads
 TASK_DATASET_ROWS = "task_dataset_rows"
 TASK_DATASET_TABLE = "JEDI_Datasets"
+#: the part reading the harvester workers of a job through job/get_worker_rows (rowsask, P80), the table its rows
+#: are of, and the relation's column a statement selects them by (getWorkersForJob's read site)
+JOB_WORKER_ROWS = "job_worker_rows"
+JOB_WORKER_TABLE = "Harvester_Workers"
+JOB_WORKER_KEY = "Harvester_Rel_Jobs_Workers.PandaID"
 
 
 async def _task_job_rows(

@@ -834,3 +834,167 @@ async def test_another_job_with_no_row_asks_no_history_and_is_left_out_with_its_
     assert left_out == [
         "row JobSpec PandaID=1: no JobSpec row for PandaID 1: in no live table, nor in the archive's last 90 days"
     ]
+
+
+#: the read site of getWorkersForJob's statement (P80), cut to what the plan reads; the map spells the relation's
+#: column either way
+WORKER_SITE = "pandaserver/taskbuffer/db_proxy_mods/worker_module.py:1491"
+WORKER_SITES = RA.Sites(
+    {
+        **DUMP,
+        "read_sites": [
+            {
+                "anchor": {"file": WORKER_SITE.partition(":")[0], "line_start": 1491},
+                "keys": ["harvester_rel_jobs_workers.pandaid"],
+            }
+        ],
+    }
+)
+WORKER_JOB = 7422447993
+
+
+def _workers_ask(tables: list[str], binds: dict) -> dict:
+    return {
+        "kind": "statement",
+        "method": "getWorkersForJob",
+        "site": [WORKER_SITE],
+        "tables": tables,
+        "binds": binds,
+        "at": ["2026-11-13 15:15:24", "2026-11-14 15:11:01"],
+    }
+
+
+BOTH = ["Harvester_Rel_Jobs_Workers", "Harvester_Workers"]
+
+
+def test_a_statement_selecting_a_jobs_workers_is_read_by_the_workers_endpoint_per_job():
+    line = _line(
+        _workers_ask(BOTH, {"PandaID": [str(WORKER_JOB), "unknown", WORKER_JOB, 5]})
+    )
+    got = RA.plan(line, TABLES, WORKER_SITES)
+    assert (got.why, got.histories) == ("", None)
+    assert [(c.part, c.role, c.request) for c in got.calls] == [
+        (FE.JOB_WORKER_ROWS, "worker_rows", {"job_id": 5}),
+        (FE.JOB_WORKER_ROWS, "worker_rows", {"job_id": WORKER_JOB}),
+    ]
+
+
+def test_a_workers_statement_the_endpoint_cannot_read_says_why():
+    other = RA.plan(
+        _line(_workers_ask(["jobsActive4"], {"PandaID": [1]})), TABLES, WORKER_SITES
+    )
+    assert not other.calls and "not the ones job/get_worker_rows reads" in other.why
+    no_value = RA.plan(
+        _line(_workers_ask(BOTH, {"PandaID": ["unknown"]})), TABLES, WORKER_SITES
+    )
+    assert (
+        not no_value.calls and "gives a value of " + FE.JOB_WORKER_KEY in no_value.why
+    )
+
+
+def _workers_answer(job: int, response: dict) -> dict:
+    """The rows step's answer of one workers call, as RA.answer records it."""
+    line = _line(_workers_ask(BOTH, {"PandaID": [job]}))
+    return {
+        "ask": line,
+        "why": "",
+        "steps": [
+            {
+                "part": FE.JOB_WORKER_ROWS,
+                "request": {"job_id": job},
+                "response": response,
+            }
+        ],
+    }
+
+
+WORKER_ROW = {
+    "harvesterID": "CERN_central_A",
+    "workerID": 101,
+    "status": "finished",
+    "endTime": {"__datetime__": "2026-11-14T15:20:01"},
+    "pilotStatus": "finished",
+}
+
+
+async def test_a_jobs_workers_answer_is_a_linked_entry_with_every_column_the_endpoint_gives():
+    calls = []
+
+    async def job_workers(job_id):
+        calls.append(job_id)
+        return {
+            "success": True,
+            "data": {
+                "rows": [WORKER_ROW],
+                "truncated": False,
+                "max_rows": 1000,
+                "as_of": {"__datetime__": "2026-11-22T19:40:00.250000"},
+            },
+        }
+
+    line = _line(_workers_ask(BOTH, {"PandaID": [WORKER_JOB]}))
+    got = await RA.answer(
+        line,
+        RA.plan(line, TABLES, WORKER_SITES),
+        FE.Parts(job_workers=job_workers),
+        TABLES,
+    )
+    assert calls == [WORKER_JOB]
+    sections, left_out = RB.answered(
+        [_doc(got)], "JobSpec", str(WORKER_JOB), SPELLINGS, TABLES
+    )
+    assert left_out == []
+    assert set(sections) == {"linked"}
+    (entry,) = sections["linked"]
+    assert entry == {
+        "class": "WorkerSpec",
+        "via": {"from": "JobSpec.PandaID", "to": FE.JOB_WORKER_KEY},
+        "asked": [WORKER_JOB],
+        "tables": ["Harvester_Workers"],
+        "source": "job/get_worker_rows as of 2026-11-22 19:40:00.250000, the workers whose "
+        f"Harvester_Rel_Jobs_Workers row holds PandaID {WORKER_JOB}",
+        "as_of": "2026-11-22 19:40:00",
+        "clock": RB.DATABASE,
+        "rows": [
+            {
+                **WORKER_ROW,
+                "endTime": "2026-11-14 15:20:01",
+                "table": "Harvester_Workers",
+            }
+        ],
+    }
+
+
+def test_a_truncated_workers_answer_names_the_table_and_a_failed_one_is_left_out():
+    cut = {
+        "success": True,
+        "data": {"rows": [WORKER_ROW], "truncated": True, "max_rows": 1, "as_of": None},
+    }
+    sections, left_out = RB.answered(
+        [
+            _doc(
+                _workers_answer(1, cut),
+                _workers_answer(2, {"success": True, "data": {"error": 3}}),
+            )
+        ],
+        "JobSpec",
+        "1",
+        SPELLINGS,
+        TABLES,
+    )
+    (entry,) = sections["linked"]
+    assert (entry["asked"], entry["not_read"]) == (
+        [1],
+        {"Harvester_Workers": "truncated"},
+    )
+    assert left_out == ["statement getWorkersForJob: job 2: 3"]
+
+
+def test_no_workers_is_an_entry_with_no_row():
+    empty = {"success": True, "data": {"rows": [], "truncated": False, "as_of": None}}
+    sections, left_out = RB.answered(
+        [_doc(_workers_answer(9, empty))], "JobSpec", "9", SPELLINGS, TABLES
+    )
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert (entry["rows"], "not_read" in entry) == ([], False)
