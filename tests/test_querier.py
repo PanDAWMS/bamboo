@@ -25151,6 +25151,44 @@ def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_
                             "[4694] to [4749, 4756] (the map's transactions)"), got
 
 
+
+def test_p82_a_glued_callee_run_s_turn_is_its_pass_at_the_window(tmp_path):
+    """P82 (u26: NT-registered-late 4): checkParentTask_JEDI's mark is the same in every turn, so a day's calls for one
+    task glue into one run; the turn at the window is the pass of it nearest the window with a record within EDGE (cut
+    at the callee's entry row) -- here one ending 5 s before it, as a turn ends before its write's commit --, not the
+    run's first record 19 h before.  A run the entry row does not cut gives its records within EDGE of the window."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import which_ran as WR
+
+        class Run:
+            def __init__(self, stamps):
+                self.records = [N(stamp=s) for s in stamps]
+                self.first, self.last = stamps[0], stamps[-1]
+
+            def part(self, a, b):
+                return Run([r.stamp for r in self.records[a:b]])
+
+        run = Run(["2026-11-14 08:17:33,662", "2026-11-14 08:17:33,700", "2026-11-15 03:25:20,100", "2026-11-15 03:25:20,180"])
+        window = ("2026-11-15 03:25:25", "2026-11-15 03:25:25")
+        t = N(callee="p/tum.py::TaskUtilsModule.checkParentTask_JEDI", run=2141)
+        WR.R.function = lambda rel, name, arms=(), within=(): N(shown=name)
+        WR.R.passes = lambda fn, r, mode: ([r.part(0, 2), r.part(2, 4)], "cut at entry row 2142")
+        cut, how = WR.turn_part(t, run, "outside", window)
+        WR.R.passes = lambda fn, r, mode: ([r], "entry row 2142 is not in the run: the run is not split")
+        uncut, how2 = WR.turn_part(t, run, "outside", window)
+        far = Run(["2026-11-14 08:17:33,662", "2026-11-14 08:17:33,700"])
+        none, _ = WR.turn_part(t, far, "outside", window)
+        print(json.dumps({"cut": cut.first, "how": how, "uncut": [uncut.first, uncut.last], "how2": how2, "none": none}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["cut"] == "2026-11-15 03:25:20,100" and got["how"] == "cut at entry row 2142", got
+    assert got["uncut"] == ["2026-11-15 03:25:20,100", "2026-11-15 03:25:20,180"], got
+    assert got["how2"] == ("entry row 2142 is not in the run: the run is not split; the turn read from its records "
+                           "within 10 min of the window"), got
+    assert got["none"] is None, got
+
 def test_p30_a_run_whose_mark_is_made_anew_each_turn_is_cut_at_that_loop(tmp_path):
     """W21 / P30 (walk w10's W10-d; the map's AR): ContentsFeeder.runImpl makes its logger's mark
     ``<jediTaskID={} gshare={}>`` at 173 in each turn of the loop at 146 (RunStart.per_turn_of), so a run of that mark

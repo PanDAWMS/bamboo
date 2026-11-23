@@ -572,10 +572,12 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
         where = f"{run.machine.split('.')[0] or run.log.name} {run.token!r}"
         if not of_mover(run, c.owner):
             if key and near(run) and (turn := turn_of(c.owner, run, key, key_columns)) is not None:
-                turns.append(f"{where}: a turn of {c.func}'s loop at {turn[0].line} for the key at {run.first}, by "
-                             f"{turn[1].callee.split('::')[-1].split('.')[-1]}'s run of it at {turn[1].lines} (the map's "
-                             f"TurnRun){turn_notes(c.owner)}")
-                continue
+                part, cut = turn_part(turn[1], run, mode, window)
+                if part is not None:
+                    turns.append(f"{where}: a turn of {c.func}'s loop at {turn[0].line} for the key at {part.first}, "
+                                 f"by {turn[1].callee.split('::')[-1].split('.')[-1]}'s run of it at {turn[1].lines} "
+                                 f"(the map's TurnRun; {cut}){turn_notes(c.owner)}")
+                    continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1
             continue
@@ -633,6 +635,33 @@ def turn_of(owner: str, run: Run, key: str, key_columns: frozenset[str]) -> tupl
                         and str(getattr(hole, "parameter", "")).rpartition(".")[2] in handed):
                     return lt, t
     return None
+
+
+def turn_part(t: Any, run: Run, mode: str, window: tuple[str, str]) -> tuple[Run | None, str]:
+    """P82: the pass of *run* -- a run of the TurnRun *t*'s callee -- nearest the window among those with a record
+    within EDGE of it, the callee's run cut at its entry row (``rows.passes``), with a word on the cut; a run the entry
+    row does not cut gives its records within EDGE; ``(None, word)`` where no record is.  One mark the same in every
+    turn (checkParentTask_JEDI's ``jediTaskID={} parent={}``) glues a day's calls for one task into one run: its first
+    record is not the turn at the window (u26: NT-registered-late's run began 19 h before it).  A turn ends before the
+    row's write lands (the write's commit closes the loop's transaction), so a pass is read near the window, not
+    spanning it as :func:`at_window` asks of the candidate's own passes."""
+    rel, _, qual = str(t.callee).partition("::")
+    fn = R.function(rel, qual.rpartition(".")[2], within=[int(t.run)] if getattr(t, "run", None) else [])
+    parts, how = R.passes(fn, run, mode)
+    lo, hi = (datetime.datetime.fromisoformat(window[0][:19]) - EDGE).isoformat(" "), (
+        datetime.datetime.fromisoformat(window[1][:19]) + EDGE).isoformat(" ")
+    if len(parts) > 1:
+        at = [p for p in parts if any(lo <= r.stamp[:19] <= hi for r in p.records)]
+        if not at:
+            return None, how
+        mid = window[0][:19]
+        return min(at, key=lambda p: abs(datetime.datetime.fromisoformat(p.first[:19].replace(",", "."))
+                                         - datetime.datetime.fromisoformat(mid))), how
+    near_ix = [i for i, r in enumerate(run.records) if lo <= r.stamp[:19] <= hi]
+    if not near_ix:
+        return None, how
+    return (run.part(near_ix[0], near_ix[-1] + 1),
+            f"{how}; the turn read from its records within {EDGE.seconds // 60} min of the window")
 
 
 def _mark_values(token: str, mark: str) -> list[str] | None:

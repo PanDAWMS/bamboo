@@ -2686,6 +2686,15 @@ the throttled list getThrottledUsersTasks_JEDI returned, which no pass prints; w
 first).  L was asked for P19 and landed on 2026-11-22; until now no querier function read it.  Measured (q4h vs q4g,
 NT-throttled-late, the one case reaching P53's end, x20gs): its END gains the clause; nothing else moves.
 
+*Changed (P82's turn at the window, 2026-11-23, the investigator's u26 NT-registered-late):* the turn P82 named was the
+callee's run's first record, 19 h before the window: checkParentTask_JEDI's mark is the same in every turn, so a
+day's calls for one task glue into one run.  The callee's run is now cut at its entry row (`rows.passes`) and the turn
+is the pass nearest the window with a record within EDGE of it -- a turn ends before its write's commit, so it is read
+near the window, not spanning it as a candidate's own pass is; a run the entry row does not cut gives its records
+within EDGE (`which_ran.turn_part`), and the line says how it was cut.  Measured (q5b vs q5a, the 8 cases with P82's
+line, on 874fcf1's x21abc{s,d}): NT-registered-late's turn is now at 03:25:25,272 (22 passes cut); the other 7 say
+their cut; no END moved.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's
