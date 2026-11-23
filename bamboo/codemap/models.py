@@ -9126,6 +9126,23 @@ class RunKey(BaseModel):
         ),
     )
 
+    sources: list["HeldSource"] = Field(
+        default_factory=list,
+        description=(
+            "The ways of the value, read where the run's logger is bound as a guard's name is "
+            "(:func:`bamboo.codemap.panda.heldfrom.run_key_ways`): AtlasAnalWatchDog's ``tmpFileSpec.jediTaskID`` at 84 "
+            "is ``jedi_dataset_contents.jeditaskid`` of the rows getLibForWaitingRunJob_JEDI reads at 2666; a "
+            "parameter's way ends at it (kind ``parameter``), its :class:`ParameterFrom` read on -- "
+            "bulk_insert_new_jobs' ``jedi_task_id``, handed ``jobs[0].jediTaskID`` by TaskBuffer.storeJobs.  Empty for "
+            "a time stamp."
+        ),
+    )
+    way_stops: list[KeyStop] = Field(
+        default_factory=list,
+        description=(
+            "Where those ways stopped short, as a guard's do; *stops* says where the reading of the columns did."
+        ),
+    )
     made: list["MadeString"] = Field(
         default_factory=list,
         description=(

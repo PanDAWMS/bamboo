@@ -122,6 +122,7 @@ from bamboo.codemap.models import (
     KeyFrom,
     KeySource,
     KeyStop,
+    MapFragment,
     ParameterFrom,
     ReadSiteNode,
     RouteKey,
@@ -215,6 +216,9 @@ class _Way(NamedTuple):
     #: differ``): the column, ``table.column`` lowered, on each select list, empty on one with no such item
     #: (:meth:`_Reader._text_columns`).
     texts: tuple[str, ...] = ()
+    #: The end is a literal made empty that its function returns itself (``return []``, ``return False, {}``): nothing
+    #: on the way there puts into it (:func:`_without_empty_elements`).
+    returned_empty: bool = False
 
 
 class _Printed(NamedTuple):
@@ -1030,6 +1034,49 @@ def _empty_literal(expr: ast.expr) -> str:
     return ""
 
 
+def _columns_call(node: ast.AST, cls: str) -> bool:
+    """Whether *node* is ``cls.columnNames()``, no argument."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "columnNames"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == cls
+        and not node.args
+        and not node.keywords
+    )
+
+
+def _returned_literal(expr: ast.expr) -> bool:
+    """Whether *expr* is what its ``return`` gives, or an element of the tuple it gives (``return False, {}``)."""
+    parent = getattr(expr, "parent", None)
+    if isinstance(parent, ast.Tuple):
+        parent = getattr(parent, "parent", None)
+    return isinstance(parent, ast.Return)
+
+
+def _without_empty_elements(ways: list[_Way]) -> list[_Way]:
+    """*ways* less each element or key taken of a literal made empty that its function returns itself, nothing put
+    into it on the way (no change, no put): it holds none -- the except branch's ``return []`` in
+    ``getLibForWaitingRunJob_JEDI``, which a loop over the list never takes an element of.  Where every way is one,
+    *ways* as they are: no way at all would read as a value no way was read to, which says less than the known-empty
+    ones do."""
+    kept = [
+        one
+        for one in ways
+        if not (
+            one.returned_empty
+            and one.made_empty
+            and one.steps
+            and one.steps[0].startswith("[")
+            and not one.changes
+            and not one.puts
+            and not one.paths
+        )
+    ]
+    return kept or ways
+
+
 def _default_of(func: ast.AST, name: str) -> Optional[ast.expr]:
     """The default of *func*'s parameter *name*; ``None`` where it has none."""
     if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1493,6 +1540,8 @@ class _Reader:
         #: A read site's name -> ``(the _Filled of its function, the site)``, as :meth:`_sources` met it: the select
         #: lists a way's :attr:`_Way.items` are of (:meth:`_item_read`).
         self._row_sites: dict[str, tuple[Any, ReadSiteNode]] = {}
+        #: Whether a statement selects a class's ``columnNames()`` alone, by the statement and the class.
+        self._column_selects: dict[tuple[str, str], bool] = {}
         self._cursor_fields: dict[int, set[str]] = {}
         #: What a callee returns or yields, by the function and the classes ``self`` is there (:data:`_Selves`).
         self._returns: dict[tuple[int, tuple, Optional[str]], list[_Way]] = {}
@@ -1690,6 +1739,138 @@ class _Reader:
             texts=self._text_columns(lists, held, site) if unread == KEY_COLUMN_TEXTS else (),
         )
 
+    def _row_field(self, way: _Way) -> list[_Way]:
+        """*way*, an object a row read filled whose first step is a field, as that field's column on the rows the read
+        took: ``tmpFileSpec.pack(resF)`` at 2671 on the object made at 2670, ``resF`` a row of the statement at 2666,
+        makes ``tmpFileSpec.jediTaskID`` the rows' ``jedi_dataset_contents.jeditaskid`` -- the fill's end (its line and
+        the statement), the way's route, the steps after the field.  Only where the fill runs whenever the making does
+        (:meth:`_filled_always`); the statement reads one table that has the column, and its select list is the
+        class's own ``columnNames()``, no argument (:meth:`_selects_columns_of`) -- the row read fills the attributes
+        by position, so a field is the column of its name only there; the class lists the field among them
+        (``_attributes``); and no change after the fill touches the field: a store of it or of the whole, a method, an
+        escape, an unread call (:func:`_way_ties`' rule).  Any other way as it is."""
+        if way.kind != KEY_OBJECT or way.paths or not way.steps or not way.steps[0].startswith("."):
+            return [way]
+        fills = [index for index, change in enumerate(way.changes) if change.kind == CHANGE_ROW]
+        if not fills:
+            return [way]
+        field = way.steps[0][1:]
+        change = way.changes[fills[-1]]
+        if any(
+            one.kind in (CHANGE_METHOD, CHANGE_ESCAPED, CHANGE_UNREAD) or one.key in ("*", f".{field}")
+            for one in way.changes[fills[-1] + 1 :]
+        ):
+            return [way]
+        if change.via or change.pending is not None or len(change.value) != 1:
+            return [way]
+        (filled,) = change.value
+        if filled.kind != KEY_ROWS or filled.steps or filled.paths or filled.route or filled.through:
+            return [way]
+        found = self._row_sites.get(filled.name)
+        if found is None or len(found[1].tables) != 1:
+            return [way]
+        reading, site = found
+        table = site.tables[0].rpartition(".")[2].lower()
+        cls = way.site_owner.rpartition("::")[2]
+        if (
+            field.lower() not in sqltext.table_columns(table)
+            or field not in self._row_attributes(way.site_owner)
+            or not self._filled_always(way, change)
+            or not self._selects_columns_of(reading, site, cls)
+        ):
+            return [way]
+        return [
+            filled._replace(
+                column=f"{table}.{field.lower()}",
+                column_unread="",
+                steps=way.steps[1:],
+                route=way.route,
+                items=(),
+                texts=(),
+            )
+        ]
+
+    def _filled_always(self, way: _Way, change: _Change) -> bool:
+        """Whether the fill *change* runs whenever *way*'s object is made: the two statements in one block of one
+        function, the fill after, and nothing between them that may leave the block -- a ``return``, ``continue``,
+        ``break`` or ``raise`` in them.  ``tmpFileSpec = JediFileSpec()`` then ``tmpFileSpec.pack(resF)``, side by
+        side; not a fill under a test of its own."""
+        file, _sep, number = change.at.rpartition(":")
+        tree = self.trees.get(file)
+        if tree is None or not number.isdigit() or way.line is None:
+            return False
+        func = _innermost_function(tree, int(number))
+        if func is None or _innermost_function(tree, way.line) is not func:
+            return False
+        made, fill = _statement_holding(func, way.line), _statement_holding(func, int(number))
+        parent = getattr(fill, "parent", None)
+        if made is None or fill is None or getattr(made, "parent", None) is not parent:
+            return False
+        block = next(
+            (
+                body
+                for body in (getattr(parent, name, None) for name in ("body", "orelse", "finalbody"))
+                if isinstance(body, list) and any(one is made for one in body) and any(one is fill for one in body)
+            ),
+            None,
+        )
+        if block is None:
+            return False
+        first, last = (next(index for index, one in enumerate(block) if one is node) for node in (made, fill))
+        return first < last and not any(
+            isinstance(node, (ast.Return, ast.Continue, ast.Break, ast.Raise))
+            for between in block[first + 1 : last]
+            for node in own_nodes(between)
+        )
+
+    def _selects_columns_of(self, reading: Any, site: ReadSiteNode, cls: str) -> bool:
+        """Whether each text *site*'s statement runs selects ``cls.columnNames()`` alone, with no argument: every
+        piece of its select list came through that call (``f"SELECT {JediFileSpec.columnNames()} FROM ..."``).  An
+        argument changes which attributes the columns are (``skipDefaultAttr=True``), and another class's or another
+        expression's columns are not the row read's attributes by position."""
+        from bamboo.codemap.panda import sql
+
+        key = (site.name, cls)
+        held = self._column_selects.get(key)
+        if held is not None:
+            return held
+        runs = [run for run in sql.executions(reading.func) if run.call.lineno == site.anchor.line_start]
+        held = bool(runs)
+        for run in runs:
+            head = re.match(r"\s*SELECT\s+", run.sql, re.IGNORECASE)
+            end = run.sql.upper().find(" FROM ", head.end()) if head is not None else -1
+            if head is None or end < 0 or not any(start < end and stop > head.end() for start, stop, _way in run.pieces):
+                held = False
+                break
+            if not all(
+                any(_columns_call(node, cls) for node in way)
+                for start, stop, way in run.pieces
+                if start < end and stop > head.end()
+            ):
+                held = False
+                break
+        self._column_selects[key] = held
+        return held
+
+    def _row_attributes(self, owner: str) -> tuple[str, ...]:
+        """The attributes the class *owner* (``file::Class``) lists for its row read to fill, its ``_attributes``
+        literal; none where it has no such literal (an expression, a name)."""
+        found = self._class_at(owner)
+        if found is None:
+            return ()
+        for node in found[1].body:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "_attributes"
+                and isinstance(node.value, (ast.Tuple, ast.List))
+            ):
+                return tuple(
+                    one.value for one in node.value.elts if isinstance(one, ast.Constant) and isinstance(one.value, str)
+                )
+        return ()
+
     def _text_columns(self, lists: tuple, held: list[int], site: ReadSiteNode) -> tuple[str, ...]:
         """The column, ``table.column`` lowered, the select item at *held* is on each of *lists* (:attr:`_Way.texts`),
         as :func:`sqlwrite._column_choice` chooses it on one; empty on a list with none."""
@@ -1729,8 +1910,11 @@ class _Reader:
         ``parameter``.  Each end made here is placed in *file* (:func:`_placed_in`).  *selves*: the classes ``self``
         can be in *func*, as the call entering it placed it (:data:`_Selves`); a call there is placed, and what may
         change a name's object in place is read, for them.  A statement's rows whose steps took one select item whole
-        are that item (:meth:`_item_read`)."""
-        return [self._item_read(one) for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)]
+        are that item (:meth:`_item_read`); a field of an object a row read filled is that row's column
+        (:meth:`_row_field`); an element of a literal made empty that a function returns itself is none
+        (:func:`_without_empty_elements`)."""
+        ways = [self._item_read(one) for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)]
+        return _without_empty_elements([field for one in ways for field in self._row_field(one)])
 
     def binding_rows(self, expr: ast.Name, site: ast.AST, file: str, func: ast.AST) -> tuple[list[RowItem], bool]:
         """What the binding *site* of *func*, reaching the read *expr*, gives it, read as a statement's rows: a
@@ -1854,14 +2038,19 @@ class _Reader:
             return self._formatted(expr, at, f"{file}:{line}", file, func, selves=selves)
         found = self._sources(expr, at, file, func)
         empty = _empty_literal(expr)
+        returned_empty = bool(empty) and _returned_literal(expr)
         if empty:
-            found = [one._replace(made_empty=empty) if one.kind == KEY_UNKNOWN else one for one in found]
+            found = [
+                one._replace(made_empty=empty, returned_empty=returned_empty) if one.kind == KEY_UNKNOWN else one
+                for one in found
+            ]
         return found or [
             _Way(
                 KEY_ATTRIBUTE if isinstance(expr, ast.Attribute) else KEY_UNKNOWN,
                 ast.unparse(expr),
                 line,
                 made_empty=empty,
+                returned_empty=returned_empty,
             )
         ]
 
@@ -3902,7 +4091,16 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
         # paths it went through with.
         unmarked = tuple(call._replace(drops=False, held=()) for call in one.through)
         key = (
-            one._replace(line=None, end_file="", through=unmarked, puts=(), chosen=(), printed=(), put_at=()),
+            one._replace(
+                line=None,
+                end_file="",
+                through=unmarked,
+                puts=(),
+                chosen=(),
+                printed=(),
+                put_at=(),
+                returned_empty=False,
+            ),
             tuple(route),
         )
         elements, elements_stops = _said(list(one.elements)) if one.elements else ([], [])
@@ -5233,14 +5431,7 @@ def guard_froms(
     _route_keys(read_sites, terms, handing, calls, trees, reader)
     reader.settle()
     # And of each field's binding, off its ways (a binding's keep their changes): the object a method stores in it.
-    for field_from in reader.fields.values():
-        for binding in field_from.bindings:
-            where, _, number = binding.at.rpartition(":")
-            tree = trees.get(where)
-            method = binding.owner.partition("::")[2]
-            bound_in = _function_at(tree, method, int(number)) if tree is not None and number.isdigit() else None
-            if binding.how == FIELD_ASSIGN and binding.sources and bound_in is not None:
-                binding.row_keys = _row_keys(binding.sources, binding.stops, where, bound_in, terms, handing, calls)
+    _field_row_keys(reader.fields.values(), trees, terms, handing, calls)
     # And of each object a change puts into a container on a way: the row it was picked by, read in the change's
     # function -- the jobs ``ActivatorThr.run`` appends and hands ``activateJobs``.
     _put_ties([*found.values(), *list(reader.parameters.values())], trees, terms, handing, calls, reader)
@@ -5341,6 +5532,99 @@ class _Hop(NamedTuple):
     owner: str
     call: ast.Call
     handed: Optional[ast.expr]
+
+
+def _field_row_keys(
+    fields: Iterable[FieldFrom],
+    trees: dict[str, ast.AST],
+    terms: dict[tuple[str, int], dict[str, tuple[str, str]]],
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+) -> None:
+    """:attr:`FieldBinding.row_keys` of each assignment binding of *fields*, off its ways: the object a method stores
+    in the field, filled from one statement's rows (:func:`_row_keys`)."""
+    for field_from in fields:
+        for binding in field_from.bindings:
+            where, _, number = binding.at.rpartition(":")
+            tree = trees.get(where)
+            method = binding.owner.partition("::")[2]
+            bound_in = _function_at(tree, method, int(number)) if tree is not None and number.isdigit() else None
+            if binding.how == FIELD_ASSIGN and binding.sources and bound_in is not None:
+                binding.row_keys = _row_keys(binding.sources, binding.stops, where, bound_in, terms, handing, calls)
+
+
+def run_key_ways(
+    fragment: MapFragment,
+    reader: Optional[_Reader],
+    trees: dict[str, ast.AST],
+    calls: Optional[Calls],
+) -> tuple[int, int, int]:
+    """Fill each run key's :attr:`~bamboo.codemap.models.RunKey.sources` and ``way_stops``: its expression read where
+    the run's logger is bound, by the reader the guards were read with (:func:`value_reader`).  AtlasAnalWatchDog's
+    ``jediTaskID={tmpFileSpec.jediTaskID}`` at 84 is the column of the rows getLibForWaitingRunJob_JEDI reads at 2666
+    (:meth:`_Reader._row_field`); bulk_insert_new_jobs' ``jediTaskID={jedi_task_id}`` ends at its parameter, whose
+    ParameterFrom is read as a guard's way's is.  The ParameterFroms and FieldFroms those reach that no record had
+    read are added to *fragment*'s, read as the guards' are and their ties too (:func:`_field_row_keys`,
+    :func:`_put_ties`): every field a record of theirs has.  The stages between the guards' reading and this one that
+    read the records -- the births a handed object makes (:func:`sqlwrite.handed_births`), a message's
+    ``received_as``, the runnables, the must prints -- read them without these added ones, so their own records are
+    as they were.  Read after the runs are (:func:`bamboo.codemap.panda.runs.start`); returns how many keys have a
+    source, and how many ParameterFroms and FieldFroms were added."""
+    if reader is None or calls is None:
+        return 0, 0, 0
+    had_parameters, had_fields = set(reader.parameters), set(reader.fields)
+    functions: dict[str, list[ast.AST]] = {}
+    found = 0
+    for node in fragment.function_prints:
+        for run in node.runs:
+            file = run.at.partition("::")[0]
+            tree = trees.get(file)
+            if tree is None:
+                continue
+            if file not in functions:
+                functions[file] = [one for one in walk(tree) if isinstance(one, _FUNCTIONS)]
+            func = _function_holding(functions[file], run.line)
+            statement = _statement_holding(func, run.line) if func is not None else None
+            if func is None or statement is None:
+                continue
+            for key in run.key:
+                if not key.expression:
+                    continue
+                expr = _hole_node(statement, key.expression)
+                key.sources, key.way_stops = _said(reader._safely(expr, statement, file, func))
+                reader.queue(key.sources)
+                found += bool(key.sources)
+    reader.settle()
+    parameters = [one for held, one in reader.parameters.items() if held not in had_parameters]
+    fields = [one for held, one in reader.fields.items() if held not in had_fields]
+    if parameters or fields:
+        terms = _read_terms(fragment.key_froms)
+        handing = _parameters_by_owner(reader.parameters.values())
+        _field_row_keys(fields, trees, terms, handing, calls)
+        _put_ties(parameters, trees, terms, handing, calls, reader)
+        fragment.parameter_froms = sorted(
+            [*fragment.parameter_froms, *parameters], key=lambda one: (one.owner, one.line, one.parameter)
+        )
+        fragment.field_froms = sorted([*fragment.field_froms, *fields], key=lambda one: (one.owner, one.field))
+    return found, len(parameters), len(fields)
+
+
+def _hole_node(statement: ast.stmt, expression: str) -> ast.expr:
+    """The node of *statement* a run key's *expression* is, as the mark spells it; else the expression parsed, placed
+    at the statement (a hole spelled otherwise than the mark's text)."""
+    found = next(
+        (one for one in walk(statement) if isinstance(one, ast.expr) and ast.unparse(one) == expression), None
+    )
+    if found is not None:
+        return found
+    parsed = ast.parse(expression, mode="eval").body
+    for one in ast.walk(parsed):
+        for child in ast.iter_child_nodes(one):
+            child.parent = one  # type: ignore[attr-defined]
+        one.lineno, one.end_lineno = statement.lineno, statement.lineno  # type: ignore[attr-defined]
+        one.col_offset, one.end_col_offset = 0, 0  # type: ignore[attr-defined]
+    parsed.parent = statement  # type: ignore[attr-defined]
+    return parsed
 
 
 def _rows_end(source: HeldSource) -> Optional[tuple[str, int, str]]:

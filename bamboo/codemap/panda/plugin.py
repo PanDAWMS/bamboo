@@ -1099,6 +1099,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 columned,
                 rewritten,
             )
+            # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
+            keyed, parameters_added, fields_added = heldfrom.run_key_ways(
+                fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls
+            )
+            logger.info(
+                "PandaCodeMapPlugin: %d run key(s) read to their ways, %d ParameterFrom(s) and %d FieldFrom(s) added",
+                keyed,
+                parameters_added,
+                fields_added,
+            )
             # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
             # keys: a turn's lines in another log.
             turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls)

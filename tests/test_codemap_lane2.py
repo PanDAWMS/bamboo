@@ -1343,3 +1343,274 @@ def test_a_turn_s_value_handed_back_to_a_function_on_the_way_is_not_followed_aga
     assert any(one.endswith(f"{proxy}:{lines['W1']}") for one in looped)
     assert any(one.endswith(f"{proxy}:{lines['P2']}") for one in looped)
     assert cut == []
+
+
+_PACKED_SPEC = "pandaserver/taskbuffer/JediFileSpec.py"
+_PACKED_PROXY = "pandaserver/taskbuffer/db_proxy_mods/task_standalone_module.py"
+_PACKED = {
+    _PACKED_SPEC: """\
+        class JediFileSpec(object):
+            _attributes = ("jediTaskID", "fileID", "lfn")
+
+            def __init__(self):
+                for attr in self._attributes:
+                    object.__setattr__(self, attr, None)
+
+            def pack(self, values):
+                for i in range(len(self._attributes)):
+                    attr = self._attributes[i]
+                    val = values[i]
+                    object.__setattr__(self, attr, val)
+
+            @classmethod
+            def columnNames(cls, skipDefaultAttr=False):
+                ret = ""
+                for attr in cls._attributes:
+                    if ret != "":
+                        ret += ","
+                    ret += attr
+                return ret
+        """,
+    _PACKED_PROXY: """\
+        from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+        comment = " /* x */"
+
+
+        class TaskStandaloneModule:
+            def getLib(self, fileID):
+                try:
+                    retList = []
+                    sqlF = f"SELECT {JediFileSpec.columnNames()} FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE fileID=:fileID "
+                    varMap = {}
+                    varMap[":fileID"] = fileID
+                    self.cur.execute(sqlF + comment, varMap)  # SELECT
+                    resF = self.cur.fetchone()
+                    if resF is not None:
+                        tmpFileSpec = JediFileSpec()
+                        tmpFileSpec.pack(resF)
+                        retList.append(("user", tmpFileSpec))
+                    return retList
+                except Exception:
+                    return []
+
+            def getChanged(self, fileID):
+                retList = []
+                sqlF = f"SELECT {JediFileSpec.columnNames()} FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE fileID=:fileID "
+                varMap = {}
+                varMap[":fileID"] = fileID
+                self.cur.execute(sqlF + comment, varMap)
+                resF = self.cur.fetchone()
+                tmpFileSpec = JediFileSpec()
+                tmpFileSpec.pack(resF)
+                tmpFileSpec.jediTaskID = None
+                retList.append(("user", tmpFileSpec))
+                return retList
+
+            def getCond(self, fileID, flag):
+                retList = []
+                sqlF = f"SELECT {JediFileSpec.columnNames()} FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE fileID=:fileID "
+                varMap = {}
+                varMap[":fileID"] = fileID
+                self.cur.execute(sqlF + comment, varMap)
+                resF = self.cur.fetchone()
+                tmpFileSpec = JediFileSpec()
+                if flag:
+                    tmpFileSpec.pack(resF)
+                retList.append(("user", tmpFileSpec))
+                return retList
+
+            def getArgs(self, fileID):
+                retList = []
+                sqlF = f"SELECT {JediFileSpec.columnNames(skipDefaultAttr=True)} FROM ATLAS_PANDA.JEDI_Dataset_Contents "
+                sqlF += "WHERE fileID=:fileID "
+                varMap = {}
+                varMap[":fileID"] = fileID
+                self.cur.execute(sqlF + comment, varMap)
+                resF = self.cur.fetchone()
+                tmpFileSpec = JediFileSpec()
+                tmpFileSpec.pack(resF)
+                retList.append(("user", tmpFileSpec))
+                return retList
+
+            def getHelped(self, fileID):
+                retList = []
+                sqlF = f"SELECT {JediFileSpec.columnNames()} FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE fileID=:fileID "
+                varMap = {}
+                varMap[":fileID"] = fileID
+                self.cur.execute(sqlF + comment, varMap)
+                resF = self.cur.fetchone()
+                tmpFileSpec = JediFileSpec()
+                tmpFileSpec.pack(resF)
+                unknown_helper(tmpFileSpec)
+                retList.append(("user", tmpFileSpec))
+                return retList
+
+            def setLfn(self, jediTaskID, fileID, lfn):
+                sqlU = "UPDATE ATLAS_PANDA.JEDI_Dataset_Contents SET lfn=:lfn WHERE jediTaskID=:jediTaskID AND fileID=:fileID "
+                varMap = {":lfn": lfn, ":jediTaskID": jediTaskID, ":fileID": fileID}
+                self.cur.execute(sqlU + comment, varMap)
+
+            def kept(self, fileID):
+                ret = []
+                return ret
+
+            def alive(self, flag):
+                try:
+                    machines = ["a"] if flag else []  # ELSE
+                    return machines
+                except Exception:
+                    return []  # EMPTY
+
+            def keyed(self, jedi_task_id):
+                tmpLog = LogWrapper(_logger, f"jediTaskID={jedi_task_id}")  # KEYED
+
+            def caller(self, fileID):
+                for user, spec in self.getLib(fileID):
+                    packed = spec.jediTaskID  # PACKED
+                    tmpLog = LogWrapper(_logger, f"<jediTaskID={spec.jediTaskID}>")  # RUN
+                    self.keyed(spec.jediTaskID)
+                for user, spec in self.getChanged(fileID):
+                    changed = spec.jediTaskID  # CHANGED
+                for spec in self.kept(fileID):
+                    bound = spec.lfn  # BOUND
+                for user, spec in self.getCond(fileID, True):
+                    conditional = spec.jediTaskID
+                for user, spec in self.getArgs(fileID):
+                    argued = spec.jediTaskID
+                for user, spec in self.getHelped(fileID):
+                    helped = spec.jediTaskID
+                alive = self.alive(True)
+        """,
+}
+
+
+def _packed_reader(tmp_path):
+    """The reader over :data:`_PACKED`, as the build makes it, with the corpus's calls and trees."""
+    import textwrap
+
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+
+    modules = []
+    for rel, text in _PACKED.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    schema = {"jedi_dataset_contents": frozenset({"jeditaskid", "fileid", "lfn"})}
+    stack = [sql.across_calls(calls), sqltext.with_schema(schema, {"jedi_dataset_contents": frozenset({"fileid"})}, {})]
+    for one in stack:
+        one.__enter__()
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
+    record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    return heldfrom._Reader(calls, record, sites, set(), trees), calls, trees, stack
+
+
+def _packed_line(marker: str) -> int:
+    import textwrap
+
+    lines = textwrap.dedent(_PACKED[_PACKED_PROXY]).splitlines()
+    return next(number for number, text in enumerate(lines, 1) if f"# {marker}" in text)
+
+
+def test_a_field_of_an_object_a_row_filled_is_the_row_s_column_and_a_returned_empty_literal_holds_none(tmp_path):
+    """AtlasAnalWatchDog 84's ``tmpFileSpec.jediTaskID``: the object getLibForWaitingRunJob_JEDI packs a row of the
+    statement at 2666 into is that row's column -- not the object and its fill -- and the except branch's
+    ``return []`` gives no element.  A store of the field after the fill keeps the object, so do a fill under a test,
+    a select of ``columnNames(skipDefaultAttr=True)`` and an unread call handed the object after the fill; a name
+    bound to ``[]`` keeps its element (a put may not be read)."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path)
+    try:
+        caller = next(
+            node for node in ast.walk(trees[_PACKED_PROXY]) if isinstance(node, ast.FunctionDef) and node.name == "caller"
+        )
+        said = {}
+        (whole,) = [
+            node
+            for node in ast.walk(caller)
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "alive"
+        ]
+        empties = [
+            one for one in heldfrom._said(reader.read(whole.value, whole, _PACKED_PROXY, caller))[0] if one.made_empty
+        ]
+        for name in ("packed", "changed", "bound", "conditional", "argued", "helped"):
+            (statement,) = [
+                node
+                for node in ast.walk(caller)
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
+            ]
+            said[name] = {
+                (one.kind, one.name.rpartition("@")[2], one.steps, one.column, one.attr, bool(one.made_empty))
+                for one in reader.read(statement.value, statement, _PACKED_PROXY, caller)
+            }
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    select = str(_packed_line("SELECT"))
+    assert said["packed"] == {("rows", select, (), "jedi_dataset_contents.jeditaskid", "", False)}
+    assert {one[0] for one in said["changed"]} == {"object"}
+    assert any(one[0] == "unknown" and one[5] for one in said["bound"])
+    # The list read whole: the two empty literals one source, as before the returned one was marked.
+    assert [sorted(int(at.rpartition(":")[2]) for at in one.at) for one in empties] == [
+        sorted([_packed_line("ELSE"), _packed_line("EMPTY")])
+    ]
+    # A fill under a test of its own, a select of the class's columns as an argument changes them, a call the object
+    # is handed after the fill: the object, as read before.
+    for name in ("conditional", "argued", "helped"):
+        assert "rows" not in {one[0] for one in said[name]}, name
+        assert "object" in {one[0] for one in said[name]}, name
+
+
+def test_a_run_key_is_read_to_its_ways_and_a_parameter_key_s_parameter_from_is_added(tmp_path):
+    """AtlasAnalWatchDog 84's key ``tmpFileSpec.jediTaskID`` read where its logger is bound: the column of the rows
+    the callee packs the object from.  bulk_insert_new_jobs' ``jedi_task_id``: its way ends at the parameter, and the
+    ParameterFrom no guard asked is read and added, its callers' values read on."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import RunKey, RunStart
+
+    reader, calls, trees, stack = _packed_reader(tmp_path)
+    try:
+        owner = f"{_PACKED_PROXY}::TaskStandaloneModule"
+        runs = [
+            RunStart(
+                line=_packed_line("RUN"), at=f"{owner}.caller", logger="tmpLog", builder="LogWrapper",
+                mark="<jediTaskID={}>", key=[RunKey(expression="spec.jediTaskID")],
+            ),
+            RunStart(
+                line=_packed_line("KEYED"), at=f"{owner}.keyed", logger="tmpLog", builder="LogWrapper",
+                mark="jediTaskID={}", key=[RunKey(expression="jedi_task_id", parameter="keyed.jedi_task_id")],
+            ),
+        ]
+        fragment = SimpleNamespace(
+            function_prints=[SimpleNamespace(runs=runs)], key_froms=[], parameter_froms=[], field_froms=[]
+        )
+        said = heldfrom.run_key_ways(fragment, reader, trees, calls)
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    assert said[0] == 2
+    (packed,) = runs[0].key[0].sources
+    assert (packed.kind, packed.column, packed.site_line) == ("rows", "jedi_dataset_contents.jeditaskid", _packed_line("SELECT"))
+    (handed,) = runs[1].key[0].sources
+    assert (handed.kind, handed.name) == ("parameter", "jedi_task_id")
+    (added,) = [one for one in fragment.parameter_froms if one.parameter == "jedi_task_id"]
+    assert {(one.kind, one.column) for one in added.sources} == {("rows", "jedi_dataset_contents.jeditaskid")}
