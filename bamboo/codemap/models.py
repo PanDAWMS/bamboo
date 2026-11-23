@@ -6185,6 +6185,16 @@ class TurnRun(BaseModel):
             "``continue``, ``break``, ``return`` or ``raise`` before it there."
         ),
     )
+    route: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where the call enters a function of the corpus that hands the turn's value on unchanged to *callee*: each "
+            "call it went through after the turn's, ``file:line`` in the order the value went "
+            "(``TaskBuffer.py:1957`` for copyArchive's ``taskBuffer.isValidMergeJob(pandaID, jediTaskID)`` at 1248); "
+            "empty where the turn calls *callee* itself.  A run the turn reaches by two routes -- itself and through a "
+            "wrapper -- is two of these, each with the lines of its own route's calls."
+        ),
+    )
 
 
 class LoopTarget(BaseModel):
@@ -6199,7 +6209,10 @@ class LoopTarget(BaseModel):
     last: int = Field(default=0, description="The loop's last line, its ``else`` included.")
     keyed_runs: list[TurnRun] = Field(
         default_factory=list,
-        description="The calls in a turn into functions whose run is keyed by the turn's target (:class:`TurnRun`).",
+        description=(
+            "The calls in a turn into functions whose run is keyed by the turn's target (:class:`TurnRun`), one per "
+            "callee's run and route."
+        ),
     )
 
 

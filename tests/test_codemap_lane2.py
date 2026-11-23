@@ -1183,3 +1183,163 @@ def test_a_flag_set_in_an_earlier_turn_prints_before_the_exit_but_not_in_its_tur
     assert lines["L2"] in exits["L1"].before
     (turn,) = [one for one in exits["L1"].turns if one.loop == lines["L0"]]
     assert lines["L2"] not in turn.before
+
+
+_HANDED_PROXY = """
+class Proxy:
+    def isValid(self, pandaID, jediTaskID):
+        pass
+
+    def kill(self, pandaID):
+        pass
+
+
+class TaskBuffer:
+    def __init__(self):
+        self.proxy = Proxy()
+
+    def isValid(self, pandaID, jediTaskID):
+        ret = self.proxy.isValid(pandaID, jediTaskID)
+        return ret
+
+    def killJobs(self, ids, reason):
+        for one in ids:
+            self.proxy.kill(one)
+
+    def other(self, pandaID):
+        pandaID = 1
+        self.proxy.kill(pandaID)
+
+
+taskBuffer = TaskBuffer()
+
+
+def main(res):
+    for pandaID, jediTaskID in res:
+        if taskBuffer.isValid(pandaID, jediTaskID) is False:
+            taskBuffer.killJobs([pandaID], "gone")
+        taskBuffer.other(pandaID)
+"""
+
+
+def _handed_turn_runs(tmp_path, source, cut=None, looped=None):
+    """The keyed runs of *source*'s loop in ``main``, the proxy's isValid and kill keyed by their parameters."""
+    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.panda import exitkeeps
+
+    proxy = "pandaserver/taskbuffer/handed.py"
+    modules, calls, _record = _keyed_corpus(tmp_path, {proxy: source})
+    tree = next(module.tree for module in modules if module.rel_path == proxy)
+    attach_parents(tree)
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "main")
+    loop = next(node for node in ast.walk(func) if isinstance(node, ast.For))
+    proxies = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "Proxy"][0]
+    at = {node.name: node.lineno for node in proxies.body if isinstance(node, ast.FunctionDef)}
+
+    def run(name, *parameters):
+        return RunStart(
+            line=at[name] + 1,
+            at=f"{proxy}::Proxy.{name}",
+            logger="tmp_log",
+            builder="create_tagged_logger",
+            mark=" ".join(f"{one}={{}}" for one in parameters),
+            key=[RunKey(expression=one, parameter=f"{name}.{one}") for one in parameters],
+        )
+
+    keyed = {
+        (proxy, at["isValid"]): (f"{proxy}::Proxy.isValid", [run("isValid", "pandaID", "jediTaskID")]),
+        (proxy, at["kill"]): (f"{proxy}::Proxy.kill", [run("kill", "pandaID")]),
+    }
+
+    return exitkeeps._turn_runs(loop, {"pandaID", "jediTaskID"}, proxy, func, calls, keyed, cut, looped), proxy
+
+
+def test_a_turn_s_value_handed_on_unchanged_reaches_a_keyed_run_through_a_wrapper(tmp_path):
+    """copyArchive's loop at 1246 calls taskBuffer.isValidMergeJob(pandaID, jediTaskID) at 1248; TaskBuffer hands both
+    on unchanged to the proxy's isValidMergeJob, whose run is keyed by them (TB:1957, the route); killJobs([pandaID])
+    hands the list's element to killJob per element.  A parameter bound again on the way hands nothing of the turn."""
+    found, proxy = _handed_turn_runs(tmp_path, _HANDED_PROXY)
+    said = {one.callee.rpartition(".")[2]: (one.keys, one.route) for one in found}
+
+    assert said["isValid"][0] == {"pandaID": "pandaID", "jediTaskID": "jediTaskID"}
+    assert len(said["isValid"][1]) == 1 and said["isValid"][1][0].startswith(f"{proxy}:")
+    assert said["kill"][0] == {"pandaID": "pandaID"}
+    assert len(found) == 2  # other() binds pandaID again: none of the turn's
+
+
+def test_a_run_a_turn_reaches_by_two_routes_is_one_row_per_route(tmp_path):
+    """A turn reaching the proxy's kill through killJobs([pandaID]) and through killOne(pandaID): two rows, each with
+    its own route and the line of its own call -- not one row with both lines and the first route found."""
+    source = _HANDED_PROXY.replace(
+        "    def other(self, pandaID):\n",
+        "    def killOne(self, pandaID):\n        self.proxy.kill(pandaID)  # K1\n\n    def other(self, pandaID):\n",
+    ).replace("        taskBuffer.other(pandaID)\n", "        taskBuffer.other(pandaID)\n        taskBuffer.killOne(pandaID)  # K0\n")
+    found, proxy = _handed_turn_runs(tmp_path, source)
+    kills = [one for one in found if one.callee.endswith(".kill")]
+    lines = {mark: number for number, text in enumerate(source.splitlines(), 1) for mark in ("K0", "K1") if f"# {mark}" in text}
+
+    assert len(kills) == 2
+    (by_one,) = [one for one in kills if one.route == [f"{proxy}:{lines['K1']}"]]
+    assert by_one.lines == [lines["K0"]]
+    (by_list,) = [one for one in kills if one is not by_one]
+    assert lines["K0"] not in by_list.lines and len(by_list.route) == 1
+
+
+_HANDED_CYCLE = """
+class Proxy:
+    def isValid(self, pandaID, jediTaskID):
+        pass
+
+    def kill(self, pandaID):
+        pass
+
+
+class TaskBuffer:
+    def __init__(self):
+        self.proxy = Proxy()
+
+    def walk(self, pandaID, depth):
+        if depth:
+            self.walk(pandaID, depth - 1)  # W1
+        self.proxy.kill(pandaID)  # W2
+
+    def ping(self, pandaID):
+        self.pong(pandaID)  # P1
+
+    def pong(self, pandaID):
+        self.ping(pandaID)  # P2
+        self.proxy.kill(pandaID)  # P3
+
+
+taskBuffer = TaskBuffer()
+
+
+def main(res):
+    for pandaID, jediTaskID in res:
+        taskBuffer.walk(pandaID, 3)  # M1
+        taskBuffer.ping(pandaID)  # M2
+"""
+
+
+def test_a_turn_s_value_handed_back_to_a_function_on_the_way_is_not_followed_again(tmp_path):
+    """replacePlaceHolders hands the turn's value to itself: a function already on the way -- itself, or one a cycle
+    of two comes back to -- is not entered again, so a run it reaches is one row with the route without the
+    recursion, and each stop is said (not cut by the cap)."""
+    cut, looped = [], []
+    found, proxy = _handed_turn_runs(tmp_path, _HANDED_CYCLE, cut, looped)
+    lines = {
+        mark: number
+        for number, text in enumerate(_HANDED_CYCLE.splitlines(), 1)
+        for mark in ("W1", "W2", "P1", "P2", "P3", "M1", "M2")
+        if f"# {mark}" in text
+    }
+    kills = sorted((one.lines, one.route) for one in found if one.callee.endswith(".kill"))
+
+    assert kills == [
+        ([lines["M1"]], [f"{proxy}:{lines['W2']}"]),
+        ([lines["M2"]], [f"{proxy}:{lines['P1']}", f"{proxy}:{lines['P3']}"]),
+    ]
+    assert sorted(one.split(" again after ")[0].rpartition("::")[2] for one in looped) == ["ping", "walk"]
+    assert any(one.endswith(f"{proxy}:{lines['W1']}") for one in looped)
+    assert any(one.endswith(f"{proxy}:{lines['P2']}") for one in looped)
+    assert cut == []
