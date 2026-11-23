@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ast
 
-from bamboo.codemap.panda import attribution, flow, heldfrom, sql
+from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
 from bamboo.codemap.pathcond import attach_parents
 from tests.test_codemap import _SPECS, MAP_ID, VERSION, _keyed_corpus, _module
@@ -626,4 +626,167 @@ def test_a_name_in_a_tuple_inside_a_loop_target_is_read_slot_by_slot(tmp_path):
     part = _numbered(tmp_path, "nested", "part").sources
     assert {one.kind for one in part} == {"unknown", "rows"} and "enumerate" not in [one.name for one in part]
     assert [one.name for one in _numbered(tmp_path, "nested", "idx").sources] == ["enumerate"]
+
+
+_SETS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def sent(self, shard):
+        tmp_log = LogWrapper(_logger, "<sent>")
+        self.cur.execute("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "sent"})
+        res = self.cur.fetchall()
+        good = set()
+        for (panda_id,) in res:
+            good.add(int(panda_id))
+        asked = set()
+        for one in shard:
+            asked.add(int(one))
+        locked = asked - good
+        tmp_log.debug(f"set {','.join([str(i) for i in good])}")  # K1
+        tmp_log.debug(f"sorted {sorted(good)}")  # K3
+        if locked:
+            tmp_log.debug(f"skip {','.join([str(i) for i in locked])}")  # K4
+        tmp_log.debug(f"n {len(good)}")  # K5
+        given = set()
+        for (panda_id,) in res:
+            given.add(panda_id)
+        given.update(shard)
+        tmp_log.debug(f"given {sorted(given)}")
+        for (panda_id,) in res:
+            tmp_log.debug(f"before {panda_id - 1}")  # K7
+"""
+
+
+def _set_holes(tmp_path):
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    fragment = _runs_build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_SETS)
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.sent")]
+    return {(hole.expression, hole.line): hole for st in node.statements for row in st.rows for hole in row.holes}
+
+
+def _set_line(marker: str) -> int:
+    (found,) = [n for n, held in enumerate(_SETS.splitlines(), 1) if held.rstrip().endswith(f"# {marker}")]
+    return found
+
+
+def test_a_set_filled_by_add_prints_its_values_joined_or_whole(tmp_path):
+    """reassignShare's ``set tasks {",".join([str(i) for i in good_taskid_set])}``: a set made ``set()`` and filled by
+    ``add`` with each row's value is read as a list appended to -- joined or sorted, the hole prints several of that
+    column's values; its length is a count, not one of them; a set also updated from elsewhere is not read."""
+    holes = _set_holes(tmp_path)
+
+    for expression, marker in (("','.join([str(i) for i in good])", "K1"), ("sorted(good)", "K3")):
+        hole = holes[(expression, _set_line(marker))]
+        assert (hole.columns, hole.listed) == (["JobSpec.PandaID"], True), expression
+    assert holes[("len(good)", _set_line("K5"))].columns == []
+    assert holes[("panda_id - 1", _set_line("K7"))].columns == []  # a number's difference is no value of the column
+    tree = ast.parse(_SETS)
+    attach_parents(tree)
+    sent = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "sent")
+    printed = {node.id: node for node in ast.walk(sent) if isinstance(node, ast.Name) and node.id in ("good", "given")}
+    assert keycolumns.appended(sent, printed["good"]) is not None
+    assert keycolumns.appended(sent, printed["given"]) is None
+
+
+def test_a_difference_of_two_sets_prints_the_first_one_s_values(tmp_path):
+    """reassignShare's ``locked_taskid_set = shard_taskid_set - good_taskid_set``: the locked are among the shard's,
+    each ``int`` of a parameter's element -- no column, and no stop on the join or the difference themselves."""
+    hole = _set_holes(tmp_path)[("','.join([str(i) for i in locked])", _set_line("K4"))]
+
+    assert hole.columns == []
+    assert "value" not in [stop.kind for stop in hole.stops]
+
+
+_NUMBERED_IN = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def sent(self, panda_ids):
+        tmp_log = LogWrapper(_logger, "<sent>")
+        tmp_log.debug(f"start {panda_ids}")  # N1
+        var_map = {":s": "sent"}
+        taken = set()
+        i = 0
+        for _panda_id in panda_ids:
+            panda_id = int(_panda_id)
+            var_map[f":pid{i}"] = panda_id
+            i += 1
+            taken.add(panda_id)
+        bindings = ",".join(f":pid{i}" for i in range(len(taken)))
+        self.cur.execute(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID IN ({bindings})", var_map)
+"""
+
+
+def test_a_numbered_in_list_written_out_by_hand_is_read_as_the_helper_s(tmp_path):
+    """reassignShare's ``var_map[f":jtid{i}"] = jedi_task_id`` over ``for _task_id in shard`` and ``jediTaskID IN
+    ({jtid_bindings})`` joined over ``range(len(shard_taskid_set))``: one placeholder for the list, as
+    get_sql_IN_bind_variables' -- the list printed at the start is that column's values."""
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    fragment = _runs_build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_NUMBERED_IN)
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.sent")]
+    (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "panda_ids"]
+
+    assert hole.columns == ["JobSpec.PandaID"]
+
+
+def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
+    """The join's range is the loop's list or a container the loop fills once per pass; a value that is not the
+    element (a row's ``[0]``) or a placeholder used alone is not an IN list."""
+    from bamboo.codemap.panda import sql as sql_mod
+
+    tree = ast.parse(
+        "def f(xs, rows, leaves):\n"
+        "    m = {}\n"
+        "    for i, x in enumerate(xs):\n"
+        "        m[f':x{i}'] = x\n"
+        "    a = ','.join(f':x{i}' for i in range(len(xs)))\n"
+        "    n = {}\n"
+        "    i = 0\n"
+        "    for (r,) in rows:\n"
+        "        n[f':r{i}'] = int(r)\n"
+        "        i += 1\n"
+        "    b = ','.join(f':r{i}' for i in range(len(rows)))\n"
+        "    for i, x in enumerate(xs):\n"
+        "        m[f':y{i}'] = x\n"
+        "    c = ','.join(f':y{i}' for i in range(len(leaves)))\n"
+    )
+    attach_parents(tree)
+    found = sql_mod._numbered_lists(tree.body[0])
+
+    assert {name: (held.bind, ast.unparse(held.values)) for name, held in found.items()} == {"a": (":x__in", "xs")}
+
+
+def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
+    """The container the join measures is made empty before the loop and filled only there; the counter starts at
+    0 and is added to after the bind -- else the join may name a placeholder no pass bound."""
+    from bamboo.codemap.panda import sql as sql_mod
+
+    def read(body: str) -> list[str]:
+        tree = ast.parse("def f(xs, ys):\n    m = {}\n" + body)
+        attach_parents(tree)
+        return sorted(sql_mod._numbered_lists(tree.body[0]))
+
+    fill = "    for t in xs:\n        m[f':t{i}'] = t\n        i += 1\n        seen.add(t)\n"
+    join = "    a = ','.join(f':t{i}' for i in range(len(seen)))\n"
+    assert read("    i = 0\n    seen = set()\n" + fill + join) == ["a"]
+    assert read("    i = 0\n    seen = set(ys)\n" + fill + join) == []
+    assert read("    i = 0\n    seen = set()\n    seen.add(1)\n" + fill + join) == []
+    assert read("    i = 1\n    seen = set()\n" + fill + join) == []
+    first = "    for t in xs:\n        i += 1\n        m[f':t{i}'] = t\n        seen.add(t)\n"
+    assert read("    i = 0\n    seen = set()\n" + first + join) == []
 

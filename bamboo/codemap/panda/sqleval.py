@@ -4384,6 +4384,10 @@ class Ref:
         return _distinct(out)
 
     def call(self, node: ast.Call, env: Env) -> list:
+        # A numbered IN list written out by hand (sql.in_lists): its one placeholder, as the helper's is.
+        joined = self.conventions.get("joins", {}).get(id(node))
+        if joined is not None:
+            return [lit(joined, self.stmt_of(node))]
         func = node.func
         if (
             isinstance(func, ast.Attribute)

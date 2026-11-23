@@ -266,6 +266,9 @@ class InList(NamedTuple):
     values: ast.expr
     bind: str
     site: ast.stmt
+    #: The ``",".join(...)`` a list written out by hand spells its placeholders with (:func:`_numbered_lists`); the
+    #: helper's has none.
+    join: Optional[ast.Call] = None
 
 
 def in_lists(func: ast.AST) -> dict[str, InList]:
@@ -319,8 +322,264 @@ def _own_lists(scope: ast.AST) -> dict[str, InList]:
         prefix = prefix if isinstance(prefix, str) and prefix else ":in"
         names, values_map = (one.id for one in node.targets[0].elts)  # type: ignore[attr-defined]
         found[names] = InList(names, values_map, node.value.args[0], f"{prefix}{sqltext.IN_LIST_SUFFIX}", node)
+    if not isinstance(scope, ast.Module):
+        for names, held in _numbered_lists(scope).items():
+            found.setdefault(names, held)
     scope._in_lists = found  # type: ignore[attr-defined]
     return found
+
+
+def _numbered_lists(func: ast.AST) -> dict[str, InList]:
+    """The ``IN`` lists *func* writes out by hand, read as the helper's: a loop binding each element of a list under a
+    numbered placeholder and a text joining those placeholders --
+
+        for i, command_id in enumerate(command_ids):
+            var_map[f":command_id{i}"] = command_id
+        command_id_bindings = ",".join(f":command_id{i}" for i in range(len(command_ids)))
+
+    (worker_module's getCommands), or with a counter ``i += 1`` over ``for _task_id in shard`` and the element bound
+    converted (reassignShare's ``jedi_task_id = int(_task_id)``).  The values are the loop's list.  The join's range
+    is ``len`` of that list, or of a container the same loop fills once per pass with the value it binds -- shorter
+    where it drops duplicates (reassignShare's ``shard_taskid_set``): the IN holds some of the list's elements then,
+    never a placeholder the loop did not bind: the container made empty before the loop and filled nowhere else, the
+    counter started at 0 before it and added to after the bind.  The loop read is the last one before the join, by
+    line, among *func*'s own (not a nested function's).  Any other loop or join is not read: a value that is not the
+    element (a row's ``[0]``), a placeholder used alone (a ``CASE WHEN gshare=:leave{i}``)."""
+    from bamboo.codemap.calls import own_nodes
+
+    found: dict[str, InList] = {}
+    nodes = list(own_nodes(func))
+    loops = [node for node in nodes if isinstance(node, ast.For)]
+    for node in nodes:
+        joined = _numbered_join(node)
+        if joined is None:
+            continue
+        names, call, prefix, length = joined
+        # The last loop before the join that binds these placeholders is the one it joins; read it, or nothing.
+        before = [loop for loop in loops if loop.end_lineno is not None and loop.end_lineno < node.lineno]  # type: ignore[attr-defined]
+        binding = [loop for loop in before if _binds_numbered(loop, prefix)]
+        if not binding:
+            continue
+        loop = max(binding, key=lambda one: one.end_lineno or 0)
+        filled = _numbered_fill(loop, prefix, nodes)
+        if filled is None or not _within(loop, length, filled[2], nodes):
+            continue
+        values_map, site, _bound = filled
+        values = loop.iter.args[0] if _enumerated(loop) else loop.iter  # type: ignore[attr-defined]
+        found[names] = InList(names, values_map, values, f"{prefix}{sqltext.IN_LIST_SUFFIX}", site, call)
+    return found
+
+
+def _binds_numbered(loop: ast.For, prefix: str) -> bool:
+    """Whether *loop*'s body binds a placeholder ``f"{prefix}{...}"`` of a map."""
+    return any(
+        isinstance(one, ast.Assign)
+        and len(one.targets) == 1
+        and isinstance(one.targets[0], ast.Subscript)
+        and isinstance(one.targets[0].slice, ast.JoinedStr)
+        and isinstance(one.targets[0].slice.values[0], ast.Constant)
+        and one.targets[0].slice.values[0].value == prefix
+        for one in loop.body
+    )
+
+
+def _numbered_join(node: ast.AST) -> Optional[tuple[str, ast.Call, str, ast.expr]]:
+    """``(names, join, prefix, n)`` of ``names = sep.join(f"{prefix}{i}" for i in range(len(n)))``; else ``None``."""
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+        and node.value.func.attr == "join"
+        and len(node.value.args) == 1
+        and not node.value.keywords
+        and isinstance(node.value.args[0], (ast.GeneratorExp, ast.ListComp))
+    ):
+        return None
+    made = node.value.args[0]
+    if len(made.generators) != 1 or made.generators[0].ifs or not isinstance(made.generators[0].target, ast.Name):
+        return None
+    counter, over = made.generators[0].target.id, made.generators[0].iter
+    prefix = _numbered_placeholder(made.elt, counter)
+    if not (
+        prefix is not None
+        and isinstance(over, ast.Call)
+        and isinstance(over.func, ast.Name)
+        and over.func.id == "range"
+        and len(over.args) == 1
+        and isinstance(over.args[0], ast.Call)
+        and isinstance(over.args[0].func, ast.Name)
+        and over.args[0].func.id == "len"
+        and len(over.args[0].args) == 1
+    ):
+        return None
+    return node.targets[0].id, node.value, prefix, over.args[0].args[0]
+
+
+def _numbered_placeholder(text: ast.AST, counter: str) -> Optional[str]:
+    """``:p`` of the f-string ``f":p{counter}"``; else ``None``."""
+    if not (isinstance(text, ast.JoinedStr) and len(text.values) == 2):
+        return None
+    head, tail = text.values
+    if not (
+        isinstance(head, ast.Constant)
+        and isinstance(head.value, str)
+        and head.value.startswith(":")
+        and isinstance(tail, ast.FormattedValue)
+        and tail.conversion == -1
+        and tail.format_spec is None
+        and isinstance(tail.value, ast.Name)
+        and tail.value.id == counter
+    ):
+        return None
+    return head.value
+
+
+def _enumerated(loop: ast.For) -> bool:
+    """Whether *loop* is ``for i, v in enumerate(xs)`` over a name or an attribute."""
+    return (
+        isinstance(loop.target, ast.Tuple)
+        and len(loop.target.elts) == 2
+        and all(isinstance(one, ast.Name) for one in loop.target.elts)
+        and isinstance(loop.iter, ast.Call)
+        and isinstance(loop.iter.func, ast.Name)
+        and loop.iter.func.id == "enumerate"
+        and len(loop.iter.args) == 1
+        and not loop.iter.keywords
+        and isinstance(loop.iter.args[0], (ast.Name, ast.Attribute))
+    )
+
+
+def _numbered_fill(loop: ast.For, prefix: str, nodes: list[ast.AST]) -> Optional[tuple[str, ast.stmt, ast.expr]]:
+    """``(map, site, value)`` where *loop* binds each element of its list -- the element, or it converted, or a name
+    the loop binds to that -- as ``map[f"{prefix}{i}"] = value`` once per pass, ``i`` its enumerate's position or a
+    counter set to 0 before the loop (by line, among *nodes*) and added 1 to once per pass after the bind; else
+    ``None``."""
+    counted: Optional[ast.stmt] = None
+    if _enumerated(loop):
+        counter, element = (cast(ast.Name, one).id for one in cast(ast.Tuple, loop.target).elts)
+    elif isinstance(loop.target, ast.Name) and isinstance(loop.iter, (ast.Name, ast.Attribute)):
+        element = loop.target.id
+        added = [
+            one
+            for one in loop.body
+            if isinstance(one, ast.AugAssign)
+            and isinstance(one.op, ast.Add)
+            and isinstance(one.target, ast.Name)
+            and isinstance(one.value, ast.Constant)
+            and one.value.value == 1
+        ]
+        if len(added) != 1:
+            return None
+        counted = added[0]
+        counter = cast(ast.Name, cast(ast.AugAssign, counted).target).id
+        set_before = [
+            one
+            for one in nodes
+            if isinstance(one, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == counter for target in one.targets)
+            and one.lineno < loop.lineno
+        ]
+        if not set_before or not (
+            isinstance(set_before[-1].value, ast.Constant) and set_before[-1].value.value == 0
+        ):
+            return None
+    else:
+        return None
+    named = {
+        one.targets[0].id: one.value
+        for one in loop.body
+        if isinstance(one, ast.Assign) and len(one.targets) == 1 and isinstance(one.targets[0], ast.Name)
+    }
+    for one in loop.body:
+        if not (
+            isinstance(one, ast.Assign)
+            and len(one.targets) == 1
+            and isinstance(one.targets[0], ast.Subscript)
+            and isinstance(one.targets[0].value, ast.Name)
+            and _numbered_placeholder(one.targets[0].slice, counter) == prefix
+        ):
+            continue
+        if counted is not None and loop.body.index(counted) < loop.body.index(one):
+            return None
+        value = one.value
+        given = named.get(value.id) if isinstance(value, ast.Name) and value.id != element else value
+        if given is not None and _is_element(given, element):
+            return one.targets[0].value.id, one, value
+    return None
+
+
+def _is_element(value: ast.expr, element: str) -> bool:
+    """Whether *value* is the loop's element, or a builtin conversion of it (``int(_task_id)``)."""
+    while (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("int", "str", "float")
+        and len(value.args) == 1
+        and not value.keywords
+    ):
+        value = value.args[0]
+    return isinstance(value, ast.Name) and value.id == element
+
+
+def _within(loop: ast.For, length: ast.expr, bound: ast.expr, nodes: list[ast.AST]) -> bool:
+    """Whether the join's ``len(length)`` is no more than *loop*'s passes: the loop's list, or a container made empty
+    before the loop (by line, among *nodes*) that *loop* fills once per pass with the value it binds
+    (``shard_taskid_set = set()``, ``shard_taskid_set.add(jedi_task_id)``) and nothing else fills."""
+    listed = loop.iter.args[0] if _enumerated(loop) else loop.iter  # type: ignore[attr-defined]
+    if ast.unparse(length) == ast.unparse(listed):
+        return True
+    if not isinstance(length, ast.Name):
+        return False
+    held = length.id
+    fills = [
+        one
+        for one in nodes
+        if isinstance(one, ast.Call)
+        and isinstance(one.func, ast.Attribute)
+        and isinstance(one.func.value, ast.Name)
+        and one.func.value.id == held
+        and one.func.attr in callfacts.CHANGING
+    ]
+    stored = [
+        one
+        for one in nodes
+        if isinstance(one, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+        and any(
+            (isinstance(target, ast.Name) and target.id == held)
+            or (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == held)
+            for target in (one.targets if isinstance(one, ast.Assign) else [one.target])
+        )
+    ]
+    made = [one for one in stored if one.lineno < loop.lineno]
+    return (
+        len(fills) == 1
+        and any(
+            isinstance(one, ast.Expr)
+            and one.value is fills[0]
+            and len(fills[0].args) == 1
+            and fills[0].func.attr in ("add", "append")  # type: ignore[attr-defined]
+            and ast.unparse(fills[0].args[0]) == ast.unparse(bound)
+            for one in loop.body
+        )
+        and len(stored) == len(made) >= 1
+        and isinstance(made[-1], (ast.Assign, ast.AnnAssign))
+        and _made_empty(made[-1].value)
+    )
+
+
+def _made_empty(value: Optional[ast.expr]) -> bool:
+    """Whether *value* makes an empty container: ``set()``, ``list()``, ``dict()``, ``[]``, ``{}``."""
+    if isinstance(value, (ast.List, ast.Dict)):
+        return not (value.elts if isinstance(value, ast.List) else value.keys)
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("set", "list", "dict")
+        and not value.args
+        and not value.keywords
+    )
 
 
 def _imported_lists(func: ast.AST) -> dict[str, InList]:
@@ -3551,6 +3810,8 @@ def _conventions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
     return {
         "in_list_helper": IN_LIST_HELPER,
         "globals": {name: sqleval.lit(one.bind, one.site) for name, one in lists.items()},
+        # A list written out by hand: its join is its placeholder (:func:`_numbered_lists`).
+        "joins": {id(one.join): one.bind for one in lists.values() if one.join is not None},
         # ``execute(sqlU + comment)``: the tag the call appends is not the statement (:func:`_call_site_fill`).
         "tracing_tag": True,
     }

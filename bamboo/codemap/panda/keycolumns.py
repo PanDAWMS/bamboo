@@ -408,7 +408,14 @@ class Reader:
         items = appended(func, listed) if isinstance(listed, ast.Name) else None
         if items is not None:
             for item in items:
+                item = callfacts.unconverted(self.types, file, func, item)
                 self._backward(file, func, owner, item, found, stops, seen, up)
+            return
+        # A text joined of a list's elements, a sorted copy, a difference: the elements of the list read.
+        inner = joined(node) or _copied(node) or _operand(node, func)
+        if inner is not None:
+            inner = callfacts.unconverted(self.types, file, func, inner)
+            self._backward(file, func, owner, inner, found, stops, seen, up)
             return
         if not isinstance(node, ast.Name):
             stops.append(_stop("value", what=_kind(node), at=at))
@@ -487,7 +494,7 @@ class Reader:
         """What *value*, bound to *node*'s name at *site* of *func*, gives it: a name or an attribute read back
         (:meth:`_backward`), else the binding read as a statement's rows (:meth:`_at_binding`)."""
         value = callfacts.unconverted(self.types, file, func, value)
-        if isinstance(value, (ast.Name, ast.Attribute)):
+        if isinstance(value, (ast.Name, ast.Attribute)) or (joined(value) or _copied(value) or _operand(value, func)):
             self._backward(file, func, owner, value, found, stops, seen, up)
             return
         at = f"{_short(owner)}:{getattr(value, 'lineno', '?')}"
@@ -721,16 +728,24 @@ _CAPPED = objects.PARTS_SPENT.format(path="")
 
 #: The calls a list is read by and not changed: its length, a printed or sorted copy of it.
 _READS_A_LIST = frozenset({"len", "str", "repr", "sorted", "list", "tuple", "set"})
+#: The methods filling a list or a set made empty, one value each (:func:`appended`).
+_FILLERS = frozenset({"append", "add"})
+#: The calls that hand on the elements of what they are handed, as another container.
+_COPIES = frozenset({"sorted", "list", "tuple", "set"})
+#: The conversions a joined element may go through: ``str(i)`` of each i.
+_CONVERTERS = frozenset({"str", "int", "repr"})
 
 
 def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
     """What the local list *read* reads in *func* holds, where every binding of the name reaching *read* binds it to
     an empty list and the uses of the name those bindings reach only append to it: each value appended --
-    copyArchive's ``jobs = []`` at 875 and ``jobs.append(id)`` at 878, read at 885.  The name's other bindings are
-    other lists and are not asked: the same ``jobs`` made again for other queries at 754, 857 and 924, handed whole to
-    ``Client.kill_jobs`` at 760, or bound to ``jobsMap[site]`` at 907.  Read where it is sliced, indexed, iterated,
-    tested, measured or copied; ``None`` where anything else is done with it -- handed to a call, extended, put
-    into, returned, bound to another name -- or nothing is appended."""
+    copyArchive's ``jobs = []`` at 875 and ``jobs.append(id)`` at 878, read at 885.  A set made ``set()`` and filled by
+    ``add`` likewise: reassignShare's ``good_taskid_set``.  The name's other bindings are other lists and are not
+    asked: the same ``jobs`` made again for other queries at 754, 857 and 924, handed whole to ``Client.kill_jobs`` at
+    760, or bound to ``jobsMap[site]`` at 907.  Read where it is sliced, indexed, iterated (by a loop or a
+    comprehension), tested, measured, copied, printed or an operand (``shard_taskid_set - good_taskid_set``); ``None`` where
+    anything else is done with it -- handed to a call, extended, put into, returned, bound to another name -- or
+    nothing is appended."""
     own = [one for one in pathcond.bindings(func, read.id) if not one.nested]
     sites = [one.site for one in own]
     made = (
@@ -756,7 +771,7 @@ def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
         if isinstance(parent, ast.Attribute):
             call = getattr(parent, "parent", None)
             if not (
-                parent.attr == "append"
+                parent.attr in _FILLERS
                 and isinstance(call, ast.Call)
                 and call.func is parent
                 and len(call.args) == 1
@@ -774,6 +789,9 @@ def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
                 isinstance(parent.func, ast.Name) and parent.func.id in _READS_A_LIST
             ):
                 return None
+        elif isinstance(parent, ast.comprehension):
+            if parent.iter is not node:
+                return None
         elif not isinstance(
             parent,
             (
@@ -784,6 +802,8 @@ def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
                 ast.BoolOp,
                 ast.Compare,
                 ast.For,
+                ast.BinOp,
+                ast.FormattedValue,
             ),
         ):
             return None
@@ -793,23 +813,92 @@ def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
 
 
 def _empty_list(binding: pathcond.Binding) -> bool:
-    """Whether *binding* binds its name, whole, to ``[]``."""
+    """Whether *binding* binds its name, whole, to ``[]`` or ``set()``."""
+    value = binding.value
     return (
         binding.kind in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED)
         and not binding.unpacked
-        and isinstance(binding.value, ast.List)
-        and not binding.value.elts
+        and (
+            (isinstance(value, ast.List) and not value.elts)
+            or (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and value.func.id == "set"
+                and not value.args
+                and not value.keywords
+            )
+        )
     )
 
 
 def listed(types, file: str, func: ast.AST, node: ast.expr) -> bool:
-    """Whether *node* prints several values of a list :func:`appended` reads -- the list, or a slice of it."""
+    """Whether *node* prints several values of a list :func:`appended` reads -- the list, a slice of it, a sorted
+    copy, a text joined of its elements (:func:`joined`), or a difference of it and another."""
     node = callfacts.unconverted(types, file, func, node)
     if isinstance(node, ast.Subscript):
         if not isinstance(node.slice, ast.Slice):
             return False
         node = node.value
+    inner = joined(node) or _copied(node) or _operand(node, func)
+    if inner is not None:
+        return listed(types, file, func, inner)
     return isinstance(node, ast.Name) and appended(func, node) is not None
+
+
+def joined(node: ast.AST) -> Optional[ast.expr]:
+    """What ``sep.join(X)`` joins the elements of: X a name, or the iterable of a comprehension of one ``for`` and no
+    ``if`` whose element is its target, converted or not -- reassignShare's ``",".join([str(i) for i in
+    good_taskid_set])`` joins good_taskid_set's.  ``None`` for anything else."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+        and isinstance(node.func.value, (ast.Constant, ast.Name))
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return None
+    joins = node.args[0]
+    if isinstance(joins, ast.Name):
+        return joins
+    if not isinstance(joins, (ast.ListComp, ast.GeneratorExp, ast.SetComp)) or len(joins.generators) != 1:
+        return None
+    clause = joins.generators[0]
+    element = joins.elt
+    while isinstance(element, ast.Call) and isinstance(element.func, ast.Name) and element.func.id in _CONVERTERS:
+        if len(element.args) != 1 or element.keywords:
+            return None
+        element = element.args[0]
+    if clause.ifs or not (isinstance(clause.target, ast.Name) and isinstance(element, ast.Name)):
+        return None
+    return clause.iter if element.id == clause.target.id else None
+
+
+def _copied(node: ast.AST) -> Optional[ast.expr]:
+    """X of ``sorted(X)``, ``list(X)``, ``set(X)``, ``tuple(X)``: the same elements; ``None`` otherwise."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in _COPIES
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return node.args[0]
+    return None
+
+
+def _operand(node: ast.AST, func: ast.AST) -> Optional[ast.expr]:
+    """A of ``A - B`` and ``A & B`` where A is a list or set :func:`appended` reads -- what the value's elements are
+    among (reassignShare's ``shard_taskid_set - good_taskid_set``); ``None`` otherwise, a number's difference among
+    them (``max_task - 1`` is no value of max_task's column)."""
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, (ast.Sub, ast.BitAnd))
+        and isinstance(node.left, ast.Name)
+        and appended(func, node.left) is not None
+    ):
+        return node.left
+    return None
 
 
 def _stop(kind: str, name: str = "", what: str = "", at: str = "") -> KeyStop:
