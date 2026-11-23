@@ -6044,7 +6044,9 @@ def test_a_pair_whose_write_is_the_mover_s_own_call_is_read_on_the_callee_s_run_
     # a printing callee: its run inside the pass's call, or inside the pass where a loop's next round comes between;
     # its call by another pass, outside this one, does not keep it from it
     assert got["printing"].startswith("its pass at the row is the pass: record's run of 7 ran inside its call at pandaserver/a.py:6")
-    assert got["in a loop"] == [None, "record < 7 > recorded it inside the pass, mover calling record; its prints do not place the call"]
+    # P101: the call is not placed, so the line does not say which call of the pass made it
+    assert got["in a loop"] == [None, "record < 7 > recorded it inside the pass; its prints do not place the call, so "
+                                      "which call of the pass into record made it (mover's at 6 among them) is not read"]
     # a call of it not running at the row is not the one that recorded it
     assert got["not at the row"] is None
     assert got["asked"] == ["x.log"]
@@ -25455,7 +25457,9 @@ def test_p52_a_flag_s_value_is_read_off_the_turn_prints_of_the_places_setting_it
                          f"{CF}:453": [tp(145, [242, 449])], f"{CF}:714": [tp(145, [702], [157])]},
               at_conditions={f"{CF}:147": [], f"{CF}:298": ["type(e) == JEDIFatalError"], f"{CF}:453": ["x"], f"{CF}:714": ["y"]})
         counts = {242: True, 294: True, 449: True, 702: True, 157: True}
-        fn = N(rows=[N(line=k, absence_counts=lambda mode, k=k: counts[k]) for k in counts])
+        fn = N(owner=f"{CF}::ContentsFeederThread.feed_contents_to_tasks",
+               rows=[N(line=k, absence_counts=lambda mode, k=k: counts[k]) for k in counts])
+        RR.R._function_prints = lambda owner: None
         r = RR.Rerun.__new__(RR.Rerun)
         r.mode = "outside"
         RR.per_turn_loop = lambda fn, run: 145
@@ -26935,3 +26939,105 @@ def test_p104_a_stuck_value_kept_by_requests_alone_ends_at_the_arm(tmp_path):
                            "the mover kept the value, each pass entered by a request to v1/pilot/update_job (every way in is "
                            "an endpoint's), the last at 2026-10-29 13:54:13: what the requests reported is the outside's, "
                            "and none came after it to the window's end (P104)"), got
+
+
+def test_p100_a_caller_s_pass_keeping_the_row_prints_no_line_with_the_key(tmp_path):
+    """P100 (the investigator's u26a, MT-throttled-late 1): doForPreStaging's continue at 189 / 191 keep the turn of
+    187 from release_task_on_hold at 196 and from 195, the only line of the turn naming the task; 285 / 287 keep 283's
+    from 292 and 291.  Not finding a pass by the key is what a keeping pass looks like: said so (P100), not K55.  A
+    print of the key in the turn an exit does not keep it from, a call no exit keeps a turn from, or a dump with no
+    exits: None (K55 stands)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "pandajedi/jedidog/AtlasAnalWatchDog.py::AtlasAnalWatchDog.doForPreStaging"
+        tk = lambda loop, calls, prints, ends="turn": N(loop=loop, ends=ends, calls=list(calls), prints=list(prints))
+        eks = {189: N(exit="continue@189", turns=[tk(187, [196], [192, 195]), tk(186, [], [], "")]),
+               191: N(exit="continue@191", turns=[tk(187, [196], [192, 195]), tk(186, [], [], "")]),
+               171: N(exit="continue@171", turns=[tk(169, [182], [173, 176, 180])]),
+               285: N(exit="continue@285", turns=[tk(283, [292], [288, 291])]),
+               287: N(exit="continue@287", turns=[tk(283, [292], [288, 291])])}
+        loops = {180: [178, 169, 167], 195: [194, 187, 186], 291: [290, 283, 282]}
+        RR.mapdump.fragment = lambda: N()
+        RR.exit_keeps = lambda owner: eks
+        RR.print_loops = lambda owner, line: loops.get(line, [])
+        holes = {180: {"JediTaskSpec.jediTaskID"}, 192: {"JediTaskSpec.userName"}, 195: {"JediTaskSpec.jediTaskID"},
+                 291: {"JediTaskSpec.jediTaskID"}}
+        RR._key_hole_lines = lambda fid: {("pandajedi/jedidog/AtlasAnalWatchDog.py", "doForPreStaging"): holes}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r._key_columns = lambda subject, key: {"JediTaskSpec.jediTaskID"}
+        c, up = N(owner=OWN), N(subject="JediTaskSpec.status", key="7")
+        got = {"both": r._keeping_exits(c, up, [196, 292])}
+        got["both"] = T.text(T.Said("a-pass-of-the-caller-kept-the-row", {"caller": "doForPreStaging", "start": "s",
+                                                                          "end": "e", **got["both"]}))
+        got["no exit"] = r._keeping_exits(c, up, [196, 999])
+        eks[191] = N(exit="continue@191", turns=[tk(187, [196], [192])])
+        got["a key print not kept"] = r._keeping_exits(c, up, [196])
+        RR.exit_keeps = lambda owner: None
+        got["no dump"] = r._keeping_exits(c, up, [196])
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["both"] == (
+        "a pass of doForPreStaging on the row from s to e: none found by the key, and a pass keeping the row prints no "
+        "line with it: continue@189 / continue@191 keep the turn from the call at 196; continue@285 / continue@287 keep "
+        "the turn from the call at 292 (the map's exit_keeps), and from every line of the turn naming the key (195, 291); "
+        "why its passes kept the row is those exits' tests, which no line with the key says (P100)"), got
+    assert got["no exit"] is None and got["a key print not kept"] is None and got["no dump"] is None, got
+
+
+def test_p52_b_a_place_in_an_inner_loop_ran_in_no_turn_where_each_turn_printed_its_end(tmp_path):
+    """P52-b (walk W12-b, u25a MT-ready-stuck 5; the map's BE, f9ad300): ContentsFeeder's taskBroken = True at 640
+    sits in the dataset loop at 241, inside the task's turn (145, the pass); its turn-145 before (595) printed, so P52
+    left it.  Each turn of 241 prints 242 (every) and, ending normally, 690 (unless_early); a turn running 640 leaves by
+    the break at 641 and prints no 690.  As many 690 records as 242 in the pass: 640 ran in no turn, and taskBroken held
+    False.  One 690 fewer, a 690 another row reads too, 242's absence not counting, or a dump before BE: not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        CF = "pandajedi/jediorder/ContentsFeeder.py"
+        tp = lambda turn, before=(), skips=(): N(turn=turn, before=list(before), after=[], exits=[], skips=list(skips))
+        g = N(name="taskBroken", test_line=722, arms=[725, 727],
+              sources=[N(kind="constant", name="False", line=147, at=[f"{CF}:147"], changes=[]),
+                       N(kind="constant", name="True", line=714,
+                         at=[f"{CF}:298", f"{CF}:453", f"{CF}:640", f"{CF}:714"], changes=[])],
+              at_prints={f"{CF}:147": [tp(145)], f"{CF}:298": [tp(241, [242, 294]), tp(145, [242, 294])],
+                         f"{CF}:453": [tp(145, [242, 449])],
+                         f"{CF}:640": [tp(241, [242, 595], [690]), tp(145, [242, 595], [157])],
+                         f"{CF}:714": [tp(145, [702], [157])]},
+              at_conditions={f"{CF}:147": [], f"{CF}:298": ["x"], f"{CF}:453": ["x"], f"{CF}:640": ["x"], f"{CF}:714": ["y"]})
+        counts = {242: True, 294: True, 449: True, 702: True, 157: True, 595: True, 690: True}
+        # the def as the source spells it (Function.owner has no class), the map's node as the class does
+        fn = N(owner=f"{CF}::feed_contents_to_tasks", rel=CF, node=object(),
+               rows=[N(line=k, absence_counts=lambda mode, k=k: counts[k]) for k in counts])
+        RR.pathcond.qualified_name = lambda node: "ContentsFeederThread.feed_contents_to_tasks"
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "outside"
+        RR.per_turn_loop = lambda fn, run: 145
+        be = [N(line=241, once=[242, 270, 690], every=[242], unless_early=[270, 690])]
+        RR.R._function_prints = lambda owner: N(loops=be) if owner == f"{CF}::ContentsFeederThread.feed_contents_to_tasks" else None
+        def read(starts, ends, alone=None):
+            hits = {242: [(i, 30, "") for i in range(starts)], 595: [(90, 30, "")],
+                    690: [(100 + i, 30, "") for i in range(ends)]}
+            RR.R.seen = lambda fn, run, mode: N(hits=hits, unambiguous={690: [h[0] for h in hits[690]] if alone is None else alone},
+                                                proves=lambda row, i, lit: True)
+            return r._constant_by_turn_prints(fn, N(), g, CF, 140, 800, {}, RR.E.Env())
+        got = {"ended": read(3, 3), "one fewer": read(3, 2), "shared": read(3, 3, alone=[100, 101])}
+        counts[242] = False
+        got["uncounted"] = read(3, 3)
+        counts[242] = True
+        be.clear()
+        got["before BE"] = read(3, 3)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["ended"] == [False, "no place setting another value ran in the pass's turn of the loop at 145, and False "
+                            "at 147 ran, under no test (the map's at_prints: True at 298 (294 not printed), 453 (449 not "
+                            "printed), 640 (every turn of the loop at 241 printed 690: 3, as many as 242), 714 (702 not "
+                            "printed); at_conditions)"], got
+    assert [got[k] for k in ("one fewer", "shared", "uncounted", "before BE")] == [None] * 4, got

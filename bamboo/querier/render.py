@@ -493,6 +493,12 @@ TEMPLATES: dict[str, str] = {
     "caller-bare-mark-holds-the-key": "its runs' mark is the key alone, on every line",
     "caller-marks-hold-the-key": "its marks {marks:rjoin=, } hold the key on every line",
     "caller-asked-by-the-key-alone": "asked by the key alone, a pass of it printing no line with the key is not found",
+    # P100: none found by the key is the shape of a pass keeping the row
+    "a-pass-of-the-caller-kept-the-row": ("a pass of {caller} on the row from {start} to {end}: none found by the key, and a pass "
+                                          "keeping the row prints no line with it: {ways:join=; } (the map's exit_keeps), and from "
+                                          "every line of the turn naming the key ({prints:join=, }); why its "
+                                          "passes kept the row is those exits' tests, which no line with the key says (P100)"),
+    "kept-from-the-call": "{exits:join= / } keep the turn from the call at {call}",
     "no-pass-of-the-caller-handed-the-row": "no pass of {caller} on the row from {start} to {end} ({n} read) handed it to {mover} by its call(s) at {lines}: {why:join=; }{after}; premises: {premises:join=; }",
     "a-handing-prints-the-element": "every way to an append filling the list its call(s) at {lines} hand prints row(s) {rows}, which begin with the element's key: a pass handing the key's element prints a record of it",
     "a-handing-prints-no-element": "a list its call(s) at {lines} hand is filled by no append every way to which prints the element's key: a pass handing the key's element may print no record of it",

@@ -12128,8 +12128,12 @@ class Rerun:
             if placed and recorded_in_pass(fn, [p], when, at_row, [site], self.mode):
                 return p, T.text(T.Said("its-pass-recorded-the-row", {"run": p.said(), "methods": [cfunc], "key": key, "site": site}))
             if not placed:
+                # P101 (u26a, MT-throttled-late 1): the pass's prints do not place the call, so which of its calls
+                # into the callee made it is not read -- *rec* is one the pass can make, not one shown: the 'throttled'
+                # row is throttleTask_JEDI's 2972, not release_task_on_hold's 3098, though one pass makes both
                 names = sorted({m.token for m in at_row})
-                return p, f"{', '.join(names)} recorded it inside the pass, {func} calling {cfunc}; its prints do not place the call"
+                return p, (f"{', '.join(names)} recorded it inside the pass; its prints do not place the call, so which "
+                           f"call of the pass into {cfunc} made it ({func}'s at {rec.call} among them) is not read")
         return None
 
     def _stopped_in_call(self, fn: R.Function, p) -> tuple[str, int] | None:
@@ -14169,6 +14173,11 @@ class Rerun:
                 return None
             # the turns are read: the branch stops on what of them is not (P89), not on "none found"
             self.need(turns, False, "P9")
+        if [k for k, p in premises.items() if not p["held"]] == ["prints"] and (
+                keeps := self._keeping_exits(c, up, calls)) is not None:
+            # P100: not finding a pass by the key is what a pass keeping the row looks like -- said so, not K55
+            self.need(T.Said("a-pass-of-the-caller-kept-the-row", {"caller": func, "start": start, "end": end,
+                                                                     **keeps}), False, "P100")
         self.need(T.Said("a-pass-of-the-caller-on-the-row", {"caller": func, "start": start, "end": end, "failing": failing}),
                   not failing, "K55")
         self.say(f"{func} did not run on the row from {start} to {end}: {'; '.join(T.text(p['why']) for p in premises.values())}")
@@ -14530,6 +14539,46 @@ class Rerun:
                  f"its wakers' writes for {up.key} are read from {since} to {up.before} (P20)")
         return self._waker_reading(func, up.key, since, up.before, up.before, readers, wakers, [], caller=(cls, up.key),
                                    handed=(name, outside))
+
+    def _keeping_exits(self, c: Caller, up: Callers, calls: list[int]) -> dict | None:
+        """P100 (the investigator's u26a, MT-throttled-late 1): where the caller *c* is asked by the key alone and no
+        pass of it is found, the ways a pass keeps the row and prints no line with the key, from the map's
+        ``ExitKeeps``: for each call into the mover (*calls*), the exits that end the turn of a loop holding it and keep
+        that turn from the call (``TurnKeeps.calls``), each keeping the turn from every print of the caller in that
+        loop that names the key (the map's hole columns; ``TurnKeeps.prints``).  A pass that left those turns by them
+        kept the row and printed none of those lines -- AtlasAnalWatchDog.doForPreStaging's continue at 189 / 191 keep
+        the turn of 187 from release_task_on_hold at 196 and from 195, the only line of the turn naming the task; at
+        285 / 287, of 283, from 292 and 291.  Why it kept is the exits' tests, which no line with the key says.
+        ``{"ways": [...], "prints": [...]}``; None where a call has no such exit, a print of the key in its turn is one
+        an exit does not keep it from, no print of the key is in the turn, or the dump reads no exit."""
+        fragment = mapdump.fragment()
+        eks = exit_keeps(c.owner)
+        if fragment is None or not eks or not calls:
+            return None
+        rel, _, func = _bare(c.owner).partition("::")
+        keys = self._key_columns(up.subject, up.key)
+        holes = _key_hole_lines(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
+        key_prints = sorted(line for line, cols in holes.items() if cols & keys)
+        if not key_prints:
+            return None
+        ways, named = [], set()
+        for call in calls:
+            exits = []
+            for _, ek in sorted(eks.items()):
+                for tk in ek.turns or []:
+                    if tk.ends != "turn" or call not in (tk.calls or []):
+                        continue
+                    inside = [p for p in key_prints if tk.loop in (print_loops(c.owner, p) or [])]
+                    # a print of the key in the turn the exit does not keep it from: a keeping pass may print it
+                    if not inside or any(p not in (tk.prints or []) for p in inside):
+                        return None
+                    exits.append(ek.exit)
+                    named.update(inside)
+                    break
+            if not exits:
+                return None
+            ways.append(T.Said("kept-from-the-call", {"call": call, "exits": exits}))
+        return {"ways": ways, "prints": sorted(named)}
 
     def _calls_printing_key(self, c: Caller, keys: set[str]) -> list[int]:
         """P9: the call lines of *c* every way to which prints a hole the map names a column of *keys* by (a list of
@@ -16571,8 +16620,12 @@ class Rerun:
         place of it is shown run: TaskCommando's ``updateTaskStatus``, True at 156 (153 not printed), False at 183,
         both only under ``pandaIDs == []`` -- the test at 196 reading it is not reached in a pass with jobs (q8b's
         NT-finishing-late, tmaeno's question).  A print is absent only where its row's absence counts
-        (``Row.absence_counts``).  ``(value, why)``; None where two values keep a place not ruled out, the one left has
-        no place shown run, a source is no literal, or a way changes the object in place in the function."""
+        (``Row.absence_counts``).  P52-b (the map's BE, ``FunctionPrintsNode.loops``): a place in a loop inside the
+        pass's turn did not run where every turn of that loop printed a print its turn would not (one of the place's
+        ``skips`` there that the loop prints unless a turn leaves early), as many as a print every turn makes and the
+        place's turn printed before it -- ContentsFeeder's True at 640 (pin d), its turns of 241 each printing 242 and
+        690 when 641's break was not taken.  ``(value, why)``; None where two values keep a place not ruled out, the one
+        left has no place shown run, a source is no literal, or a way changes the object in place in the function."""
         sources = list(getattr(g, "sources", None) or [])
         at_prints = getattr(g, "at_prints", None) or {}
         if len(sources) < 2 or not at_prints or any(s.kind != "constant" for s in sources):
@@ -16591,11 +16644,45 @@ class Rerun:
         except (ValueError, SyntaxError, TypeError):
             return None
         try:
-            hits = R.seen(fn, run, self.mode).hits
+            seen = R.seen(fn, run, self.mode)
         except (AttributeError, TypeError):
             return None
+        hits = seen.hits
         rows = {r.line: r for r in fn.rows}
         level = per_turn_loop(fn, run) or 0
+        # the map's BE: each loop of the function, with the prints a turn makes at most once, every turn, and unless
+        # it leaves early
+        # the map's FunctionPrintsNode is keyed as the class spells the def (``ContentsFeederThread.feed_contents_to_tasks``)
+        node = getattr(fn, "node", None)
+        loops = {lp.line: lp for lp in getattr(R._function_prints(f"{fn.rel}::{pathcond.qualified_name(node)}"), "loops",
+                                                 None) or []} if node is not None else {}
+
+        def every_turn_ended(place: str) -> str | None:
+            # P52-b (walk W12-b): a loop inside the pass's turn (listed before it, innermost first).  Each turn of it
+            # that ends prints E (``every``), and one that ends normally U (``unless_early``), each at most once; a
+            # turn that ran the place printed E (in its ``before``) and not U (in its ``skips``).  So where the pass
+            # holds as many records of U as of E, and more than none, no turn of it ran the place.  E's count is
+            # every record its row finds (the most), U's only those its row alone reads and proves (the least), and
+            # E's row's absence counts: a record of E missing would make the counts meet falsely
+            turns = at_prints.get(place, [])
+            at = next((n for n, t in enumerate(turns) if t.turn == level), None)
+            inner = turns[:at] if at is not None else (turns if not level else [])
+            for t in inner:
+                lp = loops.get(t.turn)
+                if lp is None:
+                    continue
+                for e in (b for b in t.before if b in (lp.every or [])):
+                    row = rows.get(e)
+                    n_e = len({h[0] for h in hits.get(e, ())})
+                    if row is None or not row.absence_counts(self.mode) or not n_e:
+                        continue
+                    for u in (k for k in t.skips if k in (lp.once or []) and k not in (lp.every or [])):
+                        urow, alone = rows.get(u), set(seen.unambiguous.get(u, ()))
+                        n_u = len({i for i, lit, _ in hits.get(u, ())
+                                   if urow is not None and i in alone and seen.proves(urow, i, lit)})
+                        if n_u == n_e:
+                            return f"every turn of the loop at {t.turn} printed {u}: {n_u}, as many as {e}"
+            return None
 
         def absent(line: int) -> bool:
             row = rows.get(line)
@@ -16625,7 +16712,7 @@ class Rerun:
             for place in dict.fromkeys(where):
                 turns = [t for t in at_prints.get(place, []) if t.turn == level]
                 why = next((f"{b} not printed" for t in turns for b in t.before if absent(b)), None) or next(
-                    (f"{k} printed" for t in turns for k in t.skips if hits.get(k)), None)
+                    (f"{k} printed" for t in turns for k in t.skips if hits.get(k)), None) or every_turn_ended(place)
                 if why is None:
                     break
                 off.append(f"{place.rpartition(':')[2]} ({why})")

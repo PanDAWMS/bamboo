@@ -2797,6 +2797,15 @@ place 640 has its turn-145 `before` (595) printed -- the hand rules it out turn 
 on 4176bbe's x27{s,d}; q8d, the 9 runs q8b changed, with the shown place): MT-ready-stuck's five passes read
 taskToFinish (its stop stays); the other eight are q8a's but for P14 (i)'s and P34's.
 
+*Changed (P52-b, 2026-11-23, walk W12-b; the map's BE, f9ad300, `FunctionPrintsNode.loops`):* a place in a loop inside
+the pass's turn is ruled out where every turn of that loop printed a print the place's turn does not -- one of its
+`skips` there that the loop prints unless a turn leaves early (`unless_early`) -- as many as a print the loop makes
+every turn (`every`) and the place's turn printed before it.  A turn that ran the place printed the second and not the
+first, and every turn printing the first printed the second, so equal counts leave no turn for the place.  The second
+is counted at the most (every record its row finds), the first at the least (records only its row reads and proves),
+and the second's absence must count.  ContentsFeeder's taskBroken True at 640 (pin d), in the dataset loop at 241: 242
+every turn, 690 unless 641's break; on pin s, 657 in the loop at 251 (252, 707).  A dump before BE reads none.
+
 *Changed (P14 (i), 2026-11-23, walk W12-a; the investigator's u2 NT-throttled-late 2; the map's AX):* the END of a
 mover that writes only another value (`_rewrote_observed`) said "it kept the value, or its call refused the row".
 Where the callee's write has a precondition bind (`Branch.row_precondition_binds`) whose parameter's ways starting in
@@ -3321,6 +3330,17 @@ records do not say, or one that printed it too, leaves it not read.  NT-register
 (03:16:37) returned 999 with none; this also settles which of 081's two processes took it (C-3's "not told").  The
 other cap cases (MT-registered-late, MT-rerefine-late, MT-staged-late) take below the cap and are read as before.
 Which rows ranked ahead (their modificationtime) and a label per selection (DB-side) are not read.
+
+*Changed (P100, 2026-11-23, the investigator's u26a MT-throttled-late 1):* where U2 asks a caller by the key alone
+and finds no pass, the stop said only "none found, and not ruled out".  For a caller whose ways of keeping the row
+print no line with the key, that absence is what a keeping pass looks like.  `Rerun._keeping_exits` reads the map's
+`ExitKeeps`: for each call into the mover, the exits ending a turn of a loop holding it that keep the turn from the
+call (`TurnKeeps.calls`), each keeping that turn from every print of the caller in the loop naming the key (the map's
+hole columns, `TurnKeeps.prints`).  AtlasAnalWatchDog.doForPreStaging's continue at 189 / 191 keep the turn of 187
+from release_task_on_hold at 196 and from 195; at 285 / 287, 283's from 292 and 291.  The stop says so (P100); it
+rules no call out -- that would need a print of the key on every way to the call, which `TurnKeeps` does not give.
+*Not read:* the exits' tests (190, 286), whose values the pass prints only with the user.  Measured (p100 vs p100z /
+bc, x32d / x32s): qo1's MT-throttled-late's U2 stop alone changes; the five of the 57 with this premise do not.
 
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
@@ -4759,3 +4779,9 @@ MT-scouting-stuck's JobGenerator run (08:42 .. 14:46, several executions under o
 hole holding the key's column: the Adder's `str(self.job_id)`) has the key on every line, judgement 3's prints premise
 held (`bare_key_mark`): NJ-merging-late now says process_job_report did not run on the merge job before that run, and
 stops on what made it run then (K55).
+
+*Changed (P101, 2026-11-23, the investigator's u26a MT-throttled-late 1):* where the callee's run inside the pass is
+not placed by the pass's prints (`_own_call_pass`, not *placed*), the line named the Recorder's caller as the call
+that recorded the row -- "release_task_on_hold calling record_task_status_change" for the 'throttled' row
+throttleTask_JEDI's 2972 recorded, in one pass making both calls.  The Recorder is a call the pass can make, not one
+shown, so the line now says which call of the pass made it is not read, naming the Recorder's among them.
