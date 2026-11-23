@@ -5913,6 +5913,51 @@ class ExitKeeps(BaseModel):
             "goes on, not one out of it; 0 where none does, and for the other kinds."
         ),
     )
+    handled: list[int] = Field(
+        default_factory=list,
+        description=(
+            "A caught raise's: the handler's print statements on every way through its body -- those before any "
+            "statement of it that may leave it (copyArchive's raise at 1142, caught at 1180, prints 1181).  Its calls "
+            "into a function printing on every way through it are in *handled_by*."
+        ),
+    )
+    handled_by: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "A caught raise's: each function the handler calls on every way through its body that prints on every way "
+            "through itself, ``module::function`` -> those print lines: the one every way prints, or, where none "
+            "does, the ones each way prints one of (``dump_error_message``'s two)."
+        ),
+    )
+    after_handler: list[int] = Field(
+        default_factory=list,
+        description=(
+            "A caught raise's whose handler falls on: the print statements on every way from the handler's end to the "
+            "end of the turn of the innermost loop around it (or of the function, outside one).  The flow's alone: a "
+            "print under a test the raised class or the handler's flags decide is not read as certain."
+        ),
+    )
+    handler_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "A caught raise's whose handler falls on: the calls into arms or a table's write on some way from the "
+            "handler's end to that end, callee -> lines (ContentsFeeder's raise at 415, caught at 457: "
+            "``updateTaskStatusByContFeeder_JEDI`` at 748)."
+        ),
+    )
+    may_skip_arms: list[int] = Field(
+        default_factory=list,
+        description=(
+            "An ``uncaught`` exit's (an exception no handler of the function catches, raised in a turn of the loop "
+            "at its line or in the body, at the function's line): the arms after its first call that may raise, which "
+            "such an exception may skip -- not that it does.  ContentsFeeder's turn at 146 raising out to runImpl's "
+            "except at 138 may skip the unlocks at 777 / 781 and the turn's end print at 790."
+        ),
+    )
+    may_skip_prints: list[int] = Field(default_factory=list, description="As *may_skip_arms*, the print statements.")
+    may_skip_calls: list[int] = Field(
+        default_factory=list, description="As *may_skip_arms*, the calls into arms or a table's write."
+    )
 
 
 class PrintLoops(BaseModel):
@@ -8413,6 +8458,15 @@ class GuardFrom(BaseModel):
     )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place a constant of *sources* is set (:attr:`HeldSource.at`) -> the tests the statement there runs "
+            "under, as a junction's path condition spells them (:func:`bamboo.codemap.pathcond.arm_condition`, "
+            "``not (...)`` for an ``else``): which way of each test sets the flag -- archiveJob's flag set at 1759 under "
+            "``isEventServiceJob(job)``.  A place whose statement is not read (a parameter's default) is not listed."
+        ),
+    )
 
 
 class ParameterFrom(BaseModel):

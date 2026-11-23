@@ -889,3 +889,297 @@ def test_a_turn_calling_a_function_whose_run_is_keyed_by_the_turn_s_target_says_
         {"parent_task_id": "parent_tid", "jedi_task_id": "jediTaskID"},
         False,
     )
+
+
+_FLAGGED = '''\
+import logging
+
+_logger = logging.getLogger("x")
+
+
+def run(jobs):
+    for job in jobs:
+        _logger.debug(f"job {job}")  # F0
+        allOK = True
+        for tmpFile in job:
+            if tmpFile is None:
+                _logger.debug(f"{job} skip since a file is missing")  # F1
+                allOK = False
+                break
+        if not allOK:
+            continue  # F2
+        found = False
+        for other in job:
+            if other:
+                found = True
+                _logger.debug("found")  # F3
+            else:
+                found = True
+        if found:
+            continue  # F4
+'''
+
+
+def _flagged_exits(tmp_path, text=None, markers=("F2", "F4")):
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        FunctionPrintsNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.panda.recognizers import sqlwrite as sqlwrite_mod
+
+    text = _FLAGGED if text is None else text
+    package, file = "pandaserver", "pandaserver/daemons/scripts/flagged.py"
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    parsed = calls_mod.parsed(path)
+    modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=text, blob_sha=blob_sha(text))]
+    sqlwrite_mod.corpus_calls(modules, {package: tmp_path / package})
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({package: tmp_path / package}, [file])
+    ]
+    fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    exitkeeps.attach(fragment, modules, None)
+    lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(text.splitlines(), 1) if "  # " in held}
+    return {marker: next(one for one in fragment.exit_keeps if one.exit.endswith(f"@{lines[marker]}")) for marker in markers}, lines
+
+
+def test_an_exit_under_a_flag_holds_the_prints_of_every_way_the_flag_is_sent_there(tmp_path):
+    """ActivatorWithRuleThr.run's ``if not allOK: continue``: allOK is False only after 963 prints, so every way to the
+    ``continue`` printed it -- the exit's before and its turn's hold it; a flag one of whose ways prints nothing holds
+    no print of it."""
+    exits, lines = _flagged_exits(tmp_path)
+
+    assert lines["F1"] in exits["F2"].before
+    (turn,) = [one for one in exits["F2"].turns if one.loop == lines["F0"] - 1]
+    assert lines["F1"] in turn.before
+    assert lines["F3"] not in exits["F4"].before
+
+
+_HANDLED = '''\
+import logging
+
+_logger = logging.getLogger("x")
+
+
+class Feeder:
+    def dump_error(self, log):
+        log.error("failed")  # D1
+
+    def feed(self, tasks):
+        for task in tasks:
+            broken = False
+            try:
+                if task is None:
+                    raise ValueError("no task")  # R1
+                _logger.debug("fed")
+            except ValueError as e:
+                _logger.error(f"failed due to {e}")  # H1
+                self.dump_error(_logger)
+                broken = True
+            _logger.info("after")  # A1
+            if broken:
+                _logger.info("broken")  # A2
+'''
+
+
+def _handled_exit(tmp_path):
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach, trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        FunctionPrintsNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.panda.recognizers import sqlwrite as sqlwrite_mod
+
+    package, file = "pandajedi", "pandajedi/jediorder/Feeder.py"
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_HANDLED)
+    parsed = calls_mod.parsed(path)
+    modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=_HANDLED, blob_sha=blob_sha(_HANDLED))]
+    calls = sqlwrite_mod.corpus_calls(modules, {package: tmp_path / package})
+    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({package: tmp_path / package}, [file])
+    ]
+    fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    exitkeeps.attach(fragment, modules, record)
+    lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_HANDLED.splitlines(), 1) if "  # " in held}
+    (keep,) = [one for one in fragment.exit_keeps if one.exit == f"raise@{lines['R1']}"]
+    return keep, lines
+
+
+def test_a_caught_raise_holds_its_handler_s_prints_and_the_prints_on_every_way_on(tmp_path):
+    """copyArchive's raise at 1142, caught at 1180, whose handler prints 1181; ContentsFeeder's raise at 415, caught at
+    457, whose handler prints 459 and falls on to the turn's end.  A helper the handler calls that prints on every way
+    through it is the handler's print too (dump_error_message).  A print under a flag the handler sets is not read as
+    certain by the flow alone."""
+    keep, lines = _handled_exit(tmp_path)
+
+    assert keep.handled == [lines["H1"]]
+    assert list(keep.handled_by.values()) == [[lines["D1"]]]
+    assert lines["A1"] in keep.after_handler
+    assert lines["A2"] not in keep.after_handler
+
+
+_UNCAUGHT = '''\
+import logging
+
+_logger = logging.getLogger("x")
+
+
+class Feeder:
+    def feed(self, tasks):
+        for task in tasks:
+            _logger.debug(f"start {task}")  # U0
+            self.ddm.get(task)
+            _logger.info("end")  # U2
+        _logger.info("done")  # U3
+'''
+
+
+def test_an_exception_no_handler_catches_says_the_turn_s_certain_prints_and_what_it_may_skip(tmp_path):
+    """ContentsFeeder.feed_contents_to_tasks raises out to runImpl's except at 138: the turn's prints before its first
+    call that may raise are certain, the prints after it a raise may skip -- the turn's end print at 790."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        FunctionPrintsNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import exitkeeps
+
+    package, file = "pandajedi", "pandajedi/jediorder/Uncaught.py"
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_UNCAUGHT)
+    parsed = calls_mod.parsed(path)
+    modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=_UNCAUGHT, blob_sha=blob_sha(_UNCAUGHT))]
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({package: tmp_path / package}, [file])
+    ]
+    fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    exitkeeps.attach(fragment, modules, None)
+    lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_UNCAUGHT.splitlines(), 1) if "  # " in held}
+
+    said = {one.exit: (one.before, one.may_skip_prints) for one in fragment.exit_keeps if one.exit.startswith("uncaught@")}
+    assert said[f"uncaught@{lines['U0'] - 1}"] == ([lines["U0"]], [lines["U2"]])
+    # Over the body, a raise in one turn may skip the later turns' prints too.
+    assert said[f"uncaught@{lines['U0'] - 2}"] == ([lines["U0"]], [lines["U0"], lines["U2"], lines["U3"]])
+
+
+_FLAG_SET = {
+    "pandajedi/jedirefine/TaskRefinerBase.py": """\
+        class TaskRefinerBase:
+            def __init__(self):
+                self.a = None
+
+            def extractCommon(self, job, other):
+                toPropagate = False
+                if job.isEventService():
+                    toPropagate = True  # S1
+                elif other:
+                    pass
+                else:
+                    toPropagate = True  # S2
+                if other == 2:
+                    toPropagate = (
+                        True  # S3
+                    )
+                if toPropagate:  # T1
+                    self.a = 1  # R1
+        """,
+}
+
+
+def test_a_flag_s_constant_says_the_tests_its_assignment_runs_under():
+    """archiveJob's flag set at 1759 under isEventServiceJob, and at 1762 under neither of two tests: each place of a
+    constant on a guard's way says the tests reaching it -- which way of each it needs (T's shared part)."""
+    import tempfile
+    from pathlib import Path
+
+    from tests.test_codemap_heldfrom import _build, _line
+
+    base = "pandajedi/jedirefine/TaskRefinerBase.py"
+    with tempfile.TemporaryDirectory() as held:
+        fragment = _build(Path(held), _FLAG_SET, (("extractCommon", "R1"),))
+    (guard,) = [one for one in fragment.guard_froms if one.test_line == _line(base, "T1", _FLAG_SET)]
+    said = {at.rpartition(":")[2]: conditions for at, conditions in guard.at_conditions.items()}
+
+    assert said[str(_line(base, "S1", _FLAG_SET))] == ["job.isEventService()"]
+    assert said[str(_line(base, "S2", _FLAG_SET))] == ["not (job.isEventService())", "not (other)"]
+    # A place inside a statement spread over lines is that statement's.
+    assert said[str(_line(base, "S3", _FLAG_SET))] == ["other == 2"]
+
+
+_FLAG_LAST_TURN = '''\
+import logging
+
+_logger = logging.getLogger("x")
+
+
+def apply(errors):
+    acted = False
+    for error in errors:  # L0
+        if acted:
+            break  # L1
+        _logger.debug(f"acting on {error}")  # L2
+        acted = True
+'''
+
+
+def test_a_flag_set_in_an_earlier_turn_prints_before_the_exit_but_not_in_its_turn(tmp_path):
+    """apply_retrial_rules' ``if acted_on_job: break`` at the top of a turn: the flag was set in an earlier turn, after
+    its print -- before the exit from the entry, not in the exit's own turn."""
+    exits, lines = _flagged_exits(tmp_path, _FLAG_LAST_TURN, ("L1",))
+
+    assert lines["L2"] in exits["L1"].before
+    (turn,) = [one for one in exits["L1"].turns if one.loop == lines["L0"]]
+    assert lines["L2"] not in turn.before

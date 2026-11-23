@@ -5247,6 +5247,8 @@ def guard_froms(
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()
+    # And of each constant a guard's way ends at, the tests its assignment runs under: which way of each it needs.
+    _at_conditions(found.values(), trees)
     return (
         sorted(found.values(), key=lambda one: (one.owner, one.test_line, one.name)),
         sorted(
@@ -5257,6 +5259,71 @@ def guard_froms(
         sorted(written.values(), key=lambda one: (one.owner, one.line, one.subject, one.role, one.expression)),
         sorted(reader.fields.values(), key=lambda one: (one.owner, one.field)),
     )
+
+
+def _at_conditions(guards: Iterable[GuardFrom], trees: dict[str, ast.AST]) -> None:
+    """Fill :attr:`GuardFrom.at_conditions` of *guards*: for each place a constant of its sources is set, the tests the
+    statement holding it runs under (:func:`pathcond.arm_condition`), read once per place."""
+    read: dict[str, Optional[list[str]]] = {}
+    lines: dict[str, dict[int, ast.stmt]] = {}
+    for guard in guards:
+        for source in guard.sources:
+            if source.kind != KEY_CONSTANT:
+                continue
+            for at in source.at:
+                conditions = _conditions_at(at, trees, read, lines)
+                if conditions is not None:
+                    guard.at_conditions[at] = conditions
+
+
+def _conditions_at(
+    at: str, trees: dict[str, ast.AST], read: dict[str, Optional[list[str]]], lines: dict[str, dict[int, ast.stmt]]
+) -> Optional[list[str]]:
+    """The tests the simple statement holding *at* (``file:line``) runs under -- the line may be inside it, a dict
+    literal's or an f-string's spread over several --, or the header of a loop, a test or a ``with`` holding it;
+    ``None`` where none holds it (a parameter's default, on its ``def``'s line)."""
+    if at not in read:
+        file, _sep, line = at.rpartition(":")
+        tree = trees.get(file)
+        statement = None
+        if tree is not None and line.isdigit():
+            if file not in lines:
+                held: dict[int, ast.stmt] = {}
+                for one in walk(tree):
+                    if isinstance(one, ast.stmt) and not isinstance(one, _HOLDING_STATEMENTS):
+                        for number in range(one.lineno, (one.end_lineno or one.lineno) + 1):
+                            held.setdefault(number, one)
+                # Then a holding statement's header -- a loop's iterable, a test, a ``with``'s items -- where no simple
+                # statement is: ``for tmpJobStatus in ["defined", ...]:``.  Not a def's or a class's.
+                for one in walk(tree):
+                    if isinstance(one, _HOLDING_STATEMENTS) and not isinstance(one, _DEFINITIONS):
+                        body = getattr(one, "body", None) or [one]
+                        for number in range(one.lineno, max(one.lineno, body[0].lineno - 1) + 1):
+                            held.setdefault(number, one)
+                lines[file] = held
+            statement = lines[file].get(int(line))
+        if statement is not None and getattr(statement, "parent", None) is None:
+            pathcond.attach_parents(tree)  # type: ignore[arg-type]
+        read[at] = list(pathcond.arm_condition(statement)) if statement is not None else None
+    return read[at]
+
+
+#: Definitions: a place on a ``def``'s line is a parameter's default, read by no statement.
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+#: The statements holding others: a place on one of their lines is in a simple statement of theirs, or their header.
+_HOLDING_STATEMENTS = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Match,
+)
 
 
 # -- after the read (WB-2) ---------------------------------------------------------------------------------------

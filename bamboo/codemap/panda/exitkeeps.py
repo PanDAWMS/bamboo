@@ -32,11 +32,12 @@ pass shows none of its ways' prints tells it from the run's records.
 from __future__ import annotations
 
 import ast
+import builtins
 from typing import Optional, Sequence
 
 from pydantic import BaseModel
 
-from bamboo.codemap import pathcond, reach
+from bamboo.codemap import callfacts, pathcond, reach
 from bamboo.codemap.calls import def_name, own_nodes
 from bamboo.codemap.models import (
     TURN_ENDS_LOOP,
@@ -100,6 +101,7 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
     targets: list[LoopTarget] = []
     for held in sorted(functions.values(), key=lambda one: (one.file, getattr(one.func, "lineno", 0))):
         found += _keeps(held)
+        found += _uncaught(held)
         loops += _print_loops(held)
         ends += _fall_offs(held)
         targets += _loop_targets(held)
@@ -107,6 +109,8 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
     fragment.print_loops = loops
     fragment.fall_offs = ends
     fragment.loop_targets = targets
+    if record is not None:
+        _handled_by(functions, found, ends, record)
     fragment.change_points = _change_points(fragment, functions, trees)
     return sum(1 for one in found if one.arms)
 
@@ -338,11 +342,16 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
             continue
         kept = {id(statement) for statement in flow.kept_from(node, asked)} if asked else set()
         before = _before(held, node, entry)
+        carried, ways = _carried_prints(held, node)
+        from_entry = before + [one for one in carried if not any(one is other for other in before)]
         must, may = _callees_before(held, node, entry)
         turns = []
         for loop in flow.loops_around(node):
             over = {id(statement) for statement in flow.kept_from(node, asked, over=loop)} if asked else set()
             in_turn = _in_body(before, loop)
+            # A flag's ways print in this turn only where every binding carrying it there is in the turn.
+            if carried and all(reaching(node, [way.binding], [loop]) for way in ways):
+                in_turn += [one for one in _in_body(carried, loop) if not any(one is other for other in in_turn)]
             turn_must, turn_may = _callees_before(held, node, [loop])
             turns.append(
                 TurnKeeps(
@@ -359,6 +368,7 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
             )
         under, test, in_else = _under(node)
         handler = _caught(node) if isinstance(node, ast.Raise) else None
+        after_prints, after_calls = _after_handler(held, handler) if handler is not None else ([], {})
         found.append(
             ExitKeeps(
                 owner=owner,
@@ -367,13 +377,16 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                 prints=lines(kept, held.prints),
                 calls=lines(kept, held.calls),
                 turns=turns,
-                before=_print_lines(held, before),
+                before=_print_lines(held, from_entry),
                 must_calls=must,
                 may_calls=may,
                 under=under,
                 under_test=test,
                 under_else=in_else,
                 caught=handler.lineno if handler is not None else 0,
+                handled=_print_lines(held, _handler_prints(held, handler)[0]) if handler is not None else [],
+                after_handler=_print_lines(held, after_prints) if handler is not None else [],
+                handler_calls=after_calls if handler is not None else {},
             )
         )
     return sorted(found, key=lambda one: int(one.exit.rpartition("@")[2]))
@@ -539,6 +552,219 @@ def _before(held: _Function, point: ast.stmt, start: list, ran: bool = False) ->
         for statement, _lines in held.prints.values()
         if (ran and statement is point) or not reaching(point, start, [statement])
     ]
+
+
+def _carried_prints(held: _Function, exit_: ast.stmt) -> tuple[list[ast.stmt], list[flow.Carried]]:
+    """The prints on every way a flag sends *exit_*'s guard to it (:func:`flow.carried`): those each carrying binding's
+    way prints.  copyArchive's ``continue`` at 1152 under ``if hasRecentJobs``: the flag is ``True`` only at 1145,
+    after 1146 prints, so every way there printed 1146 though no way from the entry is forced through it.  With the
+    carrying ways: a turn holds the prints only where each binding is in it.  None where a carrying way prints
+    nothing, or the guard tests no flag."""
+    prints = [statement for statement, _lines in held.prints.values()]
+    try:
+        ways = flow.carried(exit_, prints)
+    except ValueError:  # a print of another function among them: none read
+        return [], []
+    if not ways or not all(way.prints for way in ways):
+        return [], []
+    first, *others = ways
+    return [one for one in first.prints if all(any(one is other for other in way.prints) for way in others)], ways
+
+
+def _handler_prints(held: _Function, handler: ast.ExceptHandler) -> tuple[list[ast.stmt], list[ast.stmt]]:
+    """*handler*'s print statements on every way through its body, and its call statements so: its statements of its
+    own body before any that may leave it (a ``return``, ``raise``, ``continue`` or ``break`` in it), and that one."""
+    prints: list[ast.stmt] = []
+    calls: list[ast.stmt] = []
+    for statement in handler.body:
+        if id(statement) in held.prints:
+            prints.append(statement)
+        elif isinstance(statement, (ast.Expr, ast.Assign)) and isinstance(statement.value, ast.Call):
+            calls.append(statement)
+        if any(isinstance(one, _LEAVING) for one in ast.walk(statement)):
+            break
+    return prints, calls
+
+
+#: Statements leaving a body.
+_LEAVING = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+
+
+def _uncaught(held: _Function) -> list[ExitKeeps]:
+    """An exception no handler of the function catches, leaving a turn of each loop or the body: one record each,
+    ``uncaught@<the loop's line>`` (``@<the function's line>`` for the body), where a call may raise outside every
+    ``try`` of the function catching all.  Its *before*: the prints on every way from the turn's start (the entry) to
+    the first such call, by line; *may_skip_arms* / *may_skip_prints* / *may_skip_calls*: those after it there, not
+    under such a ``try``, that the exception may skip.  None where nothing may be skipped."""
+    owner = _owner(held)
+    entry = [held.func.args]  # type: ignore[attr-defined]
+    found: list[ExitKeeps] = []
+    scopes: list[Optional[ast.AST]] = [None, *(node for node in own_nodes(held.func) if isinstance(node, _LOOPS))]
+    for loop in scopes:
+        body = loop.body if loop is not None else held.func.body  # type: ignore[attr-defined]
+        inside = [node for statement in body for node in (statement, *own_nodes(statement)) if isinstance(node, ast.stmt)]
+        raising = [statement for statement in inside if _may_raise(statement) and not _caught_all(statement)]
+        if not raising:
+            continue
+        first = min(raising, key=lambda one: (one.lineno, one.col_offset))
+        start = [loop] if loop is not None else entry
+        killers = [loop] if loop is not None else []
+        kept = {id(one) for one in inside}
+        arms, prints, calls = (_skipped(of, kept, first, killers) for of in (held.arms, held.prints, held.calls))
+        if not (arms or prints or calls):
+            continue
+        before = _before(held, first, start)
+        found.append(
+            ExitKeeps(
+                owner=owner,
+                exit=f"uncaught@{getattr(loop, 'lineno', 0) or getattr(held.func, 'lineno', 0)}",
+                before=_print_lines(held, _in_body(before, loop) if loop is not None else before),
+                may_skip_arms=arms,
+                may_skip_prints=prints,
+                may_skip_calls=calls,
+            )
+        )
+    return found
+
+
+def _skipped(
+    of: dict[int, tuple[ast.stmt, set[int]]], kept: set[int], first: ast.stmt, killers: list[ast.AST]
+) -> list[int]:
+    """The lines of *of*'s statements among *kept* not under a ``try`` catching all, at *first* or after it on a way
+    not passing *killers*."""
+    return sorted(
+        {
+            line
+            for key, (statement, lines) in of.items()
+            if key in kept
+            and not _caught_all(statement)
+            and (statement is first or reaching(statement, [first], killers))
+            for line in lines
+        }
+    )
+
+
+def _may_raise(statement: ast.stmt) -> bool:
+    """Whether *statement* runs a call of its own that may raise into the function -- a simple statement's, a compound
+    one's test, iterable or context: not a print, a builtin, or a text's or builtin container's method."""
+    if isinstance(statement, (ast.If, ast.While)):
+        parts: list[ast.AST] = [statement.test]
+    elif isinstance(statement, (ast.For, ast.AsyncFor)):
+        parts = [statement.iter]
+    elif isinstance(statement, (ast.With, ast.AsyncWith)):
+        parts = [item.context_expr for item in statement.items]
+    elif isinstance(statement, (ast.Try, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return False
+    else:
+        parts = [statement]
+    return any(isinstance(node, ast.Call) and not _quiet(node) for part in parts for node in ast.walk(part))
+
+
+def _quiet(call: ast.Call) -> bool:
+    """Whether *call* is a print, a builtin, or a method of a text literal (``",".join(...)``): a method of any other
+    receiver may be the corpus's or a library's, whatever its name."""
+    called = call.func
+    if isinstance(called, ast.Name):
+        return hasattr(builtins, called.id)
+    return isinstance(called, ast.Attribute) and (
+        called.attr in callfacts.LOG_METHODS or isinstance(called.value, (ast.Constant, ast.JoinedStr))
+    )
+
+
+def _caught_all(node: ast.AST) -> bool:
+    """Whether a ``try`` of *node*'s function holds it in its body with a handler catching every exception."""
+    child: ast.AST = node
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, _SCOPES):
+        if isinstance(current, _TRIES) and any(one is child for one in current.body):
+            if any(catches_all(handler) for handler in current.handlers):
+                return True
+        child, current = current, getattr(current, "parent", None)
+    return False
+
+
+def _after_handler(held: _Function, handler: ast.ExceptHandler) -> tuple[list[ast.stmt], dict[str, list[int]]]:
+    """Where *handler* falls on (no statement of its body may leave it): the prints on every way from its end to the
+    end of the turn of the innermost loop around it -- or of the function's body -- and the calls into arms or writes
+    on some such way.  The flow's alone; a way the run cannot take for the raised class is not left out."""
+    if any(isinstance(one, _LEAVING) for statement in handler.body for one in ast.walk(statement)):
+        return [], {}
+    start = [handler.body[-1]]
+    loops = flow.loops_around(handler)
+    loop = loops[0] if loops else None
+    scope = loop if loop is not None else held.func
+    ends: list[ast.AST] = list(dict.fromkeys(_ends(scope.body)))  # type: ignore[attr-defined]
+    for node in own_nodes(scope):
+        if isinstance(node, (ast.Continue, ast.Break)):
+            around = flow.loops_around(node)
+            if around and around[0] is loop:
+                ends.append(node)
+        elif isinstance(node, ast.Return) or (isinstance(node, ast.Raise) and _caught(node) is None):
+            ends.append(node)
+    killers: list[ast.AST] = [loop] if loop is not None else []
+    reached = [end for end in ends if reaching(end, start, killers)]
+    if not reached:
+        return [], {}
+    inside = {id(one) for one in ast.walk(handler)}
+    prints = [
+        statement
+        for statement, _lines in held.prints.values()
+        if id(statement) not in inside and all(not reaching(end, start, [*killers, statement]) for end in reached)
+    ]
+    calls: dict[str, list[int]] = {}
+    for callee, statements in held.callees.items():
+        lines = sorted(
+            {line for statement, held_lines in statements.values() if reaching(statement, start, killers) for line in held_lines}
+        )
+        if lines:
+            calls[callee] = lines
+    return prints, calls
+
+
+def _handled_by(
+    functions: dict[int, _Function], found: list[ExitKeeps], ends: list[FallOff], record: reach.ReachGraph
+) -> None:
+    """Fill each caught raise's :attr:`~bamboo.codemap.models.ExitKeeps.handled_by`: the functions its handler calls on
+    every way through its body that print on every way through themselves -- every end of theirs (a ``return``, a
+    raise no handler of theirs catches, a fall off the body) has the print before it, or, where no one print does,
+    has one of their prints before it."""
+    ways: dict[str, list[set[int]]] = {}
+    for one in found:
+        if one.exit.startswith("return") or (one.exit.startswith("raise") and not one.caught):
+            ways.setdefault(one.owner, []).append(set(one.before))
+    for end in ends:
+        if not end.loop:
+            ways.setdefault(end.owner, []).append(set(end.before))
+    # A print every end has before it; else, where every end has one, those -- each way prints one of them
+    # (dump_error_message: one outside an except block, another inside).
+    every = {
+        owner: sorted(set.intersection(*held) or (set.union(*held) if all(held) else set()))
+        for owner, held in ways.items()
+        if held
+    }
+    named = {}
+    for held in functions.values():
+        reached = record.function_at(held.file, getattr(held.func, "lineno", 0))
+        if reached is not None:
+            named[reached] = _owner(held)
+    keeps = {(one.owner, one.exit): one for one in found if one.caught}
+    for held in functions.values():
+        row = record.rows.get(record.function_at(held.file, getattr(held.func, "lineno", 0)) or "")
+        if row is None:
+            continue
+        for node in own_nodes(held.func):
+            if not isinstance(node, ast.Raise):
+                continue
+            keep = keeps.get((_owner(held), f"raise@{node.lineno}"))
+            handler = _caught(node)
+            if keep is None or handler is None:
+                continue
+            for statement in _handler_prints(held, handler)[1]:
+                for call in row.calls:
+                    if statement.lineno in (call.lines or [call.line]):
+                        callee = named.get(call.to)
+                        if callee is not None and every.get(callee):
+                            keep.handled_by[callee] = every[callee]
 
 
 def _in_body(statements: list[ast.stmt], loop: ast.AST) -> list[ast.stmt]:
