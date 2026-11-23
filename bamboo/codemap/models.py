@@ -713,7 +713,10 @@ class HistoryPair(BaseModel):
         description=(
             f"{HISTORY_ROW_SAME!r} read in place -- an SQL arm's where the call is handed "
             "the name its statement keys the row by, ``record_task_status_change(jediTaskID)`` "
-            f"after ``varMap[\":jediTaskID\"] = jediTaskID``; {HISTORY_ROW_CAN!r} where the "
+            f"after ``varMap[\":jediTaskID\"] = jediTaskID`` -- or where the {HISTORY_ROW_CAN!r} "
+            "way below is one the object must take (``same_why`` empty): "
+            "``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` and hands ``taskSpec`` to "
+            f"``updateTask_JEDI``, which records ``taskSpec.jediTaskID``; {HISTORY_ROW_CAN!r} where the "
             "arm's object followed into the call reaches the writer's key by a "
             "way that runs in one pass (``object``, ``row_via``) -- each "
             "interval of it, between two events of the walk, held by a run "
@@ -727,6 +730,19 @@ class HistoryPair(BaseModel):
         ),
     )
     row_why: str = Field(default="", description="Why ``row`` is empty.")
+    same_why: str = Field(
+        default="",
+        description=(
+            f"With {HISTORY_ROW_CAN!r}, why the way is not one the object must take, so the row is not "
+            f"{HISTORY_ROW_SAME!r}: the first of these that fails -- every write of ``writes`` is reached; each "
+            "call up from the arm hands the object whole, as the receiver or a parameter the function below binds "
+            "again on no way before its statement on the way; the caller binds the path the way starts by again on "
+            "no way between the point and the call; each step down hands the parameter itself, bound again on no way "
+            "before the next step, an alias only where it has one binding; the writer is keyed by the parameter's "
+            "key attribute or the key itself.  ``alias tmpTaskSpec bound otherwise`` (TaskRefiner: ``tmpTaskSpec = "
+            "JediTaskSpec()`` on one side of an ``if``), ``another write <owner:line>``."
+        ),
+    )
     object: str = Field(
         default="",
         description=(

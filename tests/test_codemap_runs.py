@@ -1174,7 +1174,8 @@ def test_an_arm_in_a_callee_pairs_at_the_caller_with_its_object_followed_to_the_
     )
     write = f"pkg/proxy.py::DBProxy.archive_history:{_line(PROXY, 'H5')}"
     assert pair.writes == [write]
-    assert (pair.row, pair.row_why, pair.object) == (HISTORY_ROW_CAN, "", "job")
+    # set_status is handed the job whole and run hands it on whole: the way is one the job must take.
+    assert (pair.row, pair.row_why, pair.same_why, pair.object) == (HISTORY_ROW_SAME, "", "", "job")
     assert pair.row_via == [
         f"pkg/proxy.py::DBProxy.run:{_line(PROXY, 'C2')} -> pkg/proxy.py::DBProxy.archive_history job",
         f"{write} job.PandaID",
@@ -1222,7 +1223,7 @@ def test_a_method_of_the_class_run_on_the_object_is_an_arm_on_it(
     (pair,) = _branch(fragment, "A12").history or []
     assert (pair.call, pair.row, pair.object) == (
         _line(PROXY, "H9"),
-        HISTORY_ROW_CAN,
+        HISTORY_ROW_SAME,
         "job",
     )
 
@@ -1564,9 +1565,9 @@ def test_a_key_given_again_between_the_arm_and_the_history_call_is_said(
     # The key given before the arm in the same pass is the pass's own; the next pass binds job again.
     (stored,) = _branch(fragment, "K10").history or []
     assert (stored.row, stored.rekeyed) == (HISTORY_ROW_SAME, [])
-    # In the function the way goes into.
+    # In the function the way goes into: the job handed whole and not bound again, its key given again there.
     (renewed,) = _branch(fragment, "K12").history or []
-    assert renewed.row == HISTORY_ROW_CAN
+    assert renewed.row == HISTORY_ROW_SAME
     assert renewed.rekeyed == [
         HistoryRekey(
             at=f"{rekeys}.renew_and_note:{_line(REKEYS, 'K14')}", path="job.PandaID"
@@ -4027,3 +4028,153 @@ def test_a_run_says_the_tests_it_starts_under_and_what_each_call_hands_them(tmp_
     ]
     assert [call.at for call in targeted.calls] == [forward, periodic, dry]
     assert [(call.chain[-1], call.ruled_out) for call in plain.calls] == [(message, False), (periodic, False), (dry, True)]
+
+
+SPEC_SET = SPEC.replace('        self.jobStatus = "failed"\n', '        self.jobStatus = "failed"  # BI_S1\n')
+
+GENERATOR = """\
+from pkg.spec import JobSpec
+
+
+class StatusProxy:
+    def note_change(self, panda_id, status):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": panda_id, ":jobStatus": status})
+
+    def update_job_status(self, job, criteria):
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID"
+        self.cur.execute(sql, {":jobStatus": job.jobStatus, ":PandaID": criteria["PandaID"]})
+        n_rows = self.cur.rowcount
+        if n_rows > 0:
+            self.note_change(job.PandaID, job.jobStatus)  # BI_H1
+        return n_rows
+
+
+class Buffer:
+    def __init__(self, proxy: StatusProxy):
+        self.proxy = proxy
+
+    def update_job(self, job: JobSpec, criteria):
+        return self.proxy.update_job_status(job, criteria)  # BI_B1
+
+    def finish_job(self, job: JobSpec, child_id):
+        self.proxy.update_job_status(job, {"PandaID": job.PandaID})  # BI_B2
+        self.proxy.note_change(child_id, "killed")  # BI_H2
+
+
+class Refiner:
+    def __init__(self, job: JobSpec):
+        self.job = job
+        self.note = ""
+
+    def refresh(self):
+        self.job.jobStatus = "refreshed"  # BI_A6
+
+
+class Generator:
+    def __init__(self, buffer: Buffer):
+        self.buffer = buffer
+
+    def run(self, items: list[tuple[JobSpec, str]]):
+        for index, item in enumerate(items):
+            job, site = item
+            if not site:
+                job.jobStatus = "exhausted"  # BI_A1
+            self.buffer.update_job(job, {"PandaID": job.PandaID})  # BI_C1
+
+    def refine(self, impl, failed):
+        impl.job.jobStatus = "refined"  # BI_A2
+        if failed:
+            if impl is None:
+                spec = JobSpec()
+            else:
+                spec = impl.job
+            self.buffer.update_job(spec, {"PandaID": spec.PandaID})  # BI_C2
+
+    def rerun(self, job: JobSpec, other: JobSpec, swap):
+        job.jobStatus = "rerun"  # BI_A3
+        if swap:
+            job = other
+        self.buffer.update_job(job, {"PandaID": job.PandaID})  # BI_C3
+
+    def finish(self, job: JobSpec, child_id):
+        job.jobStatus = "finished"  # BI_A4
+        self.buffer.finish_job(job, child_id)  # BI_C4
+
+    def fail(self, job: JobSpec):
+        job.set_failed()  # BI_C5
+        self.buffer.update_job(job, {"PandaID": job.PandaID})  # BI_C6
+
+    def refresh(self, refiner: Refiner):
+        refiner.refresh()  # BI_C7
+        self.buffer.update_job(refiner.job, {"PandaID": refiner.job.PandaID})  # BI_C8
+
+    def refine_held(self, job: JobSpec, other: JobSpec, failed):
+        impl = Refiner(job)
+        if failed:
+            impl = Refiner(other)
+        impl.job.jobStatus = "pending"  # BI_A8
+        impl.job.set_failed()  # BI_C9
+        impl.job.errorDialog = "held"
+        self.buffer.update_job(impl.job, {"PandaID": impl.job.PandaID})  # BI_C10
+"""
+
+
+def test_a_way_the_object_must_take_to_the_writer_is_the_arms_row(tmp_path: Path) -> None:
+    """JobGeneratorThread.runImpl: the arm sets the status of the job unpacked from the turn's item, hands the job
+    to the buffer, which hands it to the proxy recording the job's key where its update took a row -- the row is
+    the arm's at any level, where each call hands the object whole and nothing binds it again on the way.  Not so
+    through an alias bound otherwise (TaskRefiner's tmpTaskSpec: a new spec on one side of an ``if``), a name bound
+    again between, a call that writes another key's history too, or an object below what a call is handed."""
+    arms = [
+        ("generator", f"Generator.{owner}", marker, "JobSpec.jobStatus")
+        for owner, marker in (("run", "BI_A1"), ("refine", "BI_A2"), ("rerun", "BI_A3"), ("finish", "BI_A4"))
+    ] + [
+        ("spec", "JobSpec.set_failed", "BI_S1", "JobSpec.jobStatus"),
+        ("generator", "Refiner.refresh", "BI_A6", "JobSpec.jobStatus"),
+        ("generator", "Generator.refine_held", "BI_A8", "JobSpec.jobStatus"),
+    ]
+    fragment = _build(tmp_path, arms, spec=SPEC_SET, generator=GENERATOR)
+    module = "pkg/generator.py"
+
+    def pair(marker: str, call: str) -> HistoryPair:
+        (found,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(GENERATOR, call)]
+        return found
+
+    ran = pair("BI_A1", "BI_C1")
+    assert (ran.level, ran.row, ran.same_why, ran.object) == (0, HISTORY_ROW_SAME, "", "job")
+    assert ran.row_via == [
+        f"{module}::Generator.run:{_line(GENERATOR, 'BI_C1')} -> {module}::Buffer.update_job job",
+        f"{module}::Buffer.update_job:{_line(GENERATOR, 'BI_B1')} -> {module}::StatusProxy.update_job_status job",
+        f"{module}::StatusProxy.update_job_status:{_line(GENERATOR, 'BI_H1')} job.PandaID",
+    ]
+    failed = pair("BI_S1", "BI_C6")
+    assert (failed.level, failed.caller, failed.row, failed.same_why) == (
+        1,
+        f"{module}::Generator.fail",
+        HISTORY_ROW_SAME,
+        "",
+    )
+    refined = pair("BI_A2", "BI_C2")
+    assert (refined.row, refined.same_why) == (HISTORY_ROW_CAN, "alias spec bound otherwise")
+    rerun = pair("BI_A3", "BI_C3")
+    assert (rerun.row, rerun.same_why) == (HISTORY_ROW_CAN, "job bound again between")
+    finished = pair("BI_A4", "BI_C4")
+    assert (finished.row, finished.same_why) == (
+        HISTORY_ROW_CAN,
+        f"another write {module}::Buffer.finish_job:{_line(GENERATOR, 'BI_H2')}",
+    )
+    # TaskRefiner.runImpl: impl bound on two ways, both reaching the arm and the call; a field of impl.taskSpec set and a
+    # method run on it between -- neither binds impl.taskSpec again, and the two versions of impl there are one.
+    held = pair("BI_A8", "BI_C10")
+    assert (held.level, held.row, held.same_why) == (0, HISTORY_ROW_SAME, "")
+    assert held.object.startswith("impl@") and held.object.endswith(".job")
+    (held_up,) = [one for one in _branch(fragment, "BI_S1").history or [] if one.caller.endswith("refine_held")]
+    assert (held_up.level, held_up.call, held_up.row, held_up.same_why) == (1, _line(GENERATOR, "BI_C10"), HISTORY_ROW_SAME, "")
+    refreshed = pair("BI_A6", "BI_C8")
+    assert (refreshed.level, refreshed.row, refreshed.same_why) == (
+        1,
+        HISTORY_ROW_CAN,
+        f"held in {module}::Refiner.refresh by no parameter",
+    )
+    assert history_pairs_resolve(fragment).passed

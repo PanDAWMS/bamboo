@@ -1428,7 +1428,7 @@ class _Reader:
         """:meth:`walk_up`'s visit for the history pairs: the pairs at *step* into *pairs*, ``True`` where it has
         one; else the calls there the record could not place into *unplaced*."""
         found = self._pairs_at(
-            step.owner, step.func, step.point, step.level, subject, written, arm
+            step.owner, step.func, step.point, step.level, subject, written, arm, step
         )
         if found:
             # Above level 0 the pass reaches the call only where no function below leaves by a raise after its point.
@@ -1457,8 +1457,10 @@ class _Reader:
         subject: str,
         written: Optional[ast.expr],
         arm: "_Arm",
+        step: Optional[_Step] = None,
     ) -> list[HistoryPair]:
-        """The calls of *owner* that lead to a history row in one pass with *point*."""
+        """The calls of *owner* that lead to a history row in one pass with *point*; *step*, the walk up's, says the
+        way up from the arm (:meth:`_handed_up`)."""
         row = self.rows.get(owner)
         if row is None:
             return []
@@ -1520,7 +1522,7 @@ class _Reader:
                 [] if writes_taken else [self._call_writes_if_changed(func, call, line, attributes) for call in through]
             )
             writes_taken_if_changed = bool(changing) and all(writes for writes, _tests in changing)
-            row_said, row_why, held, start, steps, reached = self._row(
+            row_said, row_why, held, start, steps, reached, same_why = self._row(
                 level,
                 owner,
                 func,
@@ -1532,6 +1534,7 @@ class _Reader:
                 written,
                 arm,
                 writes,
+                step,
             )
             runs, runs_in, run_hole = self._runs_at(owner, func, point)
             key = HISTORY_KEYS.get(subject.rpartition(".")[0], "")
@@ -1569,6 +1572,7 @@ class _Reader:
                     writes=sorted(writes),
                     row=row_said,
                     row_why=row_why,
+                    same_why=same_why,
                     object=held,
                     row_via=[step.said() for step in steps],
                     rekeyed=rekeyed,
@@ -1659,9 +1663,10 @@ class _Reader:
         written: Optional[ast.expr],
         arm: "_Arm",
         writes: set[str],
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached]]:
+        step: Optional[_Step] = None,
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str]:
         """Whether the history row is the arm's row: ``(row, why, object, the path the way starts by, its steps, the
-        writes the object reaches)``."""
+        writes the object reaches, why a can way is not one the object must take)``."""
         direct = [call for call in through if call.to in self.writers]
         if level == 0 and direct and written is not None:
             row, why = self._in_place(func, point, site, line, direct, subject, written)
@@ -1672,11 +1677,13 @@ class _Reader:
                         owner, line, direct[0].to, held, held, {}
                     )
                 }
-                return row, why, ast.unparse(written), ast.unparse(written), [], reached
+                return row, why, ast.unparse(written), ast.unparse(written), [], reached, ""
             if not row.startswith(ROW_ANOTHER):
-                return row, why, "", "", [], {}
+                return row, why, "", "", [], {}, ""
             found = self._followed(level, owner, point, line, subject, arm, writes)
-            return found if found[0] == HISTORY_ROW_CAN else (row, why, "", "", [], {})
+            if found[0] != HISTORY_ROW_CAN:
+                return row, why, "", "", [], {}, ""
+            return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
         found = self._followed(level, owner, point, line, subject, arm, writes)
         if (
             level == 0
@@ -1686,8 +1693,169 @@ class _Reader:
             and found[0] == HISTORY_ROW_CAN
             and self._keyed_in_place(func, site, line, direct, subject, arm)
         ):
-            return (HISTORY_ROW_SAME, "", *found[2:])
-        return found
+            return (HISTORY_ROW_SAME, "", *found[2:], "")
+        return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
+
+    def _must(
+        self,
+        found: tuple[str, str, str, str, list[_WayStep], dict[str, _Reached]],
+        level: int,
+        owner: str,
+        func: ast.AST,
+        point: ast.stmt,
+        site: ast.stmt,
+        subject: str,
+        arm: "_Arm",
+        writes: set[str],
+        step: Optional[_Step],
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str]:
+        """*found*, :meth:`_followed`'s, read ``same`` where its way is one the object must take
+        (:meth:`_not_same`), else with why not."""
+        if found[0] != HISTORY_ROW_CAN:
+            return (*found, "")
+        row, _why, said, start, steps, reached = found
+        why = self._not_same(level, owner, func, point, site, subject, arm, writes, start, steps, reached, step)
+        if why:
+            return (*found, why)
+        return HISTORY_ROW_SAME, "", said, start, steps, reached, ""
+
+    def _not_same(
+        self,
+        level: int,
+        owner: str,
+        func: ast.AST,
+        point: ast.stmt,
+        site: ast.stmt,
+        subject: str,
+        arm: "_Arm",
+        writes: set[str],
+        start: str,
+        steps: list[_WayStep],
+        reached: dict[str, _Reached],
+        step: Optional[_Step],
+    ) -> str:
+        """Why the can way :meth:`_followed` found is not one the arm's object must take; empty where it is, the
+        history row then the arm's: every write of *writes* is reached; each call up from the arm hands the object
+        whole, as the receiver or a parameter the function below binds again on no way before its statement on the
+        way (:meth:`_handed_up`); the caller binds the path the way starts by again on no way between the point and
+        the call, in either order (as :meth:`_in_place`), nor writes it where it is an attribute chain; each step
+        down hands the parameter itself, bound again on no way from the callee's entry to its next step -- an alias
+        only where it has one binding --; and the writer is keyed by the held name's key attribute, or by the held
+        key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
+        ``updateTask_JEDI`` at 949, which hands it on to the one that records ``taskSpec.jediTaskID`` at
+        task_complex_module.py:1570.  A returned object, an element, a fill, an alias bound otherwise
+        (TaskRefiner's ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
+        missed = sorted(set(writes) - set(reached))
+        if missed:
+            return f"another write {missed[0]}"
+        if level:
+            top, why = self._handed_up(arm, step)
+            if why:
+                return why
+        held = _unversioned(start)
+        key = HISTORY_KEYS.get(subject.rpartition(".")[0], "")
+        if level and held not in (top, f"{top}.{key}"):
+            return f"the way starts by {held}, not {top}"
+        firsts = [
+            one
+            for one in (
+                [self._statement(func, at) for at in sorted(arm.at)]
+                if level == 0 and not arm.objects and arm.at
+                else [point]
+            )
+            if one is not None
+        ]
+        here = owner
+        for index, one in enumerate(steps):
+            if one.kind == _KEYED:
+                if _unversioned(one.path) not in (held, f"{held}.{key}"):
+                    return f"keyed by {one.path} at {one.owner}:{one.line}"
+                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                    return f"{held} bound again between"
+                return ""
+            if one.kind == _CALL:
+                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                    return f"{held} bound again between"
+                taken = _unversioned(one.path)
+                name, _dot, rest = taken.partition(".")
+                if not name.isidentifier() or rest not in ("", key):
+                    return f"handed as {taken} at {one.owner}:{one.line}"
+                after = steps[index + 1] if index + 1 < len(steps) else None
+                callee = self.funcs.get(one.callee)
+                then = (
+                    mustprints._statement_at(callee[1], after.line)
+                    if callee is not None and after is not None and after.owner == one.callee
+                    else None
+                )
+                if callee is None or then is None:
+                    return f"the step after {one.owner}:{one.line} not read"
+                if _bound_before(callee[1], name, then):
+                    return f"{name} bound again in {one.callee}"
+                held, here = taken, one.callee
+                continue
+            if one.kind == BIND_ALIAS:
+                name = _unversioned(one.path)
+                where = self.funcs.get(one.owner)
+                if where is None or len(_own_binding_sites(where[1], name)) != 1:
+                    return f"alias {name} bound otherwise"
+                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                    return f"{held} bound again between"
+                held = name
+                continue
+            return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
+        return f"no key at {here}"
+
+    def _handed_up(self, arm: "_Arm", step: Optional[_Step]) -> tuple[str, str]:
+        """The path the caller holds the arm's object by, where each call up from the arm hands it whole -- the
+        receiver or a parameter, the path the function below holds it by -- and each function below binds that
+        name again on no way from its entry to its statement on the way (``taskSpec.setOnHold()``: ``self``, set
+        in ``setOnHold``); else ``("", why)``."""
+        if step is None or len(step.way) < 2:
+            return "", "the way up not kept"
+        held = {_unversioned(one) for one in arm.objects | arm.keys}
+        for index in range(len(step.way) - 1):
+            below, statement = step.way[index]
+            entry = self.funcs.get(below)
+            if entry is None:
+                return "", f"{below} not read"
+            names = sorted(held & _parameter_names(entry[1]))
+            if not names:
+                return "", f"held in {below} by no parameter"
+            for name in names:
+                if _bound_before(entry[1], name, statement):
+                    return "", f"{name} bound again in {below}"
+            above, call = step.way[index + 1]
+            lines = range(call.lineno, (call.end_lineno or call.lineno) + 1)
+            row = self.rows.get(above)
+            paths = {
+                _unversioned(one.path)
+                for one in (row.call_bindings if row is not None else [])
+                if one.line in lines and one.to == below and one.parameter in names and not one.at
+            }
+            if len(paths) != 1:
+                return "", f"held below what {above}:{call.lineno} hands"
+            path = next(iter(paths))
+            if not objects._plain(path) or "[" in path or path.startswith("<"):
+                return "", f"held below what {above}:{call.lineno} hands"
+            held = {path}
+        return next(iter(held)), ""
+
+    def _changed_between(self, func: ast.AST, path: str, firsts: list[ast.stmt], site: ast.stmt) -> bool:
+        """Whether *path*'s root is bound again, or the path written where it is an attribute chain, on a way between
+        one of *firsts* and *site*, in either order (:func:`_bound_between`)."""
+        root = objects.root_name(path)
+        sites: list[ast.AST] = [
+            one
+            for binding in pathcond.bindings(func, root)
+            if not binding.nested and (one := _site_statement(binding.site)) is not None
+        ]
+        if "." in path:
+            sites += _chain_assigned(func, path)
+        return any(
+            (self._after(func, first, site) and _bound_between(first, site, sites))
+            or (self._after(func, site, first) and _bound_between(site, first, sites))
+            for first in firsts
+        )
 
     def _keyed_in_place(
         self,
@@ -3355,6 +3523,53 @@ def _unversioned(path: str) -> str:
     ``impl@166.taskSpec``; a call's result (``<result@12:4>``) as it is."""
     head = objects._root(path)
     return path if head.startswith("<") else objects.root_name(path) + path[len(head) :]
+
+
+def _chain_assigned(func: ast.AST, chain: str) -> list[ast.stmt]:
+    """The statements of *func* assigning *chain* itself (``impl.taskSpec = ...``), not a field below it
+    (``impl.taskSpec.status = ...`` keeps the object), nor its nested functions'."""
+    found: list[ast.stmt] = []
+    for node in walk(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and pathcond.enclosing_function(node) is func:
+            targets: list[ast.expr] = (
+                [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else list(node.targets)
+            )
+            flat: list[ast.expr] = []
+            while targets:
+                one = targets.pop()
+                if isinstance(one, (ast.Tuple, ast.List)):
+                    targets.extend(one.elts)
+                elif isinstance(one, ast.Starred):
+                    targets.append(one.value)
+                else:
+                    flat.append(one)
+            if any(ast.unparse(one) == chain for one in flat):
+                found.append(node)
+    return found
+
+
+def _own_binding_sites(func: ast.AST, name: str) -> list[ast.AST]:
+    """The statements of *func* binding *name* (:func:`pathcond.bindings`), not its nested functions'."""
+    return [
+        one
+        for binding in pathcond.bindings(func, name)
+        if not binding.nested and (one := _site_statement(binding.site)) is not None
+    ]
+
+
+def _bound_before(func: ast.AST, name: str, statement: ast.AST) -> bool:
+    """Whether a binding of *name* in *func* may hold where *statement* runs -- the parameter (or ``self``) then not
+    what the call handed it."""
+    sites = _own_binding_sites(func, name)
+    return bool(sites) and bool(reaching(statement, sites))
+
+
+def _parameter_names(func: ast.AST) -> set[str]:
+    """*func*'s parameters' names, ``self`` among them."""
+    args = getattr(func, "args", None)
+    if not isinstance(args, ast.arguments):
+        return set()
+    return {one.arg for one in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
 
 
 def _bound_between(first: ast.stmt, then: ast.stmt, sites: Sequence[ast.AST]) -> bool:

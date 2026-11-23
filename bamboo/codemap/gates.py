@@ -1563,8 +1563,11 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
                 if not pair.row and not pair.row_why:
                     failures.append(f"{at}: row not read, and no reason given")
                 history_key = HISTORY_KEYS.get(junction.subject.rpartition(".")[0], "")
-                if pair.row == HISTORY_ROW_CAN:
+                # A same row read on a followed way names it as a can row does.
+                if pair.row == HISTORY_ROW_CAN or (pair.row == HISTORY_ROW_SAME and pair.row_via):
                     failures += [f"{at}: {why}" for why in _row_via_unresolved(pair, rows, history_key)]
+                if pair.same_why and pair.row != HISTORY_ROW_CAN:
+                    failures.append(f"{at}: same_why on a {pair.row or 'unread'} row")
                 failures += [f"{at}: {why}" for why in _rekeyed_unresolved(pair, rows, prints, history_key)]
                 if pair.carries and pair.row not in (HISTORY_ROW_SAME, HISTORY_ROW_CAN):
                     failures.append(f"{at}: carries on a {pair.row or 'unread'} row")
@@ -1630,7 +1633,8 @@ def _rekeyed_unresolved(
 
 
 def _row_via_unresolved(pair: HistoryPair, rows: dict[str, ReachNode], key: str) -> list[str]:
-    """Why a ``can`` pair's object and way are not a walk a dump-only reader can make; empty where they are.
+    """Why a ``can`` pair's object and way -- or a ``same`` one's read on a way -- are not a walk a dump-only reader can
+    make; empty where they are.
 
     The walk starts in the pair's caller, holding the object or its *key* --
     the subject's class's (:data:`bamboo.codemap.panda.runs.HISTORY_KEYS`),
