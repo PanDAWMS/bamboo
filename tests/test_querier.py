@@ -26895,3 +26895,39 @@ def test_p96_a_linked_row_with_no_history_is_read_at_the_passes_of_its_columns_p
     assert got["no mark"]["strings"] is None and got["no mark"]["lines"][0].endswith(
         "insertFilesForDataset_JEDI prints its columns, but no mark of its runs holds JediDatasetSpec.jediTaskID: not "
         "asked by the bare key (P96)"), got["no mark"]
+
+
+def test_p104_a_stuck_value_kept_by_requests_alone_ends_at_the_arm(tmp_path):
+    """P104 (u26a MJ-running-stuck): updateJobStatus's every way in is pilot_api's update_job, an endpoint the map
+    lists: the entries give its route, and an entry by a daemon (or a list the map cut) gives none.  The END names the
+    route and the last pass."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.querier.render as T
+
+        defs = {("pandaserver/api/v1/pilot_api.py", 669): "pandaserver/api/v1/pilot_api.py::update_job",
+                ("pandaserver/daemons/scripts/copyArchive.py", 990): "pandaserver/daemons/scripts/copyArchive.py::main"}
+        RR.R.def_holding = lambda rel, line: (rel, line) if (rel, line) in defs else None
+        RR.R.owner_of = lambda rel, node: defs[node]
+        RR._plain = lambda owner: owner
+        endpoints = [N(function="pandaserver/api/v1/pilot_api.py::update_job", version="v1", route="pilot/update_job")]
+        pilot = "pandaserver/api/v1/pilot_api.py:669 -> pandaserver/taskbuffer/TaskBuffer.py:690"
+        daemon = "pandaserver/daemons/scripts/copyArchive.py:990"
+        got = {"pilot": RR._requests_of_entries([pilot], endpoints),
+               "mixed": RR._requests_of_entries([pilot, daemon], endpoints),
+               "cut": RR._requests_of_entries([pilot, "… 3 more"], endpoints),
+               "none": RR._requests_of_entries([], endpoints),
+               "said": T.text(T.Said("ran-in-every-pass-and-wrote-the-by-requests", {
+                   "fn_name": "updateJobStatus", "arm_line": 242, "n_q_passes": 11, "name": "jobStatus",
+                   "observed": "running", "routes": ["v1/pilot/update_job"], "last": "2026-10-29 13:54:13"}))}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["pilot"] == ["v1/pilot/update_job"], got
+    assert got["mixed"] is None and got["cut"] is None and got["none"] is None, got
+    assert got["said"] == ("updateJobStatus:242 ran in every pass (11) and wrote jobStatus = 'running', the value observed: "
+                           "the mover kept the value, each pass entered by a request to v1/pilot/update_job (every way in is "
+                           "an endpoint's), the last at 2026-10-29 13:54:13: what the requests reported is the outside's, "
+                           "and none came after it to the window's end (P104)"), got

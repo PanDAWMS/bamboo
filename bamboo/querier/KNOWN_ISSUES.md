@@ -2833,6 +2833,18 @@ of the 5 passes, the master input row at nFilesToBeUsed=10, nFilesUsed=0, status
 where its callers' U2 stopped at K55; MT-scouting-late reads 12 passes, not read at the first (late: said); the other
 three hold no pass on their linked rows; no ask is added and no END moves.
 
+*Changed (P104, 2026-11-23, the investigator's u26a MJ-running-stuck 1):* a stuck value's mover whose every pass left by
+an arm writing the subject (updateJobStatus:242, running -> running, the pilot's half-hourly reports) went up to its
+callers' passes after the last (I-2) and stopped at K55 on the tail to the window's end (3.4 minutes, shorter than the
+reports' interval): update_job, the pilot's endpoint, has no caller the map lists above it.  Where every way into the
+mover (its ``called_from``) is a request to an endpoint the map lists (`_requests_of_entries`), I-2 is not taken: S3
+reads what that arm wrote and ends where it is the value observed (`_arm_taken`), naming the request route and the last
+pass -- what the requests reported is the outside's.  The other movers stay as S1 read them (refused selections,
+judgement 3); one left open keeps the run a STOP with its branch.  Measured (p104 / p104b vs qo1 / q8a, 4176bbe's
+x27{s,d}): NJ-/MJ-running-stuck and NJ-/MJ-starting-stuck (outside the 57) end at updateJobStatus:240 / 242 (pin s / d),
+naming v1/pilot/update_job and the last pass, where they stopped at U2's K55; NJ-/MJ-defined-stuck and NJ-assigned-
+stuck, whose passes leave by no arm, are unchanged; none of the 57 moves.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's

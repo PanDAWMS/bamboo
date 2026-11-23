@@ -2563,6 +2563,21 @@ def _read_premises(parts) -> list[str]:
     return [f"{entry} (read at {', '.join(sorted(where))})" for entry, where in sorted(by_entry.items())]
 
 
+def _requests_of_entries(entries: list[str], endpoints: list) -> list[str] | None:
+    """P104 (the investigator's u26a MJ-running-stuck): the routes of the map's *endpoints* by which every one of a
+    mover's ``called_from`` *entries* comes in -- a place of the entry (``file:line``, one hop or two) in an endpoint's
+    function (:func:`_entry_requests`): pilot_api's update_job for updateJobStatus.  None where an entry comes in by
+    none (a daemon's call, a list the map cut), or there is no entry."""
+    routes: list[str] = []
+    for entry in entries:
+        places = [f"{f}:{n}" for f, n in re.findall(r"([\w./-]+\.py):(\d+)", entry)]
+        got = _entry_requests(places, endpoints) if places else []
+        if not got:
+            return None
+        routes += got
+    return sorted(set(routes)) or None
+
+
 def _entry_requests(entries: list[str], endpoints: list) -> list[str]:
     """The routes (``v1/harvester/update_workers``) of the map's *endpoints* whose function holds an entry of a
     waker's ways (``file:line``, a route's outer end), one per entry that one holds; an entry no endpoint's function
@@ -10411,6 +10426,13 @@ class Rerun:
         subject = q.subject or self.args.subject
         if not taken_as_handed(getattr(mapdump.fragment(), "key_froms", None) or [], q.owner, subject, {a.line for a in q.arms}):
             return None
+        # P104 (u26a MJ-running-stuck): every pass left by an arm writing the subject, and every way into the mover a
+        # request to an endpoint -- the pilot's reports: S3 reads what that arm wrote (an END where it is the value
+        # observed, the request named), not the callers' passes after the last
+        if blocked.exit_line is not None and any(a.line == blocked.exit_line for a in q.arms) and (
+                routes := _requests_of_entries(q.entries, getattr(mapdump.fragment(), "endpoints", None) or [])):
+            self.__dict__.setdefault("_kept_by_requests", {})[q.owner.split("::")[-1].rpartition(".")[2]] = routes
+            return None
         func = q.owner.split("::")[-1]
         n = len(found)
         way = (T.Said("passes-left-by", {"n": n, "exit": f"{func}:{blocked.exit_line}"}) if blocked.exit_line is not None
@@ -17240,7 +17262,12 @@ class Rerun:
         self.need(T.Said("the-value-of-arm-wrote-in-every", {"name": name, "arm_line": arm.line, "name_2": name}), all(len(v) == 1 for v in wrote))
         values = sorted({v[0] for v in wrote})
         self.need(T.Said("arm-wrote-in-the-passes-not-the", {"arm_line": arm.line, "values": values, "observed": self.args.observed}), values == [self.args.observed])
-        self.end(T.Said("ran-in-every-pass-and-wrote-the", {"fn_name": fn.shown, "arm_line": arm.line, "n_q_passes": len(q.passes), "name": name, "observed": self.args.observed}))
+        said = {"fn_name": fn.shown, "arm_line": arm.line, "n_q_passes": len(q.passes), "name": name, "observed": self.args.observed}
+        # P104: a stuck value's mover entered by requests alone -- the outside kept asking it to write the value again
+        if (routes := (self.__dict__.get("_kept_by_requests") or {}).get(str(fn.shown).rpartition(".")[2].rpartition("::")[2])):
+            self.end(T.Said("ran-in-every-pass-and-wrote-the-by-requests", {**said, "routes": routes, "last": q.passes[-1].last[:19]}))
+        else:
+            self.end(T.Said("ran-in-every-pass-and-wrote-the", said))
         return None
 
     # ------------------------------------------------------------ Input: where the guard's name was bound

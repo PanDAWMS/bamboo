@@ -780,6 +780,7 @@ TEMPLATES: dict[str, str] = {
     "one-order-the-call-that-moved-it": "one order the call that moved it on used, in its SQL",
     "one-other-order-the-statement-can-be": "one other order the statement can be built with",
     "one-thing-is-computed-from": "one thing {expr} is computed from",
+    "ran-in-every-pass-and-wrote-the-by-requests": "{fn_name}:{arm_line} ran in every pass ({n_q_passes}) and wrote {name} = {observed!r}, the value observed: the mover kept the value, each pass entered by a request to {routes:join= or } (every way in is an endpoint's), the last at {last}: what the requests reported is the outside's, and none came after it to the window's end (P104)",
     "ran-in-every-pass-and-wrote-the": "{fn_name}:{arm_line} ran in every pass ({n_q_passes}) and wrote {name} = {observed!r}, the value observed: the mover kept the value",
     "reading-s-assumption-at-that-moment-no": "reading 2's assumption at that moment: no final job in {at_call}, and none not yet final outside them",
     "reading-to-give-every-count-the-passes": "reading 2 to give every count the passes printed",
