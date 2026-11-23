@@ -701,6 +701,21 @@ key after either there -- the pass that took the lock ended there and the lock s
 their times (090 once, at 15:46:25,017, a second after 098's take).  Where each taker's pass stopped is S2's reading
 (098's in the call at 472); 093's run is not shown to be a pass of process_job_report (K69), and its stop is not said.
 
+*Changed (P55's unlock, 2026-11-23, walk w13's W13-a):* the stop reads the other writers of the columns the lock's
+clock term tests -- the map's junctions of Job_Output_Report.lockedBy and lockedTime other than lockJobOutputReport:
+unlockJobOutputReport, which sets lockedTime 9 min back at 2348, so a take can come a minute after it -- on the key
+over the stay (`_lock_writers_read`).  None ran: no take was undone between the takes, and each lock stood until a
+later take took it (judgement 3's premises: the records cover the stay, the writer's runs print the key).  One that
+ran is named with its runs.  Where the width is not settled, the map's stop of the call into the lock says why
+(`_lock_call_unplaced`, `call_stops`): add_main.py:115 on pin s, "the receiver's class is not declared" (`taskBuffer:
+Any`; the current version declares TaskBuffer, and the map places the call on its pin v).  The width's ParameterFrom
+(lock_interval 10 at 57, handed at 119) is the map's rule for a parameter a record needs (AX, AZ-1 / AZ-2).  *Not
+read:* which way after 472 the stopped pass took (no 479, no 128 / 130, no unlock or delete: it neither returned nor
+raised to AdderGen.run's handler at 126) -- the map's AZ-3.  Measured (q6c vs q6b, 0a90cc2's x23s): NJ-holding-late's
+STOP says the call at add_main.py:115 is not placed and that unlockJobOutputReport has no run of the key over the
+stay in panda-DBProxy.log or panda-JediDBProxy.log (answered from the case's records, no new ask); no other run
+reaches it.
+
 *Changed (P55's shape, 2026-11-22, walk w6's W6-a, the investigator's u4 NT-defined-late 2):* the first CF pass that
 made the task's inputs ready left the task defined.  S2 read that it ran no arm (746, 765 and 774 are not in its run)
 and that it left by raise@415 or break@658 "or ran on past them", and S3 stopped on "a guard the passes made false

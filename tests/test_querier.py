@@ -23482,6 +23482,71 @@ def test_p55_the_lock_s_width_is_read_off_the_route_through_its_caller(tmp_path)
     assert got == {"settled": "0:10:00", "other route": None, "needs": None, "two": None}, got
 
 
+def test_p55_the_lock_s_other_writers_are_read_on_the_key_and_an_unplaced_call_is_said(tmp_path):
+    """P55's rest (walk w13's W13-a): the writers of the columns the lock's clock term tests, other than the lock
+    (unlockJobOutputReport sets lockedTime back at 2348), are asked on the key over the stay -- none ran: no take was
+    undone; one ran: when -- and where the width is not settled, the map's stop of the call into the lock says why
+    (add_main.py:115 on pin s, the receiver's class not declared)."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            clock = N(node="compare", subject="Job_Output_Report.lockedTime", items=[],
+                      values=[N(kind="bind", base="naive_utcnow", scale_seconds=-60.0)])
+            free = N(node="null", subject="Job_Output_Report.lockedBy", items=[], values=[])
+            term = N(node="any", subject="", values=[], items=[free, clock])
+            key = N(node="compare", subject="Job_Output_Report.PandaID", items=[], values=[N(kind="bind", base="", scale_seconds=None)])
+            junction = lambda owner, subject, line: N(owner=owner, subject=subject, branches=[N(line=line)])
+            RR.mapdump.fragment = lambda: N(
+                read_sites=[N(owner="j.py::lockX", condition_trees=[N(tree=key), N(tree=term)])],
+                junctions=[junction("j.py::lockX", "Job_Output_Report.lockedTime", 2296),
+                           junction("j.py::lockX", "Job_Output_Report.lockedBy", 2295),
+                           junction("j.py::unlockX", "Job_Output_Report.lockedTime", 2348),
+                           junction("j.py::other", "Job_Output_Report.PandaID", 9)],
+                call_stops=[N(file="a.py", line=115, owner="a.py::run", callee="taskBuffer.lockX",
+                              reason="the receiver's class is not declared")])
+            RR._bare = lambda owner: owner
+            RR.R._prints_of = lambda owner, lines: N(statements=[N(log_files=["db.log"])])
+            RR.owners_of = lambda owners: owners
+            RR.of_mover = lambda run, owner: run.owner == owner
+            RR.T.text = lambda said: str(said)
+
+            def read(runs, missed=()):
+                r = RR.Rerun.__new__(RR.Rerun)
+                r.args, r.unanswered = N(key="7"), []
+                r.files_of = lambda owner, files, lines: files
+                r.logs = N(names=lambda files: files)
+                asked = []
+                r._ask = lambda key, names, asking, owners, quiet=False: (asked.append(owners) or ({"db.log": runs}, list(missed), {}))
+                r._keep_unanswered = lambda m: r.unanswered.extend(m)
+                said = r._lock_writers_read("j.py::lockX", "2026-11-13 15:35:35", "2026-11-13 15:57:07")
+                return {"key": said.kind if said else None, "facts": said.facts if said else None, "asked": asked}
+
+            print(json.dumps({
+                "none ran": read([]),
+                "ran": read([N(owner="j.py::unlockX", first="2026-11-13 15:36:40,100", machine="m1.x")]),
+                "missed": read([], ["db.log"]),
+                "unplaced": RR.Rerun._lock_call_unplaced("j.py::lockX", "a.py::main.T.run").facts,
+                "placed": RR.Rerun._lock_call_unplaced("j.py::lockX", "b.py::main.T.run"),
+            }))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    # only the lock term's columns, only the writers other than the lock; asked on the key over the stay
+    assert got["none ran"] == {"key": "no-lock-writer-ran", "asked": [["j.py::unlockX"]],
+                               "facts": {"writers": ["unlockX (Job_Output_Report.lockedTime at 2348)"], "logs": ["db.log"]}}, got
+    assert got["ran"]["key"] == "a-lock-writer-ran", got
+    assert got["ran"]["facts"] == {"runs": ["unlockX at 2026-11-13 15:36:40,100 on m1"]}, got
+    assert got["missed"]["key"] is None, got
+    assert got["unplaced"] == {"at": "a.py:115", "reason": "the receiver's class is not declared"}, got
+    assert got["placed"] == "", got
+
+
 def test_r10_a_binding_shown_by_a_later_print_of_its_container_and_mark_holes_from_recorded_marks(tmp_path):
     """The r10 misses.  A: a binding of a literal into a container (``varMap[":status"] = "ready"``) is shown by a later
     row of the pass printing the container, no rebinding between, its record holding ``':status': 'ready'``; a row that

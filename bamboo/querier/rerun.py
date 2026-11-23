@@ -12004,7 +12004,9 @@ class Rerun:
                  "ended": T.Said("the-takers-runs-ended", {
                      "runs": ended, "logs": sorted({p.log.name for p in q.passes if getattr(p, "log", None) is not None})})
                  if ended else ""}
+        facts["unlock"] = self._lock_writers_read(lock, start, end) or T.Said("no-lock-writer-read", {})
         width = self._lock_width(lock, caller)
+        facts["why"] = self._lock_call_unplaced(lock, caller) if width is None else ""
         if width is not None:
             # each refusal within the width of the take before it, each later take past the width after the one before
             last: datetime.datetime | None = None
@@ -12019,6 +12021,72 @@ class Rerun:
             if fits:
                 return T.Said("every-pass-stopped-the-lock-width", {**facts, "width": str(width)})
         return T.Said("every-pass-stopped-the-lock-read", facts)
+
+    def _lock_writers_read(self, lock: str, start: str, end: str) -> T.Said | None:
+        """P55's rest (walk w13's W13-a, NJ-holding-late 2): the writers of the columns the lock's term reads other than
+        the lock itself -- the map's junctions of the columns its read site's clock term tests (Job_Output_Report's
+        lockedBy and lockedTime: unlockJobOutputReport sets lockedTime back at 2348) -- and their runs of the key over
+        the stay: where none ran, no take was undone between the takes, so each lock stood until a later take took it
+        (judgement 3's premises: the records cover the stay, and the writer's runs print the key).  None where no such
+        writer, its logs are not to hand, or the asks are not answered (kept)."""
+        fragment = mapdump.fragment()
+        cols: set[str] = set()
+        for rs in getattr(fragment, "read_sites", None) or []:
+            if _bare(str(rs.owner)) != _bare(lock):
+                continue
+            for ct in getattr(rs, "condition_trees", None) or []:
+                if LK._clock_term(getattr(ct, "tree", None)) is None:
+                    continue
+                stack = [ct.tree]
+                while stack:
+                    node = stack.pop()
+                    stack.extend(getattr(node, "items", None) or [])
+                    if getattr(node, "subject", ""):
+                        cols.add(str(node.subject))
+        writes: dict[str, list[str]] = {}
+        for j in getattr(fragment, "junctions", None) or []:
+            if j.subject in cols and _bare(str(j.owner)) != _bare(lock):
+                writes.setdefault(str(j.owner), []).append(
+                    f"{j.subject} at {', '.join(str(b.line) for b in getattr(j, 'branches', None) or [])}")
+        if not writes:
+            return None
+        files: set[str] = set()
+        for owner in writes:
+            listed = sorted({f for st in getattr(R._prints_of(owner, []), "statements", None) or [] for f in st.log_files})
+            files |= set(self.files_of(owner, listed, []))
+        to_hand = self.logs.names(sorted(files))
+        if not to_hand:
+            return None
+        names = ", ".join(o.rpartition("::")[2].rpartition(".")[2] for o in writes)
+        asking = W.Asking((start, end), None, T.Said("over-the-stay-for-the-lock", {"start": start, "end": end, "lock": names}))
+        runs, missed, _holes = self._ask(self.args.key, to_hand, asking, owners_of(list(writes)), quiet=True)
+        if missed:
+            self._keep_unanswered(missed)
+            return None
+        ran: dict[str, list[str]] = {}
+        for log in to_hand:
+            for run in runs.get(log, []):
+                for owner in writes:
+                    if of_mover(run, owner):
+                        ran.setdefault(owner, []).append(f"{str(run.first)[:23]} on {str(run.machine or '').split('.')[0]}")
+        said = [f"{o.rpartition('::')[2].rpartition('.')[2]} ({'; '.join(w)})" for o, w in writes.items()]
+        if not ran:
+            return T.Said("no-lock-writer-ran", {"writers": said, "logs": sorted(to_hand)})
+        return T.Said("a-lock-writer-ran", {"runs": [f"{o.rpartition('::')[2].rpartition('.')[2]} at {', '.join(sorted(r))}"
+                                                     for o, r in ran.items()]})
+
+    @staticmethod
+    def _lock_call_unplaced(lock: str, caller: str) -> T.Said | str:
+        """P55: why the width is not settled on the way *caller* calls *lock*, where the map says so -- its call into
+        the lock is a stop of the map's (``call_stops``): add_main.py:115 on pin s, "the receiver's class is not
+        declared" (``taskBuffer: Any`` there; the current version declares it, and the map places the call).  '' where
+        the map holds no such stop."""
+        crel = caller.partition("::")[0]
+        name = lock.rpartition("::")[2].rpartition(".")[2]
+        for st in getattr(mapdump.fragment(), "call_stops", None) or []:
+            if str(getattr(st, "file", "")) == crel and str(getattr(st, "callee", "")).rpartition(".")[2] == name:
+                return T.Said("lock-call-unplaced", {"at": f"{st.file}:{st.line}", "reason": st.reason})
+        return ""
 
     def _takers_ended(self, q: Blocked, took: list[tuple[str, str, bool]]) -> list[str]:
         """P55's rest (the investigator's u4 NJ-holding-late 2): after each take of the lock but the last, the run of the
