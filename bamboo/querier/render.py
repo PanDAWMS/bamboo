@@ -1092,6 +1092,17 @@ TEMPLATES: dict[str, str] = {
     "for-a-turn-s-lines-over-the-stay": "for {func}'s turn prints {prints:join=, } over the stay, by the turn's {hole} alone (P107)",
     "turn-print-seen": "{line} in {n} of the {of} passes ({ranges:join=, })",
     "turn-print-none": "{line} in none of them",
+    # P102: a later pass that did not take the row read as the reached write having run
+    "a-later-pass-read-the-write-as-run": ("{n} pass(es) after {old}, the first on {machine} from {first}, did not take "
+                                           "the row, where on the value before the write at {at} by {arms:join=/} "
+                                           "(reached: {where} on {machine_w}) the statement was not surely false then: "
+                                           "that write is read as run, though no print shows it ran -- it is the one "
+                                           "write of the column a print reached there, and it alone puts the turn "
+                                           "between the passes that did not take the row and the one that did (P102) "
+                                           "-- so the statement was surely false for the row to {turn}, and the pass "
+                                           "from {took} took it; premises: no other write of the column there (the "
+                                           "arms named as having not written it), and its other terms held at those "
+                                           "passes as at the take"),
     "turn-prints-asked": ("; why it took that way is in the other prints of its turn of the loop at {loop} "
                           "({prints:join=, }), which hold the turn's {hole} (a value of {columns:join=/}) and "
                           "{values}, not the key: asked of the logs by it ({n} ask(s) kept for a records round) (P14){over}"),

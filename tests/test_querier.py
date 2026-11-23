@@ -17777,7 +17777,29 @@ def test_a_late_mover_took_the_row_at_its_first_pass_after_its_statement_turned(
             answers["m1"] = [p("00:31:00", "00:31:01", "m1"), p("00:35:00", "00:35:02", "m1", key=True)]
             got["between_first"] = walk()
             # false only from after the stay's start: its passes before are not read, nothing asked
-            got["late_start"] = [walk("00:12:00"), logged]
+            got["late_start"] = [walk("00:12:00"), list(logged)]
+            # P102: a write of the clock a print reached at 00:25 (none shows it ran) -- surely false to 00:30 on either
+            # value; a pass from 00:35 did not take the row, which on 00:10 it would have: read as the write having run,
+            # false to 00:45, and the pass from 00:47 took it
+            w25 = TL.Write(D("00:25:00"), D("00:25:00"), D("00:25:00"), TL.REACHED, ("u:1",), "u:2", "m1")
+            tl25 = TL.Timeline(D("00:00:00"), D("01:00:00"), (TL.LOW, D("00:00:00")), (TL.LOW, D("00:00:00")),
+                               (ran, w25), (TL.Opening("x:5", None, None),))
+            r._timeline = lambda subject, q, nulls=False: tl25
+            got["p102_turn"] = spans([r._turn_of([st], q())[0]])
+            answers.update(m1=[p("00:20:00", "00:20:05", "m1"), p("00:47:00", "00:47:02", "m1", key=True)],
+                           m2=[p("00:15:00", "00:15:01", "m2"), p("00:35:00", "00:35:01", "m2")])
+            got["p102"] = walk()
+            got["p102_restored"] = r._timeline("T.modificationTime", q()) is tl25
+            # a pass after the new turn did not take it either: not read, said why
+            answers["m2"] = [p("00:35:00", "00:35:01", "m2"), p("00:46:00", "00:46:01", "m2")]
+            got["p102_after"] = [walk(), [line for line in r.lines if "P102" in line][-1:]]
+            # two writes a print reached before the pass: which ran is not read
+            w27 = TL.Write(D("00:27:00"), D("00:27:00"), D("00:27:00"), TL.REACHED, ("u:1",), "u:2", "m1")
+            tl2 = TL.Timeline(D("00:00:00"), D("01:00:00"), (TL.LOW, D("00:00:00")), (TL.LOW, D("00:00:00")),
+                              (ran, w25, w27), (TL.Opening("x:5", None, None),))
+            r._timeline = lambda subject, q, nulls=False: tl2
+            answers["m2"] = [p("00:35:00", "00:35:01", "m2")]
+            got["p102_two"] = [walk(), [line for line in r.lines if "P102" in line][-1:]]
             print(json.dumps(got, default=str))
             """,
         )
@@ -17808,6 +17830,28 @@ def test_a_late_mover_took_the_row_at_its_first_pass_after_its_statement_turned(
     assert got["asks"] == [["stop", "asks", [["ask-m2", why]]], []], got
     assert got["between_first"] == ["then", []], got
     assert got["late_start"] == [["then", []], []], got
+    # P102: the reached write read as run by the pass that did not take the row; the END from the new turn
+    assert got["p102_turn"] == [["00:10", "00:30"]], got
+    p102 = ("1 pass(es) after 2026-01-01 00:30:00.000, the first on m2 from 2026-01-01 00:35:00.000, did not take the "
+            "row, where on the value before the write at 2026-01-01 00:25:00.000 by u:1 (reached: u:2 on m1) the "
+            "statement was not surely false then: that write is read as run, though no print shows it ran -- it is the "
+            "one write of the column a print reached there, and it alone puts the turn between the passes that did not "
+            "take the row and the one that did (P102) -- so the statement was surely false for the row to 2026-01-01 "
+            "00:45:00.000, and the pass from 2026-01-01 00:47:00.000 took it; premises: no other write of the column "
+            "there (the arms named as having not written it), and its other terms held at those passes as at the take")
+    end102 = ("react took the row at its first pass after react@12 turned for it: e surely false for the row from the "
+              "stay's start 2026-01-01 00:10:00 to 2026-01-01 00:45:00.000, so no pass of it that ended before then took "
+              "it (3 read, on m1, m2); no pass of it began between 2026-01-01 00:45:00.000 and its pass on m1 from "
+              "2026-01-01 00:47:00.000, which took it at 2026-01-01 00:50:00, on the 2 machine(s) its log was asked of "
+              "(db.log@m1, db.log@m2); premises: none of ['x:5'] wrote it; the passes that may have selected the row are "
+              "those whose marks hold the row's l=x, as the rows file holds them; " + p102)
+    assert got["p102"] == [None, [end102]], got
+    assert got["p102_restored"] is True, got
+    assert got["p102_after"][0] == ["then", []], got
+    assert got["p102_after"][1][0].endswith("(with the write at 00:25:00.000 by u:2 read as run, a pass after the turn "
+                                            "still did not take it (P102))"), got
+    assert got["p102_two"][0] == ["then", []], got
+    assert got["p102_two"][1][0].endswith("(2 writes a print reached before it: which ran is not read (P102))"), got
 
 
 def test_a_write_s_count_print_says_whether_it_landed(tmp_path):

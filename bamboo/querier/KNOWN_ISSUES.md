@@ -1469,6 +1469,23 @@ lockedBy is NULL from each JobGenerator pass's unlock (updateTask_JEDI's 1483 at
 06:46:49.944) to the next lock; NT-scouting-late's from 17:45:58.478 to 20:03:00.  *Not read:* which caller's pass ran
 the flush -- every arm writing that value by a flush of the same statement reads the record.
 
+*Changed (P102, 2026-11-23, the investigator's u26a MT-pending-late, as corrected by p102x):* L4 placed the mover's
+turn where every value the column's timeline leaves was surely false: reactivatePendingTasks_JEDI's modificationTime
+term to 12:25:29.556, on 12:05:29.556 and on updateTask_JEDI's write at 12:24:16.063, which a print (1483) reached but
+none shows ran.  A pass on aipanda084 from 12:25:34.335, after that turn, did not take the row, and L4 stopped: "why it
+did not is not read here".  The pass not taking it says the write ran.  Where exactly one write a print reached lies
+between the stay's start and the first pass not taking the row, `Rerun._landed_by_a_later_pass` reads the statement's
+turn twice: with that write dropped it was not surely false at that pass; with it read as run the turn moves on, every
+pass that did not take the row ended before the new turn and the taking pass began after it.  Then the write is read as
+run and L4 ends from the new turn, said as read, not shown: no print shows the write ran (the harness on the first
+form), and the premises are that no other write of the column lies there -- only writes a print reached are counted,
+the open arms named, as L4's END names them, as having not written it -- and that the statement's other terms held at
+those passes as at the take (no print or row is read for it).  Otherwise the not-read line says why: two or more such
+writes (which ran is not read), or a pass after the new turn that still did not take the row.  Measured:
+MT-pending-late (m-Tef6-cut2, x41d) ends: the turn at 12:44:16.063, 141 passes after 12:25:29.556 not taking the
+row (the first on aipanda084), and aipanda091's pass from 12:44:22.864 taking it at 12:44:22.933; in the 57 and
+qo1's sets it is the one run L4 stops at a pass not taking the row.
+
 ## H steps
 
 ### K20. H2 asks a value the history's rows hold over a window, on every machine

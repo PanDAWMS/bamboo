@@ -19239,8 +19239,17 @@ class Rerun:
             self.say(f"  {T.text(said)}")
             premises = [*premises, said]
         if between:
-            self.say(f"  a pass on {at(between[0])} after the turn did not take the row: why it did not is not read here")
-            return self._turned_then(t)
+            landed = self._landed_by_a_later_pass(t, q, start, turn, between, took)
+            if isinstance(landed, str):
+                self.say(f"  a pass on {at(between[0])} after the turn did not take the row: why it did not is not read "
+                         f"here{landed}")
+                return self._turned_then(t)
+            turn, new_words, said = landed
+            words = ", ".join(new_words)
+            self.say(f"  {T.text(said)}")
+            stamp = f"{turn:%Y-%m-%d %H:%M:%S.%f}"[:23]
+            before = [p for p in passes if start <= p[0] and p[1] < turn]
+            premises = [*premises, said]
         if holes:
             self.say(f"  not searched over the turn to the move: {holes}")
             return self._turned_then(t)
@@ -19256,6 +19265,71 @@ class Rerun:
             "machine": took[2].split(".")[0], "first": at(took).partition(" from ")[2], "moved": f"{q.moved}",
             "n": len(read), "logs": read, "premises": premises or ["none"]}))
         return None
+
+    def _landed_by_a_later_pass(self, t: Turned, q: Missed, start: datetime.datetime, turn: datetime.datetime,
+                                between: list, took: tuple | None) -> tuple[datetime.datetime, list[str], T.Said] | str:
+        """P102 (the investigator's u26a MT-pending-late, corrected by p102x): L4 placed the turn where every value the
+        records leave the column was surely false -- reactivatePendingTasks_JEDI's modificationTime term to 12:25:29.556,
+        on 12:05:29.556 and on updateTask_JEDI's write at 12:24:16.063, which a print reached but no print shows ran --
+        and a pass of the mover on aipanda084 from 12:25:34.335, after that turn, did not take the row.  On the value
+        before the reached write the term held then; the pass did not take the row, so (its other terms holding as at
+        the take) the column held the write's value: the write is read as having run, the turn placed again on it
+        (12:44:16.063), and the pass that took the row (12:44:22.864) is the first after it.  Read only where one write
+        a print reached lies between the stay's start and the first pass not taking the row, and with it read as run
+        no pass but the taking one began after the new turn.  The reason it is not read, as a clause, otherwise."""
+        if took is None:
+            return ""
+
+        def leaves(node) -> list:
+            return [x for item in node.items for x in leaves(item)] if node.node in ("any", "all") else [node]
+
+        subjects = sorted({leaf.subject for st in t.took for reading in st.condition_trees
+                           if reading.entry in st.conditions for leaf in leaves(reading.tree)
+                           if leaf.node == "compare" and getattr(leaf, "subject", "")})
+        lines = {subject: self._timeline(subject, q) for subject in subjects}
+        reached = [(subject, w) for subject, tl in lines.items() if tl is not None for w in tl.writes
+                   if w.how == TL.REACHED and start <= w.at < between[0][0]]
+        if len(reached) != 1:
+            return (f" ({len(reached)} writes a print reached before it: which ran is not read (P102))" if reached
+                    else "")
+        subject, write = reached[0]
+        kept = lines[subject]
+        assert kept is not None
+        stub = self.__dict__.get("_timeline")
+        real = self._timeline
+
+        def turn_with(writes: tuple) -> tuple:
+            line = replace(kept, writes=writes)
+
+            def swapped(name: str, q2: Missed, nulls: bool = False) -> TL.Timeline | None:
+                return line if name == subject and not nulls else real(name, q2, nulls)
+
+            self.__dict__["_timeline"] = swapped
+            try:
+                return self._turn_of(t.took, q)
+            finally:
+                if stub is None:
+                    del self.__dict__["_timeline"]
+                else:
+                    self.__dict__["_timeline"] = stub
+
+        # on the value before the write the statement was not surely false at the first pass not taking the row ...
+        unwritten, _, _ = turn_with(tuple(w for w in kept.writes if w is not write))
+        if unwritten is not None and unwritten[1] > between[0][0]:
+            return ""
+        # ... and with it run, every pass that did not take the row ended before the new turn, the taking one after it
+        span, _, words = turn_with(tuple(replace(w, how=TL.RAN) if w is write else w for w in kept.writes))
+        if span is None or span[1] <= turn or span[0] > q.since or took[0] < span[1] or any(
+                p[1] >= span[1] for p in between):
+            return (f" (with the write at {write.at:%H:%M:%S.%f}"[:-3] + f" by {write.where} read as run, a pass after "
+                    "the turn still did not take it (P102))")
+        first = between[0]
+        return span[1], words, T.Said("a-later-pass-read-the-write-as-run", {
+            "machine": first[2].split(".")[0], "first": f"{first[0]:%Y-%m-%d %H:%M:%S.%f}"[:-3],
+            "old": f"{turn:%Y-%m-%d %H:%M:%S.%f}"[:23], "arms": list(write.arms) or [write.where],
+            "at": f"{write.at:%Y-%m-%d %H:%M:%S.%f}"[:-3], "machine_w": write.machine.split(".")[0], "where": write.where,
+            "n": len(between), "turn": f"{span[1]:%Y-%m-%d %H:%M:%S.%f}"[:23],
+            "took": f"{took[0]:%Y-%m-%d %H:%M:%S.%f}"[:-3]})
 
     def _turned_then(self, t: Turned):
         """What L4 reads where it does not answer: *t*'s ``then``."""
