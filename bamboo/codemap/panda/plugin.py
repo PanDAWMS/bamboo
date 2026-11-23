@@ -1120,6 +1120,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 parameters_added,
                 fields_added,
             )
+            # Each print hole naming a column, read to its ways at the print, and whose row each is: the run's own or
+            # another's (insertFilesForDataset_JEDI's masterStatus, the master's row).
+            holed = heldfrom.hole_ways(fragment, values, {module.rel_path: module.tree for module in self._modules})
+            logger.info(
+                "PandaCodeMapPlugin: holes naming a column, their rows: %s",
+                ", ".join(f"{row} {count}" for row, count in holed.most_common()),
+            )
             # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
             # route's statement's.
             routed = heldfrom.route_runs(

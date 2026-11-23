@@ -8116,6 +8116,53 @@ class MapEntry(BaseModel):
     )
 
 
+#: :attr:`HoleRow.row`: the run's own row, another row.
+HOLE_ROW_OWN = "own"
+HOLE_ROW_ANOTHER = "another"
+#: :attr:`HoleRow.value`: as the rows' statement fetched it; as the object holds it at the print.
+HOLE_VALUE_READ = "read"
+HOLE_VALUE_HELD = "held"
+
+
+class HoleRow(BaseModel):
+    """Whose row a print hole's value is, for one of its sources (:attr:`SkeletonHole.rows`): the run's own -- the row
+    the run's key names -- or another's, and whether the value is as a statement read it or as an object holds it.
+
+    insertFilesForDataset_JEDI prints ``masterStatus`` under the run keyed ``datasetSpec.jediTaskID`` /
+    ``datasetSpec.datasetID``: the statement at 1142 picks its rows by ``datasetID=:datasetID`` filled with
+    ``datasetSpec.masterID``, so the value is another row's (``by`` "datasetID <- JediDatasetSpec.masterID"), as
+    read; ``datasetSpec.status`` at 1212 is the run's own row's field, as held -- what the next write puts.
+    """
+
+    line: int = Field(description="The source's line (:attr:`KeySource.line`): the fetch, or the object's binding.")
+    site: int = Field(default=0, description="For a row's column, the line of the statement that read the rows.")
+    column: str = Field(
+        description="The source's column (``jedi_datasets.status``), or the object's field (``JediDatasetSpec.status``)."
+    )
+    row: str = Field(
+        default="",
+        description=(
+            f"``{HOLE_ROW_OWN}`` -- every column of the run's key of the rows' class is picked by the run key's own "
+            "expression, as the function fills the bind, nothing binding its root again: of a key expression's "
+            "columns, those naming the table's rows (its key less its dated columns) where there are any; "
+            f"``{HOLE_ROW_ANOTHER}`` -- a column of it is picked by another value, or the rows are another table's "
+            "(*by*); empty where not read (*why*)."
+        ),
+    )
+    by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "For another row, how: each key column picked otherwise (``datasetID <- JediDatasetSpec.masterID``), or "
+            "``table JEDI_Tasks``."
+        ),
+    )
+    value: str = Field(
+        default="",
+        description=f"``{HOLE_VALUE_READ}`` for a row's column, ``{HOLE_VALUE_HELD}`` for an object's field.",
+    )
+    why: str = Field(default="", description="Why *row* is empty: the first rule that did not hold.")
+
+
 class SkeletonHole(BaseModel):
     """One hole of a printed line, and the expression the source fills it with.
 
@@ -8232,6 +8279,25 @@ class SkeletonHole(BaseModel):
             "Where the hole prints a select item that is a column's ``MAX`` or ``MIN`` over a ``GROUP BY`` (the one "
             "aggregate its stops carry, :attr:`KeyStop.aggregate`): copyArchive's ``maxModTime={maxModificationTime}``, "
             "``MAX(JobSpec.creationTime)`` by ``JobSpec.jobDefinitionID``, ...  Not among *columns*: no row holds it."
+        ),
+    )
+    sources: list["HeldSource"] = Field(
+        default_factory=list,
+        description=(
+            "For a hole naming a column (*columns*), the ways of its value read at the statement printing it, as a "
+            "run key's are where the run binds its logger (:attr:`RunKey.sources`, "
+            ":func:`bamboo.codemap.panda.heldfrom.hole_ways`): insertFilesForDataset_JEDI's ``masterStatus`` at 1145 "
+            "is ``None`` from 1137 or the ``jedi_datasets.status`` of the rows the statement at 1142 reads."
+        ),
+    )
+    way_stops: list[KeyStop] = Field(
+        default_factory=list, description="Each way of the value at the print not read to its end (as *sources*)."
+    )
+    rows: list[HoleRow] = Field(
+        default_factory=list,
+        description=(
+            "Whose row each of *sources* that is a row's column or an object's field holds, against the runs the "
+            "statement prints through (:class:`HoleRow`)."
         ),
     )
 

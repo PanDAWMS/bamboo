@@ -3377,3 +3377,445 @@ def test_a_value_s_need_is_owned_by_the_function_it_was_read_in_and_its_paramete
         (NEEDS_PROXY, "unlockJobOutputReport", "panda_id"),
     ]
     assert amount.need_owners == {"unlockJobOutputReport.lock_offset": f"{NEEDS_PROXY}::unlockJobOutputReport"}
+
+
+#: insertFilesForDataset_JEDI's shape (pin s 1137-1146, 715-736): a run keyed by the dataset's jediTaskID / datasetID;
+#: the master's status read by a statement whose datasetID is the dataset's masterID; the dataset's own row read by its
+#: own datasetID; the object's status printed as held.
+HOLES_PROXY = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+HOLES_SOURCES = {
+    "pandaserver/taskbuffer/JediDatasetSpec.py": """
+class JediDatasetSpec(object):
+    _attributes = ("jediTaskID", "datasetID", "masterID", "status")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def isMaster(self):
+        return self.masterID is None
+""",
+    HOLES_PROXY: """
+from pandaserver.taskbuffer.JediDatasetSpec import JediDatasetSpec
+
+
+class TaskComplexModule:
+    def insertFilesForDataset_JEDI(self, datasetSpec: JediDatasetSpec):
+        comment = " /* JediDBProxy.insertFilesForDataset_JEDI */"
+        tmpLog = LogWrapper(_logger, f"<jediTaskID={datasetSpec.jediTaskID} datasetID={datasetSpec.datasetID}>")  # RUN
+        sqlDs = "SELECT status FROM ATLAS_PANDA.JEDI_Datasets WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+        sqlMS = "SELECT status FROM ATLAS_PANDA.JEDI_Datasets WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+        masterStatus = None
+        if not datasetSpec.isMaster():
+            varMap = {}
+            varMap[":jediTaskID"] = datasetSpec.jediTaskID
+            varMap[":datasetID"] = datasetSpec.masterID
+            self.cur.execute(sqlMS + comment, varMap)  # MASTER
+            resMS = self.cur.fetchone()
+            (masterStatus,) = resMS
+        tmpLog.debug(f"masterStatus={masterStatus}")  # PRINT_MS
+        varMap = {}
+        varMap[":jediTaskID"] = datasetSpec.jediTaskID
+        varMap[":datasetID"] = datasetSpec.datasetID
+        self.cur.execute(sqlDs + comment, varMap)  # OWN
+        resDs = self.cur.fetchone()
+        oldDsStatus = resDs[0]
+        tmpLog.debug(f"oldDsStatus={oldDsStatus} status={datasetSpec.status}")  # PRINT_DS
+""",
+}
+
+
+def test_a_print_hole_says_whether_its_value_is_the_run_s_own_row_or_another_s(tmp_path):
+    """BH: insertFilesForDataset_JEDI's run is keyed by the dataset's jediTaskID / datasetID.  ``masterStatus`` is the
+    status of the rows a statement picks by ``datasetID`` = the dataset's masterID -- another row, as read (or None
+    from the master's own branch); ``oldDsStatus`` is its own row's, as read; ``datasetSpec.status`` its own row's
+    field, as held.  The key terms are KeyFrom records as the build writes them (owner spelled without the class)."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+
+    modules = []
+    for rel, text in HOLES_SOURCES.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    line = {
+        marker: _line(HOLES_PROXY, marker, HOLES_SOURCES) for marker in ("RUN", "MASTER", "PRINT_MS", "OWN", "PRINT_DS")
+    }
+    owner = f"{HOLES_PROXY}::TaskComplexModule.insertFilesForDataset_JEDI"
+    bare = f"{HOLES_PROXY}::insertFilesForDataset_JEDI"
+
+    def term(at: str, column: str, attr: str) -> KeyFrom:
+        return KeyFrom(
+            owner=bare,
+            file=HOLES_PROXY,
+            statement=line[at],
+            table="JEDI_Datasets",
+            term=f"{column}=:{column}",
+            reads=True,
+            attr=f"JediDatasetSpec.{column}",
+            sources=[KeySource(kind="parameter", line=line[at] - 1, name="datasetSpec", attr=attr)],
+        )
+
+    run = RunStart(
+        line=line["RUN"],
+        at=owner,
+        logger="tmpLog",
+        builder="LogWrapper",
+        mark="<jediTaskID={} datasetID={}>",
+        key=[
+            RunKey(expression="datasetSpec.jediTaskID", columns=["JediDatasetSpec.jediTaskID"]),
+            RunKey(expression="datasetSpec.datasetID", columns=["JediDatasetSpec.datasetID"]),
+        ],
+    )
+    holes = {
+        "masterStatus": SkeletonHole(expression="masterStatus", prints="x", columns=["JediDatasetSpec.status"]),
+        "oldDsStatus": SkeletonHole(expression="oldDsStatus", prints="x", columns=["JediDatasetSpec.status"]),
+        "datasetSpec.status": SkeletonHole(expression="datasetSpec.status", prints="x", columns=["JediDatasetSpec.status"]),
+    }
+    statements = [
+        SimpleNamespace(line=line["PRINT_MS"], runs=[run.line], handed_runs=[], rows=[SimpleNamespace(holes=[holes["masterStatus"]])]),
+        SimpleNamespace(
+            line=line["PRINT_DS"],
+            runs=[run.line],
+            handed_runs=[],
+            rows=[SimpleNamespace(holes=[holes["oldDsStatus"], holes["datasetSpec.status"]])],
+        ),
+    ]
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=owner, runs=[run], statements=statements)],
+        key_froms=[
+            term("MASTER", "jediTaskID", "JediDatasetSpec.jediTaskID"),
+            term("MASTER", "datasetID", "JediDatasetSpec.masterID"),
+            term("OWN", "jediTaskID", "JediDatasetSpec.jediTaskID"),
+            term("OWN", "datasetID", "JediDatasetSpec.datasetID"),
+        ],
+        entities=[SimpleNamespace(name="panda:JEDI_Datasets", tables=["ATLAS_PANDA.JEDI_Datasets"], spec_class="JediDatasetSpec")],
+    )
+    schema = {"jedi_datasets": frozenset({"jeditaskid", "datasetid", "masterid", "status"})}
+    with (
+        sql.across_calls(calls),
+        sqltext.with_schema(schema, {"jedi_datasets": frozenset({"jeditaskid", "datasetid"})}, {}),
+    ):
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        attributor.learn_table_classes(modules)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
+
+    master = holes["masterStatus"]
+    assert {(one.kind, one.column, one.site_line) for one in master.sources} >= {
+        ("rows", "jedi_datasets.status", line["MASTER"])
+    }
+    assert "constant" in {one.kind for one in master.sources}
+    assert [(one.row, one.by, one.value, one.site) for one in master.rows] == [
+        ("another", ["datasetID <- JediDatasetSpec.masterID"], "read", line["MASTER"])
+    ]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["oldDsStatus"].rows] == [
+        ("own", [], "read", line["OWN"])
+    ]
+    assert [(one.row, one.value, one.column) for one in holes["datasetSpec.status"].rows] == [
+        ("own", "held", "JediDatasetSpec.status")
+    ]
+    assert said == {"another": 1, "own": 2}
+
+
+RETRY_TASKS = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+RETRY_JOBS = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+RETRY_SOURCES = {
+    "pandaserver/taskbuffer/JediTaskSpec.py": """
+class JediTaskSpec(object):
+    _attributes = ("jediTaskID", "parent_tid", "vo", "prodSourceLabel", "status", "oldStatus")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+""",
+    "pandaserver/taskbuffer/JobSpec.py": """
+class JobSpec(object):
+    _attributes = ("PandaID", "jobStatus", "attemptNr")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            attr = self._attributes[i]
+            val = values[i]
+            object.__setattr__(self, attr, val)
+
+    @classmethod
+    def columnNames(cls):
+        ret = ""
+        for attr in cls._attributes:
+            if ret != "":
+                ret += ","
+            ret += attr
+        return ret
+""",
+    RETRY_TASKS: """
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+
+class TaskComplexModule:
+    def getTasksToBeFinished_JEDI(self, vo, prodSourceLabel, pid):
+        comment = " /* JediDBProxy.getTasksToBeFinished_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel} pid={pid}")  # RUN_F
+        sqlRT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:vo AND prodSourceLabel=:prodSourceLabel "
+        varMap = {}
+        varMap[":vo"] = vo
+        varMap[":prodSourceLabel"] = prodSourceLabel
+        self.cur.execute(sqlRT + comment, varMap)  # SELECT_F
+        resList = self.cur.fetchall()
+        for jediTaskID, taskStatus in resList:
+            tmpLog.debug(f"skip locked jediTaskID={jediTaskID}")  # PRINT_F
+
+    def retryTask_JEDI(self, jediTaskID, commStr):
+        comment = " /* JediDBProxy.retryTask_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"jediTaskID={jediTaskID}")  # RUN_T
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        sqlTK = "SELECT status,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID FOR UPDATE "
+        self.cur.execute(sqlTK + comment, varMap)  # SELECT_T
+        resTK = self.cur.fetchone()
+        taskStatus, taskOldStatus = resTK
+        tmpLog.debug(f"oldStatus={taskOldStatus}")  # PRINT_T
+""",
+    RETRY_JOBS: """
+from pandaserver.taskbuffer.JobSpec import JobSpec
+
+
+class JobComplexModule:
+    def retryJob(self, pandaID, param):
+        comment = " /* DBProxy.retryJob */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={pandaID}")  # RUN_J
+        sql1 = f"SELECT {JobSpec.columnNames()} FROM ATLAS_PANDA.jobsActive4 "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        self.cur.execute(sql1 + comment, varMap)  # SELECT_J
+        res = self.cur.fetchall()
+        job = JobSpec()
+        job.pack(res[0])
+        tmp_log.debug(f"bad attemptNr job.{job.attemptNr}")  # PRINT_J
+""",
+}
+
+
+def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_columns_naming_the_rows(tmp_path):
+    """BH v3, the records as the build writes them on pins s and d.  retryTask_JEDI's run key ``jediTaskID`` is
+    compared with JediTaskSpec.parent_tid too, a column naming a task's children: its select by
+    ``jediTaskID=:jediTaskID`` is the run's own row -- of the key's columns of JEDI_Tasks, the one its key holds is
+    read -- and the bind's source through calls (retryChildTasks_JEDI's rows handing ``jediTaskID``) is the caller's,
+    not another value here.  retryJob's select at its key carries an object record at its line (``job``, packed from
+    it and persisted later: ``PandaID=job.PandaID``, no source), not a term of the read.  getTasksToBeFinished_JEDI's
+    run is keyed by what selects its rows (vo, prodSourceLabel): every column of it is read."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+
+    modules = []
+    for rel, text in RETRY_SOURCES.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    line = {
+        marker: _line(RETRY_TASKS, marker, RETRY_SOURCES)
+        for marker in ("RUN_F", "SELECT_F", "PRINT_F", "RUN_T", "SELECT_T", "PRINT_T")
+    } | {marker: _line(RETRY_JOBS, marker, RETRY_SOURCES) for marker in ("RUN_J", "SELECT_J", "PRINT_J")}
+    finished = f"{RETRY_TASKS}::TaskComplexModule.getTasksToBeFinished_JEDI"
+    task = f"{RETRY_TASKS}::TaskComplexModule.retryTask_JEDI"
+    job = f"{RETRY_JOBS}::JobComplexModule.retryJob"
+
+    def parameter(file: str, function: str, assigned: int, name: str, defined: int) -> KeySource:
+        return KeySource(
+            kind="parameter", line=assigned, name=name, site_owner=f"{file}::{function}", site_line=defined, paths=["()"]
+        )
+
+    runs = {
+        "F": RunStart(
+            line=line["RUN_F"],
+            at=finished,
+            logger="tmpLog",
+            builder="create_tagged_logger",
+            mark="vo={} label={} pid={}",
+            key=[
+                RunKey(expression="vo", parameter="getTasksToBeFinished_JEDI.vo", columns=["JediTaskSpec.vo"]),
+                RunKey(
+                    expression="prodSourceLabel",
+                    parameter="getTasksToBeFinished_JEDI.prodSourceLabel",
+                    columns=["JediTaskSpec.prodSourceLabel"],
+                ),
+                RunKey(expression="pid", parameter="getTasksToBeFinished_JEDI.pid", columns=["PostProcessor.pid"]),
+            ],
+        ),
+        "T": RunStart(
+            line=line["RUN_T"],
+            at=task,
+            logger="tmpLog",
+            builder="create_tagged_logger",
+            mark="jediTaskID={}",
+            key=[
+                RunKey(
+                    expression="jediTaskID",
+                    parameter="retryTask_JEDI.jediTaskID",
+                    columns=[
+                        "JediDatasetSpec.jediTaskID",
+                        "JediFileSpec.jediTaskID",
+                        "JediTaskSpec.jediTaskID",
+                        "JediTaskSpec.parent_tid",
+                        "JobSpec.jediTaskID",
+                    ],
+                )
+            ],
+        ),
+        "J": RunStart(
+            line=line["RUN_J"],
+            at=job,
+            logger="tmp_log",
+            builder="create_tagged_logger",
+            mark="PandaID={}",
+            key=[
+                RunKey(
+                    expression="pandaID",
+                    parameter="retryJob.pandaID",
+                    columns=["FileSpec.PandaID", "JediFileSpec.PandaID", "JobSpec.PandaID"],
+                )
+            ],
+        ),
+    }
+    holes = {
+        "F": SkeletonHole(expression="jediTaskID", prints="x", columns=["JediTaskSpec.jediTaskID"]),
+        "T": SkeletonHole(expression="taskOldStatus", prints="x", columns=["JediTaskSpec.oldStatus"]),
+        "J": SkeletonHole(expression="job.attemptNr", prints="x", columns=["JobSpec.attemptNr"]),
+    }
+    nodes = [
+        SimpleNamespace(
+            owner=owner,
+            runs=[runs[one]],
+            statements=[
+                SimpleNamespace(line=line[f"PRINT_{one}"], runs=[runs[one].line], handed_runs=[], rows=[SimpleNamespace(holes=[holes[one]])])
+            ],
+        )
+        for one, owner in (("F", finished), ("T", task), ("J", job))
+    ]
+    key_froms = [
+        KeyFrom(
+            owner=f"{RETRY_TASKS}::getTasksToBeFinished_JEDI",
+            file=RETRY_TASKS,
+            statement=line["SELECT_F"],
+            table="JEDI_Tasks",
+            term=f"{column}=:{column}",
+            reads=True,
+            attr=f"JediTaskSpec.{column}",
+            sources=[parameter(RETRY_TASKS, "getTasksToBeFinished_JEDI", line["SELECT_F"] - back, column, line["RUN_F"] - 2)],
+        )
+        for column, back in (("vo", 2), ("prodSourceLabel", 1))
+    ] + [
+        KeyFrom(
+            owner=f"{RETRY_TASKS}::retryTask_JEDI",
+            file=RETRY_TASKS,
+            statement=line["SELECT_T"],
+            table="JEDI_Tasks",
+            term="jediTaskID=:jediTaskID",
+            reads=True,
+            attr="JediTaskSpec.jediTaskID",
+            sources=[
+                parameter(RETRY_TASKS, "retryTask_JEDI", line["SELECT_T"] - 2, "jediTaskID", line["RUN_T"] - 2),
+                KeySource(
+                    kind="rows",
+                    line=line["SELECT_T"] - 2,
+                    name=f"panda:{RETRY_TASKS}::retryChildTasks_JEDI@5471",
+                    site_owner=f"{RETRY_TASKS}::retryChildTasks_JEDI",
+                    site_line=5471,
+                    paths=["()"],
+                    column="jedi_tasks.jeditaskid",
+                    attr="JediTaskSpec.jediTaskID",
+                    via=[f"{RETRY_TASKS}:5508"],
+                ),
+            ],
+        ),
+        KeyFrom(
+            owner=f"{RETRY_JOBS}::retryJob",
+            file=RETRY_JOBS,
+            statement=line["SELECT_J"],
+            table="jobsActive4",
+            term="PandaID=job.PandaID",
+            attr="JobSpec.PandaID",
+            object="job",
+            takes="all",
+            new_row=True,
+            new_row_by="sequence",
+            new_row_line=line["SELECT_J"],
+        ),
+        KeyFrom(
+            owner=f"{RETRY_JOBS}::retryJob",
+            file=RETRY_JOBS,
+            statement=line["SELECT_J"],
+            table="jobsActive4",
+            term="PandaID=:PandaID",
+            reads=True,
+            attr="JobSpec.PandaID",
+            sources=[
+                parameter(RETRY_JOBS, "retryJob", line["SELECT_J"] - 1, "pandaID", line["RUN_J"] - 2),
+                KeySource(
+                    kind="rows",
+                    line=line["SELECT_J"] - 1,
+                    name="panda:pandaserver/daemons/scripts/copyArchive.py::main@696",
+                    site_owner="pandaserver/daemons/scripts/copyArchive.py::main",
+                    site_line=696,
+                    paths=["()"],
+                    column="jobsactive4.pandaid",
+                    attr="JobSpec.PandaID",
+                    via=["pandaserver/daemons/scripts/copyArchive.py:704", "pandaserver/taskbuffer/TaskBuffer.py:823"],
+                ),
+            ],
+        ),
+    ]
+    fragment = SimpleNamespace(
+        function_prints=nodes,
+        key_froms=key_froms,
+        entities=[
+            SimpleNamespace(name="panda:JEDI_Tasks", tables=["ATLAS_PANDA.JEDI_Tasks"], spec_class="JediTaskSpec"),
+            SimpleNamespace(name="panda:jobsActive4", tables=["ATLAS_PANDA.jobsActive4"], spec_class="JobSpec"),
+        ],
+    )
+    schema = {
+        "jedi_tasks": frozenset({"jeditaskid", "parent_tid", "vo", "prodsourcelabel", "status", "oldstatus"}),
+        "jobsactive4": frozenset({"pandaid", "jobstatus", "attemptnr"}),
+    }
+    with (
+        sql.across_calls(calls),
+        sqltext.with_schema(schema, {"jedi_tasks": frozenset({"jeditaskid"}), "jobsactive4": frozenset({"pandaid"})}, {}),
+    ):
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        attributor.learn_table_classes(modules)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
+
+    assert [(one.row, one.by, one.value, one.site) for one in holes["F"].rows] == [("own", [], "read", line["SELECT_F"])]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["T"].rows] == [("own", [], "read", line["SELECT_T"])]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["J"].rows] == [("own", [], "read", line["SELECT_J"])]
+    assert said == {"own": 3}

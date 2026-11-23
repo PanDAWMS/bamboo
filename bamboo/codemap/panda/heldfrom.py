@@ -81,6 +81,10 @@ from bamboo.codemap.models import (
     FIELD_CLASS,
     FIELD_ROW,
     FIELD_SETATTR,
+    HOLE_ROW_ANOTHER,
+    HOLE_ROW_OWN,
+    HOLE_VALUE_HELD,
+    HOLE_VALUE_READ,
     KEY_ATTRIBUTE,
     KEY_CALL,
     KEY_COLUMN_TEXTS,
@@ -122,6 +126,7 @@ from bamboo.codemap.models import (
     HeldPrinted,
     HeldSource,
     HeldThrough,
+    HoleRow,
     JunctionNode,
     KeyFrom,
     KeySource,
@@ -6174,6 +6179,186 @@ def run_key_ways(
         )
         fragment.field_froms = sorted([*fragment.field_froms, *fields], key=lambda one: (one.owner, one.field))
     return found, len(parameters), len(fields)
+
+
+#: A key term of a statement's text: ``datasetID=:datasetID``, ``tab.datasetID = :datasetID``.
+_KEY_TERM = re.compile(r"^\s*(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)\s*=")
+
+
+def hole_ways(fragment: MapFragment, reader: Optional[_Reader], trees: dict[str, ast.AST]) -> collections.Counter:
+    """Fill each :attr:`~bamboo.codemap.models.SkeletonHole.sources` and ``way_stops`` of a hole naming a column --
+    its expression read at the statement printing it, by the reader the run keys were read with (:func:`run_key_ways`;
+    the records the ways reach are not read on: no ParameterFrom or FieldFrom is added) -- and its
+    :attr:`~bamboo.codemap.models.SkeletonHole.rows` (:func:`_hole_rows`).  Returns the count of each row said."""
+    from bamboo.codemap.objects import table_classes
+
+    said: collections.Counter = collections.Counter()
+    if reader is None:
+        return said
+    classes = table_classes(fragment.entities)
+    # A read statement's key terms (:attr:`KeyFrom.reads`) by its file and line -- not the record of an object a
+    # write persists that is placed at the same line (retryJob's ``job``, packed from its select at 3927 on pin d:
+    # ``PandaID=job.PandaID``, no source); a KeyFrom's owner is spelled without the class (``file::name``).
+    terms: dict[tuple[str, int], list[KeyFrom]] = collections.defaultdict(list)
+    for one in fragment.key_froms:
+        if one.reads:
+            terms[(one.owner.partition("::")[0], one.statement)].append(one)
+    functions: dict[str, list[ast.AST]] = {}
+    for node in fragment.function_prints:
+        file = node.owner.partition("::")[0]
+        tree = trees.get(file)
+        if tree is None:
+            continue
+        if file not in functions:
+            functions[file] = [one for one in walk(tree) if isinstance(one, _FUNCTIONS)]
+        runs = {run.line: run for run in node.runs}
+        for statement in node.statements:
+            for row in statement.rows:
+                for hole in row.holes:
+                    if not hole.columns or not hole.expression:
+                        continue
+                    line = hole.line or statement.line
+                    func = _function_holding(functions[file], line)
+                    site = _statement_holding(func, line) if func is not None else None
+                    if func is None or site is None:
+                        continue
+                    try:
+                        expr = _hole_node(site, hole.expression)
+                    except SyntaxError:
+                        continue
+                    hole.sources, hole.way_stops = _said(reader._safely(expr, site, file, func))
+                    printed = [runs[one] for one in statement.runs if one in runs]
+                    hole.rows = _hole_rows(hole.sources, printed, bool(statement.handed_runs), file, func, terms, classes)
+                    said.update(one.row or f"'' {one.why.split(' ')[0]}" for one in hole.rows)
+    return said
+
+
+def _hole_rows(
+    sources: list[HeldSource],
+    runs: list[RunStart],
+    handed: bool,
+    file: str,
+    func: ast.AST,
+    terms: dict[tuple[str, int], list[KeyFrom]],
+    classes: dict[str, Optional[str]],
+) -> list[HoleRow]:
+    """:attr:`~bamboo.codemap.models.SkeletonHole.rows` of a hole whose value has *sources*, printed through *runs*
+    (the function's own; *handed*: a run of a logger the function is handed too).  A rows source's statement is read
+    by its key terms (*terms*: a read statement's KeyFroms, by its file and line), read where the statement is in
+    *func* of *file*, against each run key's expression of the rows' class (*classes*: a table's spec class); an
+    object's field by its root against the run key's."""
+    found: list[HoleRow] = []
+    for source in sources:
+        if source.kind == "rows" and source.column:
+            held = HoleRow(line=source.line or 0, site=source.site_line or 0, column=source.column, value=HOLE_VALUE_READ)
+            verdicts = [_rows_row(source, run, file, func, terms, classes) for run in runs]
+        elif source.kind in ("parameter", "object") and len(source.steps) == 1 and source.steps[0].startswith("."):
+            held = HoleRow(line=source.line or 0, column=source.steps[0][1:], value=HOLE_VALUE_HELD)
+            verdicts = [_field_row(source, run, func) for run in runs]
+        else:
+            continue
+        if not runs:
+            verdicts = [("", [], "a handed run" if handed else "no run")]
+        elif handed:
+            verdicts.append(("", [], "a handed run"))
+        if len({(row, tuple(by), why) for row, by, why in verdicts}) > 1:
+            held.why = "runs differ"
+        else:
+            held.row, held.by, held.why = verdicts[0][0], list(verdicts[0][1]), verdicts[0][2]
+        if held.value == HOLE_VALUE_HELD and held.row == HOLE_ROW_OWN:
+            held.column = f"{_key_class(runs, source.name)}.{held.column}"
+        found.append(held)
+    return found
+
+
+def _key_class(runs: list[RunStart], root: str) -> str:
+    """The class of the first run key column whose expression's root is *root*."""
+    for run in runs:
+        for key in run.key:
+            if _root(key.expression) == root:
+                for column in key.columns:
+                    return column.partition(".")[0]
+    return ""
+
+
+def _root(expression: str) -> str:
+    return re.split(r"[.\[(]", expression, maxsplit=1)[0]
+
+
+def _bound_once(func: ast.AST, name: str) -> bool:
+    """Whether *name* has at most one binding in *func* of its own (a parameter never bound again has none)."""
+    return len([one for one in pathcond.bindings(func, name) if not one.nested]) <= 1
+
+
+def _rows_row(
+    source: HeldSource,
+    run: RunStart,
+    file: str,
+    func: ast.AST,
+    terms: dict[tuple[str, int], list[KeyFrom]],
+    classes: dict[str, Optional[str]],
+) -> tuple[str, list[str], str]:
+    """``(row, by, why)`` of a rows *source* against *run*: the rows' statement must be in *func* of *file* (one
+    read in a callee picks its rows by the callee's names)."""
+    line = source.site_line or 0
+    if source.site_owner.partition("::")[0] != file or not (
+        func.lineno <= line <= (func.end_lineno or func.lineno)  # type: ignore[attr-defined]
+    ):
+        return "", [], f"rows read in {source.site_owner.rpartition('::')[2]}"
+    statement = terms.get((file, line), [])
+    if not statement:
+        return "", [], f"no key term at {source.site_line}"
+    table = statement[0].table
+    held_class = classes.get(table.rpartition(".")[2].lower())
+    # Each key expression's columns of the rows' class: of them, those naming the table's rows where there are any
+    # (:func:`sqltext.table_identity`) -- retryTask_JEDI's jediTaskID is compared with JediTaskSpec.parent_tid too, a
+    # column naming a task's children, not its row; all of them for a key selecting its rows by what they hold
+    # (getTasksToBeFinished_JEDI's vo and prodSourceLabel).
+    identity = sqltext.table_identity(table.rpartition(".")[2])
+    mine: list[tuple[str, str]] = []
+    for key in run.key:
+        columns = [column for column in key.columns if held_class and column.partition(".")[0] == held_class]
+        naming = [column for column in columns if column.partition(".")[2].lower() in identity]
+        mine += [(key.expression, column) for column in naming or columns if key.expression]
+    if not mine:
+        return HOLE_ROW_ANOTHER, [f"table {table}"], ""
+    by: list[str] = []
+    for expression, column in mine:
+        name = column.partition(".")[2]
+        root = _root(expression)
+        field = expression[len(root) :].removeprefix(".")
+        if not re.fullmatch(r"\w*", field):
+            return "", [], f"a chain key {expression}"
+        if not _bound_once(func, root):
+            return "", [], f"{root} bound again"
+        filling = [
+            one
+            for one in statement
+            if (matched := _KEY_TERM.match(one.term)) is not None and matched.group(1).lower() == name.lower()
+        ]
+        if not filling:
+            return "", [], f"no term on {name}"
+        for term in filling:
+            # The bind's values in the function itself: a source through calls (*via*) is where a caller's value
+            # came from -- retryJob's ``pandaID`` is the PandaID copyArchive's rows hand it -- not another value here.
+            local = [fill for fill in term.sources if not fill.via]
+            for fill in local:
+                # The key's own expression: its root, and its field -- or none, a bare name (``dataset``).
+                if fill.name != root or fill.attr.partition(".")[2] != field:
+                    by.append(f"{name} <- {fill.attr or fill.name}")
+            if not local:
+                return "", [], f"{name} filled by no read value"
+    if by:
+        return HOLE_ROW_ANOTHER, sorted(set(by)), ""
+    return HOLE_ROW_OWN, [], ""
+
+
+def _field_row(source: HeldSource, run: RunStart, func: ast.AST) -> tuple[str, list[str], str]:
+    """``(row, by, why)`` of an object's field *source* against *run*: the run key's own object, or not read."""
+    roots = {_root(key.expression) for key in run.key if key.expression and key.columns}
+    if source.name in roots and _bound_once(func, source.name):
+        return HOLE_ROW_OWN, [], ""
+    return "", [], f"held by {source.name}"
 
 
 def route_runs(fragment: MapFragment, trees: dict[str, ast.AST], calls: Optional[Calls]) -> collections.Counter:
