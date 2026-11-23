@@ -575,9 +575,9 @@ def test_a_loop_over_a_value_known_as_a_dict_takes_its_keys_not_what_its_values_
     """``get_sites_with_data``'s shape: ``replica_availability_info[tmp_rse] = {...}`` puts a dict under a key that is
     not a constant, so its value sits at ``[*]``, where a list's element sits too; ``for tmp_rse in
     replica_availability_info`` read the dict put as ``tmp_rse`` -- its ``False`` / ``True`` and its key ``'flag'``.
-    A loop over a value known as a dict (the path carry's ``_is_dict``) takes its keys alone: a put's key is kept as
-    its spelling only, so ``rse`` is the empty dict's element, a value no way reaches; a dict literal's keys are
-    ``'x'`` and ``'y'``, not its values too; a list's elements are as before."""
+    A loop over a value known as a dict (the path carry's ``_is_dict``) takes its keys alone: a key of the dict made
+    empty is what its put was keyed by -- ``rse``, each pair's first of what ``listDatasetReplicas`` returns, a call
+    outside --; a dict literal's keys are ``'x'`` and ``'y'``, not its values too; a list's elements are as before."""
     arms = tuple(("extractCommon", f"R{n}") for n in (1, 2, 3))
     fragment = _build(tmp_path, DICT_KEYS, arms)
 
@@ -592,7 +592,7 @@ def test_a_loop_over_a_value_known_as_a_dict_takes_its_keys_not_what_its_values_
             for one in guard.sources
         }
 
-    assert held("T1", "rse") == {("unknown", "{}", ("[*]",), ())}
+    assert held("T1", "rse") == {("unknown", "ddm_if.listDatasetReplicas[*][0]", (), ())}
     assert held("T2", "name") == {
         ("constant", "'x'", (), ()),
         ("constant", "'y'", (), ()),

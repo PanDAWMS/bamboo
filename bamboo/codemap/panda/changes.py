@@ -203,6 +203,10 @@ class ObjectChange(NamedTuple):
     #: The key as the source spells it where *key* is :data:`EVERY` for one not a literal: ``userName`` for
     #: ``d.setdefault(userName, set())``, ``k`` for ``d[k] = v``.
     key_text: str = ""
+    #: The key a put puts under, as an expression for a reader to read there: ``uid`` of ``d.setdefault(uid, {})``,
+    #: ``k`` of ``d[k] = v``, a dict literal's key handed to ``update``; on a change inside a part, the key of an item
+    #: stored right inside the part (``idx`` of ``m[d][idx] = []``).  ``None`` where none is spelled.
+    key_value: Optional[ast.expr] = None
 
 
 class _Follow(NamedTuple):
@@ -1583,6 +1587,7 @@ class _Reading:
                 call,
                 None if on_object else _first_step(called.value, holds),
                 callfacts.library_method(library, called.attr),
+                deep=not on_object and not _one_below(called.value, holds),
             )
         if not (handed and isinstance(called, ast.Attribute) and not on_object):
             return found
@@ -1847,21 +1852,50 @@ def _target_change(
     part = _as_part(here.value, holds)
     if part is not None:
         # Through a name bound to a part: inside that part, as ``impl.taskSpec.status = ...`` is.
+        under = _item_under(statement, target, here.value) if _one_below(here.value, holds) else None
         return ObjectChange(
-            file, statement.lineno, CHANGE_INNER, _part_step(part, holds), ast.unparse(target), func=func
+            file,
+            statement.lineno,
+            CHANGE_INNER,
+            _part_step(part, holds),
+            ast.unparse(target),
+            func=func,
+            key_value=under,
         )
     key, line = _step(here), statement.lineno
     if here is not target:
         return ObjectChange(
-            file, line, CHANGE_INNER, key, ast.unparse(target), func=func
+            file, line, CHANGE_INNER, key, ast.unparse(target), func=func, key_value=_item_under(statement, target, here)
         )
     spelled = _key_text(here)
     if isinstance(statement, ast.Delete):
         return ObjectChange(file, line, CHANGE_DELETE, key, func=func, key_text=spelled)
+    under = here.slice if isinstance(here, ast.Subscript) and not isinstance(here.slice, ast.Slice) else None
     if isinstance(statement, ast.AugAssign):
-        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func, key_text=spelled)
+        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func, key_text=spelled, key_value=under)
     value = getattr(statement, "value", None) if alone else None
-    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value, key_text=spelled)
+    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value, key_text=spelled, key_value=under)
+
+
+def _item_under(statement: ast.stmt, target: ast.expr, part: ast.expr) -> Optional[ast.expr]:
+    """The key of the item *statement* stores right inside *part*, a part of the object: ``idx`` of
+    ``lfnMap[datasetID][idx] = []`` inside ``lfnMap[datasetID]`` -- a key put into the part, read as a put's
+    (:attr:`ObjectChange.key_value`).  ``None`` for a delete, a slice, an attribute, a store deeper inside."""
+    if isinstance(statement, ast.Delete) or not isinstance(target, ast.Subscript) or target.value is not part:
+        return None
+    return None if isinstance(target.slice, ast.Slice) else target.slice
+
+
+def _one_below(value: ast.AST, holds) -> bool:
+    """Whether *value* is a part of the object one step down -- ``m[k]``, ``m.x``, a name bound to one --, not a part
+    of a part (``m[k][j]``)."""
+    part = _as_part(value, holds)
+    if part is not None:
+        named = _named_read(part)
+        if named is not None and named[1] is not None and holds(named[0]):
+            return True
+        value = part
+    return isinstance(value, (ast.Subscript, ast.Attribute)) and bool(holds(value.value))
 
 
 def _key_text(node: ast.expr) -> str:
@@ -2063,13 +2097,15 @@ def _container_changes(
     call: ast.Call,
     inner: Optional[str],
     library: Optional[callfacts.Method] = None,
+    deep: bool = False,
 ) -> list[ObjectChange]:
     """A container's method changing its receiver: a builtin's (:data:`callfacts.BUILTIN_METHODS`, by its name), or
     one outside the corpus *library* says (:data:`callfacts.LIBRARY_METHODS`).  By the key where it names one --
     ``pop`` and ``setdefault`` of a literal, ``update`` of a dict literal and keywords -- else of any key; with what
     it puts where one argument is put as an element or as its elements (``append(v)``, ``extend(vs)``,
     ``WeightedLists.add(weight, list_data)``); on a part of the object (*inner*, its step), a change inside it, with
-    what it puts there where it puts one argument so.  Another method changes nothing."""
+    what it puts there where it puts one argument so -- but on a part of a part (*deep*: ``lfnMap[d][idx].append(x)``
+    puts x into ``lfnMap[d][idx]``, not into ``lfnMap[d]``), no value.  Another method changes nothing."""
     method = call.func.attr  # type: ignore[attr-defined]
     said = library or callfacts.by_name(method)
     if said is None or not said.changes:
@@ -2078,7 +2114,7 @@ def _container_changes(
     put = _put_value(said, call)
     if inner is not None:
         # What a part's method puts is read as a put's is: ``return_map[k].append(x)`` puts x into the part.
-        if put is not None:
+        if put is not None and not deep:
             return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func, value=put[0], element=put[1])]
         return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func)]
     if put is not None:
@@ -2099,6 +2135,7 @@ def _container_changes(
                 method,
                 func=func,
                 value=value,
+                key_value=first if method == "setdefault" else None,
             )
         ]
     if (
@@ -2120,6 +2157,7 @@ def _container_changes(
                 method,
                 func=func,
                 value=item,
+                key_value=key,
             )
             for key, item in pairs
         ]
@@ -2140,7 +2178,8 @@ def _container_changes(
             ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func)
         ]
     spelled = ast.unparse(first) if method in ("pop", "setdefault") and first is not None else ""
-    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, key_text=spelled)]
+    under = first if method == "setdefault" else None
+    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, key_text=spelled, key_value=under)]
 
 
 def _put_value(said: callfacts.Method, call: ast.Call) -> Optional[tuple[ast.expr, str]]:

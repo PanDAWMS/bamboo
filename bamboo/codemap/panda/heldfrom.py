@@ -337,6 +337,38 @@ class _Change(NamedTuple):
     #: What a change inside a part of the value puts, read only when asked (:func:`_put_value_of`): a step taken past
     #: an element it is carried onto (:func:`_on_element`), or a record saying that element's put.
     pending: Optional[Callable[[], tuple[_Way, ...]]] = None
+    #: The ways of the key a put puts under, read only when a key is taken past the container (:func:`_keys_put`).
+    key_pending: Optional[Callable[[], tuple[_Way, ...]]] = None
+
+
+#: The step a dict's key is taken by: the key of an entry, as the path carry spells it (sqlwrite's ``KEY_STEP``).
+_KEY_STEP = "[key]"
+#: The methods that may put a key into a dict.
+_KEY_PUTTING = frozenset({"setdefault", "update", "fromkeys", "__setitem__", "__ior__"})
+
+
+def _key_putting(change) -> bool:
+    """Whether *change*, of a container, may put a key into it: an item's store, a method putting keys, a change not
+    read (the container gone where it is not followed, a call not read)."""
+    if change.kind in (CHANGE_ESCAPED, CHANGE_UNREAD):
+        return True
+    if change.kind == CHANGE_STORE:
+        return not change.key.startswith(".")
+    return change.kind == CHANGE_METHOD and change.what in _KEY_PUTTING
+
+
+def _keys_put(change) -> Optional[tuple["_Way", ...]]:
+    """The ways of the key *change* puts under: its key's expression read where the put is made, a literal key as it
+    is spelled; ``None`` where it puts keys no reading says (``update(other)``, ``d |= other``, the container handed
+    to a call)."""
+    if change.kind in (CHANGE_ESCAPED, CHANGE_UNREAD):
+        return None
+    pending: Optional[Callable[[], tuple[_Way, ...]]] = getattr(change, "key_pending", None)
+    if pending is not None:
+        return pending()
+    if change.key not in (changes_mod.EVERY, "") and not change.key.startswith("."):
+        return (_Way(KEY_CONSTANT, name=change.key, at=change.at),)
+    return None
 
 
 def _once(read: Callable[[], tuple[_Way, ...]]) -> Callable[[], tuple[_Way, ...]]:
@@ -369,9 +401,19 @@ def _own_level(change: _Change) -> _Change:
     repeated at every level wherever the value is put -- but a container made empty, whose puts are all it holds
     (:func:`_holds_puts`).  What it drops is said (:func:`_uncarried`)."""
     if change.pending is not None:
-        pending = change.pending
-        return change._replace(pending=_once(lambda: _without_changes(pending())))
+        return change._replace(pending=_levelled(change.pending))
     return change._replace(value=_without_changes(change.value))
+
+
+def _levelled(read: Callable[[], tuple[_Way, ...]]) -> Callable[[], tuple[_Way, ...]]:
+    """*read*'s ways carrying no changes of their own (:func:`_without_changes`), read once -- the same reading each
+    time *read* is levelled: ways holding a change compare equal, and are recorded once, only where its readings are
+    the same ones."""
+    held: Optional[Callable[[], tuple[_Way, ...]]] = getattr(read, "levelled", None)
+    if held is None:
+        held = _once(lambda: _without_changes(read()))
+        read.levelled = held  # type: ignore[attr-defined]
+    return held
 
 
 def _without_changes(ways: Iterable[_Way]) -> tuple[_Way, ...]:
@@ -393,12 +435,16 @@ def _holds_puts(way: _Way) -> bool:
 def _on_element(change, key: Optional[str]):
     """*change* (a :class:`_Change` or a :class:`HeldChange`), a container's change inside one of its parts, as the
     part's own where it is the part *key* names (``None``: any part) and puts a value there: an inner put becomes a
-    put of the part (``return_map[k].append(x)`` puts x into ``return_map[k]``); any other as it is."""
-    if change.kind != CHANGE_INNER or not (change.value or getattr(change, "pending", None)) or (
-        change.what not in callfacts.PUTTING
-    ):
+    put of the part (``return_map[k].append(x)`` puts x into ``return_map[k]``), an item stored right inside the part
+    the part's store under its key, its value not read (``lfnMap[d][idx] = []`` puts the key idx into
+    ``lfnMap[d]``); any other as it is."""
+    if change.kind != CHANGE_INNER:
         return change
     if change.key not in (changes_mod.EVERY, "[*]") and key is not None and change.key != key:
+        return change
+    if getattr(change, "key_pending", None) is not None:
+        return change._replace(kind=CHANGE_STORE, key=changes_mod.EVERY)
+    if not (change.value or getattr(change, "pending", None)) or change.what not in callfacts.PUTTING:
         return change
     if isinstance(change, HeldChange):
         return change.model_copy(update={"kind": CHANGE_METHOD, "key": changes_mod.EVERY})
@@ -847,6 +893,8 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
     (:func:`_put_values`)."""
     if way.kind == _STOP or not way.made_empty or way.through or not way.steps or not way.steps[0].startswith("["):
         return [way]
+    if way.steps[0] == _KEY_STEP:
+        return _keys_joined(way)
     if keys and len(way.steps) == 1:
         return [way]
     step, rest = way.steps[0], way.steps[1:]
@@ -875,6 +923,44 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
         # may be a container made empty keeping its own puts (:func:`_holds_puts`): a broker's map of candidate
         # lists left beside its read elements held each list's every tuple again.
         found.append(way._replace(changes=tuple(_valueless(one) for one in way.changes)))
+    return found
+
+
+def _ends_at_mapping(way: _Way) -> bool:
+    """Whether *way* ends at a dict made empty, whole -- whose keys are its puts' (:func:`_keys_joined`) --, not at an
+    element of one: ``lfnMap[datasetID]`` is the dict stored under it, and lfnMap kept beside it (:func:`_joined`)
+    ends at its element."""
+    return way.made_empty == callfacts.MAPPING and not way.steps and not way.through
+
+
+def _keys_joined(way: _Way) -> list[_Way]:
+    """*way*, ending at a dict made empty and taking a key of it (:data:`_KEY_STEP`): the ways of the keys its puts put
+    under, with the rest of the steps, at the container's place -- each through the calls to its put; and *way* too
+    where a change may put a key no reading says (``update(other)``, the dict handed to a call), so the keys read are
+    not taken for all of them.  getDispatchDatasetsPerUser's ``userDispMap.setdefault(uid, {})``: a key of the map it
+    returns is ``uid``, a row's workingGroup or prodUserName.  A list's ``[key]`` is no key: *way* as it is."""
+    if way.made_empty != callfacts.MAPPING:
+        return [way]
+    rest = way.steps[1:]
+    found: list[_Way] = []
+    unread = False
+    for change in way.changes:
+        if not _key_putting(change):
+            continue
+        keys = _keys_put(change)
+        if keys is None:
+            unread = True
+            continue
+        for key in keys:
+            if key.kind != _STOP:
+                key = key._replace(route=way.route + change.via + key.route, chosen=_chosen_of(key, way))
+                found += _then(key, rest, fall_back=False)
+            else:
+                found.append(key)
+    if way.paths:
+        found = [placed for path in way.paths for placed in (found if path == "()" else _at(path, found))]
+    if unread or not found:
+        found.append(way)
     return found
 
 
@@ -1401,6 +1487,9 @@ class _Reader:
         self._functions: dict[tuple[str, int, str], tuple[str, ast.AST]] = {}
         #: ``(function, name, binding, statement read at)`` -> the changes between, by ids of the build's trees.
         self._hops: dict[tuple, tuple[_Change, ...]] = {}
+        #: ``(what, change)`` -> the reading of a change's put value or key (:meth:`_later`), one however many readings
+        #: of its object make the change.
+        self._laters: dict[tuple[str, changes_mod.ObjectChange], Callable[[], tuple[_Way, ...]]] = {}
         #: The keys of *_hops* still being read: what is read under one is kept once it is done.
         self._lowlink = Lowlink()
         #: ``(parameter, file:line)`` -> the call there handing it, read once (:meth:`hop`).
@@ -2166,7 +2255,19 @@ class _Reader:
                 return self._call(value, file, func, yielded=True, selves=selves)
         element = step == "[*]"
         keys = element and self._sqlwrite._is_dict(value, self.reading.dicts_of(func))
-        return self._stepped(self.read(value, at, file, func, selves=selves), step, element=element, keys=keys)
+        ways = self.read(value, at, file, func, selves=selves)
+        if element:
+            # A loop over a dict made empty -- here or in a callee returning it -- takes the keys its puts put under
+            # (:func:`_keys_joined`), not its values; another dict, its key alone.  A way ending inside one -- the map
+            # kept beside a selection's values (:func:`_ends_at_mapping`) -- is stepped as before: the keys are those
+            # of the dicts the ways beside it end at.
+            made = [one for one in ways if _ends_at_mapping(one) and not one.paths]
+            if made:
+                others = [one for one in ways if not any(one is mapped for mapped in made)]
+                return self._stepped(made, _KEY_STEP, element=True, keys=True) + self._stepped(
+                    others, step, element=element, keys=keys
+                )
+        return self._stepped(ways, step, element=element, keys=keys)
 
     @staticmethod
     def _stepped(
@@ -2247,11 +2348,14 @@ class _Reader:
             seen.add(mark)
             value: tuple[_Way, ...] = ()
             pending: Optional[Callable[[], tuple[_Way, ...]]] = None
+            keyed: Optional[Callable[[], tuple[_Way, ...]]] = None
+            if one.key_value is not None and isinstance(one.func, _FUNCTIONS):
+                keyed = self._later("key", one, self._key_value_later)
             if one.value is not None and isinstance(one.func, _FUNCTIONS):
                 if one.kind == CHANGE_INNER:
                     # Read only where an element it puts into is read past: every logger's buffer append and every
                     # broker's candidate tuple would otherwise be read for each way holding the container.
-                    pending = _once(self._put_value_later(one))
+                    pending = self._later("put", one, self._put_value_later)
                 else:
                     value = self._put_value(one)
             made.append(
@@ -2265,9 +2369,38 @@ class _Reader:
                     _value_text(one.value),
                     one.key_text,
                     pending,
+                    keyed,
                 )
             )
         return tuple(made)
+
+    def _later(
+        self,
+        what: str,
+        one: changes_mod.ObjectChange,
+        make: Callable[[changes_mod.ObjectChange], Callable[[], tuple[_Way, ...]]],
+    ) -> Callable[[], tuple[_Way, ...]]:
+        """The reading *make* gives of *one*, read once, and the same reading wherever *one* is made again: each is read
+        where the put is made, whoever reads its object, and a way is equal to another -- and recorded once with it --
+        only where its changes' readings are the same ones (SiteCandidate's ``self.x[k] = v`` seen from each place
+        its object is read)."""
+        held = self._laters.get((what, one))
+        if held is None:
+            held = self._laters[(what, one)] = _once(make(one))
+        return held
+
+    def _key_value_later(self, one: changes_mod.ObjectChange) -> Callable[[], tuple[_Way, ...]]:
+        """The ways of the key the put *one* puts under, read where it is made, to be read when asked: what the key
+        holds, the changes of a value it is stepped into left behind."""
+
+        def later() -> tuple[_Way, ...]:
+            assert one.key_value is not None and isinstance(one.func, _FUNCTIONS)
+            return tuple(
+                way._replace(changes=())
+                for way in self._safely(one.key_value, one.key_value, one.file, one.func)
+            )
+
+        return later
 
     def _put_value_later(self, one: changes_mod.ObjectChange) -> Callable[[], tuple[_Way, ...]]:
         """:meth:`_put_value` of *one*, to be read when asked."""
@@ -2605,8 +2738,9 @@ class _Reader:
         constant key the call names, ``[*]`` where it names none or computes it; and the default's, or ``None``,
         where the value may be either instead (``d.get(k, default)``, ``d.get(k)``, a ``WeightedLists``' ``pop()``).
         A view or a copy holding what the receiver holds (:data:`_HOLDS_ELEMENTS_AT`): the receiver's ``[*]``, placed
-        where the value holds it -- ``d.values()``' ``[*]``, ``d.items()``' ``[*][1]``.  ``None`` for another call,
-        a view of the keys among them."""
+        where the value holds it -- ``d.values()``' ``[*]``, ``d.items()``' ``[*][1]`` --, and of a dict made empty the
+        keys its puts put under (``d.items()``' ``[*][0]``, ``d.keys()``' ``[*]``; a view of another's keys, a call not
+        read).  ``None`` for another call."""
         called = call.func
         if not isinstance(called, ast.Attribute) or any(isinstance(one, ast.Starred) for one in call.args):
             return None
@@ -2615,12 +2749,33 @@ class _Reader:
         if gives is None:
             return None
         spot = _HOLDS_ELEMENTS_AT.get(gives.part)
-        if spot is not None:
+        if spot is not None or gives.part == callfacts.KEYS:
             if call.args or call.keywords:
                 return None
+            receiver = self.read(called.value, call, file, func, selves=selves)
+            # A key a dict made empty holds is one its puts put under (:func:`_keys_joined`); a literal's, where it sits.
+            keyed = (
+                _at(
+                    "[*][0]" if spot == "[*][1]" else "[*]",
+                    self._stepped(
+                        [one for one in receiver if _ends_at_mapping(one) or one.paths],
+                        _KEY_STEP,
+                        element=True,
+                        keys=True,
+                    ),
+                )
+                if spot in (None, "[*][1]")
+                else []
+            )
+            if spot is None:
+                # A view of the keys of another value is a call not read, as before.
+                unkeyed = not receiver or any(not (_ends_at_mapping(one) or one.paths) for one in receiver)
+                return keyed + (
+                    [_Way(KEY_CALL, ast.unparse(called), call.lineno, what=placed.unplaced)] if unkeyed else []
+                )
             # A pair holds its value with its key: which key, the pair's selection keeps (:func:`_selected`).
             pairs = self._pair_selection(file, func, call) if spot in ("[*][1]", "[1]") else None
-            return _at(spot, self._stepped(self.read(called.value, call, file, func, selves=selves), "[*]", select=pairs))
+            return _at(spot, self._stepped(receiver, "[*]", select=pairs)) + keyed
         if gives.part != callfacts.AT:
             return None
         key = call.args[gives.key] if gives.key is not None and gives.key < len(call.args) else None

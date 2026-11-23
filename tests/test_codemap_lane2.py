@@ -414,3 +414,148 @@ def test_a_change_inside_a_part_records_no_value_on_the_container(tmp_path):
     assert {(change.kind, change.what) for change in changes} >= {("store", ""), ("inner", "append")}
     assert all(not change.value for change in changes if change.kind == "inner")
     assert [one.name for change in changes if change.kind == "store" for one in change.value] == ["[]"]
+
+
+#: getDispatchDatasetsPerUser / doForPreStaging's shape: a map made empty keyed by a row's workingGroup or its user,
+#: returned; the caller loops over its items and hands each key on.  And the same map given more keys another way.
+_KEYED_PROXY = """
+class MiscModule:
+    def getDispatchDatasetsPerUser(self, vo):
+        userDispMap = {}
+        self.cur.execute("SELECT prodUserName,workingGroup FROM ATLAS_PANDA.jobsDefined4 WHERE vo=:vo ", {":vo": vo})
+        resJ = self.cur.fetchall()
+        for prodUserName, workingGroup in resJ:
+            uid = workingGroup if workingGroup is not None else prodUserName
+            userDispMap.setdefault(uid, {})
+        return userDispMap
+
+    def getMoreUsers(self, vo, other):
+        userMap = {}
+        self.cur.execute("SELECT prodUserName FROM ATLAS_PANDA.jobsDefined4 WHERE vo=:vo ", {":vo": vo})
+        res = self.cur.fetchall()
+        for (prodUserName,) in res:
+            userMap[prodUserName] = 1
+        userMap.update(other)
+        return userMap
+"""
+
+_KEYED_CALLER = """
+from pandaserver.taskbuffer.db_proxy_mods.misc_module import MiscModule
+
+
+class WatchDog:
+    def __init__(self, proxy: MiscModule):
+        self.proxy = proxy
+
+    def doForPreStaging(self, vo, other):
+        dispUserTasks = self.proxy.getDispatchDatasetsPerUser(vo)
+        for userName, userDict in dispUserTasks.items():
+            self.note(userName)
+        for userName in self.proxy.getMoreUsers(vo, other):
+            self.more(userName)
+
+    def note(self, userName):
+        pass
+
+    def more(self, userName):
+        pass
+"""
+
+
+def _keyed(tmp_path, function: str):
+    proxy, caller = "pandaserver/taskbuffer/db_proxy_mods/misc_module.py", "pandajedi/jedidog/WatchDog.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy: _KEYED_PROXY, caller: _KEYED_CALLER})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[caller]) if isinstance(node, ast.FunctionDef) and node.name == function)
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=[(caller, target, "userName")])
+    (found,) = [one for one in parameters if one.owner.endswith(f"::{function}") and one.parameter == "userName"]
+    return found
+
+
+def test_a_key_of_a_map_made_empty_is_what_its_puts_were_keyed_by(tmp_path):
+    """The user a loop over the returned map's items takes is the row's workingGroup or its user (ask AE)."""
+    found = _keyed(tmp_path, "note")
+
+    columns = sorted(one.column for one in found.sources if one.kind == "rows")
+    assert columns == ["jobsdefined4.produsername", "jobsdefined4.workinggroup"]
+
+
+def test_a_key_put_no_reading_says_keeps_the_map_beside_the_keys_read(tmp_path):
+    """``userMap.update(other)`` may put keys no put spells: the map stays a way beside the row's user, not a set of
+    keys narrowed to the ones read."""
+    found = _keyed(tmp_path, "more")
+
+    assert [one.column for one in found.sources if one.kind == "rows"] == ["jobsdefined4.produsername"]
+    assert [one.made_empty for one in found.sources if one.made_empty] == ["mapping"]
+
+
+_NESTED_PROXY = """
+class TaskModule:
+    def removeFiles(self, jediTaskID, datasetIDs):
+        lfnMap = {}
+        for datasetID in datasetIDs:
+            if datasetID not in lfnMap:
+                lfnMap[datasetID] = {}
+            self.cur.execute("SELECT lfn,fileID FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE jediTaskID=:jediTaskID ",
+                             {":jediTaskID": jediTaskID})
+            tmpRes = self.cur.fetchall()
+            for lfn, fileID in tmpRes:
+                items = lfn.split(".")
+                idx = items[1] + items[2]
+                if idx not in lfnMap[datasetID]:
+                    lfnMap[datasetID][idx] = []
+                lfnMap[datasetID][idx].append(fileID)
+        for datasetID in datasetIDs:
+            for idx, fileIDs in lfnMap[datasetID].items():
+                self.note(idx, fileIDs)
+
+    def note(self, idx, fileIDs):
+        pass
+"""
+
+
+def _nested(tmp_path, parameter: str):
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy: _NESTED_PROXY})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[proxy]) if isinstance(node, ast.FunctionDef) and node.name == "note")
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=[(proxy, target, parameter)])
+    (found,) = [one for one in parameters if one.parameter == parameter]
+    return found
+
+
+def test_a_key_of_a_dict_stored_in_a_map_is_what_its_items_were_stored_under(tmp_path):
+    """removeFilesIndexInconsistent_JEDI's ``lfnMap[datasetID][idx] = []``: a key of ``lfnMap[datasetID]`` is idx, made
+    from a row's lfn -- not the map kept beside the dict stored in it, nor that dict with its key unread."""
+    found = _nested(tmp_path, "idx")
+
+    assert [(one.kind, one.column) for one in found.sources] == [("rows", "jedi_dataset_contents.lfn")]
+
+
+def test_a_put_into_a_part_of_a_part_puts_nothing_into_the_first_part(tmp_path):
+    """``lfnMap[datasetID][idx].append(fileID)`` puts fileID into the list under idx: an element of
+    ``lfnMap[datasetID]`` is that list, not a fileID."""
+    found = _nested(tmp_path, "fileIDs")
+
+    assert "jedi_dataset_contents.fileid" not in [one.column for one in found.sources if not one.steps]
+    assert any(one.made_empty == "mapping" and one.steps == ["[*]"] for one in found.sources)
+
+
+def test_a_change_levelled_again_keeps_its_readings():
+    """A change's put value is levelled once (the same reading however often a way holding it is put) and its key's
+    reading is not levelled at all (a key's ways carry no changes): ways holding SiteCandidate's
+    ``self.overriddenAttrs[key] = ...`` from two readings of the candidate compare equal and are recorded once."""
+    read = heldfrom._once(lambda: ())
+    change = heldfrom._Change("m.py:1", "inner", "*", "x[k]", (), (), pending=read, key_pending=read)
+
+    once, again = heldfrom._own_level(change), heldfrom._own_level(change)
+
+    assert once == again
+    assert once.key_pending is read
+    assert once.pending is not read and heldfrom._own_level(once).pending is heldfrom._own_level(once).pending
