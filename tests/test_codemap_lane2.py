@@ -1495,8 +1495,8 @@ _PACKED = {
 }
 
 
-def _packed_reader(tmp_path):
-    """The reader over :data:`_PACKED`, as the build makes it, with the corpus's calls and trees."""
+def _packed_reader(tmp_path, sources=None):
+    """The reader over :data:`_PACKED` (or *sources*), as the build makes it, with the corpus's calls and trees."""
     import textwrap
 
     from bamboo.codemap import calls as calls_mod
@@ -1507,7 +1507,7 @@ def _packed_reader(tmp_path):
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 
     modules = []
-    for rel, text in _PACKED.items():
+    for rel, text in (sources or _PACKED).items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
@@ -1769,3 +1769,105 @@ def test_a_turn_s_projection_and_a_chain_read_off_its_value_key_a_run_unless_cha
     assert any(one.startswith("before@") for one in turns.kept_out)
     ((callee, keys),) = [(one.callee.rpartition(".")[2], one.keys) for one in second]
     assert (callee, keys) == ("insert", {"job.jediTaskID": "task.jobs[*].jediTaskID"})
+
+
+_CALL_BOUND = {
+    "pandaserver/taskbuffer/bound.py": """\
+        class Spec:
+            def __init__(self):
+                self.jediTaskID = None
+
+
+        class Proxy:
+            def update(self, jedi_task_id):
+                pass
+
+
+        class TaskBuffer:
+            def __init__(self):
+                self.proxy = Proxy()
+
+            def updateTask(self, spec):
+                self.proxy.update(spec.jediTaskID)
+
+
+        taskBuffer = TaskBuffer()
+
+
+        def pick(items):
+            return items[0]
+
+
+        def other():
+            return Spec()
+
+
+        def first_of(xs):
+            for x in xs:
+                return x
+
+
+        def main(groups):
+            for group in groups:
+                first = pick(group)
+                taskBuffer.updateTask(first)  # F1
+                fresh = other()
+                taskBuffer.updateTask(fresh)  # F2
+                some = first_of(groups)
+                taskBuffer.updateTask(some)  # F3
+                taskBuffer.updateTask(prev)  # F4
+                prev = pick(group)
+        """,
+}
+
+
+def test_a_call_s_value_the_turn_binds_is_the_turn_s_where_its_ways_end_at_the_target(tmp_path):
+    """``first = pick(group)`` -- a call handed the turn's name, returning ``items[0]`` -- handed on: its ways end at
+    ``group``'s with ``[0]`` after them, so the run's key is the turn's, equal to ``group[0]``.  Not the turn's: a value
+    a call makes anew (``other()``'s Spec), an element of the container itself (``first_of(groups)``, which ends where
+    ``group``'s way ends but is any element), a value carried from the turn before (``prev``) -- each refused, and
+    counted by why."""
+    import textwrap
+
+    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.setters import Setters
+
+    rel = "pandaserver/taskbuffer/bound.py"
+    reader, calls, trees, stack = _packed_reader(tmp_path, _CALL_BOUND)
+    try:
+        tree = trees[rel]
+        func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "main")
+        loop = next(node for node in ast.walk(func) if isinstance(node, ast.For))
+        update = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "update")
+        keyed = {
+            (rel, update.lineno): (
+                f"{rel}::Proxy.update",
+                [
+                    RunStart(
+                        line=update.lineno + 1, at=f"{rel}::Proxy.update", logger="tmp_log", builder="create_tagged_logger",
+                        mark="jediTaskID={}", key=[RunKey(expression="jedi_task_id", parameter="update.jedi_task_id")],
+                    )
+                ],
+            )
+        }
+        turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), trees, reader)
+        names = exitkeeps._turn_names(loop, func, {"group"}, turns.kept_out)
+        found = exitkeeps._turn_runs(loop, names, rel, func, turns)
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    lines = {
+        mark: number
+        for number, text in enumerate(textwrap.dedent(_CALL_BOUND[rel]).splitlines(), 1)
+        for mark in ("F1", "F2")
+        if f"# {mark}" in text
+    }
+    ((row_lines, keys, same),) = [(one.lines, one.keys, one.same_as) for one in found]
+    assert row_lines == [lines["F1"]]
+    assert keys == {"jedi_task_id": "first.jediTaskID"}
+    assert same == {"jedi_task_id": "group[0].jediTaskID"}
+    assert turns.admitted == 1
+    assert turns.refused["a binding not a call handed a turn's name"] == 2  # other(), first_of(groups)
+    assert turns.refused["a binding from another turn"] == 1  # prev

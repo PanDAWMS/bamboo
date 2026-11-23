@@ -1119,7 +1119,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             )
             # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
             # keys: a turn's lines in another log.
-            turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls)
+            turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)
             logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
             # The arms whose object no row is written from, read on the same records: what a reader of a row's
             # value skips.

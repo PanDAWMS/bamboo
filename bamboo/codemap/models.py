@@ -6245,6 +6245,17 @@ class TurnRun(BaseModel):
             "\"taskSpec.jediTaskID\"}``, ``insertNewJob``'s ``job.jediTaskID`` of a list's element ``[*]``)."
         ),
     )
+    same_as: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Each key of *keys* whose turn's value equals a loop target's value, keyed alike: the target's expression "
+            "-- the key's own turn expression where it is a chain of a target or a name the body binds from one "
+            "(``taskSpec.jediTaskID``), else read off the ways of a name the body binds by a call handed a turn's "
+            "name, every way ending at a way of that name with one same rest after it (``first = pick(group)``, "
+            "``pick`` returning ``items[0]``: ``group[0]``).  A key with another way has none: its value is not known "
+            "to be the turn's (``original_output_files[original_lfn].lfn``, ``int(scatter_step.target_id)``)."
+        ),
+    )
     every: bool = Field(
         default=False,
         description=(
