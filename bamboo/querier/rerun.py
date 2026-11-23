@@ -818,19 +818,8 @@ def _hashable(value) -> bool:
 
 
 #: P52's reading of a name (:meth:`Rerun._constant_by_turn_prints`): no place setting another value ran in the pass,
-#: so the name kept the value of the one that did
+#: and a place of the one left did
 TURN_HELD = "no place setting another value ran"
-
-
-def _downstream(guard: str, fixed: dict, env: E.Env) -> bool:
-    """Whether *guard*, false in the pass, is false only by names P52 read as left at a value because no place setting
-    another ran (:data:`TURN_HELD`): a flag its setter's way did not reach, which another test kept the pass from --
-    TaskCommando's ``updateTaskStatus`` stays False where 153's way under ``pandaIDs == []`` did not run.  Read with
-    those names unknown, the guard is not false."""
-    kept = {k: v for k, v in env.values.items() if not str(getattr(v, "source", "")).startswith(f"the map's GuardFrom: {TURN_HELD}")}
-    if len(kept) == len(env.values):
-        return False
-    return E.truth(ast.parse(E.strip_annotation(guard), mode="eval").body, fixed, replace(env, values=kept)) is not False
 
 
 def _printed_bounds(value, nulls: bool):
@@ -16312,12 +16301,24 @@ class Rerun:
                           + ": a test on the way did")
         return f"(the map's ExitKeeps: {'; '.join(parts)})", conclusion
 
-    def _held_printed(self, fn: R.Function, run, env: E.Env, arms: list[Arm], guards: list[str]) -> list[str]:
+    def _settled_on_way(self, fn: R.Function, run, env: E.Env, path: list[str]) -> dict:
+        """What the pass's way settles before S3 reads a guard: the tests on the path to the exit it left by (*path*)
+        and on the ways its printed rows show, each solved true in *env* -- as S3's ``fixed`` is made."""
+        fixed: dict = {}
+        for g in [*path, *sorted({g for _, conds in self._ways_printed(fn, run) for g in conds})]:
+            sol = E.solve(g, True, env)
+            fixed.update(sol.known)
+            fixed.update(sol.settled)
+        return fixed
+
+    def _held_printed(self, fn: R.Function, run, env: E.Env, arms: list[Arm], guards: list[str],
+                      known: dict | None = None) -> list[str]:
         """S-3 (qk-design.md, tmaeno "OK" 2026-11-16 13:0x): the values of the names the arms' tests read that the
         map's ``GuardFrom`` reads back to one literal, or to a callee's print of what its call gives -- read off the
         callee's one print in the pass *run*, its log asked over the pass on the pass's machine -- put in *env*, and a
         dict's items under the texts the *guards* spell them by.  A name *env* already knows (the pass's own prints),
-        one whose tests' ways disagree, one a way changes in place in the function: left.  Each one read, said."""
+        one whose tests' ways disagree, one a way changes in place in the function: left.  Each one read, said.
+        *known*: what the pass's way settles (the exit's path, the rows printed on the way), for P52's places."""
         owner = getattr(fn, "owner", "")
         moving = {a.line for a in arms}
         found = [g for g in guard_froms(owner) if set(g.arms) & moving]
@@ -16330,7 +16331,7 @@ class Rerun:
             reading = _held_reading(g, rel, lo, hi)
             if reading is None and (on_way := self._constant_printed_way(fn, run, g, rel, lo, hi)) is not None:
                 reading = ("way", *on_way)
-            if reading is None and (by_turn := self._constant_by_turn_prints(fn, run, g, rel, lo, hi)) is not None:
+            if reading is None and (by_turn := self._constant_by_turn_prints(fn, run, g, rel, lo, hi, known or {}, env)) is not None:
                 reading = ("turn", *by_turn)
             readings.setdefault(g.name, set()).add(reading)
         said = []
@@ -16362,16 +16363,21 @@ class Rerun:
                 said.append(f"{name} = {value!r} ({where})")
         return said
 
-    def _constant_by_turn_prints(self, fn: R.Function, run, g, rel: str, lo: int, hi: int) -> tuple[Any, str] | None:
+    def _constant_by_turn_prints(self, fn: R.Function, run, g, rel: str, lo: int, hi: int, known: dict,
+                                 env: E.Env) -> tuple[Any, str] | None:
         """P52 (walk W12-b, u25a MT-ready-stuck 5; the map's AY, ``GuardFrom.at_prints``): where the GuardFrom *g* reads
         its name back to more than one literal, the value the pass *run* left it with, read off the prints of the turn
         the pass is -- the loop each turn of which makes the run's mark anew (P30, :func:`per_turn_loop`), else the
         call (turn 0): a place setting a value did not run in the pass where a print of that turn's ``before`` is
-        absent or one of its ``skips`` is there.  Where every place of every value but one did not run, the name holds
-        that one: ContentsFeeder's ``taskBroken`` at 722, True at 298 / 453 / 640 / 714, whose turn-145 ``before`` hold
-        294, 449, 595 and 702, and False at 147 as the task's turn begins.  A print is absent only where its row's
-        absence counts (``Row.absence_counts``).  ``(value, why)``; None where two values keep a place not ruled out, a
-        source is no literal, or a way changes the object in place in the function."""
+        absent or one of its ``skips`` is there.  Where every place of every value but one did not run, and a place of
+        that one did -- the tests its statement runs under (``GuardFrom.at_conditions``) all true on what the pass's
+        way settles (*known*) and *env*, none read at another line -- the name holds that one: ContentsFeeder's
+        ``taskToFinish`` at 722, True at 717 (702 not printed), False at 150 as the task's turn begins.  Not where no
+        place of it is shown run: TaskCommando's ``updateTaskStatus``, True at 156 (153 not printed), False at 183,
+        both only under ``pandaIDs == []`` -- the test at 196 reading it is not reached in a pass with jobs (q8b's
+        NT-finishing-late, tmaeno's question).  A print is absent only where its row's absence counts
+        (``Row.absence_counts``).  ``(value, why)``; None where two values keep a place not ruled out, the one left has
+        no place shown run, a source is no literal, or a way changes the object in place in the function."""
         sources = list(getattr(g, "sources", None) or [])
         at_prints = getattr(g, "at_prints", None) or {}
         if len(sources) < 2 or not at_prints or any(s.kind != "constant" for s in sources):
@@ -16400,6 +16406,24 @@ class Rerun:
             row = rows.get(line)
             return row is not None and row.absence_counts(self.mode) and not hits.get(line)
 
+        at_conditions = getattr(g, "at_conditions", None) or {}
+
+        def ran(place: str) -> str | None:
+            # the place ran where every test its statement runs under is true on the pass's way: what it ran under
+            conds = at_conditions.get(place)
+            if conds is None:
+                return None
+            for c in conds:
+                # a test read at another line (``  [at N]``, ``  [in f()]``): the pass's values cannot say it
+                if E.read_elsewhere(c):
+                    return None
+                try:
+                    if E.truth(ast.parse(E.strip_annotation(c), mode="eval").body, known, env) is not True:
+                        return None
+                except (SyntaxError, ValueError):
+                    return None
+            return f"under {conds}" if conds else "under no test"
+
         left, ruled = [], []
         for value, where in places.values():
             off = []
@@ -16413,12 +16437,17 @@ class Rerun:
             else:
                 ruled.append((value, off))
                 continue
-            left.append(value)
-        if len(left) != 1 or not ruled or not _hashable(left[0]):
+            left.append((value, where))
+        if len(left) != 1 or not ruled or not _hashable(left[0][0]):
+            return None
+        value, where = left[0]
+        shown = next(((p, how) for p in dict.fromkeys(where) if (how := ran(p)) is not None), None)
+        if shown is None:
             return None
         turn = f"turn of the loop at {level}" if level else "call"
         said = "; ".join(f"{v!r} at {', '.join(off)}" for v, off in ruled)
-        return left[0], f"{TURN_HELD} in the pass's {turn} (the map's at_prints: {said})"
+        return value, (f"{TURN_HELD} in the pass's {turn}, and {value!r} at {shown[0].rpartition(':')[2]} ran, "
+                       f"{shown[1]} (the map's at_prints: {said}; at_conditions)")
 
     def _constant_printed_way(self, fn: R.Function, run, g, rel: str, lo: int, hi: int) -> tuple[Any, int, int] | None:
         """Bundle F, F-2: where the map's GuardFrom *g* reads its name back to more than one literal, the one the pass
@@ -16740,8 +16769,8 @@ class Rerun:
         guarded = [a for a in q.arms if a.line not in quiet]
         # S-3: the names the guards read whose values the map's GuardFrom reads back to a literal or a callee's print
         tested = sorted({g for a in guarded for g in read[a.line][0] if not E.read_elsewhere(g)})
-        for n, (run, env) in enumerate(zip(q.passes, q.envs, strict=True), 1):
-            for line in self._held_printed(fn, run, env, guarded, tested):
+        for n, (run, env, path) in enumerate(zip(q.passes, q.envs, paths, strict=True), 1):
+            for line in self._held_printed(fn, run, env, guarded, tested, self._settled_on_way(fn, run, env, path)):
                 self.say(f"  pass {n}: {line}")
             # D-3 (P50, bundle D): what the rows every way to a guarded arm prints before it printed in the pass, put as
             # the values its tests read (``printed_before``): FinisherThr's 727 prints the Limit and End 728 compares
@@ -16795,15 +16824,8 @@ class Rerun:
         if fixed != by_exit:
             self.say(f"settled by the rows the pass printed on the way {[line for line, _ in ways]}: "
                      f"{ {k: v for k, v in fixed.items() if k not in by_exit} }")
-        # P52's names left at a value as no setter of another ran: a guard false by them alone is downstream of the test
-        # that kept the setter's way off, in every pass -- followed only where no other guard is false
-        weak = {a.line: [g for g in blocking[a.line]
-                         if all(_downstream(g, f, env) for (_, f, _, _), env in zip(per_pass, q.envs, strict=True))]
-                for a in guarded}
-        strong = {line: [g for g in gs if g not in weak[line]] for line, gs in blocking.items()}
-        # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key -- the flags
-        # its turn would read are moot there
-        looped = {a.line: off for a in guarded if not strong[a.line]
+        # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key
+        looped = {a.line: off for a in guarded if not blocking[a.line]
                   and (off := self._loop_not_at_key(fn, a.line, q.passes)) is not None}
         for arm in q.arms:
             guards, handlers = read[arm.line]
@@ -16829,23 +16851,14 @@ class Rerun:
             raise Excluded(T.at(self.hop, T.Said("every-arm-runs-only-in-an-except", {
                 "fn_name": fn.shown, "handlers": sorted({h for h, _ in quiet.values()}),
                 "rows": sorted({r for _, rows in quiet.values() for r in rows})})))
-        # a guard false by P52's names alone (``weak``) is followed only where no arm has another false against it
-
-        def against(a) -> list[str]:
-            return strong[a.line] or blocking[a.line]
-
-        rank = {a.line: (0 if strong[a.line] else 1, len(against(a))) for a in guarded}
-        fewest = min(rank.values())
-        nearest = [a for a in guarded if rank[a.line] == fewest]
-        guards = sorted({g for a in nearest for g in against(a)})
+        fewest = min(len(blocking[a.line]) for a in guarded)
+        nearest = [a for a in guarded if len(blocking[a.line]) == fewest]
+        guards = sorted({g for a in nearest for g in blocking[a.line]})
         self.need(T.Said("one-guard-against-the-nearest-arm-s"), len(guards) == 1)
         guard = guards[0]
         for a in guarded:
             if a not in nearest:
                 self.say(f"  not followed: arm {a.line} also needs {[g for g in blocking[a.line] if g != guard]}")
-        if after := sorted({g for a in nearest for g in blocking[a.line] if g != guard}):
-            self.say(f"  not followed: also false against it: {after}, by names left at a value as no place setting "
-                     "another ran in the pass (P52): a setter's way the pass did not take")
         self.say(f"the nearest arm(s) {[a.line for a in nearest]} were kept off by: {guard!r} (rule 21)")
         arm_stmt = cast(ast.stmt, R.statement_at(fn.node, nearest[0].line))
         where = guard_if(arm_stmt, guard) or early_exit_if(fn.node, arm_stmt, guard)

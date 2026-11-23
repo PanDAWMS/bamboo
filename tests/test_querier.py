@@ -25448,7 +25448,8 @@ def test_p52_a_flag_s_value_is_read_off_the_turn_prints_of_the_places_setting_it
               sources=[N(kind="constant", name="False", line=147, at=[f"{CF}:147"], changes=[]),
                        N(kind="constant", name="True", line=714, at=[f"{CF}:298", f"{CF}:453", f"{CF}:714"], changes=[])],
               at_prints={f"{CF}:147": [tp(145)], f"{CF}:298": [tp(241, [294]), tp(145, [242, 294])],
-                         f"{CF}:453": [tp(145, [242, 449])], f"{CF}:714": [tp(145, [702], [157])]})
+                         f"{CF}:453": [tp(145, [242, 449])], f"{CF}:714": [tp(145, [702], [157])]},
+              at_conditions={f"{CF}:147": [], f"{CF}:298": ["type(e) == JEDIFatalError"], f"{CF}:453": ["x"], f"{CF}:714": ["y"]})
         counts = {242: True, 294: True, 449: True, 702: True, 157: True}
         fn = N(rows=[N(line=k, absence_counts=lambda mode, k=k: counts[k]) for k in counts])
         r = RR.Rerun.__new__(RR.Rerun)
@@ -25456,21 +25457,22 @@ def test_p52_a_flag_s_value_is_read_off_the_turn_prints_of_the_places_setting_it
         RR.per_turn_loop = lambda fn, run: 145
         def read(printed):
             RR.R.seen = lambda fn, run, mode: N(hits={k: [(0, 0, 0)] for k in printed})
-            return r._constant_by_turn_prints(fn, N(), g, CF, 140, 800)
+            return r._constant_by_turn_prints(fn, N(), g, CF, 140, 800, {}, RR.E.Env())
         got = {"none_ran": read([242]), "one_left": read([242, 294]), "skip": read([242, 702, 157])}
         counts[449] = False
         got["uncounted"] = read([242])
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
-    assert got["none_ran"] == [False, "no place setting another value ran in the pass's turn of the loop at 145 "
-                               "(the map's at_prints: True at 298 (294 not printed), 453 (449 not printed), 714 (702 "
-                               "not printed))"], got
+    assert got["none_ran"] == [False, "no place setting another value ran in the pass's turn of the loop at 145, and "
+                               "False at 147 ran, under no test (the map's at_prints: True at 298 (294 not printed), 453 "
+                               "(449 not printed), 714 (702 not printed); at_conditions)"], got
     # 298's before prints are all there: True is not ruled out, so nothing is read
     assert got["one_left"] is None, got
     # 714's skip printed rules it out though its before printed
-    assert got["skip"] == [False, "no place setting another value ran in the pass's turn of the loop at 145 (the "
-                           "map's at_prints: True at 298 (294 not printed), 453 (449 not printed), 714 (157 printed))"], got
+    assert got["skip"] == [False, "no place setting another value ran in the pass's turn of the loop at 145, and False "
+                           "at 147 ran, under no test (the map's at_prints: True at 298 (294 not printed), 453 (449 not "
+                           "printed), 714 (157 printed); at_conditions)"], got
     assert got["uncounted"] is None, got
 
 
@@ -25589,29 +25591,44 @@ def test_p34_an_arm_rewritten_in_its_pass_by_the_recorder_s_shown_write_goes(tmp
     assert got["recorded"] == [[845, 1]], got
 
 
-def test_p52_a_guard_false_only_by_a_flag_left_at_its_first_value_is_downstream(tmp_path):
-    """P52 in S3 (q8b's NT-finishing-late, NT-toincexec-late): TaskCommando's ``updateTaskStatus`` read False because no
-    place setting True ran (153 not printed) is false only by that reading, so rule 21 follows ``pandaIDs == []``,
-    shown false directly; a guard false without the flag stays a guard of its own, and one with no such reading is
-    never downstream."""
+def test_p52_a_flag_is_not_read_where_no_place_of_the_value_left_is_shown_run(tmp_path):
+    """P52 (q8b's NT-finishing-late; tmaeno's question on the downstream rule): TaskCommando's ``updateTaskStatus`` is
+    True at 156 and False at 183, both only under ``pandaIDs == []`` (the map's at_conditions).  156 did not run (153
+    not printed), but neither did 183 in a pass with jobs: the test at 196 was not reached, and the flag is not read.
+    Where the pass's values make 183's conditions true, False is read; a condition read at another line (``[at N]``)
+    shows nothing run."""
     out = _ok(_run(tmp_path, """
         import json
+        from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
-        from bamboo.querier import evaluate as E
 
-        env = E.Env()
-        env.put("updateTaskStatus", False, f"the map's GuardFrom: {RR.TURN_HELD} in the pass's call (the map's at_prints: True at 156 (153 not printed))")
-        env.put("pandaIDs", [7], "printed")
-        plain = E.Env()
-        plain.put("pandaIDs", [7], "printed")
-        got = {g: RR._downstream(g, {}, env) for g in ("updateTaskStatus", "pandaIDs == []", "pandaIDs == [] or updateTaskStatus",
-                                                       "pandaIDs == [] and updateTaskStatus")}
-        got["plain"] = RR._downstream("pandaIDs == []", {}, plain)
+        TC = "pandajedi/jediorder/TaskCommando.py"
+        tp = lambda turn, before=(): N(turn=turn, before=list(before), after=[], exits=[], skips=[])
+        g = N(name="updateTaskStatus", test_line=196, arms=[197],
+              sources=[N(kind="constant", name="True", line=156, at=[f"{TC}:156"], changes=[]),
+                       N(kind="constant", name="False", line=183, at=[f"{TC}:183"], changes=[])],
+              at_prints={f"{TC}:156": [tp(0, [153])], f"{TC}:183": [tp(0)]},
+              at_conditions={f"{TC}:156": ["pandaIDs == []"], f"{TC}:183": ["pandaIDs == []", "commentStr is not None"]})
+        fn = N(rows=[N(line=153, absence_counts=lambda mode: True)])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "outside"
+        RR.per_turn_loop = lambda fn, run: None
+        RR.R.seen = lambda fn, run, mode: N(hits={})
+        def read(ids, comment):
+            env = RR.E.Env()
+            env.put("pandaIDs", ids, "printed")
+            env.put("commentStr", comment, "printed")
+            return r._constant_by_turn_prints(fn, N(), g, TC, 100, 300, {}, env)
+        got = {"jobs": read([7], "x"), "no jobs": read([], "x"), "no comment": read([], None)}
+        g.at_conditions[f"{TC}:183"] = ["pandaIDs == []  [at 170]"]
+        got["elsewhere"] = read([], "x")
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
-    assert got == {"updateTaskStatus": True, "pandaIDs == []": False, "pandaIDs == [] or updateTaskStatus": True,
-                   "pandaIDs == [] and updateTaskStatus": False, "plain": False}, got
+    assert got["jobs"] is None and got["no comment"] is None and got["elsewhere"] is None, got
+    assert got["no jobs"] == [False, "no place setting another value ran in the pass's call, and False at 183 ran, under "
+                              "['pandaIDs == []', 'commentStr is not None'] (the map's at_prints: True at 156 "
+                              "(153 not printed); at_conditions)"], got
 
 
 def test_w12b_a_turn_s_pass_goes_round_the_per_turn_loop_once(tmp_path):

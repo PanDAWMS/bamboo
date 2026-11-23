@@ -2772,20 +2772,20 @@ NR-T-53639338-mergeWalltime's and the answered-rows cloud run's ENDs gain the wo
 map's GuardFrom reads back to several literals by the prints the map places around each place setting it
 (`GuardFrom.at_prints`): at the turn the pass is -- the loop each turn of which makes the run's mark anew (P30), else
 the call -- a place did not run where a print of its `before` is absent (its row's absence counts) or one of its
-`skips` is there, and where every place of every value but one did not run, the name holds that one
-(`Rerun._constant_by_turn_prints`, the third way of `_held_printed`).  JobGenerator's readyToSubmitJob is False where
-818's 801 is not printed (NT-pending-stuck, NT-pending-late: arms 903, 905 and 907 shown off, 810 left);
-ContentsFeeder's taskToFinish is False where 717's 702 is not (MT-ready-stuck).  Not read: ContentsFeeder's
-taskBroken, whose place 640 has its turn-145 `before` (595) printed -- the hand rules it out turn by turn of the inner
-loop at 241 (each 242 followed by 690), which needs the prints a turn makes once (to be asked of the map).
-A name so read is a flag left at a value because no setter of another ran: a guard false only by such names
-(`_downstream`: read again with them unknown, it is not false) is downstream of whatever kept the setter's way off.
-S3's rule 21 follows a guard shown false directly first and says the downstream ones as not followed, and P75's loop
-with no turn of the key reads arms that have only downstream guards.  Without it (q8b), TaskCommando's arm 197 had
-`updateTaskStatus` beside `pandaIDs == []` and stopped where the END was (NT-finishing-late, MT-finishing-late,
-NT-toincexec-late), and the flags of its loop at 4349 hid P75's END (NT-tobroken-late and the finishing pair).
-Measured (q8b vs q8a, 57 runs on 4176bbe's x27{s,d}; q8c, the 9 runs q8b changed, with `_downstream`): those four ENDs are q8a's again, their arm lines naming the downstream guard and a "not
-followed" line; the pending pair and MT-ready-stuck as in q8b.
+`skips` is there.  Where every place of every value but one did not run, and a place of that one is shown to have run
+-- every test the map puts it under (`GuardFrom.at_conditions`) is true on the pass's way (its path's guards and the
+ways the run printed, `Rerun._settled_on_way`), none read elsewhere -- the name holds that one
+(`Rerun._constant_by_turn_prints`, the third way of `_held_printed`).  ContentsFeeder's taskToFinish is False where
+717's 702 is not printed, and 150 runs under no test (MT-ready-stuck).  Without the shown place (q8b), a name was read
+where no place of its value need have run: TaskCommando's updateTaskStatus was False where 156's way did not run,
+though its False place 183 sits under the same `pandaIDs == []`, so arm 197 had a second false guard and rule 21
+stopped where the END was (NT-finishing-late, MT-finishing-late, NT-toincexec-late), and the flags of its loop at 4349
+hid P75's END (NT-tobroken-late and the finishing pair); JobGenerator's readyToSubmitJob was False where 818's 801 is
+not printed, though its False place 630 is under a test read at 580.  Not read: ContentsFeeder's taskBroken, whose
+place 640 has its turn-145 `before` (595) printed -- the hand rules it out turn by turn of the inner loop at 241 (each
+242 followed by 690), which needs the prints a turn makes once (asked of the map, BE).  Measured (q8b vs q8a, 57 runs
+on 4176bbe's x27{s,d}; q8d, the 9 runs q8b changed, with the shown place): MT-ready-stuck's five passes read
+taskToFinish (its stop stays); the other eight are q8a's but for P14 (i)'s and P34's.
 
 *Changed (P14 (i), 2026-11-23, walk W12-a; the investigator's u2 NT-throttled-late 2; the map's AX):* the END of a
 mover that writes only another value (`_rewrote_observed`) said "it kept the value, or its call refused the row".
