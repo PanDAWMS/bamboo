@@ -1229,6 +1229,14 @@ def _holes_of(
     return holes
 
 
+def _also_written(held: list[SkeletonHole], again: list[SkeletonHole]) -> None:
+    """Add to each of *held*, a row's holes, the line *again*'s hole at its place is written out at, where that is
+    another line: one text two bindings write alike (:attr:`SkeletonHole.lines`)."""
+    for hole, other in zip(held, again, strict=False):
+        if other.line and other.line != hole.line and other.line not in hole.lines:
+            hole.lines = sorted({hole.line, *hole.lines, other.line} - {0})
+
+
 def keyed(message: ast.expr) -> bool:
     """Whether a rendered *message* is a question only together with the entity's key.
 
@@ -3935,11 +3943,18 @@ class _Walk:
                     # and three identical refusals on one line tell a reader
                     # nothing three times.
                     marked = (prefix, [one.expression for one in prefix_holes])
-                    if any(
-                        (row.pattern, row.text, (row.prefix, [one.expression for one in row.prefix_holes]))
-                        == (pattern, _text(message), marked)
-                        for row in rows
-                    ):
+                    same = next(
+                        (
+                            row
+                            for row in rows
+                            if (row.pattern, row.text, (row.prefix, [one.expression for one in row.prefix_holes]))
+                            == (pattern, _text(message), marked)
+                        ),
+                        None,
+                    )
+                    if same is not None:
+                        # The same text from a binding at another line: the row says that line too.
+                        _also_written(same.holes, _holes_of(message, groups, frame.func, statement))
                         continue
                     rows.append(
                         SkeletonLine(

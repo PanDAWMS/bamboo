@@ -1805,6 +1805,63 @@ def test_a_way_through_a_call_s_return_names_the_callee_s_prints_holding_the_val
     assert [held for *_way, held in printed("T4", "part")] == [()]
 
 
+WRAPPED = {
+    BASE: """\
+        from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+
+
+        class TaskRefinerBase:
+            def __init__(self):
+                self.a = None
+
+            def extractCommon(self, pandaID):
+                isValid, tmpMsg = JobModule().isValidMergeJob(pandaID)  # C1
+                if isValid is False:  # T1
+                    self.a = 1  # R1
+        """,
+    MERGE: """\
+        import logging
+
+        _logger = logging.getLogger("x")
+
+
+        class JobModule:
+            def isValidMergeJob(self, pandaID):
+                ret = self.checkMergeJob(pandaID)  # W1
+                return ret
+
+            def checkMergeJob(self, pandaID):
+                retVal = True  # V1
+                retMsg = ""
+                if not pandaID:
+                    retVal = False  # V2
+                    retMsg = "gone"
+                _logger.debug(f"ret={retVal}")  # P1
+                return retVal, retMsg
+        """,
+}
+
+
+def test_a_way_through_a_wrapper_returning_a_call_s_value_keeps_the_callee_s_prints_of_its_element(
+    tmp_path: Path,
+) -> None:
+    """``copyArchive``'s ``isValid, tmpMsg = taskBuffer.isValidMergeJob(...)``: TaskBuffer binds ``ret =
+    proxy.isValidMergeJob(...)`` and returns it, and the proxy prints ``ret={retVal}`` before ``return retVal,
+    retMsg``.  The element the caller takes is the inner call's element, so each way of ``isValid`` names the print
+    holding it -- not the tuple read whole and stepped, whose element ways sit at parts and name none."""
+    fragment = _build(tmp_path, WRAPPED, (("extractCommon", "R1"),))
+    (guard,) = [one for one in fragment.guard_froms if one.test_line == _line(BASE, "T1", WRAPPED) and one.name == "isValid"]
+    said = sorted(
+        (one.name, tuple(one.at), tuple((held.statement, held.hole, held.expression) for held in one.printed))
+        for one in guard.sources
+    )
+    statement = f"{MERGE}:{_line(MERGE, 'P1', WRAPPED)}"
+    assert said == [
+        ("False", (f"{MERGE}:{_line(MERGE, 'V2', WRAPPED)}",), ((statement, 0, "retVal"),)),
+        ("True", (f"{MERGE}:{_line(MERGE, 'V1', WRAPPED)}",), ((statement, 0, "retVal"),)),
+    ]
+
+
 def test_a_print_of_a_call_s_value_is_a_hole_every_row_of_the_print_has(tmp_path: Path) -> None:
     """``printed-holes-are-rows``: the holes the ways name are where the map's rows of the print put them -- a row a
     binding wrote spells ``scoutSucceeded`` as ``True`` there --, and a hole no row has fails."""

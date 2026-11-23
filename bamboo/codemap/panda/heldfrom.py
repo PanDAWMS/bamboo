@@ -1446,6 +1446,16 @@ def _literal_of(site: ast.AST, name: str) -> Optional[ast.expr]:
     return None
 
 
+def _call_of(site: ast.AST, name: str) -> Optional[ast.Call]:
+    """The call *site*, an ``=`` to *name* alone, gives it -- ``ret = proxy.isValidMergeJob(...)`` --; else
+    ``None``."""
+    targets = pathcond.targets_of(site)
+    value = getattr(site, "value", None)
+    if len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id == name:
+        return value if isinstance(value, ast.Call) else None
+    return None
+
+
 def _literal_element(literal: Optional[ast.expr], index: int) -> Optional[ast.expr]:
     """*literal*'s element at *index*, where no starred element puts it out of place; else ``None``."""
     if not isinstance(literal, (ast.Tuple, ast.List)) or any(isinstance(one, ast.Starred) for one in literal.elts):
@@ -2025,14 +2035,27 @@ class _Reader:
             return None
         point = value if getattr(value, "parent", None) is not None else at
         sites = pathcond.held_at(func, value.id, point).sites  # type: ignore[arg-type]
-        if not any(_literal_element(_literal_of(site, value.id), index) is not None for site in sites):
+        # A binding to a call of the corpus gives the call's element: TaskBuffer's ``ret = proxy.f(...)`` then
+        # ``return ret`` hands the proxy's ``return retVal, retMsg`` element by element, its prints with it.
+        called = {
+            id(site): self._element(call, index, site, file, func, field, selves)
+            for site in sites
+            if (call := _call_of(site, value.id)) is not None
+        }
+        if not any(
+            _literal_element(_literal_of(site, value.id), index) is not None or called.get(id(site)) is not None
+            for site in sites
+        ):
             return None
         found: list[_Way] = []
         last = _statement_of(point)
         for site in sites:
             element = _literal_element(_literal_of(site, value.id), index)
+            from_call = called.get(id(site))
             if element is not None:
                 found += self.read(_field_of(element, field), site, file, func, selves=selves)
+            elif from_call is not None:
+                found += from_call
             else:
                 ways = self._stepped(
                     self._site_ways(value, point, site, file, func, last, selves=selves), f"[{index!r}]"

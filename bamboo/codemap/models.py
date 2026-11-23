@@ -7802,6 +7802,14 @@ class SkeletonHole(BaseModel):
             "it (``tmpMsg = f\"...{prodUserName}...\"``).  0 where the source does not say."
         ),
     )
+    lines: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where bindings at more than one line write the hole out alike, so one row says them all: each line, "
+            "*line* among them, sorted -- ``isValidMergeJob``'s ``retVal = False`` at 1979 and at 1985 for "
+            "``ret={retVal}``.  Empty where *line* is the only one."
+        ),
+    )
     columns: list[str] = Field(
         default_factory=list,
         description=(

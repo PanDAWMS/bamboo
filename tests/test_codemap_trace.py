@@ -2755,6 +2755,27 @@ def _rows_at(roots, line, **kwargs):
     return [row for row in rows if row.line == line]
 
 
+def test_a_value_bound_alike_at_two_lines_keeps_one_row_naming_both(tmp_path):
+    """``isValidMergeJob``'s ``tmp_log.debug(f"ret={retVal}")``: ``retVal`` is ``True`` at 1917 and ``False`` at 1979
+    and 1985.  Each value is a row of its own; the two ``False`` bindings print the same text, one row, whose hole
+    names both lines -- a reader matching ``ret=False`` reads either binding."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+def f(job, a, b):
+    job.status = "x"
+    retVal = True
+    if a:
+        retVal = False
+    elif b:
+        retVal = False
+    logger.debug(f"ret={retVal}")
+''',
+    )
+    said = {row.text: [(hole.line, hole.lines) for hole in row.holes] for row in _rows_at(roots, 8)}
+    assert said == {"f'ret={True}'": [(3, [])], "f'ret={False}'": [(5, [5, 7])]}
+
+
 def test_a_message_built_with_plus_is_written_out(tmp_path):
     """154 lines of the corpus print ``a + b``, and every one was refused."""
     roots = _tree(
