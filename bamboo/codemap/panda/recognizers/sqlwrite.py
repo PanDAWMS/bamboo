@@ -1170,6 +1170,7 @@ def _set_from(
     text: str,
     new_row: Optional[bool],
     read: Callable[[], list[sql.Bind]],
+    only_changed: bool = False,
 ) -> None:
     owner = f"{rel_path}::{def_name(func)}"
     name = (owner, run.call.lineno, table, column.lower(), text)
@@ -1183,6 +1184,7 @@ def _set_from(
             value=value,
             text=text,
             new_row=new_row,
+            only_changed=only_changed,
         )
         set_froms.append(record)
     record._reads.append((rel_path, func, read))
@@ -1245,6 +1247,9 @@ def _object_set_froms(
     if obj_class is None:
         return
     mades = _maps_of(found)
+    # Every map the run is handed holds only the attributes changed on the object: a column is written only where
+    # its attribute is one of them.
+    changed = all(_changed_only(made) for _obj, made in found)
     shown = ast.unparse(obj)
     texts = {column.lower() for column in spelled}
     tables = [table] if table else sorted(attributor.tables_of(obj_class))
@@ -1265,7 +1270,18 @@ def _object_set_froms(
 
         for one in tables:
             _set_from(
-                wrote, set_froms, func, rel_path, run, one, attribute, SET_OBJECT, f"{shown}.{attribute}", new_row, read
+                wrote,
+                set_froms,
+                func,
+                rel_path,
+                run,
+                one,
+                attribute,
+                SET_OBJECT,
+                f"{shown}.{attribute}",
+                new_row,
+                read,
+                only_changed=changed,
             )
 
 

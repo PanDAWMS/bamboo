@@ -8621,6 +8621,17 @@ class SetFrom(BaseModel):
     new_row: Optional[bool] = Field(
         default=None, description="True an insert's, False an update's; None where the statement may do either."
     )
+    only_changed: bool = Field(
+        default=False,
+        description=(
+            "For *value* ``object``: whether every map the write is handed holds only the attributes changed on the "
+            "object (``valuesMap(onlyChanged=True)`` beside ``SET {file.bindUpdateChangesExpression()}``), so the "
+            "column is written only where its attribute changed since the object was read or inserted -- a spec's "
+            "``__setattr__`` records a change of value, ``pack`` none, ``insertNewJob`` clears the record after its "
+            "``INSERT``.  ``activateJob``'s ``UPDATE`` of ``filesTable4`` writes ``type`` only for a file whose "
+            "``type`` was assigned a new value after its row was read.  Which ones changed is the run's."
+        ),
+    )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end, as a GuardFrom's.")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
