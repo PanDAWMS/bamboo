@@ -31,6 +31,7 @@ import functools
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -592,7 +593,9 @@ def usable(shape: list[Part]) -> bool:
     return sum(len(t.replace(" ", "")) for k, t in shape if k == "lit") >= MIN_SHAPE
 
 
-def _regex(shape: list[Part], capture: bool) -> tuple[str, dict[str, str]]:
+def _regex(shape: list[Part], capture: bool, known: Mapping[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    """The shape's pattern; with *capture*, a named group per hole, and a hole whose expression *known* names matches
+    that value alone (:meth:`Row.capture`)."""
     out, groups = [], {}
     holes = [i for i, (k, _) in enumerate(shape) if k == "hole"]
     for i, (kind, text) in enumerate(shape):
@@ -601,7 +604,10 @@ def _regex(shape: list[Part], capture: bool) -> tuple[str, dict[str, str]]:
         elif capture:
             name = f"g{i}"
             groups[name] = text
-            out.append(f"(?P<{name}>[^\\n]*)" if i == holes[-1] and i == len(shape) - 1 else f"(?P<{name}>.*?)")
+            if known and text in known:
+                out.append(f"(?P<{name}>{re.escape(known[text])})")
+            else:
+                out.append(f"(?P<{name}>[^\\n]*)" if i == holes[-1] and i == len(shape) - 1 else f"(?P<{name}>.*?)")
         else:
             out.append(".*?")
     if not capture:
@@ -839,14 +845,21 @@ class Row:
         said = {trace.reads_literally(m, record.token, record.text) for m in self.map_rows}
         return True if True in said else False if False in said else None
 
-    def capture(self, record: Record) -> dict[str, str]:
-        """Hole values in *record*, keyed by the expression each hole prints; none from a record the search cut."""
+    def capture(self, record: Record, known: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Hole values in *record*, keyed by the expression each hole prints; none from a record the search cut.
+
+        Each hole takes the fewest characters the text after it lets it take, so where two holes stand with only a
+        blank between them the first stops at the first blank of its value: doForPreStaging's 173
+        ``f"user={userName} {transferType} total={userTotal} GB"`` reads a userName with a blank in it as its first
+        word, and the rest as transferType.  A reader that holds the value some holes printed passes them as *known*
+        (expression to value): those holes match that value alone, and a record holding other values there is not
+        this row's line with them (``{}``)."""
         if record.cut:
             return {}
         for shape in sorted(self.capture_shapes, key=literal_of, reverse=True):
             if not usable(shape):
                 continue
-            pattern, groups = _regex(shape, True)
+            pattern, groups = _regex(shape, True, known)
             for text in self.texts(record):
                 if m := re.search(pattern, text, re.S):
                     return {groups[g]: v for g, v in m.groupdict().items() if not groups[g].endswith("(appended)")}

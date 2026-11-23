@@ -8808,9 +8808,14 @@ class Rerun:
             if (_bare(wf.owner) != _bare(owner) or wf.line != line or getattr(wf, "role", "") not in ("input", "value")
                     or (wf.role == "value" and not any(getattr(s, "changes", None) for s in wf.sources))):
                 continue
+            inputs = {(s.name, tuple(getattr(s, "steps", None) or ())) for w in getattr(fragment, "write_froms", None) or []
+                      if _bare(w.owner) == _bare(owner) and w.line == line and getattr(w, "role", "") == "input"
+                      for s in w.sources} if wf.role == "value" else set()
             for s in wf.sources:
-                through = [t.get("call") if isinstance(t, dict) else getattr(t, "call", "") for t in getattr(s, "through", None) or []]
                 steps = list(getattr(s, "steps", None) or [])
+                if (s.name, tuple(steps)) in inputs:
+                    continue  # said by the input record of the same arm, with the calls it goes through
+                through = [t.get("call") if isinstance(t, dict) else getattr(t, "call", "") for t in getattr(s, "through", None) or []]
                 stores = [c for c in getattr(s, "changes", None) or []
                           if (c.get("kind") if isinstance(c, dict) else getattr(c, "kind", "")) == "store"
                           and (c.get("key") if isinstance(c, dict) else getattr(c, "key", "")) == (steps[0] if steps else None)]
@@ -8828,7 +8833,8 @@ class Rerun:
                             parts.append(f"the parameter {name}, which comes from {self._ends_said(SR.param_ways(site, str(name)))}")
                         else:
                             parts.append(f"{kind} {name}")
-                    said += f": {wf.expression} was set at {str(at).rpartition('/')[2]} from " + ("; ".join(parts) or "a value not read")
+                    said += (f": {s.name}{''.join(steps)} was set at {str(at).rpartition('/')[2]} from "
+                             + ("; ".join(parts) or "a value not read"))
                 elif s.kind == "parameter":
                     said += (f": {wf.expression} as the parameter {s.name} came in, which comes from "
                              f"{self._ends_said(SR.param_ways(getattr(s, 'site_owner', '') or owner, s.name, steps=tuple(steps)))}")
@@ -16092,7 +16098,8 @@ class Rerun:
                         continue
                     for i, _, _ in hits.get(p, ()):
                         rec = r.records[i]
-                        got = prow.capture(rec)
+                        # the turn's values fixed: 173's userName and transferType stand with a blank between them
+                        got = prow.capture(rec, {held[0]: asked, **turn_values})
                         if got.get(held[0]) != asked or any(got.get(e, v) != v for e, v in turn_values.items()):
                             continue
                         for n, (run, _) in enumerate(passes):

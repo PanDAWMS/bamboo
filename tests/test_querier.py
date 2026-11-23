@@ -6741,7 +6741,7 @@ def test_p58_an_attribute_s_value_is_said_from_its_inputs_their_stores_and_the_p
     """insertNewJob's 3082 writes clean_user_id(job.prodUserID): the map's role input record reads job.prodUserID
     through the call, stored at 3079 from the parameter user, whose ways end at getTasksToBeProcessed_JEDI@3457's rows
     and an API caller.  An input with no store is read as its parameter came in; a role value record with no change
-    adds nothing (a passthrough H2 already reads)."""
+    adds nothing (a passthrough H2 already reads), and its source an input record reads is said by that input alone."""
     out = _ok(
         _run(
             tmp_path,
@@ -6757,7 +6757,10 @@ def test_p58_an_attribute_s_value_is_said_from_its_inputs_their_stores_and_the_p
                                 changes=[store])]),
                    N(owner="j.py::insertNewJob", line=3079, role="input", expression="user",
                      sources=[N(kind="parameter", name="user", steps=[], through=[], changes=[], site_owner="j.py::insertNewJob")]),
-                   N(owner="j.py::insertNewJob", line=3082, role="value", expression="x",
+                   N(owner="j.py::insertNewJob", line=3082, role="value", expression="CoreUtils.clean_user_id(job.prodUserID)",
+                     sources=[N(kind="constant", name="None", steps=[], through=[], changes=[]),
+                              N(kind="parameter", name="job", steps=[".prodUserID"], through=[], changes=[store])]),
+                   N(owner="j.py::insertNewJob", line=1, role="value", expression="x",
                      sources=[N(kind="parameter", name="job", steps=[], through=[], changes=[])])]
             RR.mapdump.fragment = lambda: N(write_froms=wfs)
             RR._bare = lambda o: o
@@ -6773,10 +6776,12 @@ def test_p58_an_attribute_s_value_is_said_from_its_inputs_their_stores_and_the_p
         )
     )
     got = json.loads(out.splitlines()[-1])
+    # the value record's source the input record reads is said once, by the input, naming what 3079 set
     assert got["3082"] == [
         "its value reads job.prodUserID through CoreUtils.clean_user_id: job.prodUserID was set at j.py:3079 from the "
         "parameter user, which comes from the rows of getTasksToBeProcessed_JEDI@3457 (2 way(s), from b.py:272); an API "
-        "caller (1 way(s), from api.py:688) (P58)"], got
+        "caller (1 way(s), from api.py:688) (P58)",
+        "its value reads CoreUtils.clean_user_id(job.prodUserID): from constant None (P58)"], got
     assert got["3079"] == [
         "its value reads user: user as the parameter user came in, which comes from the rows of "
         "getTasksToBeProcessed_JEDI@3457 (2 way(s), from b.py:272); an API caller (1 way(s), from api.py:688) (P58)"], got
@@ -7561,6 +7566,36 @@ def test_a_call_keeps_a_field_where_the_maps_reach_from_it_alone_assigns_it_no_o
     assert off is None
     # each (function, lines, subject, value) asked once
     assert asked == 7
+
+
+def test_holes_with_a_blank_between_them_are_read_with_the_values_a_reader_holds(tmp_path):
+    """doForPreStaging's 173 prints ``user={userName} {transferType} total={userTotal} GB``: each hole takes the fewest
+    characters it can, so a userName with a blank in it is read as its first word and the rest as transferType, and
+    P14's turn reader said 173 was in none of the passes it printed in.  A reader holding the turn's values passes
+    them: those holes match those values alone, and a line with another value there is not read as the turn's."""
+    (_corpus(tmp_path) / "pandajedi" / "w.py").write_text(
+        "def doForPreStaging(userName, transferType, userTotal):\n"
+        "    logger.debug(f\"user={userName} {transferType} total={userTotal} GB\")\n"
+        "    x = 1\n"
+    )
+    stamp = "2026-01-01 00:00:00,000 panda.log.watchDog: DEBUG    {}\n"
+    (tmp_path / "w.log").write_text(stamp.format("< #ATM #KV doForPreStaging label=user > user=Ann Example prestaging total=8455 GB"))
+    code = """
+        import json
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log
+
+        R.ROWS_FROM = "walk"
+        fn = R.function("pandajedi/w.py", "doForPreStaging", (3,))
+        rec = read_log("w.log").records[0]
+        row = next(r for r in fn.rows if r.line == 2)
+        print(json.dumps([row.capture(rec), row.capture(rec, {"userName": "Ann Example", "transferType": "prestaging"}),
+                          row.capture(rec, {"userName": "Ann Example", "transferType": "transfer"})]))
+    """
+    bare, held, other = json.loads(_ok(_run(tmp_path, code)).splitlines()[-1])
+    assert bare["userName"] == "Ann" and bare["transferType"] == "Example prestaging", bare
+    assert held == {"userName": "Ann Example", "transferType": "prestaging", "userTotal": "8455"}, held
+    assert other == {}, other
 
 
 def test_a_print_that_begins_with_a_hole_is_read_on_the_line_its_markless_logger_wrote(tmp_path):
@@ -24793,7 +24828,8 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         OWN = "p/aaw.py::AtlasAnalWatchDog.doForPreStaging"
         hole = lambda e, cols=(): N(expression=e, columns=list(cols))
         user = hole("userName", ["JobSpec.prodUserName", "JobSpec.workingGroup"])
-        row = lambda line, *hs: N(line=line, map_rows=[N(holes=list(hs))], capture=lambda rec: rec.cap)
+        held = lambda cap, known: cap if all(cap.get(k) == v for k, v in (known or {}).items()) else {}
+        row = lambda line, *hs: N(line=line, map_rows=[N(holes=list(hs))], capture=lambda rec, known=None: held(rec.cap, known))
         rows = [row(173, user, hole("transferType"), hole("total")),
                 row(176, user, hole("transferType"), hole("total"), hole("maxSize")),
                 row(180, hole("transferType"), hole("taskID", ["JediTaskSpec.jediTaskID"]), user)]

@@ -2672,6 +2672,17 @@ is kept for a records round and the end says the reason is in those prints.  The
 which round's total fell under the limit is the next reading (the moving pass's turn), not built.  Measured (q4e vs q4d): NT-throttled-late only: its end says the reason is in the turn prints 173 and
 176, asked by the turn's userName (one ask kept for a records round).
 
+*Changed (P14's turn prints read with the turn's values, 2026-11-23, rr4's answers):* with the turn's asks answered,
+the end said "173 in none of them" while the records hold 173 for the task's user and type in each of the 96 passes.
+173 prints `user={userName} {transferType} total={userTotal} GB`: each hole of a captured line takes the fewest
+characters the text after it lets it, so a userName with a blank in it was read as its first word and the rest as the
+transferType, and no line matched the turn's values.  `Row.capture` takes the values a reader holds (`known`): those
+holes match that value alone, and a line holding another value there is not the row's line with them.
+`_turn_reasons` passes the turn's userName and transferType.  Other readers of `capture` hold no value and read as
+before; a grep of pin s's logger f-strings finds 176 with two holes and only a blank between them, so a hole whose
+value may hold a blank is read whole only where its reader holds the value.  Measured (q6g vs q6f, 0a90cc2's x23s, rr4's records): NT-throttled-late's
+end says 173 in 96 of the 96 passes (userTotal 8455..23097) beside 176's; no other run reaches it.
+
 *Changed (P98, 2026-11-23, walk W11-a; the investigator's u25a MR-J-7390438721-destinationDBlock 1):* where H-3 leaves
 no reading of the map that can have written the row (P97), H2 reads the value the row was made with
 (`Rerun._came_in`, came-in-from-outside): the makers of the class's rows (KeyFrom.new_row) narrowed to the birth arms
@@ -4338,6 +4349,13 @@ parameter user, which comes from getTasksToBeProcessed_JEDI@3457's rows on three
 API's ways besides (a constant, a call, an object, a spread).  Which way this job came by is not read (a JEDI job's
 are the JobGenerator ones; the API ways are listed as the map has them), nor what getTasksToBeProcessed_JEDI put in
 the task's userName (the hand's DN from the users table).
+
+*Changed (P58's value line, 2026-11-23):* a role `value` record kept for its change said "its value reads
+CoreUtils.clean_user_id(job.prodUserID): CoreUtils.clean_user_id(job.prodUserID) was set at 3079", naming the whole
+call as what 3079 set; 3079 set job.prodUserID.  A store is now said of the source's path (`job` and `.prodUserID`),
+and a value record's source an input record of the same arm reads is said by that input alone, with the calls it goes
+through.  Measured (q6g vs q6b, x23s, the 9 runs with P58 lines): NR-J-7424719827-prodUserName loses that line, END
+the same; the 8 others are unchanged.
 
 ### K50. A row before the site implies it only where nothing on its way to the site may leave
 
