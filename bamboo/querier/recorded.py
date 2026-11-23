@@ -546,13 +546,14 @@ class RecordedLogs:
 
     def log(
         self, name: str, key: str, window: Window | None = None, *, machine: str | None = None, owners: Owners | None = None,
-        strings: tuple[str, ...] = (), whole: bool = False,
+        strings: tuple[str, ...] = (), whole: bool = False, lines: bool = False,
     ) -> Log:
         if window is None:
             raise ValueError(f"{name}: the recorded logs are asked over a window")
-        at = (name, key, window, machine, None if owners is None else tuple(sorted(owners.items())), tuple(sorted(strings)), whole)
+        at = (name, key, window, machine, None if owners is None else tuple(sorted(owners.items())), tuple(sorted(strings)), whole,
+              lines)
         if at not in self._logs:
-            self._logs[at] = self._read(name, key, window, machine, owners, strings, whole)
+            self._logs[at] = self._read(name, key, window, machine, owners, strings, whole, lines)
         return self._logs[at]
 
     def _get(self, asks: list[tuple[Ask, str]], notes: list[str]) -> list[list[dict]]:
@@ -619,7 +620,7 @@ class RecordedLogs:
                           f"{other['machine'] or 'every machine'}, round {record.get('round')}{strings})"}
 
     def _read(self, name: str, key: str, window: Window, machine: str | None, owners: Owners | None = None,
-              strings: tuple[str, ...] = (), whole: bool = False) -> Log:
+              strings: tuple[str, ...] = (), whole: bool = False, lines: bool = False) -> Log:
         notes: list[str] = []
         # the key, or what the asker names in its place: marks holding it (F3), whose lines are all a run's
         asked = tuple(strings) or (key,)
@@ -641,6 +642,24 @@ class RecordedLogs:
 
         for record in first:
             gather(record)
+
+        if lines:
+            # P107: the asked strings' own lines alone -- no run made whole by its mark, no end widened past: an asker
+            # reading lines, not runs (a turn's prints over a stay by the turn's value; the harness's r7 answers it)
+            def only(machine: str, token: str) -> tuple[str, ...]:
+                return asked
+
+            log = got.log(name)
+            log.holes = got.holes(window, asked)
+            log.whole = _whole_in(got, only)
+            log.edges = _edges_in(got, only)
+            log.without = frozenset(got.without)
+            log.unlisted = unlisted
+            log.jedi = frozenset(m for m, service in got.services.items() if service == "jedi")
+            log.services = dict(got.services)
+            log.machines = frozenset(got.listed)
+            log.notes = list(dict.fromkeys([*notes, "the asked strings' own lines alone: no run made whole (P107)"]))
+            return log
 
         # the marks that do not hold the key: their records need not -- each of a key record within EDGE of the window;
         # a rotated file's record holds the key's lines of its whole day, and a run that began hours after the window or

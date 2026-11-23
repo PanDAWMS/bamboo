@@ -5355,6 +5355,36 @@ def print_loops(owner: str, line: int) -> list[int] | None:
     return held.get((_bare(owner), line), [])
 
 
+def _turn_ranges(gots: list[dict], keyed: set[str]) -> list[str]:
+    """P14's ranges: each numeric hole of a turn print's records but the turn's own, from its least to its most."""
+    ranges = []
+    for e in sorted({e for got in gots for e in got} - keyed):
+        nums = [x for got in gots if (x := _number(got.get(e))) is not None]
+        if nums:
+            ranges.append(f"{e} {min(nums):g}..{max(nums):g}" if min(nums) != max(nums) else f"{e} {nums[0]:g}")
+    return ranges
+
+
+def _passes_cover(found: list, end: str) -> T.Said | str:
+    """The harness on P106 (NT-throttled-late, 2026-11-23): the passes counted are those the caller's records hold,
+    not every pass of the window -- doForPreStaging's mark records end at 18:06-18:10 on 8 of 9 machines, the stay at
+    03:38.  Said where a machine's last pass in them ends before *end* by more than the slack: how many machines, and
+    the earliest such end.  "" where every machine's run on to the window's end, or none is known."""
+    try:
+        until = W.when(end)
+    except (TypeError, ValueError):
+        return ""
+    last: dict[str, datetime.datetime] = {}
+    for p in found:
+        machine, t = getattr(p, "machine", None), W.when(p.last)
+        if machine is not None and (machine not in last or t > last[machine]):
+            last[machine] = t
+    short = sorted(t for t in last.values() if t < until - W.SLACK)
+    if not short:
+        return ""
+    return T.Said("passes-records-end", {"n": len(short), "of": len(last), "at": f"{short[0]:%Y-%m-%d %H:%M:%S}", "end": end})
+
+
 def _exit_under(ek: Any) -> T.Said | str:
     """P108 (the map's BG, a4a508c): an exit as the keeping ways say it, with the test of the innermost ``if`` holding it
     (``ExitKeeps.tests``, outermost first, the last the under) and the side it sits on: doForPreStaging's continue@191
@@ -10409,6 +10439,8 @@ class Rerun:
         # a pass with no record of the key, nor a run of it inside a call, went its way for other rows: a poller's
         # day sits under one mark with no key (getTasksToExecCommand_JEDI's 1149 passes, none of the key's; K47)
         keyed = [p for p in found if holds_key(fn, p, runs, self.mode, self._called_at)]
+        window_end = q.asking.window[1] if q.asking is not None and q.asking.window is not None else ""
+        cover = _passes_cover(found, q.before or window_end) if len(found) > len(keyed) else ""
         unkeyed, found = len(found) - len(keyed), keyed
         # P106: read as passes for other rows on the premise that a pass holding the row prints the key (U2's too)
         premise = self._holding_prints_key(q.owner, [a.line for a in q.arms], q.subject or self.args.subject,
@@ -10421,7 +10453,7 @@ class Rerun:
             none = T.Said("no-pass-of-in-the-stay", {"func": func, "since": q.stay[0], "moved": q.stay[1]})
             if premise is not None and premise["kind"] != "shown":
                 raise Stop(T.at(self.hop, T.Said("an-end-over-passes-read", {"what": none, "unread": [
-                    self._unread_said(premise, func, unkeyed, 0, q.stay[0], q.stay[1])]})), "P106")
+                    self._unread_said(premise, func, unkeyed, 0, q.stay[0], q.stay[1], cover)]})), "P106")
             if premise is not None:
                 none = T.Said("an-exclusion-taking-passes-unread", {"what": none, "premise": premise["said"]})
             raise Excluded(T.at(self.hop, none))
@@ -10456,8 +10488,7 @@ class Rerun:
         self.need(T.Said("a-pass-in-the-window-that-holds-the-key", {"func": func, "unkeyed": unkeyed}) if unkeyed
                   else T.Said("a-pass-of-the-mover-in-the-window"), found)
         if premise is not None:
-            window_end = q.asking.window[1] if q.asking.window is not None else ""
-            self._note_unread(premise, func, unkeyed, len(found), since or "", q.before or window_end)
+            self._note_unread(premise, func, unkeyed, len(found), since or "", q.before or window_end, cover)
         blocked = self._which_way(fn, rel, func, found, q.arms)
         if q.before is None and q.stay is None and since is not None and (up := self._callers_after(q, found, blocked)) is not None:
             return up
@@ -13101,9 +13132,13 @@ class Rerun:
         # P106: a pass with no record of the key is read as one for other rows (K47) on the premise that a pass holding
         # the row prints the key, which is read, and said
         premise = self._holding_prints_key(c.owner, c.lines, up.subject, up.key, "call") if unkeyed else None
+        cover = _passes_cover(found, end) if unkeyed else ""
         if premise is not None:
             self.say(f"{unkeyed} pass(es) of {func} in the window print no record of the key, nor run it inside a call: "
                      f"not read -- {T.text(premise['said'])}")
+            if premise["kind"] == "kept":
+                # P107: the stay a keeping way may have held the row over, for the turn's prints read line by line
+                self.__dict__.setdefault("_kept_stay", {})[_bare(c.owner)] = (start, end)
         moving: list = moved_on
         if up.before is not None:
             if not moved_on:
@@ -13120,7 +13155,7 @@ class Rerun:
         if not keyed:
             return self._caller_absent(c, up, to_hand, asking, holes, moving)
         if premise is not None:
-            self._note_unread(premise, func, unkeyed, len(keyed), start, end)
+            self._note_unread(premise, func, unkeyed, len(keyed), start, end, cover)
         outcomes = sorted({o for a in up.arms for o in a.outcomes})
         arms = [Arm(line, outcomes, self._call_guards(rel, line)) for line in c.lines]
         blocked = self._which_way(fn, rel, func, keyed, arms)
@@ -14716,20 +14751,22 @@ class Rerun:
         raised = T.Said("unless-it-raised", {"lines": sorted(raises)}) if raises else ""
         return {"kind": "shown", "said": T.Said("premise-shown", {"how": how, "raised": raised})}
 
-    def _unread_said(self, premise: dict, func: str, n: int, read: int, start: str, end: str) -> T.Said:
+    def _unread_said(self, premise: dict, func: str, n: int, read: int, start: str, end: str,
+                     cover: T.Said | str = "") -> T.Said:
         """P106: the passes of *func* in the window read only in part (*read* of them, *n* left), with *premise*
         (:meth:`_holding_prints_key`) -- the clause an END or a stop says them by."""
         if premise["kind"] == "kept":
-            return T.Said("passes-left-unread", {"caller": func, "n": n, "read": read, "start": start, "end": end,
+            return T.Said("passes-left-unread", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover,
                                                  **premise["keeps"]})
         if premise["kind"] == "unshown":
-            return T.Said("passes-left-unshown", {"caller": func, "n": n, "read": read, "start": start, "end": end})
-        return T.Said("passes-read-as-holding-none", {"caller": func, "n": n, "read": read, "start": start, "end": end,
+            return T.Said("passes-left-unshown", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover})
+        return T.Said("passes-read-as-holding-none", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover,
                                                       "premise": premise["said"]})
 
-    def _note_unread(self, premise: dict, func: str, n: int, read: int, start: str, end: str) -> None:
+    def _note_unread(self, premise: dict, func: str, n: int, read: int, start: str, end: str,
+                     cover: T.Said | str = "") -> None:
         """P106: keep the part-read passes for the branch's END (:meth:`end`): a stop where the premise is not shown."""
-        self.unread = (*getattr(self, "unread", ()), self._unread_said(premise, func, n, read, start, end))
+        self.unread = (*getattr(self, "unread", ()), self._unread_said(premise, func, n, read, start, end, cover))
 
     def _calls_printing_key(self, c: Caller, keys: set[str]) -> list[int]:
         """P9: the call lines of *c* every way to which prints a hole the map names a column of *keys* by (a list of
@@ -16555,13 +16592,22 @@ class Rerun:
         keyed = {h.expression: list(h.columns or []) for m in row.map_rows for h in m.holes or []
                  if h.expression in names}
         held = sorted(e for e, cols in keyed.items() if cols)
-        values: dict[str, str] = {}
+        # the turn's values off the key's own line: a pass prints *line* for every row its turn takes (180 for each
+        # throttled task of each user), and the first such line may be another row's, its user another key (the
+        # harness on NT-throttled-late: P14 and P107 asked another user's string)
+        key = str(getattr(getattr(self, "args", None), "key", "") or "")
+        seen_values: dict[str, set[str]] = {}
         for run, _ in passes:
             for i, _, _ in R.seen(fn, run, self.mode).hits.get(line, ()):
                 got = row.capture(run.records[i])
+                if key and not any(e.isidentifier() and str(v).strip() == key for e, v in got.items()):
+                    continue
                 for e in keyed:
                     if e in got:
-                        values.setdefault(e, got[e])
+                        seen_values.setdefault(e, set()).add(got[e])
+        if any(len(v) != 1 for v in seen_values.values()):
+            return None
+        values = {e: next(iter(v)) for e, v in seen_values.items()}
         if len(held) != 1 or held[0] not in values or any(e not in values for e in keyed):
             return None
         asked = values[held[0]]
@@ -16574,10 +16620,17 @@ class Rerun:
         logs, unanswered = self._logs_at(asked, list(dict.fromkeys(self.files_of(owner, [], [line]))), ask,
                                          owners_of([owner]))
         turn_values = {e: v for e, v in values.items() if e != held[0]}
+        stay = getattr(self, "_kept_stay", {}).get(_bare(owner))
+        files = list(dict.fromkeys(self.files_of(owner, [], [line])))
         if unanswered:
             self._keep_unanswered(unanswered)
+            # P107: the stay's lines are asked in the same round -- its window holds the passes', so one round answers
+            # both (the harness: two rounds of production reads, one after the other, otherwise)
+            over = self._turn_lines(fn, owner, others, rows, held[0], asked, turn_values, set(keyed), stay,
+                                    files) if stay else ""
             return T.Said("turn-prints-asked", {"prints": others, "loop": turn.loop, "hole": held[0],
-                                                "columns": keyed[held[0]], "values": turn_values, "n": len(unanswered)})
+                                                "columns": keyed[held[0]], "values": turn_values, "n": len(unanswered),
+                                                "over": over})
         # each turn print's records in the passes, same turn values, by machine and time
         by: dict[int, list[dict[str, str]]] = {p: [] for p in others}
         seen_in: dict[int, set[int]] = {p: set() for p in others}
@@ -16606,14 +16659,75 @@ class Rerun:
             if not seen_in[p]:
                 said.append(T.Said("turn-print-none", {"line": p}))
                 continue
-            ranges = []
-            for e in sorted({e for got in by[p] for e in got} - set(keyed)):
-                nums = [x for got in by[p] if (x := _number(got.get(e))) is not None]
-                if nums:
-                    ranges.append(f"{e} {min(nums):g}..{max(nums):g}" if min(nums) != max(nums) else f"{e} {nums[0]:g}")
-            said.append(T.Said("turn-print-seen", {"line": p, "n": len(seen_in[p]), "of": len(passes), "ranges": ranges}))
+            said.append(T.Said("turn-print-seen", {"line": p, "n": len(seen_in[p]), "of": len(passes),
+                                                   "ranges": _turn_ranges(by[p], set(keyed))}))
+        over = self._turn_lines(fn, owner, others, rows, held[0], asked, turn_values, set(keyed), stay,
+                                files) if stay else ""
         return T.Said("turn-reasons", {"loop": turn.loop, "hole": held[0], "columns": keyed[held[0]],
-                                       "values": turn_values, "prints": said})
+                                       "values": turn_values, "prints": said, "over": over})
+
+    def _turn_lines(self, fn: R.Function, owner: str, others: list[int], rows: dict, hole: str, asked: str,
+                    turn_values: dict[str, str], keyed: set[str], stay: tuple[str, str], files: list[str]) -> T.Said:
+        """P107 (the investigator's u27-ntl step 2; the harness on the passes' bounds, 2026-11-23): where U2 left the
+        caller's passes unread and a keeping way prints no key (P106's kept), P14's turn prints are read over the whole
+        stay *stay* -- line by line, not by pass: the records of the caller's passes do not hold every pass of the stay
+        (doForPreStaging's mark records end at 18:06-18:10 on 8 of 9 machines), while the turn's value is asked alone
+        on every machine (*asked*, no runs whole: the harness's r7 for NT-throttled-late answers it).  For each print,
+        its lines in the stay with the turn's values, the first and the last, and the ranges of its numeric holes; after
+        each print's last line, the others' lines (the last 176 ``has too large ...`` and the 173 totals after it).  The
+        lines are counted, not the passes; the value itself is not said.  Asked, kept for a records round, where no
+        record answers."""
+        start, end = stay
+        ask = W.Asking((start, end), None, T.Said("for-a-turn-s-lines-over-the-stay", {
+            "func": fn.shown, "prints": others, "hole": hole}), strings=(asked,))
+        window = self.window(ask)
+        logs: dict[str, Log] = {}
+        unanswered: list = []
+        for name in self.logs.names(files):
+            try:
+                logs[name] = self.logs.log(name, asked, window, machine=None, owners=None, strings=(asked,), lines=True)
+            except Unrecorded as e:
+                unanswered += [(a, why or T.text(ask.why)) for a, why in e.asks]
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return T.Said("turn-lines-asked", {"start": start, "end": end, "n": len(unanswered)})
+        lines: dict[int, list[tuple[datetime.datetime, str, dict]]] = {p: [] for p in others}
+        for log in logs.values():
+            for r in runs_for(log, asked):
+                if not of_mover(r, owner):
+                    continue
+                hits = R.seen(fn, r, self.mode).hits
+                for p in others:
+                    prow = rows.get(p)
+                    if prow is None:
+                        continue
+                    for i, _, _ in hits.get(p, ()):
+                        rec = r.records[i]
+                        # to the second, as U2 bounds its passes (``first[:19] <= end``): the stay's end is a
+                        # statuslog time cut to it, and the releasing pass's lines lie in that second (03:38:21,491)
+                        if not start <= str(rec.stamp)[:19] <= end:
+                            continue
+                        t = W.when(rec.stamp)
+                        got = prow.capture(rec, {hole: asked, **turn_values})
+                        if got.get(hole) != asked or any(got.get(e, v) != v for e, v in turn_values.items()):
+                            continue
+                        lines[p].append((t, str(rec.stamp)[:19], got))
+        said: list = []
+        after: list = []
+        for p in others:
+            got = sorted(lines[p], key=lambda x: x[0])
+            if not got:
+                said.append(T.Said("turn-print-none", {"line": p}))
+                continue
+            said.append(T.Said("turn-lines-seen", {"line": p, "n": len(got), "first": got[0][1], "last": got[-1][1],
+                                                   "ranges": _turn_ranges([g for _, _, g in got], keyed)}))
+            for q in others:
+                later = sorted((x for x in lines[q] if x[0] > got[-1][0]), key=lambda x: x[0]) if q != p else []
+                if later:
+                    after.append(T.Said("turn-lines-after", {"line": p, "last": got[-1][1], "other": q, "n": len(later),
+                                                             "first": later[0][1],
+                                                             "ranges": _turn_ranges([g for _, _, g in later], keyed)}))
+        return T.Said("turn-lines-over-the-stay", {"start": start, "end": end, "prints": said, "after": after})
 
     def _left_on_values(self, q: Blocked) -> bool:
         """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it

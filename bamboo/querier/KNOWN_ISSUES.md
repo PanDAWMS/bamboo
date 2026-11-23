@@ -2698,6 +2698,48 @@ before; a grep of pin s's logger f-strings finds 176 with two holes and only a b
 value may hold a blank is read whole only where its reader holds the value.  Measured (q6g vs q6f, 0a90cc2's x23s, rr4's records): NT-throttled-late's
 end says 173 in 96 of the 96 passes (userTotal 8455..23097) beside 176's; no other run reaches it.
 
+*Changed (P107, 2026-11-23, the harness's r7 for NT-throttled-late; the investigator's u27-ntl step 2):* the turn
+prints were read over the 96 passes printing the key, while P106 left the stay's 1208 others unread (kept: the
+continues at 189 / 191 keep the turn from every keyed print).  Those passes are cut from the records of
+doForPreStaging's mark that U2 read, which end at 18:06-18:10 on 8 of the 9 machines; from there to the release no
+record bounds a pass, so the turn's lines cannot be laid on passes.  Where P106 reads the caller's passes kept
+(`_kept_stay`), `Rerun._turn_lines` reads the turn's prints over the whole stay line by line, not by pass: asked by
+the turn's value alone (the userName), on every machine, of no owner, through the record door's `lines` path
+(`RecordedLogs.log(lines=True)`), which reads the asked strings' own lines alone -- no run made whole by its marks, no
+end widened.  (With owners None and whole False the door still asked the worker's marks to make the runs whole: 9 asks
+in the first debug run.)  Each print is counted over the stay with its first and last line and its numeric holes
+ranged, and another print's lines after one's last are said ("after the last 176 (..): 173 in N line(s) from ..").
+Unanswered, the ask is kept for a records round and the clause says the lines were asked.  A line is in the stay by its
+stamp cut to the second, as U2 bounds its passes: the stay's end is a statuslog time cut to the second, and the
+releasing pass's own lines lie in it (the harness on the first form, which compared datetimes and dropped 176 at
+03:38:21,491 with the stay ending 03:38:21).  On x41s, with P14's values read off the key's own line (below), the
+task's user string is asked over the passes' window and over the stay in one run: 2 asks kept for a records round --
+investigator-92's deciding ask for u27-ntl step 2 (the user's totals over 18:10 .. 03:38, which no record held; rr5
+answered it, P14's key line below).
+*Shows:* "on every machine" rests on the door finding no hole for the asked string over the stay; where each machine's
+lines end is not said.  A line in the end second after the change itself is read too; the sub-second order is not
+said.  The turns printing 173 without 176 between the first and the last 176 are counted, not placed.  Measured: p107
+(P107's first form) vs t41 on x41s, the 42 pin-s runs + j + 3 r: only NT-throttled-late moves; p107d vs ba3 on x39d,
+the 11 pin-d runs: 0 lines; p107e (this form) on NT-throttled-late: its STOP gains P14's and P107's asked clauses (2
+asks, kept for a records round).  No other run of the 57 reaches `_turn_reasons` (NJ-defined-late's and
+NJ-merging-late's P14 lines are the producer's reading).
+
+*Changed (P14's turn values off the key's own line, 2026-11-23, the harness on NT-throttled-late):* the turn's values
+(the userName, the transferType) were taken from the first record of each pass that the keyed print's row matched.  A
+doForPreStaging pass prints 180 for every task it throttles, so that record could be another task's and its user
+another key: P14 read, and P107 asked, another user's lines -- the "173 in 96 of the 96 passes (userTotal
+8455..23097)" above is that user's, not the task's.  The values are now taken only from a record whose capture holds
+the key, and a turn hole with two values over the key's lines leaves the turn unread.  Where the passes' ask is
+unanswered and P106 left the stay kept, P107's ask over the stay is made in the same run, so one round answers both
+(two rounds one after the other before).  Measured: p107e vs p107 on NT-throttled-late: the turn's value is the task's
+own user, asked over the passes' window (P14) and over the stay (P107) in one run; P14's "173 in 96 of the 96 passes"
+and P107's line counts, another user's, are gone.  With rr5's answer to those asks (p107r): P14 "173 in 96 of the 96
+passes (userTotal 30735..42251); 176 in 96 of the 96 passes", and P107 "173 in 1037 line(s) from 16:27:35 to 03:38:21
+(userTotal 5988..42251); 176 in 1036 line(s) from 16:27:35 to 03:37:40 (maxSize 6000, userTotal 6849..42251); after
+the last 176 (03:37:40): 173 in 1 line(s) from 03:38:21 (userTotal 5988)" -- the task's user was over the limit in
+every turn of the stay but the releasing pass's, the hand's u27-ntl step 2, and the harness's counts on the same
+records.
+
 *Changed (P98, 2026-11-23, walk W11-a; the investigator's u25a MR-J-7390438721-destinationDBlock 1):* where H-3 leaves
 no reading of the map that can have written the row (P97), H2 reads the value the row was made with
 (`Rerun._came_in`, came-in-from-outside): the makers of the class's rows (KeyFrom.new_row) narrowed to the birth arms
@@ -4518,6 +4560,15 @@ the unread passes' error lines, which would show whether one raised at such an e
 x33d, the 14 of the 57 holding the not-read line): NT-throttled-late's END is a stop (kept); NT-tobroken-late's
 branch 2 END and NT-breaking- / NT-passed- / NT-toabort-late's excluded branch 5 say the premise (shown, unless it
 raised at 4347); the 9 others change only the not-read line (6 shown, 3 unshown, each in a branch that stops).
+
+*Changed (P106's cover, 2026-11-23, the harness on P107's first form):* "its other 1208 there" was read as the passes
+of the whole stay.  The passes counted are those the records U2 (or S2) read hold, and on NT-throttled-late those of 8
+of the 9 machines end at 18:06-18:10, the stay at 03:38.  The not-read line now says so where a machine's last pass
+ends more than `SLACK` before the window's end (`_passes_cover`, passes-records-end): "(those its records hold, which
+end before 03:38:21 on 8 of the 9 machines, the earliest at 18:06:16)".  It does not say why they end there (a daemon
+that stopped running the function, or records cut); P107 reads the turn's lines past them.  Measured: among the 57
+(p107 / p107d), NT-throttled-late's line alone gains it: in the others the counted passes run on to the window's end
+on every machine.
 
 ### K50. A row before the site implies it only where nothing on its way to the site may leave
 

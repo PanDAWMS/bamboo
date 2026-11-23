@@ -506,13 +506,15 @@ TEMPLATES: dict[str, str] = {
     # P106: an END over a caller's passes read only in part is a stop
     "an-end-over-passes-read": "{what} -- but {unread:join=; } (P106)",
     "passes-left-unread": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its other "
-                           "{n} there print no line with it, and a pass keeping the row prints none: {ways:join=; } (the map's "
+                           "{n} there{cover} print no line with it, and a pass keeping the row prints none: {ways:join=; } (the map's "
                            "exit_keeps), and from every line of the turn naming the key ({prints:join=, }) -- they are not read"),
     "passes-left-unshown": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its "
-                            "other {n} there print no line with it, and it is not shown that a pass holding the row prints "
+                            "other {n} there{cover} print no line with it, and it is not shown that a pass holding the row prints "
                             "one -- they are not read"),
-    "passes-read-as-holding-none": ("the {n} pass(es) of {caller} from {start} to {end} printing no line with the key, beside "
+    "passes-read-as-holding-none": ("the {n} pass(es) of {caller} from {start} to {end}{cover} printing no line with the key, beside "
                                     "the {read} read, are read as holding no row of it: {premise}"),
+    "passes-records-end": (" (those its records hold, which end before {end} on {n} of the {of} machines, the earliest "
+                           "at {at})"),
     "an-end-taking-passes-unread": "{what}; premise: {shown:join=; } (P106)",
     "an-exclusion-taking-passes-unread": "{what}; premise: {premise} (P106)",
     # P106: the premise a pass printing no line with the key is read as one for other rows on (K47)
@@ -1079,12 +1081,20 @@ TEMPLATES: dict[str, str] = {
     "why-the-way-not-read": "; why it took that way is not read here",
     # P14: why a pass took the way to its keyed print, read off the other prints of the same loop turn
     "turn-reasons": ("; why it took that way, by the other prints of its turn of the loop at {loop} (the turn's "
-                     "{hole}, a value of {columns:join=/}, and {values}) (P14): {prints:join=; }"),
+                     "{hole}, a value of {columns:join=/}, and {values}) (P14): {prints:join=; }{over}"),
+    # P107: the turn's prints over the whole stay, line by line, where a keeping way prints no key (P106's kept)
+    "turn-lines-over-the-stay": ("; over the stay ({start} .. {end}), by its lines on every machine, not by pass (P107): "
+                                 "{prints:join=; }{after:join=}"),
+    "turn-lines-seen": "{line} in {n} line(s) from {first} to {last} ({ranges:join=, })",
+    "turn-lines-after": "; after the last {line} ({last}): {other} in {n} line(s) from {first} ({ranges:join=, })",
+    "turn-lines-asked": ("; over the stay ({start} .. {end}) its lines are asked of the logs by the turn's value ({n} "
+                         "ask(s) kept for a records round) (P107)"),
+    "for-a-turn-s-lines-over-the-stay": "for {func}'s turn prints {prints:join=, } over the stay, by the turn's {hole} alone (P107)",
     "turn-print-seen": "{line} in {n} of the {of} passes ({ranges:join=, })",
     "turn-print-none": "{line} in none of them",
     "turn-prints-asked": ("; why it took that way is in the other prints of its turn of the loop at {loop} "
                           "({prints:join=, }), which hold the turn's {hole} (a value of {columns:join=/}) and "
-                          "{values}, not the key: asked of the logs by it ({n} ask(s) kept for a records round) (P14)"),
+                          "{values}, not the key: asked of the logs by it ({n} ask(s) kept for a records round) (P14){over}"),
     "for-a-turn-s-prints": "for {func}'s prints {prints} in the turn of its print at {line}, by its hole {hole}",
     # P50: every pass's exit read off the test holding it, on what the pass printed before it
     "left-by-an-exit-on-the-values-read": "every pass ({n}) of {fn_name} left by {exits:join=, }, its test {tests:join=; } on the values it printed before it, and each exit keeps a pass from the arms {arms:join=, } (the map's ExitKeeps): no arm was come to; why those values were what they were is not read here",

@@ -840,6 +840,40 @@ _RECORDED = """
 """
 
 
+def test_p107_the_record_door_reads_the_asked_strings_own_lines_alone_where_asked_so(tmp_path):
+    """P107 (the harness's r7 for NT-throttled-late): a turn's value asked over a stay on every machine, whose lines
+    lie under a mark that does not hold it -- the door makes runs whole by asking that mark (the records' own asks
+    leave it unanswered); asked for its lines alone (*lines*), the record of the value answers, and no mark is
+    asked."""
+    out = _ok(
+        _run(
+            tmp_path,
+            textwrap.dedent(_RECORDED)
+            + textwrap.dedent("""
+            W = ("2026-09-28 08:21:12", "2026-09-28 18:41:13")
+            hits = [{**line(t, f"user U1 has too large total {n}", "#ATM #KV doForPreStaging label=user"), "offset": i}
+                    for i, (t, n) in enumerate([("08:31:12", 7000), ("12:00:00", 6500), ("18:00:00", 5500)])]
+            rec = record(Ask("panda-x.log", ("U1",), W), {M1: answered({**TODAY, "records": hits})})
+            path = Path("rlines.jsonl")
+            path.write_text(json.dumps(rec) + "\\n")
+            door = RecordedLogs([str(path)])
+            try:
+                door.log("panda-x.log", "U1", W, strings=("U1",))
+                runs = None
+            except Unrecorded as e:
+                runs = [[a.canonical()["strings"], why] for a, why in e.asks]
+            log = RecordedLogs([str(path)]).log("panda-x.log", "U1", W, strings=("U1",), lines=True)
+            print(json.dumps([runs, [r.message for r in log.records], log.notes[-1]]))
+            """),
+        )
+    )
+    runs, lines, note = json.loads(out)
+    # with no map installed PREFIX reads the mark as the line's first word; the door asks it for the runs whole
+    assert runs == [[["#ATM"], "the records of the key's runs whose mark does not hold the key"]], runs
+    assert [m.rsplit(" ", 1)[1] for m in lines] == ["7000", "6500", "5500"], lines
+    assert note == "the asked strings' own lines alone: no run made whole (P107)", note
+
+
 def test_the_record_door_asks_the_marks_that_do_not_hold_the_key_a_round_later(tmp_path):
     out = _ok(
         _run(
@@ -24880,7 +24914,9 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
     limit); those hold the turn's userName (a JobSpec.prodUserName / workingGroup value, the map's AE) and
     transferType, not the key.  The log is asked by the userName the passes' 180 printed; each pass's 173 / 176 of the
     same turn values are counted, their numeric holes ranged, the name itself not said.  Another type's turn is not
-    the pass's.  Unanswered: asked, kept for a records round.  Passes printing different lines: not read."""
+    the pass's.  Unanswered: asked, kept for a records round.  Passes printing different lines: not read.  The turn's
+    values are the key's own 180 line's: a pass prints 180 for every task it throttles, another user's first (the
+    harness on NT-throttled-late: P14 asked another user's string)."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -24904,8 +24940,11 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
         rec = lambda stamp, **cap: N(stamp=stamp, cap=cap)
         p180 = lambda t: rec(t, transferType="transfer", taskID="5", userName="U1")
+        # the pass prints 180 for another task (another user) first: the turn's values are the key's own line's
+        o180 = lambda t: rec(t, transferType="transfer", taskID="6", userName="U2")
         passes = [N(first="2026-11-14 16:00:00", last="2026-11-14 16:00:09", machine="m1",
-                    records=[p180("2026-11-14 16:00:05,100")], hits={180: [(0, 0, 0)]}),
+                    records=[o180("2026-11-14 16:00:04,900"), p180("2026-11-14 16:00:05,100")],
+                    hits={180: [(0, 0, 0), (1, 0, 0)]}),
                   N(first="2026-11-14 18:00:00", last="2026-11-14 18:00:09", machine="m2",
                     records=[p180("2026-11-14 18:00:05,100")], hits={180: [(0, 0, 0)]})]
         turn = lambda t, total, kind="transfer": [rec(t, userName="U1", transferType=kind, total=total),
@@ -24913,6 +24952,11 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         u_runs = [N(machine="m1", records=turn("2026-11-14 16:00:03,000", "6100") + turn("2026-11-14 16:00:03,500", "9", "prestaging"),
                     hits={173: [(0, 0, 0), (2, 0, 0)], 176: [(1, 0, 0), (3, 0, 0)]}),
                   N(machine="m2", records=turn("2026-11-14 18:00:03,000", "6200"), hits={173: [(0, 0, 0)], 176: [(1, 0, 0)]})]
+        # P107's stay: lines no pass bound is read for -- a later total over the limit, then one at it
+        stay_runs = [*u_runs, N(machine="m1", records=turn("2026-11-14 20:00:03,000", "7000"), hits={173: [(0, 0, 0)], 176: [(1, 0, 0)]}),
+                     N(machine="m2", records=turn("2026-11-14 21:00:03,000", "5500")[:1], hits={173: [(0, 0, 0)]}),
+                     N(machine="m1", records=turn("2026-11-14 23:00:00,491", "5000")[:1], hits={173: [(0, 0, 0)]}),
+                     N(machine="m2", records=turn("2026-11-14 23:30:00,000", "9900"), hits={173: [(0, 0, 0)], 176: [(1, 0, 0)]})]
         RR.runs_for = lambda log, key: u_runs if key == "U1" else []
         RR.of_mover = lambda run, owner: True
         RR.owners_of = lambda ids: {}
@@ -24920,6 +24964,7 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         asked = []
         r = object.__new__(RR.Rerun)
         r.mode = "m"
+        r.args = N(key="5")
         r.files_of = lambda owner, today, lines: ["aaw.log"]
         r._logs_at = lambda key, names, ask, owners: (asked.append([key, list(ask.strings)]), answer["logs"])[1]
         r._keep_unanswered = lambda missed: None
@@ -24929,7 +24974,29 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         answer["logs"] = ({}, [("ask", "why")])
         got["asked"] = said(r._turn_reasons(fn, [(p, 180) for p in passes]))
         got["mixed"] = said(r._turn_reasons(fn, [(passes[0], 180), (passes[1], 176)]))
-        got["asks"] = asked
+        got["asks"] = list(asked)
+        # P107: a keeping way left the caller's passes unread (P106's kept): the turn's lines over the stay, by the
+        # value alone (no runs whole), line by line; a line in the stay's end second is read (the harness: the releasing
+        # pass's 176 at 03:38:21,491, the stay's end 03:38:21), a line past it is not
+        answer["logs"] = ({"aaw.log": N()}, [])
+        stay_asks = []
+        r._kept_stay = {RR._bare(OWN): ("2026-11-14 15:00:00", "2026-11-14 23:00:00")}
+        r.window = lambda ask: ask.window
+        r.logs = N(names=lambda names: list(names),
+                   log=lambda name, key, window, machine=None, owners=None, strings=(), whole=False, lines=False: (
+                       stay_asks.append([key, list(window), machine, owners, list(strings), whole, lines]), N(name=name))[1])
+        RR.runs_for = lambda log, key: stay_runs if key == "U1" and getattr(log, "name", "") == "aaw.log" and stay_asks else u_runs
+        got["stay"] = said(r._turn_reasons(fn, [(p, 180) for p in passes]))
+        got["stay asks"] = stay_asks
+        # the passes' ask unanswered: the stay's lines asked in the same round (one round answers both)
+        answer["logs"] = ({}, [("ask", "why")])
+        kept = []
+        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        def unrecorded(*a, **k):
+            raise RR.Unrecorded([("stay ask", "")])
+        r.logs = N(names=lambda names: list(names), log=unrecorded)
+        got["asked with the stay"] = said(r._turn_reasons(fn, [(p, 180) for p in passes]))
+        got["kept"] = kept
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -24941,6 +25008,16 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
                                    "176)") and got["asked"].endswith("(1 ask(s) kept for a records round) (P14)"), got
     assert got["mixed"] is None, got
     assert got["asks"] == [["U1", ["U1"]], ["U1", ["U1"]]], got
+    assert got["stay"] == got["read"] + (
+        "; over the stay (2026-11-14 15:00:00 .. 2026-11-14 23:00:00), by its lines on every machine, not by pass (P107): "
+        "173 in 5 line(s) from 2026-11-14 16:00:03 to 2026-11-14 23:00:00 (total 5000..7000); 176 in 3 line(s) from "
+        "2026-11-14 16:00:03 to 2026-11-14 20:00:03 (maxSize 6000, total 6100..7000); after the last 176 "
+        "(2026-11-14 20:00:03): 173 in 2 line(s) from 2026-11-14 21:00:03 (total 5000..5500)"), got
+    assert got["stay asks"] == [["U1", ["2026-11-14 15:00:00", "2026-11-14 23:00:00"], None, None, ["U1"], False, True]], got
+    assert got["asked with the stay"] == got["asked"] + (
+        "; over the stay (2026-11-14 15:00:00 .. 2026-11-14 23:00:00) its lines are asked of the logs by the turn's "
+        "value (1 ask(s) kept for a records round) (P107)"), got
+    assert got["kept"] == [1, 1], got
 
 
 def test_a_callee_behind_a_factory_runs_only_for_the_rows_its_choice_hands_it_out_for(tmp_path):
@@ -27033,6 +27110,28 @@ def test_p108_a_keeping_exit_is_said_with_the_test_it_sits_under(tmp_path):
                    "continue@189"], got
 
 
+def test_p106_the_passes_counted_are_those_the_records_hold(tmp_path):
+    """The harness on P106 (NT-throttled-late): the passes U2 counts are cut from the caller's records, which end at
+    18:06-18:10 on 8 of 9 machines while the stay runs to 03:38 -- the count is said as the records', with how many
+    machines end early and the earliest end; nothing where each machine's passes run on to the window's end (within
+    the slack)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        p = lambda m, last: N(machine=m, first=last, last=last)
+        found = [p("a", "2026-11-13 18:06:10,000"), p("a", "2026-11-13 17:00:00,000"), p("b", "2026-11-13 18:10:08,000"),
+                 p("c", "2026-11-14 03:37:00,000")]
+        cover = RR._passes_cover(found, "2026-11-14 03:38:21")
+        print(json.dumps([T.text(cover), RR._passes_cover(found[3:], "2026-11-14 03:38:21")]))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == [" (those its records hold, which end before 2026-11-14 03:38:21 on 2 of the 3 machines, the earliest at "
+                   "2026-11-13 18:06:10)", ""], got
+
+
 def test_p52_b_a_place_in_an_inner_loop_ran_in_no_turn_where_each_turn_printed_its_end(tmp_path):
     """P52-b (walk W12-b, u25a MT-ready-stuck 5; the map's BE, f9ad300): ContentsFeeder's taskBroken = True at 640
     sits in the dataset loop at 241, inside the task's turn (145, the pass); its turn-145 before (595) printed, so P52
@@ -27223,7 +27322,7 @@ def test_p106_an_end_over_a_caller_s_passes_read_in_part_is_a_stop(tmp_path):
         r.end("every pass (96) of doForPreStaging ran none of its arms")
         got = {"ends": len(r.ends)}
         r.unread = (T.Said("passes-left-unread", {
-            "caller": "doForPreStaging", "n": 1208, "read": 96, "start": "s", "end": "e",
+            "caller": "doForPreStaging", "n": 1208, "read": 96, "start": "s", "end": "e", "cover": "",
             "ways": [T.Said("kept-from-the-call", {"call": 196, "exits": ["continue@189", "continue@191"]})], "prints": [195]}),)
         try:
             r.end("every pass (96) of doForPreStaging ran none of its arms")
