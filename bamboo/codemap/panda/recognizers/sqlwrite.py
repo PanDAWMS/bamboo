@@ -6437,6 +6437,8 @@ class _Reading:
     def __init__(self, calls: Calls, owners: set[str], record: "ReachGraph", unread_kept: bool = False):
         self.calls, self.owners, self.record = calls, owners, record
         self.unread_kept = unread_kept
+        #: ``{owner: "<version> <route>"}`` of the API endpoints: what one returns goes into the request's answer.
+        self.replying: dict[str, str] = {}
         #: ``{id(function): ids of its returns}`` no run on the way asked takes (:func:`returned_under`): left out of
         #: what a call of it gives back.
         self.ruled: dict[int, frozenset[int]] = {}
@@ -8984,6 +8986,7 @@ def attach_key_sources(
     modules: Iterable[SourceModule] = (),
     attributor: Optional[SpecAttributor] = None,
     landings: Optional[dict[str, list[_Landing]]] = None,
+    replying: Optional[dict[str, str]] = None,
 ) -> int:
     """Say where each write's row keys were filled from: :attr:`KeyFrom.sources`, and which parameter or field of
     ``self`` handed each guarded write its keys (:attr:`RowKeySource.handed_by`) -- with *modules*, a read
@@ -8998,6 +9001,8 @@ def attach_key_sources(
     and which subjects a write persisting an object writes (:attr:`KeyFrom.writes`, the function's assignments on it);
     last, with *modules* and *attributor* (the one the attribute slice reads assignments with), a KeyFrom for each
     object of *modules* whose assigned fields no write persists, added to *key_froms* (:func:`_unpersisted`).
+    *replying* (``{owner: "<version> <route>"}`` of the API endpoints) ends a hop of an object an endpoint returns at
+    the request's answer (:attr:`KeptHop.replied`), where no function of the corpus calls it.
 
     After the reach record, because the carry reads a call by where it lands and by what the record reads as the
     database, and over the values the write's reader kept (``KeyFrom._binds``, ``RowKeySource._filled``), by one
@@ -9010,6 +9015,7 @@ def attach_key_sources(
     if calls is None or record is None:
         return 0
     reading = _Reading(calls, {junction.owner for junction in junctions}, record)
+    reading.replying = dict(replying or {})
     modules = list(modules)
     sites_of: dict[str, list[ReadSiteNode]] = {}
     for site in read_sites:
@@ -9743,7 +9749,9 @@ def _kept_hops(
         if not site.in_module and not (site.file == file and site.func is func)
     ]
     if not sites:
-        done[key] = [KeptHop(open=KEPT_NO_CALL)]
+        # An endpoint returning the object hands it to the request's answer: the hop ends there.
+        route = reading.replying.get(f"{file}::{def_name(func)}", "") if returned else ""
+        done[key] = [KeptHop(replied=route) if route else KeptHop(open=KEPT_NO_CALL)]
         return done[key]
     if depth <= 0:
         done[key] = [KeptHop(open=KEPT_TOO_DEEP)]

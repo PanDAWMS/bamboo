@@ -27,6 +27,7 @@ from bamboo.codemap.models import (
     HOP_HANDED,
     HOP_KEPT,
     HOP_RETURNED,
+    KEPT_NO_CALL,
     KEY_BOUND,
     KEY_CONSTANT,
     KEY_HANDED,
@@ -20844,11 +20845,13 @@ def _flushed(
     rel: str = "pandajedi/jediorder/Knight.py",
     more: dict | None = None,
     table_keys: dict | None = None,
+    replying: dict | None = None,
 ):
     """The build's steps a flush call's records come out of, over *caller* and the proxies (and *more* modules): the
     attribute slice's arms, the SQL slice's records of the methods' own statements, the calls' (flush.attach), then
     their sources and writes and the objects no write persists (sqlwrite.attach_key_sources).  *table_keys*, the
-    tables' keys as the schema gives them (an INSERT's records are its key columns').  ``(KeyFroms, RowKeySources)``."""
+    tables' keys as the schema gives them (an INSERT's records are its key columns'); *replying*, the API endpoints'
+    routes by owner.  ``(KeyFroms, RowKeySources)``."""
     modules, calls, record = _keyed_corpus(
         tmp_path,
         {
@@ -20885,6 +20888,7 @@ def _flushed(
             key_froms=froms,
             modules=modules,
             attributor=attributor,
+            replying=replying,
         )
     return [one for one in froms if one.owner.startswith(rel)], [
         one for one in keys if one.owner.startswith(rel)
@@ -21569,6 +21573,38 @@ class Runner:
         made = maker.gen(jediTaskID)
         maker.store(made, jediTaskID)
 '''
+
+
+_REPLIED = '''
+class Maker:
+    def gen(self, jediTaskID):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        taskSpec.status = "ready"
+        return taskSpec
+
+
+def acquire_jobs(jediTaskID):
+    maker = Maker()
+    job = maker.gen(jediTaskID)
+    return job
+'''
+
+
+def test_an_object_an_endpoint_returns_ends_at_the_request_s_answer_not_open(tmp_path):
+    """``getJobs`` returns an event service merge job's input copy up to ``pilot_api.acquire_jobs``, which returns it
+    to the pilot: no function of the corpus calls the endpoint, and its hop is not open but ends at the route's
+    answer (:attr:`KeptHop.replied`).  Without the endpoints' routes the same hop is open, no call placed."""
+    rel = "pandaserver/api/v1/pilot_api.py"
+    route = "v1 pilot/acquire_jobs"
+
+    def ends(replying):
+        froms, _keys = _flushed(tmp_path, _REPLIED, rel, replying=replying)
+        (record,) = [one for one in froms if one.unread == KEY_RETURNED and one.owner.endswith("::gen")]
+        return [(hop.owner.rpartition("::")[2], hop.open, hop.replied) for hop in record.kept_hops]
+
+    assert ends({f"{rel}::acquire_jobs": route}) == [("acquire_jobs", "", ""), ("", "", route)]
+    assert ends(None) == [("acquire_jobs", "", ""), ("", KEPT_NO_CALL, "")]
 
 
 def test_an_object_returned_or_handed_on_names_the_writes_persisting_it_up_and_down_the_calls(tmp_path):

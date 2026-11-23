@@ -4943,6 +4943,15 @@ class KeptHop(BaseModel):
         default="",
         description=f"Why the hop is not read: ``{KEPT_NO_CALL}``, ``{KEPT_NOT_A_NAME}``, ``{KEPT_TOO_DEEP}``.",
     )
+    replied: str = Field(
+        default="",
+        description=(
+            "Where the function returning the object is an API endpoint no function of the corpus calls: the route "
+            "whose answer it goes into (``v1 pilot/acquire_jobs``), the hop's end -- not open, no caller to persist "
+            "it.  ``getJobs`` returns an event service merge job's input copy up to ``pilot_api.acquire_jobs``, which "
+            "returns it to the pilot.  Not for an object an endpoint keeps in what it was handed."
+        ),
+    )
     ruled_out_at: str = Field(
         default="",
         description=(

@@ -808,6 +808,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             modules=self._modules,
             attributor=audited,
             landings=landings,
+            # An object an API endpoint returns goes into the request's answer: its hop ends there.
+            replying={owner: f"{version} {route}" for version, route, owner in endpoints.routes(self._modules)},
         )
         # The routes of calls on which each write never runs, its records all made (the objects' last).
         sqlwrite.attach_routes(fragment.key_froms, self._calls)
