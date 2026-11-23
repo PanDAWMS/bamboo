@@ -1028,7 +1028,12 @@ TEMPLATES: dict[str, str] = {
     "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here{aside}",
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
     # P53's rest: every pass that ran no arm handed the key at once to a function that writes only the observed value
-    "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): it kept the value, or its call refused the row{under}{why}",
+    "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): {kept}{under}{why}",
+    "kept-or-refused": "it kept the value, or its call refused the row",
+    # P14 (i): the callee's precondition bind filled on the call's route (the map's AX)
+    "its-call-refused-the-row": ("its call refused the row: {callee}'s write at {line} needs {term}, and the call's route "
+                                 "hands {bind} {value} (at {at}, the map's row_precondition_binds), while the row held "
+                                 "{observed!r}"),
     # P14 (the map's L): the tests on the way to the call each pass made, as the map writes the call's path condition
     "call-runs-under": "; the call at {line} runs only where each of these holds (the map's ReachCall.conditions): {conditions:join=, }",
     "why-the-way-not-read": "; why it took that way is not read here",

@@ -2768,6 +2768,44 @@ its line.  Measured (q5c vs q5a, 874fcf1's x21abc{s,d}): VO's two rows say so (E
 NR-T-53639338-mergeWalltime's and the answered-rows cloud run's ENDs gain the wording; MR-J-7390438721-destinationDBlock
 (P98, the first row) unchanged.
 
+*Changed (P52, 2026-11-23, walk W12-b; the investigator's u25a MT-ready-stuck 5; the map's AY):* S3 reads a name the
+map's GuardFrom reads back to several literals by the prints the map places around each place setting it
+(`GuardFrom.at_prints`): at the turn the pass is -- the loop each turn of which makes the run's mark anew (P30), else
+the call -- a place did not run where a print of its `before` is absent (its row's absence counts) or one of its
+`skips` is there, and where every place of every value but one did not run, the name holds that one
+(`Rerun._constant_by_turn_prints`, the third way of `_held_printed`).  JobGenerator's readyToSubmitJob is False where
+818's 801 is not printed (NT-pending-stuck, NT-pending-late: arms 903, 905 and 907 shown off, 810 left);
+ContentsFeeder's taskToFinish is False where 717's 702 is not (MT-ready-stuck).  Not read: ContentsFeeder's
+taskBroken, whose place 640 has its turn-145 `before` (595) printed -- the hand rules it out turn by turn of the inner
+loop at 241 (each 242 followed by 690), which needs the prints a turn makes once (to be asked of the map).
+A name so read is a flag left at a value because no setter of another ran: a guard false only by such names
+(`_downstream`: read again with them unknown, it is not false) is downstream of whatever kept the setter's way off.
+S3's rule 21 follows a guard shown false directly first and says the downstream ones as not followed, and P75's loop
+with no turn of the key reads arms that have only downstream guards.  Without it (q8b), TaskCommando's arm 197 had
+`updateTaskStatus` beside `pandaIDs == []` and stopped where the END was (NT-finishing-late, MT-finishing-late,
+NT-toincexec-late), and the flags of its loop at 4349 hid P75's END (NT-tobroken-late and the finishing pair).
+Measured (q8b vs q8a, 57 runs on 4176bbe's x27{s,d}; q8c, the 9 runs q8b changed, with `_downstream`): those four ENDs are q8a's again, their arm lines naming the downstream guard and a "not
+followed" line; the pending pair and MT-ready-stuck as in q8b.
+
+*Changed (P14 (i), 2026-11-23, walk W12-a; the investigator's u2 NT-throttled-late 2; the map's AX):* the END of a
+mover that writes only another value (`_rewrote_observed`) said "it kept the value, or its call refused the row".
+Where the callee's write has a precondition bind (`Branch.row_precondition_binds`) whose parameter's ways starting in
+a direct callee of the call's line (`map_reach.by_call`) all end at one literal, the term is read with it
+(`required_values`), and a row holding a value it does not ask says "its call refused the row" with the term, the
+value and where the route hands it (`Rerun._call_refuses`): doForPreStaging's call at 182 reaches throttleTask_JEDI
+through JediTaskBuffer's, which hands current_status 'running' at 751, while the task was 'throttled'.  Measured
+(q8b vs q8a): NT-throttled-late's END only.
+
+*Changed (P34, 2026-11-23, walk w17; the investigator's u25a NR-J-7425287514-VO 4; the map's Branch.rewrites):* an arm
+H2 leaves as "may have written" at a row, whose pass is read as the one whose call recorded the row (K67,
+`Possible.recorded`), goes where the map's later writes of its branch name, at that call on the way from the same
+point, a store of its column that a write of the call's run takes (`RewriteSite.written`) by an arm H2 shows wrote at
+the row on a run of that call's methods there: that run wrote the column again after the arm, in its pass, and the
+row took it (`Rerun._rewritten`).  JobGenerator's VO arms (1252, 1993, 2175) come before runImpl:845's storeJobs,
+whose insertNewJob run writes VO at 3088.  A stand-in's shown run is its caller's, so it matches no recorder's run
+and the arm stays.  Measured (q8b vs q8a): NR-J-7425287514-VO's three arms go at H2, its END is insertNewJob:3088's,
+and the ask of the task's row for their guards (P43) is no longer made; nothing else moves.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's

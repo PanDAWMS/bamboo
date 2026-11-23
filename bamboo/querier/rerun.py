@@ -116,7 +116,9 @@ from bamboo.codemap.models import (
     MUST_PART_MESSAGE,
     MUST_ROW_WRITTEN,
     RESULT_AGGREGATE,
+    REWRITE_CALL,
     REWRITE_NOT_ATTRIBUTE,
+    REWRITE_STORE,
     SKELETON_PRINT,
     THROUGH_CONVERTED,
     THROUGH_COPY,
@@ -192,6 +194,7 @@ from bamboo.querier.which_ran import (
     of_mover,
     once_loops_of,
     passes_of,
+    per_turn_loop,
     printed_before,
     printed_row_column,
     recorded_in_pass,
@@ -812,6 +815,22 @@ def _hashable(value) -> bool:
     except TypeError:
         return False
     return True
+
+
+#: P52's reading of a name (:meth:`Rerun._constant_by_turn_prints`): no place setting another value ran in the pass,
+#: so the name kept the value of the one that did
+TURN_HELD = "no place setting another value ran"
+
+
+def _downstream(guard: str, fixed: dict, env: E.Env) -> bool:
+    """Whether *guard*, false in the pass, is false only by names P52 read as left at a value because no place setting
+    another ran (:data:`TURN_HELD`): a flag its setter's way did not reach, which another test kept the pass from --
+    TaskCommando's ``updateTaskStatus`` stays False where 153's way under ``pandaIDs == []`` did not run.  Read with
+    those names unknown, the guard is not false."""
+    kept = {k: v for k, v in env.values.items() if not str(getattr(v, "source", "")).startswith(f"the map's GuardFrom: {TURN_HELD}")}
+    if len(kept) == len(env.values):
+        return False
+    return E.truth(ast.parse(E.strip_annotation(guard), mode="eval").body, fixed, replace(env, values=kept)) is not False
 
 
 def _printed_bounds(value, nulls: bool):
@@ -3546,6 +3565,9 @@ class Possible:
     #: the arm as the steps after H2 read it where it is one of several (:class:`WroteBy`): on its run, shown or not, or
     #: on no run (``question`` None)
     branch: Wrote | None = None
+    #: where its pass is read as the one whose call recorded the row (:meth:`Rerun._recorded`): each such call, with the
+    #: runs of its methods at the row
+    recorded: tuple[tuple[Recorder, tuple[Run, ...]], ...] = ()
 
 
 @dataclass
@@ -7890,7 +7912,8 @@ class Rerun:
             recs = recorders(subject, f"{arm.candidate.rel}::{arm.candidate.func}", arm.line) if arm is not None else []
             if via is not None:
                 recs = [r for r in recs if _bare(r.caller) == via.candidate.owner and via.line in r.points]
-            read = [self._recorder_read(r, subject, key, state, asking)[:2] for r in recs]
+            full = [(r, self._recorder_read(r, subject, key, state, asking)) for r in recs]
+            read = [got[:2] for _, got in full]
             if read and all(kind == "none" for kind, _ in read):
                 at = f", read at {Path(via.candidate.rel).name}::{via.candidate.func}:{via.line}" if via is not None else ""
                 self.say(f"  not its row: {p.arm}{at} -- "
@@ -7899,8 +7922,52 @@ class Rerun:
             shown = next((said for kind, said in read if kind == "pass" and said is not None), None)
             if shown is not None:
                 p = replace(p, premises=[Premise(shown, NOT_READ) if _premise_kind(x) == "no-line-holds-the-key" else x
-                                         for x in p.premises])
+                                         for x in p.premises],
+                            recorded=tuple((r, tuple(got[3])) for r, got in full if got[0] == "pass"))
             out.append(p)
+        return out
+
+    def _rewritten(self, subject: str, maybe: list[Possible], shown: list[Possible]) -> list[Possible]:
+        """P34 (out/gm/qk-design.md, the section on P34; the investigator's w17 NR-J-7425287514-VO 4): *maybe*, the arms
+        that may have written at a row, less each whose pass is read as the one whose call recorded the row
+        (``Possible.recorded``) where the map's later writes of its branch (``Branch.rewrites``) name, at that call on
+        the way from the same point, a store of its column that a write of the call's run takes
+        (``RewriteSite.written``), by an arm *shown* to write at the row on a run of that call's methods there: after
+        the arm, in its pass, that run wrote the column again, and the row took that write.  JobGenerator's
+        doGenerate:1252 ``jobSpec.VO = taskSpec.vo`` before runImpl:845's storeJobs, whose insertNewJob run stores
+        ``job.VO`` at 3088 and inserts the row."""
+        column = subject.partition(".")[2]
+        runs: dict[str, list[Run]] = {}
+        for w in shown:
+            run = w.branch.question if w.branch is not None else None
+            if w.wrote and run is not None:
+                runs.setdefault(w.arm, []).append(run)
+        if not runs:
+            return maybe
+
+        def one(a: Run, b: Run) -> bool:
+            return a.log.name == b.log.name and bool({(r.stamp, r.text) for r in a.records} & {(r.stamp, r.text) for r in b.records})
+
+        out = []
+        for p in maybe:
+            arm = p.branch.chosen if p.branch is not None else None
+            hit = None
+            if arm is not None and p.recorded:
+                hit = next(((rec, s) for b in _branches_at(subject, f"{arm.candidate.rel}::{arm.candidate.func}", arm.line)
+                            for r in getattr(b, "rewrites", None) or [] if r.column == column and r.how == REWRITE_CALL
+                            for rec, inner in p.recorded
+                            if _bare(r.caller) == _bare(rec.caller) and r.line == rec.call and r.point in rec.points
+                            for s in r.sites if s.how == REWRITE_STORE and s.written
+                            and any(one(x, y) for x in runs.get(_arm_name(f"{_bare(s.owner)}:{s.line}"), []) for y in inner)),
+                           None)
+            if hit is None:
+                out.append(p)
+                continue
+            rec, s = hit
+            self.say(f"  rewritten in its pass: {p.arm} -- the call at {Path(_bare(rec.caller).partition('::')[0]).name}:"
+                     f"{rec.call} runs after it there (the map's rewrites), and that call's run, which recorded the row, "
+                     f"wrote {subject} again at {_arm_name(f'{_bare(s.owner)}:{s.line}')} (shown), which the run's write "
+                     "took: not the write the row holds (P34)")
         return out
 
     def _writer_caller_take(self, w: Wrote, subject: str, key: str) -> T.Said | None:
@@ -8335,7 +8402,7 @@ class Rerun:
             if v.kind == "unexamined":
                 v.reasons.append(f"not searched whole: {', '.join(f for f in v.candidate.log_files if f in holes)}")
             out += self._possibles(v, state, env, on)
-        out += maybe
+        out += self._rewritten(subject, maybe, out)
         for p in out:
             self.say(f"  {'wrote' if p.wrote else 'may have written'}: {p.arm}" + (f" ({'; '.join(p.premises)})" if p.premises else ""))
         return out
@@ -16008,8 +16075,51 @@ class Rerun:
             "fn_name": fn.shown, "n": len(found), "rows": sorted({f[0] for f in found}),
             "calls": call_lines, "callees": sorted({c for f in found for c in f[2]}),
             "observed": getattr(args, "observed", ""), "under": self._call_conditions(fn, call_lines),
+            "kept": self._call_refuses(fn, call_lines, getattr(args, "subject", ""), getattr(args, "observed", ""))
+            or T.Said("kept-or-refused"),
             "why": why or T.Said("why-the-way-not-read")}))
         return True
+
+    def _call_refuses(self, fn: R.Function, calls: list[int], subject: str, observed: str) -> T.Said | None:
+        """P14 (i) (walk W12-a, u2 NT-throttled-late 2; the map's AX, ``Branch.row_precondition_binds``): whether the
+        call the passes made refused the row: the callee's write of *subject* keeps a precondition whose bind the
+        function's parameter fills, that parameter's ways on this call's route (a way whose outermost call lies in a
+        function the call at that line calls) end at one literal, and the precondition with it (the map's
+        ``required_values``) asks other values than the row's *observed*.  doForPreStaging's throttleTask_JEDI at 182
+        reaches TaskStandaloneModule.throttleTask_JEDI through JediTaskBuffer.throttleTask_JEDI, which hands
+        current_status 'running' at 751: its write at 2969 needs ``status='running'``, and the task was 'throttled'.
+        None where the passes made more than one call, or a bind's ways on the route are not one literal."""
+        node = getattr(fn, "node", None)
+        if len(calls) != 1 or node is None or not subject:
+            return None
+        owner = f"{fn.rel}::{pathcond.qualified_name(node)}"
+        column = subject.partition(".")[2].lower()
+        direct = {(call.to, frozenset(reached)) for call, reached in MR.by_call(owner, 6)
+                  if calls[0] in set(call.lines or [call.line])}
+        for j in self._subject_writers(subject):
+            if not any(_bare(to) == _bare(j.owner) or any(_bare(o) == _bare(j.owner) for o in reached)
+                       for to, reached in direct):
+                continue
+            for b in j.branches:
+                for pb in getattr(b, "row_precondition_binds", None) or []:
+                    ways = []
+                    for w in SR.param_ways(pb.owner, pb.parameter.rpartition(".")[2]):
+                        outer = str(w.route[-1]) if w.route else ""
+                        rel, _, line = outer.rpartition(":")
+                        held = R.def_holding(rel, int(line)) if line.isdigit() else None
+                        if held is not None and any(_bare(R.owner_of(rel, held)) == _bare(to) for to, _ in direct):
+                            ways.append(w)
+                    values = {str(w.value) for w in ways}
+                    if not ways or any(w.end != SR.CONSTANT for w in ways) or len(values) != 1:
+                        continue
+                    value = values.pop()
+                    term = pb.term.replace(pb.bind, value)
+                    asked = required_values(term)
+                    if asked and asked[0] == column and observed not in asked[1]:
+                        return T.Said("its-call-refused-the-row", {
+                            "callee": j.owner.split("::")[-1], "line": b.line, "term": pb.term, "bind": pb.bind,
+                            "value": value, "at": ", ".join(str(x) for x in ways[0].route), "observed": observed})
+        return None
 
     def _call_conditions(self, fn: R.Function, calls: list[int]) -> T.Said | str:
         """P14 (walk W6-c; the map's L, ReachCall.conditions): the tests each pass met on its way to the call it made
@@ -16220,6 +16330,8 @@ class Rerun:
             reading = _held_reading(g, rel, lo, hi)
             if reading is None and (on_way := self._constant_printed_way(fn, run, g, rel, lo, hi)) is not None:
                 reading = ("way", *on_way)
+            if reading is None and (by_turn := self._constant_by_turn_prints(fn, run, g, rel, lo, hi)) is not None:
+                reading = ("turn", *by_turn)
             readings.setdefault(g.name, set()).add(reading)
         said = []
         for name, got in sorted(readings.items()):
@@ -16231,6 +16343,9 @@ class Rerun:
             elif kind == "way":
                 # F-2: the binding the printed way passed last before the test, in the key's turn
                 value, where = what[0], f"the constant at {what[1]}, which the way to {what[2]}'s record passed last"
+            elif kind == "turn":
+                # P52: the places setting every other value did not run in the pass's turn (the map's AY)
+                value, where = what[0], what[1]
             else:
                 read = self._callee_print(run, *what)
                 if read is None:
@@ -16246,6 +16361,64 @@ class Rerun:
             else:
                 said.append(f"{name} = {value!r} ({where})")
         return said
+
+    def _constant_by_turn_prints(self, fn: R.Function, run, g, rel: str, lo: int, hi: int) -> tuple[Any, str] | None:
+        """P52 (walk W12-b, u25a MT-ready-stuck 5; the map's AY, ``GuardFrom.at_prints``): where the GuardFrom *g* reads
+        its name back to more than one literal, the value the pass *run* left it with, read off the prints of the turn
+        the pass is -- the loop each turn of which makes the run's mark anew (P30, :func:`per_turn_loop`), else the
+        call (turn 0): a place setting a value did not run in the pass where a print of that turn's ``before`` is
+        absent or one of its ``skips`` is there.  Where every place of every value but one did not run, the name holds
+        that one: ContentsFeeder's ``taskBroken`` at 722, True at 298 / 453 / 640 / 714, whose turn-145 ``before`` hold
+        294, 449, 595 and 702, and False at 147 as the task's turn begins.  A print is absent only where its row's
+        absence counts (``Row.absence_counts``).  ``(value, why)``; None where two values keep a place not ruled out, a
+        source is no literal, or a way changes the object in place in the function."""
+        sources = list(getattr(g, "sources", None) or [])
+        at_prints = getattr(g, "at_prints", None) or {}
+        if len(sources) < 2 or not at_prints or any(s.kind != "constant" for s in sources):
+            return None
+        for s in sources:
+            for c in getattr(s, "changes", None) or []:
+                crel, _, cline = str(c.at).rpartition(":")
+                if crel == rel and cline.isdigit() and lo <= int(cline) <= hi:
+                    return None
+        places: dict[str, tuple[Any, list[str]]] = {}
+        try:
+            for s in sources:
+                value = ast.literal_eval(s.name)
+                held = places.setdefault(repr(value), (value, []))
+                held[1].extend(str(a) for a in (getattr(s, "at", None) or [f"{rel}:{s.line}"]))
+        except (ValueError, SyntaxError, TypeError):
+            return None
+        try:
+            hits = R.seen(fn, run, self.mode).hits
+        except (AttributeError, TypeError):
+            return None
+        rows = {r.line: r for r in fn.rows}
+        level = per_turn_loop(fn, run) or 0
+
+        def absent(line: int) -> bool:
+            row = rows.get(line)
+            return row is not None and row.absence_counts(self.mode) and not hits.get(line)
+
+        left, ruled = [], []
+        for value, where in places.values():
+            off = []
+            for place in dict.fromkeys(where):
+                turns = [t for t in at_prints.get(place, []) if t.turn == level]
+                why = next((f"{b} not printed" for t in turns for b in t.before if absent(b)), None) or next(
+                    (f"{k} printed" for t in turns for k in t.skips if hits.get(k)), None)
+                if why is None:
+                    break
+                off.append(f"{place.rpartition(':')[2]} ({why})")
+            else:
+                ruled.append((value, off))
+                continue
+            left.append(value)
+        if len(left) != 1 or not ruled or not _hashable(left[0]):
+            return None
+        turn = f"turn of the loop at {level}" if level else "call"
+        said = "; ".join(f"{v!r} at {', '.join(off)}" for v, off in ruled)
+        return left[0], f"{TURN_HELD} in the pass's {turn} (the map's at_prints: {said})"
 
     def _constant_printed_way(self, fn: R.Function, run, g, rel: str, lo: int, hi: int) -> tuple[Any, int, int] | None:
         """Bundle F, F-2: where the map's GuardFrom *g* reads its name back to more than one literal, the one the pass
@@ -16622,8 +16795,15 @@ class Rerun:
         if fixed != by_exit:
             self.say(f"settled by the rows the pass printed on the way {[line for line, _ in ways]}: "
                      f"{ {k: v for k, v in fixed.items() if k not in by_exit} }")
-        # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key
-        looped = {a.line: off for a in guarded if not blocking[a.line]
+        # P52's names left at a value as no setter of another ran: a guard false by them alone is downstream of the test
+        # that kept the setter's way off, in every pass -- followed only where no other guard is false
+        weak = {a.line: [g for g in blocking[a.line]
+                         if all(_downstream(g, f, env) for (_, f, _, _), env in zip(per_pass, q.envs, strict=True))]
+                for a in guarded}
+        strong = {line: [g for g in gs if g not in weak[line]] for line, gs in blocking.items()}
+        # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key -- the flags
+        # its turn would read are moot there
+        looped = {a.line: off for a in guarded if not strong[a.line]
                   and (off := self._loop_not_at_key(fn, a.line, q.passes)) is not None}
         for arm in q.arms:
             guards, handlers = read[arm.line]
@@ -16649,14 +16829,23 @@ class Rerun:
             raise Excluded(T.at(self.hop, T.Said("every-arm-runs-only-in-an-except", {
                 "fn_name": fn.shown, "handlers": sorted({h for h, _ in quiet.values()}),
                 "rows": sorted({r for _, rows in quiet.values() for r in rows})})))
-        fewest = min(len(blocking[a.line]) for a in guarded)
-        nearest = [a for a in guarded if len(blocking[a.line]) == fewest]
-        guards = sorted({g for a in nearest for g in blocking[a.line]})
+        # a guard false by P52's names alone (``weak``) is followed only where no arm has another false against it
+
+        def against(a) -> list[str]:
+            return strong[a.line] or blocking[a.line]
+
+        rank = {a.line: (0 if strong[a.line] else 1, len(against(a))) for a in guarded}
+        fewest = min(rank.values())
+        nearest = [a for a in guarded if rank[a.line] == fewest]
+        guards = sorted({g for a in nearest for g in against(a)})
         self.need(T.Said("one-guard-against-the-nearest-arm-s"), len(guards) == 1)
         guard = guards[0]
         for a in guarded:
             if a not in nearest:
                 self.say(f"  not followed: arm {a.line} also needs {[g for g in blocking[a.line] if g != guard]}")
+        if after := sorted({g for a in nearest for g in blocking[a.line] if g != guard}):
+            self.say(f"  not followed: also false against it: {after}, by names left at a value as no place setting "
+                     "another ran in the pass (P52): a setter's way the pass did not take")
         self.say(f"the nearest arm(s) {[a.line for a in nearest]} were kept off by: {guard!r} (rule 21)")
         arm_stmt = cast(ast.stmt, R.statement_at(fn.node, nearest[0].line))
         where = guard_if(arm_stmt, guard) or early_exit_if(fn.node, arm_stmt, guard)

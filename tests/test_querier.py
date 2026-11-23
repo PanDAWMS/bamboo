@@ -25431,6 +25431,189 @@ def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_
 
 
 
+def test_p52_a_flag_s_value_is_read_off_the_turn_prints_of_the_places_setting_it(tmp_path):
+    """P52 (walk W12-b, u25a MT-ready-stuck 5; the map's AY): ContentsFeeder's ``taskBroken`` at 722 is False as the
+    task's turn (loop 145, the pass) begins (147) and True at 298 / 453 / 640 / 714.  A place did not run in the pass
+    where a print of its turn's ``before`` is absent (its row's absence counting) or one of its ``skips`` is there; where
+    every True place did not run, the flag held False.  One True place not ruled out leaves it unread; a before row
+    whose absence does not count rules nothing out."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        CF = "pandajedi/jediorder/ContentsFeeder.py"
+        tp = lambda turn, before=(), skips=(): N(turn=turn, before=list(before), after=[], exits=[], skips=list(skips))
+        g = N(name="taskBroken", test_line=722, arms=[725, 727],
+              sources=[N(kind="constant", name="False", line=147, at=[f"{CF}:147"], changes=[]),
+                       N(kind="constant", name="True", line=714, at=[f"{CF}:298", f"{CF}:453", f"{CF}:714"], changes=[])],
+              at_prints={f"{CF}:147": [tp(145)], f"{CF}:298": [tp(241, [294]), tp(145, [242, 294])],
+                         f"{CF}:453": [tp(145, [242, 449])], f"{CF}:714": [tp(145, [702], [157])]})
+        counts = {242: True, 294: True, 449: True, 702: True, 157: True}
+        fn = N(rows=[N(line=k, absence_counts=lambda mode, k=k: counts[k]) for k in counts])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "outside"
+        RR.per_turn_loop = lambda fn, run: 145
+        def read(printed):
+            RR.R.seen = lambda fn, run, mode: N(hits={k: [(0, 0, 0)] for k in printed})
+            return r._constant_by_turn_prints(fn, N(), g, CF, 140, 800)
+        got = {"none_ran": read([242]), "one_left": read([242, 294]), "skip": read([242, 702, 157])}
+        counts[449] = False
+        got["uncounted"] = read([242])
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["none_ran"] == [False, "no place setting another value ran in the pass's turn of the loop at 145 "
+                               "(the map's at_prints: True at 298 (294 not printed), 453 (449 not printed), 714 (702 "
+                               "not printed))"], got
+    # 298's before prints are all there: True is not ruled out, so nothing is read
+    assert got["one_left"] is None, got
+    # 714's skip printed rules it out though its before printed
+    assert got["skip"] == [False, "no place setting another value ran in the pass's turn of the loop at 145 (the "
+                           "map's at_prints: True at 298 (294 not printed), 453 (449 not printed), 714 (157 printed))"], got
+    assert got["uncounted"] is None, got
+
+
+def test_p14_i_a_call_s_precondition_bind_filled_on_its_route_refuses_the_row(tmp_path):
+    """P14 (i) (walk W12-a, u2 NT-throttled-late 2; the map's AX): doForPreStaging's call at 182 reaches
+    throttleTask_JEDI through JediTaskBuffer.throttleTask_JEDI, which hands current_status 'running' at 751; the write
+    at 2969 needs ``status=:currentStatus``, and the task was 'throttled': its call refused the row.  A way of the
+    parameter through another caller (throttle_tasks_with_uid, a row's value) is not this call's; a literal the row
+    holds refuses nothing; two calls are not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        AAW = "pandajedi/jedidog/AtlasAnalWatchDog.py"
+        JTB = "pandajedi/jedicore/JediTaskBuffer.py::JediTaskBuffer.throttleTask_JEDI"
+        TSM = "pandaserver/taskbuffer/db_proxy_mods/task_standalone_module.py::TaskStandaloneModule.throttleTask_JEDI"
+        RR.pathcond.qualified_name = lambda node: "AtlasAnalWatchDog.doForPreStaging"
+        RR.MR.by_call = lambda owner, depth: [(N(to=JTB, lines=[182], line=182), {TSM: 1}), (N(to="x::y", lines=[90], line=90), {})]
+        pb = N(term="status=:currentStatus", bind=":currentStatus", owner=TSM, parameter="throttleTask_JEDI.current_status")
+        r = RR.Rerun.__new__(RR.Rerun)
+        r._subject_writers = lambda subject: [N(owner=TSM, branches=[N(line=2969, row_precondition_binds=[pb])])]
+        value = {"v": "'running'"}
+        RR.SR.param_ways = lambda owner, name: [
+            N(end=RR.SR.CONSTANT, value=value["v"], route=("pandajedi/jedicore/JediTaskBuffer.py:751",)),
+            N(end=RR.SR.DATABASE, value="", route=("pandaserver/taskbuffer/db_proxy_mods/task_standalone_module.py:3245",))]
+        RR.R.def_holding = lambda rel, line: N(rel=rel) if line == 751 else (N(rel=rel) if line == 3245 else None)
+        RR.R.owner_of = lambda rel, node: JTB if rel.endswith("JediTaskBuffer.py") else "p::TaskStandaloneModule.throttle_tasks_with_uid"
+        fn = N(rel=AAW, node=object())
+        said = lambda x: T.text(x) if x is not None else None
+        got = {"refused": said(r._call_refuses(fn, [182], "JediTaskSpec.status", "throttled"))}
+        value["v"] = "'throttled'"
+        got["holds"] = said(r._call_refuses(fn, [182], "JediTaskSpec.status", "throttled"))
+        got["two"] = said(r._call_refuses(fn, [182, 190], "JediTaskSpec.status", "throttled"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["refused"] == ("its call refused the row: TaskStandaloneModule.throttleTask_JEDI's write at 2969 needs "
+                              "status=:currentStatus, and the call's route hands :currentStatus 'running' (at "
+                              "pandajedi/jedicore/JediTaskBuffer.py:751, the map's row_precondition_binds), while the row "
+                              "held 'throttled'"), got
+    assert got["holds"] is None and got["two"] is None, got
+
+
+def test_p34_an_arm_rewritten_in_its_pass_by_the_recorder_s_shown_write_goes(tmp_path):
+    """P34 (walk w17, u25a NR-J-7425287514-VO 4; the map's Branch.rewrites): JobGenerator's doGenerate:1252 may have
+    written VO at the row, its pass read as the one whose call at runImpl:845 recorded the row; the map's rewrites of
+    its branch name, at that call on the way from 771, insertNewJob's store at 3088, which the run's write takes, and
+    H2 shows insertNewJob:3088 wrote on a run of that call's: the arm goes.  A store the run's write does not take, a
+    shown run that is not the recorder's, a later write at another call, and an arm with no recorded pass stay."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        RR._bare = lambda owner: owner.partition("::")[0] + "::" + owner.partition("::")[2].rpartition(".")[2]
+        JG = "pandajedi/jediorder/JobGenerator.py"
+        JCM = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::JobComplexModule.insertNewJob"
+        site = {"written": True, "call": 845}
+
+        def branches(subject, owner, line):
+            assert subject == "JobSpec.VO" and owner == JG + "::doGenerate" and line == 1252, (subject, owner, line)
+            s = N(owner=JCM, line=3088, how=RR.REWRITE_STORE, written=site["written"])
+            return [N(rewrites=[N(column="AtlasRelease", how=RR.REWRITE_STORE, caller=JG + "::JobGeneratorThread.doGenerate",
+                                  point=1252, line=1255, sites=[]),
+                                N(column="VO", how=RR.REWRITE_CALL, caller=JG + "::JobGeneratorThread.runImpl", point=771,
+                                  line=site["call"], sites=[s])])]
+
+        RR._branches_at = branches
+        rec = RR.Recorder(JG + "::runImpl", 845, ((JCM, (3645,)),), (771,))
+        log = N(name="panda-JediDBProxy.log")
+        rec1, rec2 = N(stamp="2026-11-15 05:00:19,039", text="< <JediTaskID=5 idPool=799 > start"), N(stamp="2026-11-15 05:00:19,046", text="inserted 7")
+        inner = N(log=log, records=[rec1, rec2])
+        shown_run = N(log=log, records=[rec1, rec2])
+        other_run = N(log=log, records=[N(stamp="2026-11-15 05:00:30,000", text="inserted 8")])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines = []
+        r.say = lambda text: r.lines.append(text)
+
+        def maybe(recorded=True):
+            return RR.Possible("JobGenerator.py::doGenerate:1252", {"status": "pending"}, False, ["its pass at the row is ..."],
+                               branch=N(chosen=N(candidate=N(rel=JG, func="doGenerate"), line=1252)),
+                               recorded=((rec, (inner,)),) if recorded else ())
+
+        def shown(run):
+            return RR.Possible("job_complex_module.py::insertNewJob:3088", {"status": "pending"}, True, [], branch=N(question=run))
+
+        got = {"gone": [p.arm for p in r._rewritten("JobSpec.VO", [maybe()], [shown(shown_run)])], "said": list(r.lines)}
+        got["other run"] = [p.arm for p in r._rewritten("JobSpec.VO", [maybe()], [shown(other_run)])]
+        got["unrecorded"] = [p.arm for p in r._rewritten("JobSpec.VO", [maybe(False)], [shown(shown_run)])]
+        got["not shown"] = [p.arm for p in r._rewritten("JobSpec.VO", [maybe()], [])]
+        site["written"] = False
+        got["not taken"] = [p.arm for p in r._rewritten("JobSpec.VO", [maybe()], [shown(shown_run)])]
+        site["written"], site["call"] = True, 900
+        got["another call"] = [p.arm for p in r._rewritten("JobSpec.VO", [maybe()], [shown(shown_run)])]
+
+        # _recorded keeps the recording call and its methods' runs where it reads the pass
+        RR.recorders = lambda subject, owner, line: [rec]
+        r._jedi_only_off = lambda owner, state: None
+        r._recorder_read = lambda rc, subject, key, state, asking: ("pass", "its pass recorded the row", N(), [inner])
+        why = RR.Premise("no line holds the key", RR.NOT_READ)
+        kept = r._recorded("JobSpec.VO", "7", {"status": "pending"}, None,
+                           [RR.Possible("JobGenerator.py::doGenerate:1252", {"status": "pending"}, False, [why],
+                                        branch=N(chosen=N(candidate=N(rel=JG, func="doGenerate"), line=1252), via=None))])
+        got["recorded"] = [[c.call, len(runs)] for p in kept for c, runs in p.recorded]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["gone"] == [] and got["said"] == [
+        "  rewritten in its pass: JobGenerator.py::doGenerate:1252 -- the call at JobGenerator.py:845 runs after it there "
+        "(the map's rewrites), and that call's run, which recorded the row, wrote JobSpec.VO again at "
+        "job_complex_module.py::insertNewJob:3088 (shown), which the run's write took: not the write the row holds (P34)"], got
+    for case in ("other run", "unrecorded", "not shown", "not taken", "another call"):
+        assert got[case] == ["JobGenerator.py::doGenerate:1252"], (case, got)
+    assert got["recorded"] == [[845, 1]], got
+
+
+def test_p52_a_guard_false_only_by_a_flag_left_at_its_first_value_is_downstream(tmp_path):
+    """P52 in S3 (q8b's NT-finishing-late, NT-toincexec-late): TaskCommando's ``updateTaskStatus`` read False because no
+    place setting True ran (153 not printed) is false only by that reading, so rule 21 follows ``pandaIDs == []``,
+    shown false directly; a guard false without the flag stays a guard of its own, and one with no such reading is
+    never downstream."""
+    out = _ok(_run(tmp_path, """
+        import json
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import evaluate as E
+
+        env = E.Env()
+        env.put("updateTaskStatus", False, f"the map's GuardFrom: {RR.TURN_HELD} in the pass's call (the map's at_prints: True at 156 (153 not printed))")
+        env.put("pandaIDs", [7], "printed")
+        plain = E.Env()
+        plain.put("pandaIDs", [7], "printed")
+        got = {g: RR._downstream(g, {}, env) for g in ("updateTaskStatus", "pandaIDs == []", "pandaIDs == [] or updateTaskStatus",
+                                                       "pandaIDs == [] and updateTaskStatus")}
+        got["plain"] = RR._downstream("pandaIDs == []", {}, plain)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"updateTaskStatus": True, "pandaIDs == []": False, "pandaIDs == [] or updateTaskStatus": True,
+                   "pandaIDs == [] and updateTaskStatus": False, "plain": False}, got
+
+
 def test_w12b_a_turn_s_pass_goes_round_the_per_turn_loop_once(tmp_path):
     """Walk W12-b (u25a MT-ready-stuck): a pass cut at the turns of the loop each turn of which makes the run's mark
     anew (P30, the map's RunStart.per_turn_of) goes round that loop once, so S3 reads the rows it printed inside it --
