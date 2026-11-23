@@ -19983,9 +19983,17 @@ class Rerun:
 
     @staticmethod
     def _compared(op: str, held, v, q: Missed) -> str | None:
-        """``col <op> value`` false for the row all the window, for one value of it: why, or None."""
+        """``col <op> value`` false for the row all the window, for one value of it: why, or None.
+
+        A clock term is read on the row's time only where that time is no write in the window: a time after the stay's
+        start (by the move) was written in it, and before it the column held a value not read -- lockJobsForActivator's
+        ``prodDBUpdateTime<:timeLimit`` on MJ-assigned-stuck's 13:45:31, which its own 941 stamped on its last take
+        (walk w17's P26): the term was true for the takes before, as each stamp says it took the row."""
         if v.base:
             if v.base not in UTC_CLOCKS or v.offset_seconds is None:
+                return None
+            began = q.began if q.began is not None else q.since
+            if began < _when(str(held)) <= q.moved:
                 return None
             # col < now + offset  <=>  now > col - offset
             turn = _when(str(held)) - datetime.timedelta(seconds=v.offset_seconds)
@@ -20206,15 +20214,18 @@ class Rerun:
         """L2's verdict from the routes of calls into *st* (the map's ``call_readings``): ``refused`` when the map
         places every call (``callers_complete``) and every route that runs the statement refuses the row;
         ``refused on a call`` for the routes that do; else nothing.  A route reading as the statement refuses only
-        what the statement does, and that was said before the routes are asked.  A refusing term on a column the
-        selection stamps with the clock itself is said so (:meth:`_stamps_itself`)."""
+        what the statement does, and that was said before the routes are asked.  A column of the routes' terms the
+        selection stamps with the clock itself is said so (:meth:`_stamps_itself`), refusing or not."""
         lines, running, refusing = [], 0, 0
-        terms: set[str] = set()
+        # D-5's sentence on each column the routes' terms read that the selection stamps itself, refusing or not: a
+        # time of it in the stay is read by no term (:meth:`_compared`)
+        read = {x for route in st.call_readings for r in route.condition_trees for x in _subjects_of(r.tree)}
+        stamps = self._stamps_itself(st, q, read | _statement_subjects(st))
         for route in st.call_readings:
             if route.not_run:
                 continue
             running += 1
-            why = [] if route.as_statement else self._route_refuses(route, q, terms)
+            why = [] if route.as_statement else self._route_refuses(route, q)
             if not why:
                 continue
             refusing += 1
@@ -20222,12 +20233,49 @@ class Rerun:
             via = f" via {', '.join(route.chain[:-1])}" if len(route.chain) > 1 else ""
             lines.append(f"called from {route.chain[-1]}{via} ({constants}): " + "; ".join(why))
         if not refusing:
-            return "not settled", []
-        lines += self._stamps_itself(st, q, terms)
+            return "not settled", stamps
+        lines += stamps
         if st.callers_complete and refusing == running:
             return "refused", [f"every call refuses it: {running} route(s), and the map places every call", *lines]
-        stop = "; ".join(st.callers_stop) or "the map does not say it places every call"
+        stop = "; ".join(st.callers_stop) or (
+            "the map places every call" if st.callers_complete else "the map does not say it places every call")
         return "refused on a call", [*lines, f"{refusing} of {running} route(s) refuse it; {stop}"]
+
+    def _written_in_window(self, trees, q: Missed) -> list[str]:
+        """What a clock term reads on a row time written in the window, which :meth:`_compared` reads as no refusal:
+        ``col < clock + offset`` is false for the row from that time until ``time - offset`` (to the end where that
+        is after it), and before it the column held a value not read -- NT-pending-stuck's reactivatePendingTasks_JEDI
+        ``tabT.modificationTime<:timeLimit`` (now - 1200 s) on 09:32:39, 8 s into the stay: false from then to the end,
+        the stay's first 8 s not read.  One sentence per term and value."""
+        out: list[str] = []
+        began = q.began if q.began is not None else q.since
+
+        def walk(node) -> None:
+            if node.node in ("any", "all"):
+                for item in node.items:
+                    walk(item)
+                return
+            if node.node != "compare" or not node.settled or node.op not in ("<", "<="):
+                return
+            if self._history_rows(node.subject, q) is not None or self._leaf(node, q) is not None:
+                return
+            known, held = self._held(node.subject, q)
+            try:
+                at = _when(str(held)) if known and held is not None else None
+            except (TypeError, ValueError):
+                at = None
+            if at is None or not began < at <= q.moved:
+                return
+            for v in node.values:
+                if v.base in UTC_CLOCKS and v.offset_seconds is not None:
+                    turn = at - datetime.timedelta(seconds=v.offset_seconds)
+                    till = q.end if turn > q.moved else f"{turn}"
+                    out.append(f"{node.text} with {_value_words(v)}: false for the row from {held}, a time written in "
+                               f"the window, until {till}; before it the column is not read")
+
+        for reading in trees:
+            walk(reading.tree)
+        return list(dict.fromkeys(out))
 
     def _amounts_printed(self, owner: str, line: int, asking: W.Asking, q: Missed) -> tuple[dict[str, set[str]], list[str], str]:
         """What the marks of *owner*'s runs of the row over *asking*'s window print for each parameter the map names a
@@ -20717,6 +20765,8 @@ class Rerun:
                 said.append(T.text(_timeline_said(x, tl)))
         said += amounts
         said += [T.text(x) for x in self._timeline_terms(st, q)]
+        said += self._written_in_window([*st.condition_trees, *(r for route in st.call_readings
+                                                                for r in route.condition_trees)], q)
         if kind == "refused":
             return kind, said
         by_call, calls = self._routes(st, q)

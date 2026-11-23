@@ -2746,6 +2746,15 @@ within EDGE (`which_ran.turn_part`), and the line says how it was cut.  Measured
 line, on 874fcf1's x21abc{s,d}): NT-registered-late's turn is now at 03:25:25,272 (22 passes cut); the other 7 say
 their cut; no END moved.
 
+*Changed (P82's other callers, 2026-11-23, walk w17's P82):* the turn P82 names is a run of the TurnRun's callee
+holding the key, but checkParentTask_JEDI's mark ``jediTaskID={} parent={}`` is printed alike by the other callers of
+it the map's calls name -- JediTaskBuffer.checkParentTask_JEDI, called by TaskRefiner's, ContentsFeeder's and
+AtlasProdWatchDog's passes; NT-registered-late's 03:25:25,272 fell between TaskRefiner's take and its update on the
+same machine.  Such a run is now said as the turn or a pass of those callers, not told apart (`which_ran.turn_others`);
+where the loop's function is the callee's only caller, as before.  Measured: (q7c and q7d vs q7a): the 9 runs with a TurnRun line name the callee's other callers
+(setDeftStatus_JEDI's, push_task_status_message's 21, update_task_queued_activated_times', checkParentTask_JEDI's
+wrapper), three named and the rest counted; no END moved.
+
 *Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
 that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"
 at every such row -- also at VO's 'defined' (05:00:25) and 'activated' (05:00:31) rows on aipanda094, where the hand
@@ -2991,6 +3000,23 @@ names every arm that may have written it; with "one of them is the statement's" 
 stateChangeTime at the move, 09:15:01, as lockJobsForReassign@847 taking the row (841 stamps stateChangeTime), though
 __setattr__:402, updateJob:509, updateJobStatus:230 and updateWorkers:951 may have written it, and said the refusing
 reading's premise failed.  MJ-starting-late and NJ-starting-late read 841 so at their moves too.
+
+*Changed (a clock term on a time written in the window, 2026-11-23, walk w17's P26; the investigator's u3
+MJ-assigned-stuck 1):* L2 read a term comparing a time column with the clock (`col < now + offset`) on the row's time
+as if the row held it all the window, and said the selection refused the row.  lockJobsForActivator@946's
+`prodDBUpdateTime<:timeLimit` on MJ-assigned-stuck's 13:45:31 -- its own 941 stamps that column on each row it takes,
+and 13:45:31 is its last take -- read "true for the row from 14:45:31, after the row's values were read", so S1 said
+every call refused a row the selection took five times.  A time after the stay's start (by the move) was written in
+the window, and before it the column held a value not read: such a term is no refusal (`_compared`); it is said
+false from that time on, before it not read (`_written_in_window`); and D-5's sentence on a column the selection
+stamps itself is said whether a route refuses or not (`_routes`).  Where some of a statement's routes refuse and the
+map places every call, it says so (it said "the map does not say it places every call").  MJ-assigned-stuck's next
+step is not this one: its branch for datasetManager.py::main stops at S2 on K14 before and after.  Measured: (q7c vs q7a, 9700af5's s.a2 / x24d): END the same in all; in 6 stuck runs a
+selection refused only by such a term refuses on a call, when, or settles nothing -- lockJobsForActivator's prio-0
+route (MJ- and NJ-assigned-stuck), lockJobsForFinisher (NJ-transferring-stuck: refused when, by the high-priority
+build), reactivatePendingTasks_JEDI (NT-pending-stuck), rescueUnLockedTasksWithPicked_JEDI (MT-scouting-stuck),
+one route of lockJobsForReassign (NJ-defined-stuck) -- with 11 "false from" sentences; the wording moves 12 lines
+(NJ-defined-late and NT-pending-late too).
 
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at

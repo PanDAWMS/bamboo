@@ -5709,6 +5709,65 @@ def test_a_selection_that_stamps_the_column_its_term_reads_says_the_row_s_value_
     assert got["before"] == [] and got["other"] == [], got
 
 
+def test_a_clock_term_is_not_read_false_all_the_window_on_a_time_written_in_it(tmp_path):
+    """Walk w17's P26 (MJ-assigned-stuck 1): lockJobsForActivator@946's ``prodDBUpdateTime<:timeLimit`` (now - 3600 s)
+    on the row's 13:45:31, which its own 941 stamped on its last take, was read false all the stay, so the selection
+    "refused" a row it took five times.  A time in the window (after the stay's start, by the move) was written in it:
+    the term is not read on it, and a route refusing by it alone refuses nothing, D-5's sentence said all the same, and
+    the term is said false from that time on (``_written_in_window``).  A time before the stay is read as before."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime, json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            at = datetime.datetime(2026, 10, 29, 13, 58, 26)
+            began = datetime.datetime(2026, 10, 29, 9, 20, 0)
+            q = RR.Missed("JobSpec.jobStatus", "assigned", "", began, at, [], "", None, at_end=True, began=began)
+            v = N(base="CURRENT_DATE", offset_seconds=-3600, text=":timeLimit", constant="")
+            inside = RR.Rerun._compared("<", "2026-10-29 13:45:31", v, q)
+            before = RR.Rerun._compared("<", "2026-10-29 13:45:31", v, RR.Missed(
+                "JobSpec.jobStatus", "assigned", "", began, at, [], "", None, at_end=True,
+                began=datetime.datetime(2026, 10, 29, 13, 50, 0)))
+            r = RR.Rerun.__new__(RR.Rerun)
+            r._stamps_itself = lambda st, q, subjects: ["D-5 " + ",".join(sorted(subjects))]
+            r._route_refuses = lambda route, q: list(route.why)
+            route = lambda why: N(not_run=False, as_statement=False, why=why, constants={}, chain=["dm.py:996"],
+                                  condition_trees=[N(tree=N(node="compare", subject="JobSpec.prodDBUpdateTime"))])
+            st = lambda *routes: N(call_readings=list(routes), callers_complete=True, callers_stop=[], selects=[],
+                                   excludes=[], refuses=[], restricts=[], condition_trees=[])
+            RR._subjects_of = lambda tree: {tree.subject}
+            r._history_rows = lambda subject, q: None
+            r._leaf = lambda node, q: None
+            r._held = lambda subject, q: (True, "2026-10-29 13:45:31")
+            term = N(node="compare", settled=True, op="<", subject="JobSpec.prodDBUpdateTime",
+                     text="prodDBUpdateTime<:timeLimit", values=[v])
+            window = r._written_in_window([N(tree=N(node="any", items=[term, N(node="null", subject="x")]))], q)
+            r._held = lambda subject, q: (True, "2026-10-29 08:00:00")
+            outside = r._written_in_window([N(tree=term)], q)
+            print(json.dumps({"inside": inside, "before": before,
+                              "none": r._routes(st(route([])), q),
+                              "one": r._routes(st(route(["prio 800 fails"]), route([])), q),
+                              "window": window, "outside": outside}))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    # what the term says on a time written in the window: false from it, not before
+    assert got["window"] == ["prodDBUpdateTime<:timeLimit with :timeLimit = CURRENT_DATE - 3600 s: false for the row "
+                             "from 2026-10-29 13:45:31, a time written in the window, until it moved on; before it "
+                             "the column is not read"] and got["outside"] == [], got
+    assert got["inside"] is None, got
+    assert got["before"] == ("with :timeLimit = CURRENT_DATE - 3600 s: true for the row from 2026-10-29 14:45:31, "
+                             "after it moved on"), got
+    # no route refuses: not settled, D-5 said all the same
+    assert got["none"] == ["not settled", ["D-5 JobSpec.prodDBUpdateTime"]], got
+    # one of two routes refuses: on a call, with D-5
+    assert got["one"][0] == "refused on a call" and "D-5 JobSpec.prodDBUpdateTime" in got["one"][1], got
+
+
 def test_a_late_value_s_mover_that_ran_in_the_stay_goes_on_alone_and_one_whose_runs_fall_outside_it_is_excluded(tmp_path):
     (_corpus(tmp_path) / "pandaserver" / "fin.py").write_text(_FINISHER_LOOP)
     stamp = "2026-01-01 00:00:0{},000 panda.log.datasetManager: DEBUG    {}\n"
@@ -25327,7 +25386,8 @@ def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_
     task (TurnRun): a run of it with the key in ``jediTaskID=`` is the candidate's turn for the key, said with where
     the list's time is printed (timed_by 4663 before the select at 4695) and the UPDATE that may wait for a lock
     inside one transaction (4694 .. 4749).  The key in ``parent=`` (columns jediTaskID and parent_tid) is a child's
-    turn, not the row's; another method's run stays counted as before."""
+    turn, not the row's; another method's run stays counted as before.  Walk w17: the callee's other callers by the
+    map's calls are named, a run of theirs printing alike (``turn_others``)."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -25349,11 +25409,21 @@ def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_
         own = WR.turn_of(OWN, N(token="checkParentTask_JEDI < jediTaskID=7 parent=1 >"), "7", frozenset({"jediTaskID"}))
         child = WR.turn_of(OWN, N(token="checkParentTask_JEDI < jediTaskID=9 parent=7 >"), "7", frozenset({"jediTaskID"}))
         other = WR.turn_of(OWN, N(token="getTaskParamsWithID_JEDI < jediTaskID=7 >"), "7", frozenset({"jediTaskID"}))
+        JTB = "p/jtb.py::JediTaskBuffer.checkParentTask_JEDI"
+        calls = {CPT: {OWN, JTB}, JTB: {"p/tr.py::TaskRefinerThread.runImpl", "p/cf.py::ContentsFeederThread.feed_contents_to_tasks"}}
+        WR.MR.callers = lambda owner: calls.get(owner, set())
+        turn = own[1]
+        others = WR.turn_others(OWN, turn)
+        calls[CPT] = {OWN}
+        alone = WR.turn_others(OWN, turn)
         print(json.dumps({"own": own[0].line if own else None, "child": child, "other": other,
-                          "notes": WR.turn_notes(OWN)}))
+                          "notes": WR.turn_notes(OWN), "others": others, "alone": alone}))
         """))
     got = json.loads(out.splitlines()[-1])
     assert got["own"] == 4700 and got["child"] is None and got["other"] is None, got
+    # walk w17's P82: the callee's other callers make the same run; the loop's function alone makes it the turn's
+    assert got["others"] == ["JediTaskBuffer.checkParentTask_JEDI, called by ContentsFeederThread.feed_contents_to_tasks, "
+                             "TaskRefinerThread.runImpl"] and got["alone"] == [], got
     assert got["notes"] == ("; its list's time printed at 4663 (before the select at 4695, the map's timed_by); its update "
                             "at 4729 may wait for another transaction's lock on the row, inside one transaction from "
                             "[4694] to [4749, 4756] (the map's transactions)"), got
@@ -25817,7 +25887,8 @@ def test_p18_a_mover_writing_only_rows_its_own_select_picks_is_refused_where_the
             site = N(owner=mover, anchor=N(line_start=5471), keys=["JediTaskSpec.parent_tid"],
                      conditions=["parent_tid<>jediTaskID"],
                      condition_trees=[N(entry="parent_tid<>jediTaskID", tree=leaf)],
-                     call_readings=list(routes), callers_complete=complete, callers_stop=[])
+                     call_readings=list(routes), callers_complete=complete, callers_stop=[],
+                     selects=[], excludes=[], refuses=[], restricts=[])
             return N(key_froms=[kf], read_sites=[site])
 
         rows = N(kind="rows", site_owner=mover, site_line=5471)

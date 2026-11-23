@@ -581,9 +581,13 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
             if key and near(run) and (turn := turn_of(c.owner, run, key, key_columns)) is not None:
                 part, cut = turn_part(turn[1], run, mode, window)
                 if part is not None:
+                    others_ = turn_others(c.owner, turn[1])
+                    callee = turn[1].callee.split('::')[-1].split('.')[-1]
                     turns.append(f"{where}: a turn of {c.func}'s loop at {turn[0].line} for the key at {part.first}, "
-                                 f"by {turn[1].callee.split('::')[-1].split('.')[-1]}'s run of it at {turn[1].lines} "
-                                 f"(the map's TurnRun; {cut}){turn_notes(c.owner)}")
+                                 f"by {callee}'s run of it at {turn[1].lines} (the map's TurnRun; {cut})"
+                                 + (f", or a pass of another caller of {callee} ({'; '.join(others_[:3])}"
+                                    + (f"; and {len(others_) - 3} more" if len(others_) > 3 else "") + "): not told apart"
+                                    if others_ else "") + turn_notes(c.owner))
                     continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1
@@ -676,6 +680,29 @@ def _mark_values(token: str, mark: str) -> list[str] | None:
     parts = mark.split("{}")
     m = re.search("(.+?)".join(re.escape(p) for p in parts) + r"\s*>?\s*$", token)
     return [v.strip() for v in m.groups()] if m and len(parts) > 1 else None
+
+
+def turn_others(owner: str, t: Any) -> list[str]:
+    """P82 (walk w17): the TurnRun *t*'s callee's other callers by the map's calls (:func:`map_reach.callers`), each
+    with its own callers: a run of the callee holding the key is the turn of *owner*'s loop only where none of them
+    made it.  checkParentTask_JEDI's ``jediTaskID={} parent={}`` is printed alike by reactivatePendingTasks_JEDI's turn
+    at 4705 and by JediTaskBuffer.checkParentTask_JEDI's callers (TaskRefiner's, ContentsFeeder's and AtlasProdWatchDog's
+    passes): NT-registered-late's 03:25:25,272 fell between TaskRefiner's take and its update on the same machine.  A
+    caller whose def holds a call of the turn's own route is the turn's.  Each with at most three of its callers named;
+    the sentence names three of these (push_task_status_message has 21).  Empty where the loop's function is the only
+    caller."""
+    on_route = {(f, int(n)) for f, n in (str(x).rsplit(":", 1) for x in getattr(t, "route", None) or [])}
+    out = []
+    for caller in sorted(MR.callers(str(t.callee))):
+        rel = caller.partition("::")[0]
+        if R.named(caller) == R.named(owner) or any(
+                f == rel and (node := R.def_holding(rel, n)) is not None and R.owner_of(rel, node) == caller
+                for f, n in on_route):
+            continue
+        ups = sorted(x.split("::")[-1] for x in MR.callers(caller))
+        more = f" and {len(ups) - 3} more" if len(ups) > 3 else ""
+        out.append(caller.split("::")[-1] + (f", called by {', '.join(ups[:3])}{more}" if ups else ""))
+    return out
 
 
 def turn_notes(owner: str) -> str:
