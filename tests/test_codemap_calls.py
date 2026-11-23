@@ -2774,6 +2774,143 @@ def f(tb: BufferLike, other: NotAnAlias):
     assert _placed(calls, "m", "f", "other.getTask").targets == ()
 
 
+#: InputChunk.py's alias of a generic, its names imported under TYPE_CHECKING, and JobSplitter.py's TypedDict of it
+#: (panda-server's sub-chunk annotations, AH-2's trial A).
+_SUB_CHUNK = {
+    "specs": '''\
+class JediDatasetSpec:
+    def isMaster(self):
+        return True
+
+
+class JediFileSpec:
+    def convertToJobFileSpec(self, datasetSpec):
+        return None
+''',
+    "chunk": '''\
+from typing import TYPE_CHECKING, TypeAlias
+
+if TYPE_CHECKING:
+    from pkg.specs import JediDatasetSpec, JediFileSpec
+
+SubChunk: TypeAlias = "list[tuple[JediDatasetSpec, list[JediFileSpec]]]"
+NotAnAlias = "list[tuple[JediDatasetSpec, list[JediFileSpec]]]"
+''',
+    "splitter": '''\
+from typing import Any, TypedDict
+
+from pkg.chunk import SubChunk
+
+
+class SiteChunks(TypedDict):
+    siteName: str
+    subChunks: list[SubChunk]
+    siteCandidate: Any
+''',
+}
+
+
+def test_a_parameter_declared_a_modules_alias_of_a_generic_is_read_as_what_it_names(tmp_path):
+    """makeJobParameters' ``inSubChunk: SubChunk``: the alias's list of (dataset, files) pairs, its names read in
+    InputChunk.py -- the loop's dataset is a JediDatasetSpec, and each of its files, the pair's list unpacked, a
+    JediFileSpec.  A string bound without TypeAlias is a string, as for a class's alias."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.chunk import NotAnAlias, SubChunk
+
+
+def makeJobParameters(inSubChunk: SubChunk, other: NotAnAlias):
+    for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+        tmpDatasetSpec.isMaster()
+        for tmpFileSpec in tmpFileSpecList:
+            tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+    for otherDatasetSpec, otherFiles in other:
+        otherDatasetSpec.isMaster()
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "makeJobParameters", "tmpDatasetSpec.isMaster")) == [
+        ("JediDatasetSpec", "isMaster")
+    ]
+    assert _where(_placed(calls, "gen", "makeJobParameters", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "makeJobParameters", "otherDatasetSpec.isMaster").targets == ()
+
+
+def test_a_typed_dicts_field_read_by_its_key_is_declared_as_the_class_declares_it(tmp_path):
+    """doGenerate's ``inSubChunkList: list[SiteChunks]``, iterated by two loops as doGenerate does:
+    ``tmpInChunk["subChunks"]`` is the TypedDict's ``list[SubChunk]``, each of it a SubChunk, down to the files'
+    JediFileSpec.  A key the class does not declare says nothing, and neither does a name two loops bind over two
+    declarations."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.splitter import SiteChunks
+
+
+def doGenerate(inSubChunkList: list[SiteChunks], other: list[str]):
+    for tmpInChunk in inSubChunkList:
+        tmpInChunk["siteName"]
+    for tmpInChunk in inSubChunkList:
+        inSubChunks = tmpInChunk["subChunks"]
+        for inSubChunk in inSubChunks:
+            for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+                tmpDatasetSpec.isMaster()
+                for tmpFileSpec in tmpFileSpecList:
+                    tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+        tmpInChunk["notDeclared"].isMaster()
+    for twice in inSubChunkList:
+        twice["subChunks"][0][0][0].isMaster()
+    for twice in other:
+        pass
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "doGenerate", "tmpDatasetSpec.isMaster")) == [("JediDatasetSpec", "isMaster")]
+    assert _where(_placed(calls, "gen", "doGenerate", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "doGenerate", "tmpInChunk['notDeclared'].isMaster").targets == ()
+    assert _placed(calls, "gen", "doGenerate", "twice['subChunks'][0][0][0].isMaster").targets == ()
+
+
+def test_a_loop_target_is_declared_as_the_element_its_iterable_is_declared_with(tmp_path):
+    """getLargestAttemptNr as written before the alias, ``inSubChunk: list[tuple[JediDatasetSpec,
+    list[JediFileSpec]]]``: the files' loop is over a name the outer loop unpacked, declared as the pair's second
+    member.  A name bound by the loop and by an assignment too is not read so."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.specs import JediDatasetSpec, JediFileSpec
+
+
+def getLargestAttemptNr(inSubChunk: list[tuple[JediDatasetSpec, list[JediFileSpec]]], other):
+    for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+        for tmpFileSpec in tmpFileSpecList:
+            tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+    for files in other:
+        pass
+    for pair in inSubChunk:
+        files = pair[1]
+        for fileSpec in files:
+            fileSpec.convertToJobFileSpec(None)
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "getLargestAttemptNr", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "getLargestAttemptNr", "fileSpec.convertToJobFileSpec").targets == ()
+
+
 def test_a_name_bound_to_two_corpus_classes_names_neither(tmp_path):
     roots = _tree(
         tmp_path,

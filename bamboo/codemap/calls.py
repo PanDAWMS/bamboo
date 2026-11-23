@@ -3674,9 +3674,70 @@ class Types:
                 return self.states_immutable(found[0], found[1], binds, depth + 1)
         return callfacts.immutable_annotation(annotation)
 
+    def alias_value(self, file: str, annotation: ast.expr) -> Optional[tuple[str, ast.expr]]:
+        """``(file, value)`` where *annotation* is a name its module binds -- itself or by an import -- to a generic, a
+        subscript or a union, quoted or not: ``SubChunk: TypeAlias = "list[tuple[JediDatasetSpec,
+        list[JediFileSpec]]]"`` in ``InputChunk.py`` is that list, read in ``InputChunk.py``, where its names are
+        imported.  ``None`` for any other annotation: a name of a class is :meth:`class_named`'s, a binding to
+        anything else (a ``TypeVar``, a call) is no annotation's value, and a string is one only where ``TypeAlias``
+        says so -- ``NotAnAlias = "list[X]"`` is a string."""
+        if not isinstance(annotation, ast.Name) or self.class_named(file, annotation) is not None:
+            return None
+        found = self._module_binding(file, annotation.id)
+        if found is None or found[1].value is None:
+            return None
+        where, statement = found
+        value = statement.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            if not (isinstance(statement, ast.AnnAssign) and _head_name(statement.annotation) == "TypeAlias"):
+                return None
+            value = _unquoted(value)
+        return (where, value) if isinstance(value, (ast.Subscript, ast.BinOp)) else None
+
+    def expanded(self, file: str, annotation: ast.expr, depth: int = 0) -> tuple[str, ast.expr]:
+        """*annotation* as a container's reader takes it apart (:func:`_container`: quotes off, ``None`` left out of a
+        union of one other member), a module's alias of a generic followed to its value in the module binding it
+        (:meth:`alias_value`): a parameter declared ``SubChunk`` is iterated as the list it names."""
+        annotation = _container(annotation)
+        aliased = self.alias_value(file, annotation) if depth < 4 else None
+        return self.expanded(aliased[0], aliased[1], depth + 1) if aliased is not None else (file, annotation)
+
+    def _subscripted(self, container: tuple[str, ast.expr], key: ast.expr) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` of ``x[key]`` where ``x`` is declared *container*: the element its declaration
+        states (:func:`_element_annotation`), through a module's alias (:meth:`expanded`) -- or, for a ``TypedDict``
+        of the corpus and a key spelled as a string, the annotation its class declares that key with:
+        ``tmpInChunk["subChunks"]`` on a ``SiteChunks`` is ``list[SubChunk]``, read in ``JobSplitter.py``."""
+        where, annotation = self.expanded(*container)
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(annotation, (ast.Name, ast.Attribute)):
+            named = self.class_named(where, annotation)
+            if named is not None:
+                return self._typed_dict_field(named, key.value)
+        element = _element_annotation(annotation)
+        return (where, element) if element is not None else None
+
+    def _typed_dict_field(self, named: tuple[str, ast.ClassDef], key: str) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` the ``TypedDict`` class *named*, or a class it derives from, declares *key* with;
+        ``None`` where it is no ``TypedDict`` or declares no such key."""
+        lineage = self.lineage(*named)
+        if not any(_head_name(base) == "TypedDict" for _where, cls in lineage for base in cls.bases):
+            return None
+        for where, cls in lineage:
+            for node in cls.body:
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == key:
+                    return where, node.annotation
+        return None
+
     def _module_alias(self, file: str, name: str) -> Optional[tuple[str, ast.expr]]:
         """What a module-level name of *file* is bound to, followed through an import: ``Null = Literal["NULL"]`` in
         ``spec_column.py``, ``TaskBufferLike: TypeAlias = Any``; ``None`` where the module binds it to nothing."""
+        found = self._module_binding(file, name)
+        if found is None or found[1].value is None:
+            return None
+        return found[0], found[1].value
+
+    def _module_binding(self, file: str, name: str) -> Optional[tuple[str, ast.Assign | ast.AnnAssign]]:
+        """``(file, statement)`` of the first module-level statement binding *name* of *file*, followed through an
+        import (:meth:`_module_alias`)."""
         held = self.imports(file).get(name)
         where, alias = file, name
         if held is not None:
@@ -3684,9 +3745,9 @@ class Types:
         tree = self.tree(where) if where else None
         for node in tree.body if tree is not None else ():
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == alias:
-                return (where, node.value) if node.value is not None else None
+                return where, node
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == alias for t in node.targets):
-                return where, node.value
+                return where, node
         return None
 
     def lineage(self, file: str, cls: ast.ClassDef) -> list[tuple[str, ast.ClassDef]]:
@@ -3981,10 +4042,7 @@ class Types:
             # ``voImplMap = self.implMap[vo]`` and ``srcImplMap = voImplMap[sourceLabel]`` in
             # ``FactoryBase.getImpl``: an alias of an element is declared as the element.
             container = self._annotation_of(file, func, expression.value, seen)
-            if container is None:
-                return None
-            element = _element_annotation(container[1])
-            return (container[0], element) if element is not None else None
+            return self._subscripted(container, expression.slice) if container is not None else None
         if (
             isinstance(expression, ast.Attribute)
             and isinstance(expression.value, ast.Name)
@@ -4010,6 +4068,23 @@ class Types:
             for node in walk(func):
                 if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == expression.id:
                     return file, node.annotation
+            # ``for tmpDatasetSpec, tmpFileSpecList in inSubChunk``: a name only loops bind is declared as the element
+            # its iterables' declarations state, at its slot where it is unpacked -- where every loop binding it says
+            # the same, as an alias below carries what every value it is bound to says (doGenerate binds tmpInChunk
+            # by two loops over inSubChunkList).
+            if expression.id not in seen:
+                bound_by = [one for one in pathcond.bindings(func, expression.id) if not one.nested]
+                if bound_by and all(
+                    one.kind == pathcond.BIND_FOR and (one.slot is not None or not one.unpacked) for one in bound_by
+                ):
+                    said = [
+                        self._iterated_annotation(
+                            file, func, cast(ast.For, one.site).iter, one.slot, one.unpacked, 0, seen | {expression.id}
+                        )
+                        for one in bound_by
+                    ]
+                    if all(one is not None for one in said) and len({(one[0], ast.unparse(one[1])) for one in said if one}) == 1:
+                        return said[0]
             # ``target = self.nuclei`` or ``target = self.satellites``: an
             # alias carries what every value it is bound to was declared as.
             bound = self.bound(func).get(expression.id, [])
@@ -4270,11 +4345,26 @@ class Types:
         ``V`` and ``K``; a container is its element, a mapping its key; ``None``
         is left out of a union (:func:`_container`).
         """
+        held = self._iterated_annotation(file, func, iterable, slot, unpacked, depth)
+        return self.annotated_all(*held) if held is not None else None
+
+    def _iterated_annotation(
+        self,
+        file: str,
+        func: ast.AST,
+        iterable: ast.expr,
+        slot: Optional[int],
+        unpacked: bool,
+        depth: int,
+        seen: frozenset = frozenset(),
+    ) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` a loop's target is declared as, as :meth:`_iterated` reads it -- a module's alias of
+        a generic followed to its value (:meth:`expanded`), the container's and the element's before its slot."""
         if isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name) and len(iterable.args) == 1:
             if iterable.func.id in ("list", "sorted", "reversed", "tuple", "set", "frozenset") and not unpacked:
-                return self._iterated(file, func, iterable.args[0], None, False, depth)
+                return self._iterated_annotation(file, func, iterable.args[0], None, False, depth, seen)
             if iterable.func.id == "enumerate" and unpacked and slot == 1:
-                return self._iterated(file, func, iterable.args[0], None, False, depth)
+                return self._iterated_annotation(file, func, iterable.args[0], None, False, depth, seen)
             return None
         view = ""
         source: ast.expr = iterable
@@ -4285,7 +4375,7 @@ class Types:
             and not iterable.args
         ):
             view, source = iterable.func.attr, iterable.func.value
-        declared = self._annotation_of(file, func, source)
+        declared = self._annotation_of(file, func, source, seen)
         if declared is None and isinstance(source, ast.Attribute):
             # ``job.Files``, on a ``job`` declared a ``JobSpec``.
             owner = self.of_expression(file, func, source.value, depth + 1)
@@ -4296,8 +4386,7 @@ class Types:
             declared = self._bound_to_calls(file, func, source.id, depth)
         if declared is None:
             return None
-        where, annotation = declared
-        annotation = _container(annotation)
+        where, annotation = self.expanded(*declared)
         if not isinstance(annotation, ast.Subscript):
             return None
         wrapper = annotation.value
@@ -4314,10 +4403,13 @@ class Types:
                 element = None if unpacked else element
         elif kind in _COLLECTIONS and not view:
             first = _first_argument(inner)
+            if unpacked:
+                # ``list[SubChunk]``'s element, unpacked: the alias's tuple, read where it is bound.
+                where, first = self.expanded(where, first)
             element = first if not unpacked else _slot_of(first, slot)
         else:
             element = None
-        return self.annotated_all(where, element) if element is not None else None
+        return (where, element) if element is not None else None
 
     def _bound_to_calls(self, file: str, func: ast.AST, name: str, depth: int) -> Optional[tuple[str, ast.expr]]:
         """What the calls a local *name* is bound to are declared to return, where every binding of it is one and they
@@ -4399,12 +4491,8 @@ class Types:
         if isinstance(expression, ast.Subscript):
             # ``self.nuclei[name]``, where ``self.nuclei: dict[str, NucleusSpec]``.
             container = self._annotation_of(file, func, expression.value)
-            if container is not None:
-                where, annotation = container
-                element = _element_annotation(annotation)
-                if element is not None:
-                    return self._annotated_in(file, func, bound, where, element)
-            return None
+            element_of = self._subscripted(container, expression.slice) if container is not None else None
+            return self._annotated_in(file, func, bound, *element_of) if element_of is not None else None
         if isinstance(expression, ast.Call):
             called = expression.func
             constructed = self.class_named(file, called) if isinstance(called, (ast.Name, ast.Attribute)) else None

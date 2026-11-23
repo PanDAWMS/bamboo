@@ -315,6 +315,10 @@ class _Receivers:
         return _joined(kinds) if kinds else (_BUILTIN, "NoneType")
 
     def _annotated(self, file: str, part: ast.expr) -> tuple[str, str]:
+        # ``SubChunk``, a module's alias of ``list[...]``: what it names, read where it is bound.
+        aliased = self.types.alias_value(file, part)
+        if aliased is not None:
+            return self.annotation(*aliased)
         head = part.value if isinstance(part, ast.Subscript) else part
         named = (
             head.attr if isinstance(head, ast.Attribute) else getattr(head, "id", "")
@@ -606,10 +610,13 @@ class _Receivers:
             declared = self.types._annotation_of(file, func, container)
         except Exception:  # noqa: BLE001 -- a reading that fails says nothing
             return None
-        element = C._element_annotation(declared[1]) if declared is not None else None
-        if declared is None or element is None:
+        if declared is None:
             return None
-        said = self.annotation(declared[0], element)
+        where, container = self.types.expanded(*declared)
+        element = C._element_annotation(container)
+        if element is None:
+            return None
+        said = self.annotation(where, element)
         return said if said[0] in (_BUILTIN, _OUTSIDE, _QUEUE) else None
 
     def _constant_dict(self, module: ast.Module, func: ast.AST, name: str) -> Optional[ast.Dict]:
