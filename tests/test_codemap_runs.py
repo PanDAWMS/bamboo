@@ -293,6 +293,120 @@ class DBProxy:
         holder.extract(panda_id)  # X1
         self.note_change(holder.job.PandaID, "locked")  # H10
 
+    def archive_main(self, job: JobSpec):
+        job.jobStatus = "finished"  # TK_ARM14
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            sql2 = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) {JobSpec.bindValuesExpression()}"
+            self.cur.execute(sql2, job.valuesMap())  # TK_SAVE14
+        self.note_change(job.PandaID, job.jobStatus)  # TK_H15
+
+    def update_changed(self, job: JobSpec, criteria):
+        updatedFlag = False
+        if criteria == {}:
+            return False
+        self.cur.execute("SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res_last_jobstatus = self.cur.fetchall()
+        last_jobstatus = None
+        for (js,) in res_last_jobstatus:
+            last_jobstatus = js
+            break
+        sql1 = f"UPDATE ATLAS_PANDA.jobsActive4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        self.cur.execute(sql1, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            updatedFlag = False
+        else:
+            updatedFlag = True
+        status_changed = updatedFlag and job.jobStatus != last_jobstatus
+        if status_changed:  # TK_IF17
+            self.note_change(job.PandaID, job.jobStatus)
+
+    def set_running(self, job: JobSpec, criteria):
+        job.jobStatus = "running"  # TK_ARM16
+        self.update_changed(job, criteria)  # TK_H17
+
+    def update_flagged(self, job: JobSpec, criteria):
+        if criteria == {}:
+            return False
+        statusUpdated = False
+        self.cur.execute("SELECT jobStatus,modificationTime FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res = self.cur.fetchone()
+        if res is not None:
+            statusInDB, frozenTime = res
+            if statusInDB != job.jobStatus:
+                statusUpdated = True
+        sqlU = f"UPDATE ATLAS_PANDA.jobsActive4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        varMap = {":PandaID": job.PandaID}
+        for key, value in job.valuesMap(onlyChanged=True).items():
+            varMap[key] = value
+        self.cur.execute(sqlU, varMap)
+        nRows = self.cur.rowcount
+        if nRows > 0:  # TK_IF19A
+            if statusUpdated:  # TK_IF19B
+                self.note_change(job.PandaID, job.jobStatus)
+
+    def update_flagged_held(self, job: JobSpec, criteria):
+        with self.conn:
+            return self.update_flagged(job, criteria)
+
+    def set_holding(self, job: JobSpec, criteria):
+        job.jobStatus = "holding"  # TK_ARM18
+        self.update_flagged_held(job, criteria)  # TK_H19
+
+    def update_other(self, job: JobSpec):
+        changed = False
+        self.cur.execute("SELECT modificationTime FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res = self.cur.fetchone()
+        if res is not None:
+            (timeInDB,) = res
+            if timeInDB != job.modificationTime:
+                changed = True
+        sqlU = f"UPDATE ATLAS_PANDA.jobsActive4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        self.cur.execute(sqlU, job.valuesMap(onlyChanged=True))
+        if changed:
+            self.note_change(job.PandaID, job.jobStatus)
+
+    def set_closed(self, job: JobSpec):
+        job.jobStatus = "closed"  # TK_ARM20
+        self.update_other(job)  # TK_H20
+
+    def set_site_running(self, job: JobSpec, criteria):
+        job.computingSite = "CERN"  # TK_ARM21
+        self.update_changed(job, criteria)  # TK_H21
+
+    def set_status_sql(self, panda_id):
+        varMap = {":PandaID": panda_id, ":jobStatus": "closed"}  # TK_SQL22
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID", varMap)
+
+    def update_both(self, job: JobSpec, criteria):
+        self.update_changed(job, criteria)
+        self.set_status_sql(job.PandaID)
+
+    def set_mixed(self, job: JobSpec, criteria):
+        job.jobStatus = "running"  # TK_ARM22
+        self.update_both(job, criteria)  # TK_H22
+
+    def set_status_sql_noted(self, panda_id):
+        varMap = {":PandaID": panda_id, ":jobStatus": "closed"}  # TK_SQL23
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID", varMap)
+        nRow = self.cur.rowcount
+        if nRow > 0:  # TK_IF23
+            self.note_change(panda_id, "closed")
+
+    def update_both_noted(self, job: JobSpec, criteria):
+        self.update_changed(job, criteria)
+        self.set_status_sql_noted(job.PandaID)
+
+    def set_mixed_noted(self, job: JobSpec, criteria):
+        job.jobStatus = "running"  # TK_ARM23
+        self.update_both_noted(job, criteria)  # TK_H23
+
 
 class Holder:
     def extract(self, panda_id):
@@ -623,6 +737,95 @@ def test_a_pair_under_a_test_of_its_arm_s_statement_s_row_count_is_taken_where_t
     fragment = _proxy(tmp_path, ("DBProxy.kick", "TK_ARM6"))
     (pair,) = _branch(fragment, "TK_ARM6").history or []
     assert (pair.call, pair.taken, pair.taken_if_landed, pair.writes_taken) == (_line(PROXY, "TK_H7"), False, True, True)
+
+
+def test_an_object_arm_s_pair_is_taken_where_the_save_of_its_row_landed(tmp_path: Path) -> None:
+    """archiveJob's main way: ``job.jobStatus = "finished"``, the job's row deleted, a raise where nothing was, else
+    the row inserted with ``job.valuesMap()``, then the history call.  Not taken (the raise skips it), but taken where
+    the save landed: every way on from the ``INSERT`` writing the arm's object runs the call."""
+    fragment = _proxy(tmp_path, ("DBProxy.archive_main", "TK_ARM14"))
+    (pair,) = _branch(fragment, "TK_ARM14").history or []
+    assert (pair.call, pair.taken, pair.taken_if_landed) == (_line(PROXY, "TK_H15"), False, True)
+
+
+def test_a_call_writing_its_history_where_the_value_changed_says_so_with_the_tests(tmp_path: Path) -> None:
+    """updateJob's shape: the row's status read first, the row written by the object's flush
+    (``bindUpdateChangesExpression``, ``valuesMap``), the history call under ``status_changed = updatedFlag and
+    job.jobStatus != last_jobstatus``; updateTask_JEDI's, reached through a wrapper returning its call: under ``if
+    nRows > 0:`` and ``if statusUpdated:``, set where the row's status differs from the object's.  Each returns before
+    its ``UPDATE`` where the criteria handed are empty, writing nothing: neither writes on every way through it, both
+    on every way where the value changed -- read from the flush on -- and say the tests.  A history call under a
+    change of another attribute (``update_other``'s modificationTime), or under any other test (``maybe_note``'s), says
+    neither."""
+    fragment = _proxy(
+        tmp_path,
+        ("DBProxy.set_running", "TK_ARM16"),
+        ("DBProxy.set_holding", "TK_ARM18"),
+        ("DBProxy.set_closed", "TK_ARM20"),
+        ("DBProxy.via", "TK_ARM2"),
+    )
+    (running,) = _branch(fragment, "TK_ARM16").history or []
+    assert (running.call, running.writes_taken, running.writes_taken_if_changed) == (_line(PROXY, "TK_H17"), False, True)
+    assert running.writes_if_changed == [f"pkg/proxy.py:{_line(PROXY, 'TK_IF17')} status_changed is True"]
+    (holding,) = _branch(fragment, "TK_ARM18").history or []
+    assert (holding.call, holding.writes_taken, holding.writes_taken_if_changed) == (_line(PROXY, "TK_H19"), False, True)
+    assert holding.writes_if_changed == [
+        f"pkg/proxy.py:{_line(PROXY, 'TK_IF19A')} nRows > 0 is True",
+        f"pkg/proxy.py:{_line(PROXY, 'TK_IF19B')} statusUpdated is True",
+    ]
+    (closed,) = _branch(fragment, "TK_ARM20").history or []
+    assert (closed.call, closed.writes_taken, closed.writes_taken_if_changed, closed.writes_if_changed) == (
+        _line(PROXY, "TK_H20"),
+        False,
+        False,
+        [],
+    )
+    by_call = {pair.call: (pair.writes_taken, pair.writes_taken_if_changed) for pair in _branch(fragment, "TK_ARM2").history or []}
+    assert by_call == {_line(PROXY, "TK_H2"): (False, False), _line(PROXY, "TK_H3"): (True, False)}
+
+
+def test_a_call_writing_its_history_where_the_value_changed_says_so_for_an_arm_of_another_attribute(
+    tmp_path: Path,
+) -> None:
+    """JobGenerator's doGenerate shape: an arm writing another attribute (computingSite) in the pass of a call whose
+    history is of the status -- the call writes it where the status changed, as writes_taken says of the call
+    whatever the arm writes: the change test is of the attribute the history is of."""
+    fragment = _build(tmp_path, [("proxy", "DBProxy.set_site_running", "TK_ARM21", "JobSpec.computingSite")], spec=SPEC, proxy=PROXY)
+    (pair,) = _branch(fragment, "TK_ARM21").history or []
+    assert (pair.call, pair.history, pair.writes_taken, pair.writes_taken_if_changed) == (
+        _line(PROXY, "TK_H21"),
+        ["JobSpec.jobStatus"],
+        False,
+        True,
+    )
+    assert pair.writes_if_changed == [f"pkg/proxy.py:{_line(PROXY, 'TK_IF17')} status_changed is True"]
+
+
+def test_a_call_changing_the_value_by_an_sql_arm_without_history_is_read_as_a_change(tmp_path: Path) -> None:
+    """setCloudToTasks_JEDI's shape: a callee writing the status by an SQL arm (``SET jobStatus=:jobStatus``) is a
+    statement that may change the value -- the map's arm, not only an object's flush.  Beside a call that writes its
+    history where the value changed, one writing the status with no history makes the call not written-if-changed;
+    one recording under its row count's changed side keeps it, with both tests."""
+    jobs = "JobSpec.jobStatus"
+    fragment = _build(
+        tmp_path,
+        [
+            ("proxy", "DBProxy.set_mixed", "TK_ARM22", jobs),
+            ("proxy", "DBProxy.set_status_sql", "TK_SQL22", jobs),
+            ("proxy", "DBProxy.set_mixed_noted", "TK_ARM23", jobs),
+            ("proxy", "DBProxy.set_status_sql_noted", "TK_SQL23", jobs),
+        ],
+        spec=SPEC,
+        proxy=PROXY,
+    )
+    (mixed,) = _branch(fragment, "TK_ARM22").history or []
+    assert (mixed.call, mixed.writes_taken, mixed.writes_taken_if_changed) == (_line(PROXY, "TK_H22"), False, False)
+    (noted,) = _branch(fragment, "TK_ARM23").history or []
+    assert (noted.call, noted.writes_taken, noted.writes_taken_if_changed) == (_line(PROXY, "TK_H23"), False, True)
+    assert noted.writes_if_changed == [
+        f"pkg/proxy.py:{_line(PROXY, 'TK_IF17')} status_changed is True",
+        f"pkg/proxy.py:{_line(PROXY, 'TK_IF23')} nRow > 0 is True",
+    ]
 
 
 def test_an_sql_arm_s_row_is_the_history_call_s_where_the_call_is_handed_the_name_the_statement_keys_it_by(

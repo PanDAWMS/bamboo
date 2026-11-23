@@ -856,6 +856,24 @@ class HistoryPair(BaseModel):
             "Empty where *writes_taken* is False or rests on no such test."
         ),
     )
+    writes_taken_if_changed: bool = Field(
+        default=False,
+        description=(
+            "Where *writes_taken* is False: the call writes a history row on every way through it where the callee's "
+            "own statement changed the value -- the tests that skip it are only ones comparing the value it writes with "
+            "the one it read from the row before (``updateTask_JEDI``'s ``statusInDB != taskSpec.status`` at 1466, "
+            "through ``statusUpdated``), or its statement's row count (``nRows > 0``), or a flag set only under them "
+            "(``updateJob``'s ``status_changed = updatedFlag and job.jobStatus != last_jobstatus``).  A pass that "
+            "changes the value writes the row."
+        ),
+    )
+    writes_if_changed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests *writes_taken_if_changed* takes as going the way that writes, as *writes_given* spells them: "
+            "``<file>:<line> <test> is <True|False>``.  Empty where it is False."
+        ),
+    )
     begins: list[int] = Field(
         default_factory=list,
         description=(

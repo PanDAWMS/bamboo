@@ -157,7 +157,17 @@ import re
 import string
 from collections import defaultdict, deque
 from functools import partial
-from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, Union, cast
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Union,
+    cast,
+)
 
 from bamboo.codemap import callfacts, objects, pathcond, reach, values
 from bamboo.codemap import calls as C
@@ -336,8 +346,9 @@ _Build = Callable[[frozenset[tuple[str, int]]], Optional[list[_WayStep]]]
 
 
 class _Arm(NamedTuple):
-    """What an arm writes, as paths of its function: the object, and the key of its row; for an SQL arm, the lines of
-    the calls it gives its value to, where the row is written."""
+    """What an arm writes, as paths of its function: the object, and the key of its row; the lines of the calls where
+    the row is written -- for an SQL arm, those it gives its value to; for an object arm, the statements after it that
+    write the object's row with its values (:func:`_saves`)."""
 
     owner: str
     objects: frozenset[str]
@@ -490,6 +501,13 @@ class _Reader:
         #: (owner, class, the values its parameters hold) -> whether every way through the function writes a history
         #: row, and the tests of configuration that rests on (:meth:`_always_writes`).
         self._always: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[bool, tuple[str, ...]]] = {}
+        self._if_changed: dict[
+            tuple[str, str, tuple[tuple[str, str], ...], frozenset[str]], tuple[bool, tuple[str, ...]]
+        ] = {}
+        #: Whether a function, as a class, may change the value of attributes in its row (:meth:`_changes_rows`).
+        self._rows_changed: dict[tuple[str, str, frozenset[str]], bool] = {}
+        #: Each function's arm statements with their subjects (:meth:`_subject_sites`), read once when asked.
+        self._sites_by_owner: Optional[defaultdict[str, list[tuple[ast.stmt, str]]]] = None
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -1084,6 +1102,152 @@ class _Reader:
         self._always[key] = (passes, tuple(sorted(given | set(own)))) if passes else (False, ())
         return self._always[key]
 
+    def _call_writes_if_changed(
+        self, caller: ast.AST, call: ReachCall, line: int, attributes: frozenset[str]
+    ) -> tuple[bool, tuple[str, ...]]:
+        """Whether *call* writes a history row on every way through it where its callee's statement changed the value
+        of *attributes* it writes (:meth:`_writes_if_changed`, each class it runs as), and the tests that rests on."""
+        classes = self._runs_as(call)
+        if not classes:
+            return False, ()
+        found = self.funcs.get(call.to)
+        values = _handed_values(caller, [line], call.callee, found[1]) if found else {}
+        tests: set[str] = set()
+        for one in classes:
+            writes, held = self._writes_if_changed(call.to, one, values, attributes)
+            if not writes:
+                return False, ()
+            tests.update(held)
+        return True, tuple(sorted(tests))
+
+    def _writes_if_changed(
+        self,
+        owner: str,
+        cls: str,
+        values: Optional[dict[str, object]] = None,
+        attributes: frozenset[str] = frozenset(),
+    ) -> tuple[bool, tuple[str, ...]]:
+        """:meth:`_always_writes` read from the statements that may change the value of *attributes* -- the
+        function's executions writing a parameter's row with its values (:func:`_saves`), and its calls that write so
+        in turn -- not from its entry: a way running none of them
+        changed nothing (``updateTask_JEDI``'s ``return failedRet`` before its ``UPDATE``).  The tests that hold only
+        where the statement changed the value are taken as going the way that writes (:func:`_change_test`):
+        ``updateTask_JEDI`` records under ``if statusUpdated:`` after ``if nRows > 0:``; a call that writes so is a
+        site, its tests carried (``JediTaskBuffer.updateTask_JEDI`` returning the proxy's).  The tests it took, beside
+        the configuration ones."""
+        values = values or {}
+        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), attributes)
+        held = self._if_changed.get(key)
+        if held is not None:
+            return held
+        self._if_changed[key] = (False, ())
+        found = self.funcs.get(owner)
+        if found is None:
+            return False, ()
+        file, func = found
+        given: set[str] = set()
+        sites: list[ast.stmt] = []
+        if owner in self.writers:
+            for run in sql.executions(func):  # type: ignore[arg-type]
+                if any(HISTORY_TABLES.get(table.rpartition(".")[2].lower()) for table in sqltext.creates(run.reading)):
+                    site = mustprints._statement_at(func, run.call.lineno)
+                    if site is not None:
+                        sites.append(site)
+        changing = 0
+        starts = [
+            one for one in (mustprints._statement_at(func, at) for at in sorted(self._value_writes(owner, func, attributes))) if one
+        ]
+        row = self.rows.get(owner)
+        for call in row.calls if row is not None else []:
+            if call.how != "call" or call.thread or (call.for_classes and cls not in call.for_classes):
+                continue
+            for line in call.lines or [call.line]:
+                writes, premises = self._call_writes(func, call, line)
+                if not writes:
+                    writes, premises = self._call_writes_if_changed(func, call, line, attributes)
+                    changing += writes
+                site = mustprints._statement_at(func, line)
+                if site is None:
+                    continue
+                if writes:
+                    given.update(premises)
+                    sites.append(site)
+                elif self._call_changes_rows(call, attributes):
+                    # A call writing the value's row and no history on some way: the value may change there too.
+                    starts.append(site)
+        if not starts:
+            # Nothing of its own changes the value: what changes it is a call that writes so in turn.
+            self._if_changed[key] = (True, tuple(sorted(given))) if changing else (False, ())
+            return self._if_changed[key]
+        changed: list[str] = []
+        passes, own = _always_passes(func, sites, values, file, changed, attributes, starts)
+        self._if_changed[key] = (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
+        return self._if_changed[key]
+
+    def _flushes(self, func: ast.AST) -> set[int]:
+        """The lines of *func*'s executions writing a parameter's row with its values (:func:`_saves`)."""
+        parameters = [
+            one.arg
+            for one in func.args.args + func.args.kwonlyargs  # type: ignore[attr-defined]
+            if one.arg not in ("self", "cls")
+        ]
+        return _saves(func, None, parameters)
+
+    def _value_writes(self, owner: str, func: ast.AST, attributes: frozenset[str]) -> set[int]:
+        """The lines of *func*'s statements that may change the value of *attributes* in its row: a parameter's flush
+        (:meth:`_flushes`), and the statements writing the row of each arm of the function the map has for one of
+        *attributes* (:attr:`_Arm.at`: an SQL arm's execute -- ``setCloudToTasks_JEDI``'s ``SET
+        cloud=:cloud,status=:status`` --, an object arm's save).  The arms are the junctions', so only a column of the
+        attribute's class's table counts, not one of another table spelled the same (DEFT's ``T_TASK.status``)."""
+        found = set(self._flushes(func))
+        for statement, subject in self._subject_sites().get(owner, []):
+            if subject.rpartition(".")[2] in attributes:
+                found |= self._arm(owner, func, statement, subject).at
+        return found
+
+    def _subject_sites(self) -> dict[str, list[tuple[ast.stmt, str]]]:
+        """Each function's arm statements with their subjects, by the function's owner, from every junction: read
+        once."""
+        if self._sites_by_owner is None:
+            self._sites_by_owner = defaultdict(list)
+            for junction in self.fragment.junctions:
+                for branch in junction.branches:
+                    sites = mustprints._sites(junction, branch, self.trees)
+                    if isinstance(sites, str):
+                        continue
+                    for site in sites:
+                        owner = self.names.of(site.func)
+                        if owner is not None:
+                            self._sites_by_owner[owner].append((site.statement, junction.subject))
+        return self._sites_by_owner
+
+    def _call_changes_rows(self, call: ReachCall, attributes: frozenset[str]) -> bool:
+        """Whether *call*'s callee, as a class it runs as, may change the value of *attributes* in its row, itself or
+        through a call of its own (:meth:`_value_writes`): ``updateJob``'s ``UPDATE`` with
+        ``job.bindUpdateChangesExpression()``, ``setCloudToTasks_JEDI``'s ``SET ... status=:status``.  A callee only
+        reading the object (``push_task_status_message(taskSpec, ...)``) does not."""
+        return any(self._changes_rows(call.to, one, attributes) for one in self._runs_as(call))
+
+    def _changes_rows(self, owner: str, cls: str, attributes: frozenset[str]) -> bool:
+        key = (owner, cls, attributes)
+        held = self._rows_changed.get(key)
+        if held is not None:
+            return held
+        self._rows_changed[key] = False
+        found = self.funcs.get(owner)
+        if found is None:
+            return False
+        if self._value_writes(owner, found[1], attributes):
+            self._rows_changed[key] = True
+            return True
+        row = self.rows.get(owner)
+        self._rows_changed[key] = any(
+            self._call_changes_rows(call, attributes)
+            for call in (row.calls if row is not None else [])
+            if call.how == "call" and not call.thread and not (call.for_classes and cls not in call.for_classes)
+        )
+        return self._rows_changed[key]
+
     def _below(self, call: ReachCall) -> set[str]:
         """The history writes *call* can lead to, below its callee as the classes it runs as."""
         return set().union(
@@ -1348,6 +1512,14 @@ class _Reader:
                     if call.to in self.writers
                     else self._below(call)
                 )
+            # Where it does not write on every way: whether it does on every way its callee's statement changed the
+            # value its history is of (updateTask_JEDI's record under ``statusUpdated``), and the tests that takes --
+            # of the call, as writes_taken is, whatever attribute the arm writes.
+            attributes = frozenset(self.subject_of[write].rpartition(".")[2] for write in writes if write in self.subject_of)
+            changing = (
+                [] if writes_taken else [self._call_writes_if_changed(func, call, line, attributes) for call in through]
+            )
+            writes_taken_if_changed = bool(changing) and all(writes for writes, _tests in changing)
             row_said, row_why, held, start, steps, reached = self._row(
                 level,
                 owner,
@@ -1408,6 +1580,10 @@ class _Reader:
                     taken_if_landed=taken_if_landed,
                     writes_taken=writes_taken,
                     writes_given=sorted({one for _writes, given in writing for one in given}) if writes_taken else [],
+                    writes_taken_if_changed=writes_taken_if_changed,
+                    writes_if_changed=(
+                        sorted({one for _writes, tests in changing for one in tests}) if writes_taken_if_changed else []
+                    ),
                     begins=began,
                     ends=ended,
                 )
@@ -1940,7 +2116,7 @@ class _Reader:
             }
         if held:
             return _Arm(
-                owner, frozenset(held), frozenset(f"{one}.{key}" for one in held)
+                owner, frozenset(held), frozenset(f"{one}.{key}" for one in held), frozenset(_saves(func, statement, held))
             )
         # An SQL arm: the key of the row each call it gives the column's value to writes.
         keys: set[str] = set()
@@ -3342,10 +3518,20 @@ def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, call
     return values
 
 
-def _lifted(func: ast.AST, site: ast.stmt, values: dict[str, object], given: list[str], file: str) -> ast.stmt:
+def _lifted(
+    func: ast.AST,
+    site: ast.stmt,
+    values: dict[str, object],
+    given: list[str],
+    file: str,
+    changed: Optional[list[str]] = None,
+    attributes: frozenset[str] = frozenset(),
+) -> ast.stmt:
     """*site*, or the outermost ``if`` holding it that *values* decide toward it (:func:`pathcond.decided`) or that
-    tests configuration alone (:func:`_config_only`, named into *given* as going toward it): reached, it runs
-    *site*: every way from the first statement of its arm passes what it holds (:func:`_every_way`)."""
+    tests configuration alone (:func:`_config_only`, named into *given* as going toward it) -- or, with *changed*, one
+    whose way toward it holds only where the function's statement changed the value it writes (:func:`_change_test`,
+    named into *changed*): reached, it runs *site*: every way from the first statement of its arm passes what it
+    holds (:func:`_every_way`)."""
     target = site
     for node in pathcond.ancestors(site):
         if node is func or not isinstance(node, ast.If):
@@ -3358,6 +3544,9 @@ def _lifted(func: ast.AST, site: ast.stmt, values: dict[str, object], given: lis
             target = node
         elif _config_only(node.test):
             given.append(f"{file}:{node.lineno} {ast.unparse(node.test)} is {on_body}")
+            target = node
+        elif changed is not None and _change_test(node.test, func, on_body, attributes=attributes):
+            changed.append(f"{file}:{node.lineno} {ast.unparse(node.test)} is {on_body}")
             target = node
         else:
             break
@@ -3393,28 +3582,184 @@ def _raises_after(func: ast.AST, statement: ast.stmt) -> bool:
     return any(reaching_each(raises, [statement], entered=[statement], raised=()))
 
 
+#: A cursor's methods handing back what a statement read.
+_FETCHES = frozenset({"fetchone", "fetchall", "fetchmany"})
+
+
+def _change_test(
+    test: ast.expr, func: ast.AST, on_body: bool, depth: int = 0, attributes: frozenset[str] = frozenset()
+) -> bool:
+    """Whether the way of an ``if`` on *test* toward its body (*on_body*) or its ``else`` holds only where *func*'s
+    statement changed the value it writes: a comparison of an attribute chain ending in one of *attributes* -- the
+    value written, the attribute the history is of -- with a name every binding of which is a value of a row the
+    function fetched, or ``None`` for no row (``statusInDB != taskSpec.status``; which column the row's value is of is
+    not read); the side of a row-count test saying rows changed (:func:`rowcounts.arms`); a name every binding of which
+    is ``False`` / ``None``, or ``True`` under such a test, or such a test itself (``statusUpdated``, ``status_changed =
+    updatedFlag and job.jobStatus != last_jobstatus``); an ``and`` of such tests, toward its body.  A change of another
+    attribute is not the value's."""
+    if depth > 3:
+        return False
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return _change_test(test.operand, func, not on_body, depth + 1, attributes)
+    counted = rowcounts.arms(test, func)
+    if counted is not None:
+        return (counted[0] if on_body else counted[1]) in (ROWS_SOME, ROWS_ONE)
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], (ast.NotEq, ast.Eq)):
+        if isinstance(test.ops[0], ast.NotEq) is not on_body:
+            return False
+        sides = (test.left, test.comparators[0])
+        return any(
+            isinstance(written, ast.Attribute)
+            and written.attr in attributes
+            and pathcond.chain_root(written) is not None
+            and isinstance(read, ast.Name)
+            and _fetched(func, read.id)
+            for written, read in (sides, sides[::-1])
+        )
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) and on_body:
+        return all(_change_test(one, func, True, depth + 1, attributes) for one in test.values)
+    if isinstance(test, ast.Name) and on_body:
+        bindings = [one for one in pathcond.bindings(func, test.id) if not one.nested]
+        if not bindings:
+            return False
+        for one in bindings:
+            value = one.value
+            if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or value is None:
+                return False
+            if isinstance(value, ast.Constant) and value.value in (False, None):
+                continue
+            if isinstance(value, ast.Constant) and value.value is True:
+                holder = _holding_if(one.site, func)
+                if holder is None or not _change_test(holder[0].test, func, holder[1], depth + 1, attributes):
+                    return False
+                continue
+            if not _change_test(value, func, True, depth + 1, attributes):
+                return False
+        return True
+    return False
+
+
+def _holding_if(statement: ast.AST, func: ast.AST) -> Optional[tuple[ast.If, bool]]:
+    """The innermost ``if`` of *func* holding *statement*, and whether it is in its body."""
+    child = statement
+    for node in pathcond.ancestors(statement):
+        if node is func:
+            return None
+        if isinstance(node, ast.If):
+            return node, _in_block(child, node.body)
+        child = node
+    return None
+
+
+def _fetched(func: ast.AST, name: str, depth: int = 0) -> bool:
+    """Whether every binding of *name* in *func* is a value of a row a cursor handed back -- an element unpacked from a
+    fetch's result (``statusInDB, frozenTime = res``, ``res = self.cur.fetchone()``), a loop's target over one (``for
+    (js,) in res_last_jobstatus``) or a name bound to such a value -- or ``None`` for no row."""
+    if depth > 3:
+        return False
+    bindings = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if not bindings:
+        return False
+    for one in bindings:
+        # A loop's target holds an element of what the loop goes over.
+        value = one.site.iter if one.kind == pathcond.BIND_FOR and isinstance(one.site, (ast.For, ast.AsyncFor)) else one.value
+        if value is None:
+            return False
+        if isinstance(value, ast.Constant) and value.value is None:
+            continue
+        if one.kind == pathcond.BIND_FOR or one.unpacked:
+            if not _fetches(func, value, depth + 1):
+                return False
+            continue
+        if isinstance(value, ast.Name) and _fetched(func, value.id, depth + 1):
+            continue
+        return False
+    return True
+
+
+def _fetches(func: ast.AST, value: ast.expr, depth: int) -> bool:
+    """Whether *value* is a cursor's fetch, a subscript of one, or a name every binding of which is."""
+    while isinstance(value, ast.Subscript):
+        value = value.value
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in _FETCHES:
+        return True
+    if isinstance(value, ast.Name) and depth <= 3:
+        bindings = [one for one in pathcond.bindings(func, value.id) if not one.nested]
+        return bool(bindings) and all(
+            one.value is not None
+            and not one.unpacked
+            and (
+                (isinstance(one.value, ast.Constant) and one.value.value is None)
+                or _fetches(func, one.value, depth + 1)
+            )
+            for one in bindings
+        )
+    return False
+
+
+def _saves(func: ast.AST, arm: Optional[ast.stmt], paths: Iterable[str]) -> set[int]:
+    """The lines of the statements of *func* an object arm at *arm* leads to (any, without *arm*) that write its
+    object's row with its values: an execute handed ``<path>.valuesMap(...)`` -- itself, or a name a binding of which
+    is -- or running a text holding ``<path>.bindUpdateChangesExpression()``, *path* one of *paths* (the object flush
+    :mod:`flush` reads).  archiveJob's ``INSERT`` at 1697 with ``job.valuesMap()`` for ``job.jobStatus = "finished"``
+    at 1671: the statement that changed the row, read on from as an SQL arm's are
+    (:attr:`HistoryPair.taken_if_landed`).  A text setting the column by name (``SET status=:status``) is not one: its
+    table is not known to be the object's (DEFT's ``T_TASK`` beside ``JEDI_Tasks``)."""
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set()
+    writing = {f"{path}.{method}" for path in paths for method in ("valuesMap", "bindUpdateChangesExpression")}
+    found: set[int] = set()
+    for run in sql.executions(func):
+        for call in run.calls or (run.call,):
+            statement = mustprints._statement_at(func, call.lineno)
+            if statement is None or (
+                arm is not None and (statement is arm or not pathcond.leads_to(arm, statement))
+            ):
+                continue
+            # The call's text and binds, and the values of the bindings of the names they read that reach the call.
+            parts: list[ast.expr] = list(call.args[:2])
+            for part in list(parts):
+                for name in (node for node in ast.walk(part) if isinstance(node, ast.Name)):
+                    parts.extend(
+                        one.value
+                        for one in pathcond.bindings(func, name.id)
+                        if one.value is not None and not one.nested and pathcond.leads_to(one.site, statement)
+                    )
+            if any(
+                isinstance(node, ast.Call) and ast.unparse(node.func) in writing for part in parts for node in ast.walk(part)
+            ):
+                found.add(call.lineno)
+    return found
+
+
 def _always_passes(
-    func: ast.AST, sites: Sequence[ast.stmt], values: Optional[dict[str, object]] = None, file: str = ""
+    func: ast.AST,
+    sites: Sequence[ast.stmt],
+    values: Optional[dict[str, object]] = None,
+    file: str = "",
+    changed: Optional[list[str]] = None,
+    attributes: frozenset[str] = frozenset(),
+    starts: Optional[Sequence[ast.stmt]] = None,
 ) -> tuple[bool, list[str]]:
-    """Whether every way through *func* -- from its entry to a ``return``, a ``raise`` or its end -- passes one of
-    *sites*, each passed once entered, its parameters holding *values*; a statement raises only where a ``raise``
-    says so, as :func:`flow.passes_after` reads a way.  A site under an ``if`` the values decide toward it is passed
-    where the ``if`` is (:func:`_lifted`); a way out they rule out is none (:func:`_excused`).  Beside it, the tests
-    of configuration alone the answer takes as going the way that writes."""
+    """Whether every way through *func* -- from its entry, or from each of *starts* where given, to a ``return``, a
+    ``raise`` or its end -- passes one of *sites*, each passed once entered, its parameters holding *values*; a
+    statement raises only where a ``raise`` says so, as :func:`flow.passes_after` reads a way.  A site under an ``if``
+    the values decide toward it is passed where the ``if`` is (:func:`_lifted`); a way out they rule out is none
+    (:func:`_excused`).  Beside it, the tests of configuration alone the answer takes as going the way that writes."""
     if not sites:
         return False, []
     values = values or {}
     given: list[str] = []
-    lifted = [_lifted(func, site, values, given, file) for site in sites]
-    entry = func.args  # type: ignore[attr-defined]
+    lifted = [_lifted(func, site, values, given, file, changed, attributes) for site in sites]
+    entry: list[ast.AST] = list(starts) if starts is not None else [func.args]  # type: ignore[attr-defined]
     ends = [
         node
         for node in C.own_nodes(func)
         if isinstance(node, (ast.Return, ast.Raise)) and not _excused(func, node, values, given, file, sites)
     ]
-    if any(reaching_each(ends, [entry], lifted, entered=lifted, raised=())):
+    if any(reaching_each(ends, entry, lifted, entered=lifted, raised=())):
         return False, []
-    if reaching_end(func, [entry], lifted, entered=lifted, raised=()):
+    if reaching_end(func, entry, lifted, entered=lifted, raised=()):
         return False, []
     return True, sorted(set(given))
 
