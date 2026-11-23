@@ -3702,6 +3702,43 @@ def _print_holes_of(fragment_id: int) -> dict[tuple[str, str, int], list[tuple[s
 
 
 @functools.cache
+def _column_prints(fragment_id: int, cols: tuple[str, ...], ident: tuple[str, ...]) -> dict[str, dict[int, tuple[tuple[str, str], ...]]]:
+    """P96: the installed dump's prints with a hole the map names one of *cols* alone (``SkeletonHole.columns``, one
+    value: not ``listed``), in a function whose runs' marks hold every one of *ident* (``RunKey.columns``):
+    ``{owner: {line: ((expression, column), ...)}}``.  insertFilesForDataset_JEDI's under ``jediTaskID={} datasetID={}``:
+    1146 nFilesToUseDS (JediDatasetSpec.nFilesToBeUsed), 819 / 1131 nFilesUsedInDS (nFilesUsed), 1263 oldDsStatus
+    (status), and 1145 / 1212 / 1216 (status)."""
+    out: dict[str, dict[int, set[tuple[str, str]]]] = {}
+    for f in getattr(mapdump.fragment(), "function_prints", None) or []:
+        keyed = {c for r in getattr(f, "runs", None) or [] for k in r.key or [] for c in getattr(k, "columns", None) or []}
+        if not set(ident) <= keyed:
+            continue
+        for st in f.statements or []:
+            for r in st.rows or []:
+                for h in r.holes or []:
+                    named = list(getattr(h, "columns", None) or [])
+                    if len(named) == 1 and named[0] in cols and h.expression and not getattr(h, "listed", False):
+                        out.setdefault(_bare(f.owner), {}).setdefault(st.line, set()).add((h.expression, named[0]))
+    return {o: {line: tuple(sorted(hs)) for line, hs in ls.items()} for o, ls in out.items()}
+
+
+def _printed_cell(text: str) -> Any:
+    """P96: a printed column value as a row holds it, quotes stripped (``_printed_value`` reads a repr: a bare
+    ``ready`` is no literal); a printed ``None`` is :data:`E.UNKNOWN`, not NULL -- a name not yet bound prints it
+    (insertFilesForDataset_JEDI's 1145 ``masterStatus=None`` for a dataset with no master, 1263's ``status=None->None``
+    where the pass leaves before reading the row)."""
+    v = str(text).strip().strip("'\"")
+    return E.UNKNOWN if v == "None" else v
+
+
+class _HoleName(NamedTuple):
+    """A hole of a print's message by its expression, as :func:`which_ran.hole_values` takes the map's names."""
+
+    part: str
+    expression: str
+
+
+@functools.cache
 def _key_hole_lines(fragment_id: int) -> dict[tuple[str, str], dict[int, set[str]]]:
     """P9: the installed dump's prints by ``(file, function)``: each print's line with the columns its holes print,
     a list of them (``listed``) too."""
@@ -10896,8 +10933,9 @@ class Rerun:
                              f"of some tables only ({_said_not_read(skipped)}): not read")
                     continue
                 if hist is None or not log.get("by_key"):
-                    self.say(f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links {cls}'s rows "
-                             "but holds no history of them: not read")
+                    # P96: no history of the linked rows -- the term read at the passes of the prints of its columns
+                    self._term_by_prints(term, cls, [e for e in entries if e.get("class") == cls], since, until, before,
+                                         inner_cls, func)
                     continue
                 car = HOP.carriers(getattr(fragment, "junctions", None) or [], getattr(fragment, "reach_graph", None) or [],
                                    term.tested, hist.subject)
@@ -11029,6 +11067,141 @@ class Rerun:
                         self.say(f"  {T.text(said)}")
                 return True
         return False
+
+    def _term_by_prints(self, term: HOP.Term, cls: str, entries: list[dict], since: str, until: str, before: str | None,
+                        inner_cls: list[str], func: str) -> None:
+        """P96 (walk w17; the investigator's u25a MT-ready-stuck 6): H's term on *cls*'s linked rows (*entries*), where the
+        rows file holds no history of them, read at the passes of the prints of its columns.  The map's prints with a
+        hole naming one of the term's columns of *cls*, in a function whose runs' marks hold *cls*'s identity
+        (:func:`_column_prints`: insertFilesForDataset_JEDI's 1146 nFilesToBeUsed, 819 / 1131 nFilesUsed, 1263 status,
+        ``jediTaskID={} datasetID={}``), are asked over the stay by their runs' marks holding the row's value the term
+        correlates on (:func:`_pass_marks`; never by the bare value, F3 and rnd14's cost: a function whose marks do not
+        hold it is not asked).  Asks no record answers are kept, not stopped on (the branch reads on as before).
+        Each pass of such a run on a linked row (its mark's identity) gives the row's columns as the pass printed them,
+        read back through the map's rows (:func:`which_ran.hole_values`: 819's ``tmStr.format`` message too) -- a
+        printed None says nothing (1263's ``status=None->None`` where the pass leaves before reading the row), and a
+        column two holes of one pass print differently is not read there -- and the columns the prints never name are
+        the rows file's (masterID, type).  At each pass the inner tree is read on every linked row (:func:`hop.row_holds`); a NOT EXISTS term is
+        false where one row meets it.  Stuck (*before* None): false at every pass in the stay, a stop naming the rows
+        and their printed values, as H's rows it waits on, with the premises -- a hole holds the column of the run's own
+        row as the pass read it (the map says neither read nor written, nor which row: AQ's rest), the rows file's
+        columns unchanged in the stay, and nothing read between the passes.  Anything else is said."""
+        head = (f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links {cls}'s rows "
+                "but holds no history of them")
+        fragment = mapdump.fragment()
+        cols = tuple(sorted(c for c in term.tested if c.partition(".")[0] == cls))
+        ident = tuple(sorted(SR.identity_attrs(cls)))
+        prints = _column_prints(id(fragment), cols, ident) if fragment is not None and term.tree is not None and cols and ident else {}
+        if not prints or not entries:
+            self.say(f"{head}, and no print of the map holds {list(cols)} in a run whose mark holds {list(ident)}: not read")
+            return
+        rows: dict[tuple[str, ...], dict[str, Any]] = {}
+        for e in entries:
+            for r in e.get("rows") or []:
+                low = {str(k).lower(): v for k, v in r.items()}
+                k = tuple(str(low.get(a.partition(".")[2].lower())) for a in ident)
+                if "None" not in k:
+                    rows[k] = low
+        key = str(self._row_value(str(entries[0]["via"]["from"])))
+        said_prints = [f"{_bare(o).rpartition('::')[2].rpartition('.')[2]}:{line}" for o, ls in sorted(prints.items()) for line in sorted(ls)]
+        printed_cols = {c for ls in prints.values() for hs in ls.values() for _, c in hs}
+        lo, hi = W.when(since), W.when(until)
+        corr = next((inner for inner, _ in term.correlation if inner.partition(".")[0] == cls), None)
+        missed_all: list = []
+        # (pass's first print, row's identity, {attr: value}, where); a column printed two ways in one pass is dropped
+        passes: dict[tuple, tuple[datetime.datetime, tuple[str, ...], dict[str, set], list[str]]] = {}
+        for owner, lines in sorted(prints.items()):
+            plines = sorted(lines)
+            rel, wfunc = _bare(owner).split("::", 1)
+            try:
+                found = R._prints_of(owner, tuple(plines))
+                fn = R.function(rel, wfunc, within=plines)
+            except (LookupError, ValueError, SyntaxError):
+                continue
+            files = self.files_of(owner, sorted({f for st in found.statements for f in st.log_files}) if found else [], plines)
+            to_hand = self.logs.names(files)
+            # the writer's mark with the key (F3, rnd14), never the bare key over a stay of hours on every machine
+            marks = sorted({m for line in plines for _, ms in _pass_marks(owner, line, {corr: key}) for m in ms}) if corr else []
+            if not marks:
+                self.say(f"{head}; {wfunc.rpartition('.')[2]} prints its columns, but no mark of its runs holds "
+                         f"{corr or 'the value the term correlates on'}: not asked by the bare key (P96)")
+                continue
+            asking = W.Asking((since, until), None, T.Said("p96-over-the-stay", {
+                "where": term.where, "cls": cls, "columns": [c.partition(".")[2] for c in cols]}), tuple(marks))
+            runs, missed, _ = self._ask(key, to_hand, asking, owners_of([owner]), quiet=True)
+            missed_all += missed
+            for line, holes in sorted(lines.items()):
+                stmt = R.statement_at(fn.node, line)
+                row = fn.row_at(stmt) if stmt is not None else None
+                if row is None:
+                    continue
+                for name in to_hand:
+                    for run in runs.get(name, []):
+                        if not of_mover(run, owner):
+                            continue
+                        marked = mark_columns(owner, plines, run)
+                        rk = tuple(str(marked.get(a)) for a in ident)
+                        if rk not in rows:
+                            continue
+                        sn = R.seen(fn, run, self.mode)
+                        starts = R.entries(fn, run, self.mode)
+                        for i, _, _ in sn.hits.get(row.line, ()):
+                            record = run.records[i]
+                            at = W.when(record.stamp)
+                            if not lo <= at <= hi:
+                                continue
+                            call = (id(run), sum(1 for e in starts if e <= i))
+                            first, _, held, where = passes.setdefault(call, (at, rk, {}, []))
+                            passes[call] = (min(first, at), rk, held, where)
+                            where.append(f"{wfunc.rpartition('.')[2]}:{line}")
+                            for expr, col in holes:
+                                # the map's rows read the hole back (a ``.format`` message too: 819's tmStr)
+                                for v in set(hole_values(row, record, _HoleName(MUST_PART_MESSAGE, expr))):
+                                    held.setdefault(col.partition(".")[2].lower(), set()).add(_printed_cell(v))
+        if missed_all:
+            self._keep_unanswered(missed_all)
+            self.say(T.text(T.Said("p96-asked", {"head": head, "prints": said_prints, "key": key,
+                                                 "n": len({ask.key for ask, _ in missed_all})})))
+            return
+        if not passes:
+            self.say(f"{head}; the prints of its columns ({', '.join(said_prints)}) hold no pass on its linked rows in the "
+                     "stay: not read")
+            return
+        fixed = {k: {a: v for a, v in low.items() if f"{cls}.{a}".lower() not in {c.lower() for c in printed_cols}}
+                 for k, low in rows.items()}
+        state: dict[tuple[str, ...], dict[str, Any]] = {k: {} for k in rows}
+        read: list[tuple[datetime.datetime, list[tuple[str, ...]], bool | None]] = []
+        for at, rk, held, _ in sorted(passes.values(), key=lambda p: p[0]):
+            for a, vs in held.items():
+                # a printed None says nothing (:func:`_printed_cell`); two other values in one pass, not read there
+                known = {v for v in vs if v is not E.UNKNOWN}
+                if len(known) == 1:
+                    state[rk][a] = next(iter(known))
+                else:
+                    state[rk].pop(a, None)
+            got = {k: HOP.row_holds(term.tree, {**fixed[k], **state[k]}) for k in rows}
+            meeting = [k for k, v in got.items() if v is True]
+            read.append((at, meeting, True if meeting else (None if None in got.values() else False)))
+        polar = term.polarity.upper()
+        holds = [(at, (not exists) if exists is not None and polar == "NOT EXISTS" else exists if polar == "EXISTS" else None)
+                 for at, _, exists in read]
+        if before is None and polar == "NOT EXISTS" and all(h is False for _, h in holds):
+            meeting = sorted({k for _, ks, _ in read for k in ks})
+            shown = [f"{'/'.join(k)} ({', '.join(f'{a}={v}' for a, v in sorted(state[k].items()))})" for k in meeting[:6]]
+            premises = [T.Said("p96-a-hole-holds-the-row-s-column", {"prints": said_prints}),
+                        T.Said("p96-rows-file-columns-unchanged", {"columns": sorted({a for k in meeting for a in fixed[k]
+                                                                                       if a in {c.partition('.')[2].lower() for c in term.tested}})}),
+                        T.Said("p96-nothing-between-the-passes", {})]
+            self.need(T.Said("p96-false-at-every-pass", {
+                "where": term.where, "polarity": term.polarity, "inner": ", ".join(inner_cls), "n": len(read),
+                "first": f"{read[0][0]:%Y-%m-%d %H:%M:%S}", "last": f"{read[-1][0]:%Y-%m-%d %H:%M:%S}", "cls": cls,
+                "rows": shown, "mover": func, "premises": premises}), None, "K77")
+        true_at = [at for at, h in holds if h is True]
+        unread = [at for at, h in holds if h is None]
+        self.say(f"{head}; read at {len(read)} pass(es) of {', '.join(said_prints)} on its linked rows: "
+                 + (f"true at {true_at[0]:%Y-%m-%d %H:%M:%S}" if true_at else
+                    f"not read at {unread[0]:%Y-%m-%d %H:%M:%S}" if unread else "false at every one")
+                 + (" (a late move: read no further here)" if before is not None else "") + " (P96)")
 
     def _waited_birth(self, cls: str, key: str, born: datetime.datetime, states: list[dict], link: str,
                       link_column: str = "", start: datetime.datetime | None = None) -> list[T.Said]:

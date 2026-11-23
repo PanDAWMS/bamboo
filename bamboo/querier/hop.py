@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from bamboo.querier import value_reach as VR
 
@@ -39,6 +40,8 @@ class Term:
     #: P19: the columns whose growth closes a NOT EXISTS term's compare -- ``L > R``'s right side (the map's
     #: ``ValueTerm.columns``: nFilesFinished + nFilesFailed), ``L < R``'s left -- empty where none is read
     closing: frozenset[str] = frozenset()
+    #: P96: the subquery's own tree (the map's ``RowsTerm.tree``), which :func:`row_holds` reads on a row's values
+    tree: Any = field(default=None, compare=False, hash=False)
 
 
 def closing_columns(polarity: str, tree) -> frozenset[str]:
@@ -140,8 +143,70 @@ def subquery_terms(read_sites: Iterable, owner: str, subject: str, observed: str
                 inner = tested | {i for i, _ in pairs}
                 polarity = str(rows.op).upper()
                 out.setdefault((where, n.text), Term(where, VR.bare(site.owner), polarity, inner, pairs, n.text, tested,
-                                                     closing_columns(polarity, getattr(rows, "tree", None))))
+                                                     closing_columns(polarity, getattr(rows, "tree", None)),
+                                                     getattr(rows, "tree", None)))
     return list(out.values())
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Two values as SQL compares them here: numbers by value (``10`` and ``'10'``), else as text."""
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def _ordered(op: str, held: Any, value: Any) -> bool | None:
+    """``held <op> value`` for numbers; None where either side is no number."""
+    try:
+        x, y = float(held), float(value)
+    except (TypeError, ValueError):
+        return None
+    return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}.get(op)
+
+
+def row_holds(node: Any, values: dict[str, Any]) -> bool | None:
+    """P96 (walk w17): whether a row whose columns hold *values* (by attribute, lower case: ``nfilesused``) meets the
+    condition tree *node* (the map's ``ConditionNode``): True, False, or None where a term is not read -- a column not in
+    *values*, a value not settled or with a base (a clock, a parameter), an ``other`` term, a value made of columns
+    (``nFilesFinished + nFilesFailed``).  ``any`` holds where one item does, ``all`` where every one does; an unread
+    item leaves either unread unless another decides it.  A column holding NULL (None) meets only ``IS NULL``: SQL
+    compares NULL with nothing."""
+    kind = str(getattr(node, "node", ""))
+    if kind in ("any", "all"):
+        got = [row_holds(item, values) for item in getattr(node, "items", None) or []]
+        if kind == "all":
+            return False if False in got else None if None in got else True
+        return True if True in got else None if None in got else False
+    attr = str(getattr(node, "subject", "") or "").partition(".")[2].lower()
+    if kind == "other" or not attr or attr not in values:
+        return None
+    held = values[attr]
+    if kind in ("null", "not_null"):
+        return (held is None) == (kind == "null")
+    if held is None:
+        return False
+    if not getattr(node, "settled", False) or not getattr(node, "values", None):
+        return None
+    sides = []
+    for v in node.values:
+        if v.kind == "column":
+            other = str(getattr(v, "subject", "") or "").partition(".")[2].lower()
+            if other not in values or values[other] is None:
+                return None
+            sides.append(values[other])
+        elif v.kind in ("constant", "bind") and not v.base and v.constant != "":
+            sides.append(v.constant)
+        else:
+            return None
+    if kind == "equal":
+        return any(_same(held, s) for s in sides)
+    if kind == "unequal":
+        return not any(_same(held, s) for s in sides)
+    if kind == "compare":
+        got2 = {_ordered(str(getattr(node, "op", "")), held, s) for s in sides}
+        return got2.pop() if len(got2) == 1 else None
+    return None
 
 
 def carriers(junctions: Iterable, reach_graph: Iterable, inner: Iterable[str], status: str, depth: int = DEPTH) -> Carriers | None:

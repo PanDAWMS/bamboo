@@ -2806,6 +2806,33 @@ whose insertNewJob run writes VO at 3088.  A stand-in's shown run is its caller'
 and the arm stays.  Measured (q8b vs q8a): NR-J-7425287514-VO's three arms go at H2, its END is insertNewJob:3088's,
 and the ask of the task's row for their guards (P43) is no longer made; nothing else moves.
 
+*Changed (P96, 2026-11-23, walk w17; the investigator's u25a MT-ready-stuck 6):* H's NOT EXISTS term on rows the
+rows file links but holds no history of (prepareTasksToBeFinished_JEDI@3694 / @3696 on JediDatasetSpec) said "not
+read".  It is read at the passes of the map's prints of the term's columns: a hole naming one column of the class
+alone, in a function whose runs' marks hold the class's identity (`_column_prints`: insertFilesForDataset_JEDI's 1146
+nFilesToBeUsed, 819 / 1131 nFilesUsed, 1145 / 1212 / 1216 / 1263 status, under `jediTaskID={} datasetID={}`), asked
+by the function's marks holding the correlated value over the stay (`_pass_marks`; never by the bare value, which a
+stay of hours asks on every machine: F3, rnd14).  Asks no record answers are kept with no stop: the branch reads on as
+before.  With records, each pass on a linked row (by its mark's identity) gives the row's columns as printed, read back
+through the map's rows (`which_ran.hole_values`: 819 / 1131 build their messages with `str.format`, which the
+querier's own shapes read as one hole) -- a printed None says nothing (1263 prints `status=None->None` where the pass
+leaves before reading the row), a column two holes of one pass print differently is not read there, and the columns no
+print names are the rows file's -- and the
+inner tree is read on every linked row at each pass (`hop.row_holds`: SQL's NULL; a value made of columns,
+`nFilesFinished + nFilesFailed`, is not read, so only the `nFilesUsed = 0 AND nFilesToBeUsed > 0` way decides).
+Stuck and false at every pass: H's stuck stop (K77) naming the rows that met the inner terms, with the premises -- a
+hole holds its run's own row's column as the pass read it (the map says neither read nor written, nor which row:
+AQ's rest; 1145 / 1216 print `masterStatus`), the rows file's columns unchanged in the stay, nothing read between the
+passes (`Rerun._term_by_prints`).  Late, or not false at every pass: said.  The premise is not yet the map's: a hole
+naming a column of the class may hold another row's (1145 / 1216 `masterStatus`, the master dataset's status), and a
+non-None one would be read as the run's row's; here the term's `masterID IS NULL` keeps a row with a master out
+whatever its status, but that is this term's shape, not a rule (the map's BH: which row a hole holds, read or
+written).  Measured (p96b vs q8a / q8d, the 5 runs with the line, 4176bbe's x27{s,d}; q9a, before reading through the
+map's rows, read MT-ready-stuck's term true by 1145's None): MT-ready-stuck's branch 3 stops at P96 -- false at each
+of the 5 passes, the master input row at nFilesToBeUsed=10, nFilesUsed=0, status=ready (walk w17's hand, step 6) --
+where its callers' U2 stopped at K55; MT-scouting-late reads 12 passes, not read at the first (late: said); the other
+three hold no pass on their linked rows; no ask is added and no END moves.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's

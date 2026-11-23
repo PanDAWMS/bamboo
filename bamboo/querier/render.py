@@ -694,6 +694,12 @@ TEMPLATES: dict[str, str] = {
     "h-closes-only-under": ("{values:join=, } move the closing side ({closing:join=, }) only where {under:join=; }: their rows "
                             "are read as waited on, not as closing it (P19)"),
     "h-carried-by": "the term's columns ({inner:join=, }) are written by {writers:join=, }, which {carriers:join=, } reach as they record {status} (the map's calls; read by function, not by its arms)",
+    "p96-over-the-stay": "over the stay, for the key: the prints of {where}'s term's columns ({columns:join=, }) on the {cls} rows it links (P96)",
+    "p96-asked": "{head}; the prints of its columns ({prints:join=, }) on its linked rows are asked over the stay by their runs' marks holding {key}: {n} ask(s) of the logs not in the records, kept (P96)",
+    "p96-false-at-every-pass": "{where}'s {polarity} term on {inner} was false at each of the {n} pass(es) of the prints of its columns in the stay ({first} .. {last}): the {cls} row(s) {rows:join=; } met its inner terms there, so {mover} could not take the row by it -- next: why those rows stayed so (their columns' writers); premises: {premises:join=; } (KNOWN_ISSUES.md K77, P96)",
+    "p96-a-hole-holds-the-row-s-column": "a hole of {prints:join=, } holds the column of its run's own row as the pass read it (the map says neither read nor written, nor which row: AQ's rest)",
+    "p96-rows-file-columns-unchanged": "the columns no print names ({columns:join=, }) are the rows file's, read as unchanged in the stay",
+    "p96-nothing-between-the-passes": "between the passes nothing is read",
     "h-rows-stand-for-the-term-s": "the {inner} rows the term counts are the row's; its {cls} rows by {via} stand for them (which of them hold those rows is not read)",
     "h-a-later-write-not-read": "a write of the term's columns later than its row's move (a queued update) is not read: the move came {delta} s after it",
     "an-outside-writer-of-the-table": "{system} writes {table} too, with no log here",

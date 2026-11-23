@@ -26765,3 +26765,133 @@ def test_w17_a_lock_another_function_wrote_in_the_span_is_no_take_s_lock(tmp_pat
                             "lockTask_JEDI:2755 at 00:36:12.000 (the records): no lock of a take before it was in force "
                             "then"), got
     assert got["own"] is None and got["outside"] is None and got["no L2"] is None, got
+
+
+def test_p96_a_linked_row_with_no_history_is_read_at_the_passes_of_its_columns_prints(tmp_path):
+    """P96 (walk w17; u25a MT-ready-stuck 6): prepareTasksToBeFinished_JEDI's NOT EXISTS term on JediDatasetSpec, whose
+    linked rows the rows file holds with no history, is read at the passes of insertFilesForDataset_JEDI's prints of
+    its columns (1146 nFilesToBeUsed, 819 nFilesUsed, 1263 / 1212 status) on a linked row by its mark's identity.
+    Stuck, the master input row meeting the inner terms at every pass: a stop naming it, with the premises.  A pass
+    whose nFilesUsed leaves the term unread, a pass printing status two ways or only as None (a name not yet bound), a
+    late move and records not at hand (the asks kept, no stop) are said only; a function whose marks do not hold the
+    key is not asked (never by the bare key)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.querier.hop as HOP
+
+        IF = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py::TaskComplexModule.insertFilesForDataset_JEDI"
+        def hole(expr, *cols):
+            return N(expression=expr, columns=list(cols), listed=False)
+        prints = N(owner=IF, runs=[N(key=[N(columns=["JediDatasetSpec.jediTaskID"]), N(columns=["JediDatasetSpec.datasetID"])])],
+                   statements=[N(line=1146, rows=[N(holes=[hole("nFilesToUseDS", "JediDatasetSpec.nFilesToBeUsed")])]),
+                               N(line=819, rows=[N(holes=[hole("nFilesUsedInDS", "JediDatasetSpec.nFilesUsed")])]),
+                               N(line=1212, rows=[N(holes=[hole("datasetSpec.status", "JediDatasetSpec.status")])]),
+                               N(line=1263, rows=[N(holes=[hole("oldDsStatus", "JediDatasetSpec.status"), hole("varMap[':status']")])])])
+        RR.mapdump.fragment = lambda: N(function_prints=[prints])
+        RR.SR.identity_attrs = lambda cls: ["JediDatasetSpec.jediTaskID", "JediDatasetSpec.datasetID"]
+        RR.mark_columns = lambda owner, lines, run: run.marked
+        RR.of_mover = lambda run, owner: True
+        RR.owners_of = lambda ids: {}
+        marked = {"on": True}
+        RR._pass_marks = lambda owner, line, values: [(v, (f"jediTaskID={v} datasetID=",)) for v in values.values()] if marked["on"] else []
+        rows_at = {line: N(line=line) for line in (1146, 819, 1212, 1263)}
+        RR.hole_values = lambda row, record, name: [v] if (v := record.cap.get(row.line, {}).get(name.expression)) is not None else []
+        RR.R._prints_of = lambda owner, lines: N(statements=[N(log_files=["panda-JediDBProxy.log"])], runs=[])
+        RR.R.function = lambda rel, func, within: N(node=None, row_at=lambda stmt: rows_at.get(stmt))
+        RR.R.statement_at = lambda node, line: line
+        RR.R.seen = lambda fn, run, mode: N(hits={line: [(i, "", None) for i, r in enumerate(run.records) if line in r.cap]
+                                                  for line in (1146, 819, 1212, 1263)})
+        RR.R.entries = lambda fn, run, mode: [i for i, r in enumerate(run.records) if r.first]
+
+        def c(v):
+            return N(kind="constant", base="", constant=v, columns=[])
+        def term(node, subject, *values, op=""):
+            return N(node=node, subject="JediDatasetSpec." + subject, settled=True, values=list(values), op=op, items=[])
+        tree = N(node="all", items=[
+            N(node="null", subject="JediDatasetSpec.masterID", values=[], items=[]),
+            term("equal", "type", c("input"), c("pseudo_input")),
+            term("unequal", "status", c("finished"), c("done"), c("failed")),
+            N(node="any", items=[
+                N(node="all", items=[term("equal", "nFilesUsed", c("0")), term("compare", "nFilesToBeUsed", c("0"), op=">")]),
+                term("compare", "nFilesToBeUsed", N(kind="other", base="", constant="", columns=["JediDatasetSpec.nFilesFinished"]), op=">")])])
+        t = HOP.Term("prepareTasksToBeFinished_JEDI@3694", "x::prepareTasksToBeFinished_JEDI", "NOT EXISTS",
+                     frozenset(), (("JediDatasetSpec.jediTaskID", "JediTaskSpec.jediTaskID"),), "NOT EXISTS (...)",
+                     frozenset("JediDatasetSpec." + a for a in ("masterID", "type", "status", "nFilesUsed", "nFilesToBeUsed")),
+                     frozenset(), tree)
+        linked = [{"class": "JediDatasetSpec", "via": {"from": "JediTaskSpec.jediTaskID", "to": "JediDatasetSpec.jediTaskID"},
+                   "rows": [{"jediTaskID": 53000001, "datasetID": 900, "masterID": None, "type": "input", "status": "ready",
+                             "nFilesToBeUsed": 10, "nFilesUsed": 0},
+                            {"jediTaskID": 53000001, "datasetID": 901, "masterID": None, "type": "output", "status": "ready",
+                             "nFilesToBeUsed": 0, "nFilesUsed": 0}]}]
+
+        def rec(stamp, first=False, **cap):
+            return N(stamp=stamp, first=first, cap={int(k[1:]): v for k, v in cap.items()})
+        def run(*records, ds="900"):
+            return N(records=list(records), marked={"JediDatasetSpec.jediTaskID": "53000001", "JediDatasetSpec.datasetID": ds})
+        def pass_(at, used="0", status="ready", other=None):
+            cap = {"l1146": {"nFilesToUseDS": "10"}, "l819": {"nFilesUsedInDS": used}, "l1263": {"oldDsStatus": status, "varMap[':status']": "ready"}}
+            if other:
+                cap["l1212"] = {"datasetSpec.status": other}
+            return [rec(at, first=True, l1146=cap["l1146"]), rec(at, l819=cap["l819"]), rec(at, l1263=cap["l1263"])] + (
+                [rec(at, l1212=cap["l1212"])] if other else [])
+
+        def read(runs, before=None, missed=()):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.lines, r.hop, r.hand, r.mode, r.unanswered = [], "S3", {}, "m", []
+            r.say = lambda text: r.lines.append(text)
+            r.logs = N(names=lambda files: files)
+            r.files_of = lambda owner, today, lines: ["panda-JediDBProxy.log"]
+            r._row_value = lambda column: 53000001
+            def ask(key, names, asking, owners, quiet=False):
+                r.strings = list(asking.strings)
+                return {"panda-JediDBProxy.log": runs}, list(missed), {}
+            r._ask = ask
+            r.strings = None
+            try:
+                r._term_by_prints(t, "JediDatasetSpec", linked, "2026-10-29 08:25:50", "2026-10-29 13:58:26", before,
+                                  ["JediDatasetSpec"], "prepareTasksToBeFinished_JEDI")
+            except RR.Stop as e:
+                return {"stop": str(e), "lines": r.lines}
+            return {"lines": r.lines, "kept": len(r.unanswered), "strings": r.strings}
+
+        two = [run(*pass_("2026-10-29 09:00:00,000")), run(*pass_("2026-10-29 11:00:00,000"))]
+        got = {"stuck": read(two)}
+        got["used"] = read([run(*pass_("2026-10-29 09:00:00,000")), run(*pass_("2026-10-29 11:00:00,000", used="10"))])
+        got["two ways"] = read([run(*pass_("2026-10-29 09:00:00,000", other="done"))])
+        got["printed None"] = read([run(*pass_("2026-10-29 09:00:00,000", status="None"))])
+        got["late"] = read(two, before="2026-10-29 13:58:26")
+        got["asked"] = read([], missed=[(N(key="k1"), "why")])
+        marked["on"] = False
+        got["no mark"] = read(two)
+        got["holds"] = [HOP.row_holds(tree, v) for v in (
+            {"masterid": None, "type": "input", "status": "ready", "nfilesused": "0", "nfilestobeused": "10"},
+            {"masterid": None, "type": "output", "status": "ready", "nfilesused": "0", "nfilestobeused": "10"},
+            {"masterid": None, "type": "input", "status": "ready", "nfilesused": "3", "nfilestobeused": "10"},
+            {"masterid": "5", "type": "input"})]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["holds"] == [True, False, None, False], got
+    stop = got["stuck"]["stop"]
+    assert stop.startswith("S3: prepareTasksToBeFinished_JEDI@3694's NOT EXISTS term on JediDatasetSpec was false at each "
+                           "of the 2 pass(es) of the prints of its columns in the stay (2026-10-29 09:00:00 .. "
+                           "2026-10-29 11:00:00): the JediDatasetSpec row(s) 900/53000001 (nfilestobeused=10, "
+                           "nfilesused=0, status=ready) met its inner terms there, so prepareTasksToBeFinished_JEDI could "
+                           "not take the row by it -- next: why those rows stayed so"), stop
+    assert "AQ's rest" in stop and "(masterid, type) are the rows file's" in stop and stop.endswith("(KNOWN_ISSUES.md K77, P96)"), stop
+    assert got["used"]["lines"][-1].endswith("read at 2 pass(es) of insertFilesForDataset_JEDI:819, "
+                                             "insertFilesForDataset_JEDI:1146, insertFilesForDataset_JEDI:1212, "
+                                             "insertFilesForDataset_JEDI:1263 on its linked rows: not read at "
+                                             "2026-10-29 11:00:00 (P96)"), got["used"]
+    assert got["two ways"]["lines"][-1].endswith("not read at 2026-10-29 09:00:00 (P96)"), got["two ways"]
+    assert got["printed None"]["lines"][-1].endswith("not read at 2026-10-29 09:00:00 (P96)"), got["printed None"]
+    assert got["late"]["lines"][-1].endswith("false at every one (a late move: read no further here) (P96)"), got["late"]
+    assert got["asked"]["kept"] == 1 and got["asked"]["lines"][-1].endswith(
+        "are asked over the stay by their runs' marks holding 53000001: 1 ask(s) of the logs not in the records, kept "
+        "(P96)"), got["asked"]
+    assert got["asked"]["strings"] == ["jediTaskID=53000001 datasetID="], got["asked"]
+    assert got["no mark"]["strings"] is None and got["no mark"]["lines"][0].endswith(
+        "insertFilesForDataset_JEDI prints its columns, but no mark of its runs holds JediDatasetSpec.jediTaskID: not "
+        "asked by the bare key (P96)"), got["no mark"]
