@@ -6004,6 +6004,20 @@ class TurnKeeps(BaseModel):
     )
 
 
+class EnclosingTest(BaseModel):
+    """One ``if`` whose branch holds a statement (:attr:`ExitKeeps.tests`, :attr:`FallOff.tests`,
+    :attr:`ChangePoint.tests`): a run that reached the statement took that branch.  TaskCommandoThread.runImpl's break
+    at 211 (pin s) sits under 131 and 148, in 149's ``else`` (``pandaIDs == []`` false) and under 210 -- a pass that
+    left by it did not run 149's body."""
+
+    line: int = Field(..., description="The ``if``'s line.")
+    test: str = Field(..., description="Its test as the source spells it: ``pandaIDs == []``.")
+    orelse: bool = Field(default=False, description="Whether the statement sits in its ``else`` (an ``elif``'s too).")
+    loop: int = Field(
+        default=0, description="The line of the innermost loop whose body holds the ``if``; 0 where none does."
+    )
+
+
 class ExitKeeps(BaseModel):
     """What one exit of a function keeps a run from (:mod:`bamboo.codemap.panda.exitkeeps`): the junction arms, the
     prints and the calls into arms a run leaving there can no longer reach and could have reached had it gone on past
@@ -6083,6 +6097,13 @@ class ExitKeeps(BaseModel):
     )
     under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
     under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
     caught: int = Field(
         default=0,
         description=(
@@ -6196,6 +6217,13 @@ class FallOff(BaseModel):
     )
     under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
     under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
 
 
 class PointTurn(BaseModel):
@@ -6281,6 +6309,13 @@ class ChangePoint(BaseModel):
     )
     under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
     under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
 
 
 class TurnRun(BaseModel):

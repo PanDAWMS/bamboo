@@ -149,6 +149,21 @@ TEXT = textwrap.dedent(
                 return job  # X7
             log.debug(f"job={job}")  # P14
         return None  # X8
+
+
+    def command(task_list):
+        for task_id, command in task_list:  # L6
+            if command in ["kill", "finish"]:  # G1
+                for i_loop in range(2):  # L7
+                    stat, ids = lookup(task_id)
+                    if stat:  # G2
+                        if ids == []:  # G3
+                            log.debug("no jobs")  # P15
+                            break  # X9
+                        else:
+                            log.debug(f"retry {i_loop}")  # P16
+                            if i_loop > 0:  # G4
+                                break  # X10
     """
 )
 
@@ -337,6 +352,8 @@ def test_each_loop_says_what_it_walks_and_the_names_it_binds(built: MapFragment)
         ("L3", "jobs", ["job"]),
         ("L4", "jobs", ["job"]),
         ("L5", "job.parts", ["part"]),
+        ("L6", "task_list", ["task_id", "command"]),
+        ("L7", "range(2)", ["i_loop"]),
     ]
     lasts = {MARKERS[one.line]: one.last for one in built.loop_targets}
     assert (lasts["L4"], lasts["L5"]) == (LINES["X8"] - 1, LINES["X5"])
@@ -414,3 +431,29 @@ def test_each_turn_says_whether_the_exit_ends_the_turn_the_loop_or_neither(built
     assert (ends("X6"), _exit(built, "X6").caught) == ([("L4", "")], LINES["H3"])
     assert ends("X7") == [("L4", "loop")]
     assert ends("X8") == []
+
+
+def test_an_exit_says_every_if_holding_it_outermost_first_with_its_side_and_loop(built: MapFragment) -> None:
+    """TaskCommandoThread.runImpl's shape (pin s 123-211): the break at X10 sits under G1 and G2, in G3's ``else``
+    (``ids == []`` false) and under G4 -- each with the innermost loop holding it; the last is *under*.  A turn of
+    the inner loop falling off G2, which has no ``else``, sits in G2's ``else`` alone: G1 is outside that loop."""
+
+    def said(tests: list) -> list[tuple[str, str, bool, str]]:
+        return [(MARKERS[one.line], one.test, one.orelse, MARKERS[one.loop]) for one in tests]
+
+    deepest = _exit(built, "X10")
+    assert said(deepest.tests) == [
+        ("G1", "command in ['kill', 'finish']", False, "L6"),
+        ("G2", "stat", False, "L7"),
+        ("G3", "ids == []", True, "L7"),
+        ("G4", "i_loop > 0", False, "L7"),
+    ]
+    last = deepest.tests[-1]
+    assert (last.line, last.test, last.orelse) == (deepest.under, deepest.under_test, deepest.under_else)
+    assert said(_exit(built, "X9").tests) == [
+        ("G1", "command in ['kill', 'finish']", False, "L6"),
+        ("G2", "stat", False, "L7"),
+        ("G3", "ids == []", False, "L7"),
+    ]
+    (fell,) = [one for one in _fall_offs(built, "command") if (one.loop, one.after) == (LINES["L7"], LINES["G2"])]
+    assert said(fell.tests) == [("G2", "stat", True, "L7")]

@@ -46,6 +46,7 @@ from bamboo.codemap.models import (
     TURN_ENDS_LOOP,
     TURN_ENDS_TURN,
     ChangePoint,
+    EnclosingTest,
     ExitKeeps,
     FallOff,
     FunctionPrintsNode,
@@ -814,6 +815,7 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                 under=under,
                 under_test=test,
                 under_else=in_else,
+                tests=_tests(node),
                 caught=handler.lineno if handler is not None else 0,
                 handled=_print_lines(held, _handler_prints(held, handler)[0]) if handler is not None else [],
                 after_handler=_print_lines(held, after_prints) if handler is not None else [],
@@ -851,6 +853,7 @@ def _fall_offs(held: _Function) -> list[FallOff]:
                     under=under,
                     under_test=test,
                     under_else=in_else,
+                    tests=_tests(last, ran=True, within=loop),
                 )
             )
     return sorted(found, key=lambda one: (one.loop, one.after))
@@ -891,6 +894,7 @@ def _change_points(
                 under=under,
                 under_test=test,
                 under_else=in_else,
+                tests=_tests(statement),
             )
         )
     return found
@@ -1254,6 +1258,29 @@ def _under(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) 
             return current.lineno, ast.unparse(current.test), in_else
         child, current = current, getattr(current, "parent", None)
     return 0, "", False
+
+
+def _tests(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) -> list[EnclosingTest]:
+    """Every ``if`` whose branch holds *node*, outermost first -- in *within*'s body where it is a loop --, as
+    :func:`_under` reads the innermost (its last): with *ran* and *node* an ``if`` itself, that ``if``'s ``else``
+    innermost.  Each with the innermost loop holding it."""
+    found: list[EnclosingTest] = []
+    if ran and isinstance(node, ast.If):
+        found.append(_enclosing(node, True))
+    child: ast.AST = node
+    current = getattr(node, "parent", None)
+    while current is not None and current is not within and not isinstance(current, _SCOPES):
+        if isinstance(current, ast.If):
+            found.append(_enclosing(current, not any(one is child for one in current.body)))
+        child, current = current, getattr(current, "parent", None)
+    return found[::-1]
+
+
+def _enclosing(test: ast.If, orelse: bool) -> EnclosingTest:
+    loops = flow.loops_around(test)
+    return EnclosingTest(
+        line=test.lineno, test=ast.unparse(test.test), orelse=orelse, loop=getattr(loops[0], "lineno", 0) if loops else 0
+    )
 
 
 def _caught(node: ast.Raise) -> Optional[ast.ExceptHandler]:
