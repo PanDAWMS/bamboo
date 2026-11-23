@@ -1540,6 +1540,36 @@ def test_a_local_name_settles_only_where_every_binding_of_it_does(tmp_path):
     ]
 
 
+def test_a_local_name_a_loop_also_binds_settles_where_only_literals_reach_the_read(tmp_path):
+    """``prepareTasksToBeFinished_JEDI``: a loop takes ``taskstatus`` from the rows, and later ``taskstatus =
+    "scouting"`` sits just above ``varMap[":taskstatus"] = taskstatus``.  The name as a whole does not settle, but the
+    one write reaching the bind does.  Inside the loop the loop's own binding reaches: nothing settles there."""
+    from bamboo.codemap import values
+
+    roots = _tree(
+        tmp_path,
+        db=(
+            "def prepare(cur, rows):\n"
+            "    for jediTaskID, taskstatus in rows:\n"
+            "        inLoop = {':s': taskstatus}\n"
+            "    taskstatus = 'scouting'\n"
+            "    varMap = {}\n"
+            "    varMap[':taskstatus'] = taskstatus\n"
+            "    return varMap, inLoop\n"
+        ),
+    )
+    calls = _calls(roots)
+    func = _function(calls, "db", "prepare")
+    settle = values.handed(values.resolver(), calls)
+    after, inside = (
+        next(node.value for node in ast.walk(func) if isinstance(node, ast.Assign) and node.lineno == 6),
+        next(node.value.values[0] for node in ast.walk(func) if isinstance(node, ast.Assign) and node.lineno == 3),
+    )
+    assert [one.value for one in settle(after, func, "pkg/db.py")] == ["scouting"]
+    assert settle(inside, func, "pkg/db.py") == []
+    assert settle(ast.Name(id="taskstatus"), func, "pkg/db.py") == []
+
+
 def test_an_imported_in_list_is_read_with_the_values_its_module_builds_it_from(tmp_path):
     from bamboo.codemap import values
     from bamboo.codemap.panda import sql

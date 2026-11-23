@@ -4536,12 +4536,21 @@ def _put_ties(
     every way ends where a reader takes it.  One put read once: the records' ways repeat it (2234 object puts on
     pin s, 158 apart), each copy given its own copy of the ties."""
     done: dict[tuple, list[RowKeyTie]] = {}
+    # The function holding a change's line, looked up only for a change putting an object, once per line: the records'
+    # ways hold tens of thousands of changes, most putting no object, and each lookup walks the module's tree.
+    holding: dict[str, Optional[ast.AST]] = {}
     for record in records:
         for source in record.sources:
             for change in source.changes:
+                if not any(put.kind == KEY_OBJECT and not put.row_keys for put in change.value):
+                    continue
                 file, _, line = change.at.rpartition(":")
-                tree = trees.get(file)
-                func = _innermost_function(tree, int(line)) if tree is not None and line.isdigit() else None
+                if change.at not in holding:
+                    tree = trees.get(file)
+                    holding[change.at] = (
+                        _innermost_function(tree, int(line)) if tree is not None and line.isdigit() else None
+                    )
+                func = holding[change.at]
                 if func is None:
                     continue
                 for put in change.value:

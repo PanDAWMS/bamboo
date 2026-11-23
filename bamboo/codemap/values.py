@@ -1076,6 +1076,29 @@ def handed(
             held = indexed[id(func)] = (func, written_by(func))
         return held[1].get(name, [])
 
+    def reaching_bindings(func: ast.AST, expression: ast.Name) -> Optional[list[ast.expr]]:
+        """Where a name's writes in *func* include one that cannot be read here, what the writes reaching
+        *expression* write, where each is a plain ``=`` of the name: ``prepareTasksToBeFinished_JEDI``'s
+        ``taskstatus = "scouting"`` just above ``varMap[":taskstatus"] = taskstatus``, though a loop earlier takes
+        ``taskstatus`` from the rows.  ``None`` where *expression* is not read in *func* (no parent links) or one
+        reaching write is no such ``=`` -- inside a loop rebinding it from the rows, that loop's target."""
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or getattr(expression, "parent", None) is None:
+            return None
+        if pathcond.enclosing_function(expression) is not func:
+            return None
+        try:
+            sites = pathcond.held_at(func, expression.id, expression).sites
+        except ValueError:
+            return None
+        found: list[ast.expr] = []
+        for site in sites:
+            targets = site.targets if isinstance(site, ast.Assign) else [site.target] if isinstance(site, ast.AnnAssign) else []
+            value = getattr(site, "value", None)
+            if len(targets) != 1 or not isinstance(targets[0], ast.Name) or targets[0].id != expression.id or value is None:
+                return None
+            found.append(value)
+        return found or None
+
     def written_by(func: ast.AST) -> dict[str, Optional[list[ast.expr]]]:
         found: dict[str, Optional[list[ast.expr]]] = {}
 
@@ -1171,6 +1194,8 @@ def handed(
             return []
         seen = seen | {key}
         written = bindings(func, expression.id)
+        if written is None:
+            written = reaching_bindings(func, expression)
         if written is None:
             return []
         found = []
