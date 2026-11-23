@@ -69,6 +69,7 @@ from bamboo.codemap.panda import (
     spreads,
     sql,
     sqltext,
+    timing,
     transactions,
     wakers,
 )
@@ -1023,6 +1024,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         sqlwrite.attach_hand_on_prints(fragment.read_sites, fragment.function_prints, self._modules)
         # And which print, after a row loop, every element of a list the loop puts each row into.
         sqlwrite.attach_list_prints(fragment.read_sites, fragment.function_prints, self._modules)
+        # And which print a reader takes each statement's run time from: before it on every way, nothing between
+        # that can wait.
+        timed = timing.attach(fragment.read_sites, self._modules)
+        logger.info("PandaCodeMapPlugin: %d read site(s) have a print timing their run", timed)
         # Which of those prints every path to an arm passes, and which of their
         # holes hold a column of the row the arm writes: what tells the run that
         # wrote a value from the runs that only printed the same lines.
@@ -1085,6 +1090,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 columned,
                 rewritten,
             )
+            # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
+            # keys: a turn's lines in another log.
+            turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls)
+            logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
             # The arms whose object no row is written from, read on the same records: what a reader of a row's
             # value skips.
             off = offrow.attach(fragment, self._modules, self._calls)

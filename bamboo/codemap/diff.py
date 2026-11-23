@@ -104,6 +104,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         # entry whose text stays the same is a change only this shows.
         "condition_trees",
         "printed_by",
+        "timed_by",
         "order_holes",
         # What the statement was read only in part on.  Listed for the same
         # reason ``conditions`` is: a term moving out of ``conditions`` and

@@ -55,6 +55,7 @@ from bamboo.codemap.models import (
     SourceModule,
     TargetName,
     TurnKeeps,
+    TurnRun,
 )
 from bamboo.codemap.panda import flow, mapentries, mustprints
 from bamboo.codemap.reaching import catches_all, reaching
@@ -108,6 +109,111 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
     fragment.loop_targets = targets
     fragment.change_points = _change_points(fragment, functions, trees)
     return sum(1 for one in found if one.arms)
+
+
+def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], calls) -> int:
+    """Fill each loop's :attr:`~bamboo.codemap.models.LoopTarget.keyed_runs`: the calls in a turn into functions
+    whose run is keyed by what the call hands them of the turn's target (:class:`~bamboo.codemap.models.TurnRun`).
+    Read after the runs are (:func:`bamboo.codemap.panda.runs.attach` keys them by parameters).  Returns how many loops
+    have one."""
+    trees = {module.rel_path: module.tree for module in modules}
+    # By the function's file and first line: a call's target and the prints' owner spell the function apart.
+    keyed: dict[tuple[str, int], tuple[str, list]] = {}
+    for node in fragment.function_prints:
+        runs = [run for run in node.runs if any(key.parameter for key in run.key)]
+        if runs and node.anchor is not None:
+            keyed[(node.owner.partition("::")[0], node.anchor.line_start)] = (node.owner, runs)
+    found = 0
+    for target in fragment.loop_targets:
+        if not target.targets:
+            continue
+        file, _sep, name = target.owner.partition("::")
+        tree = trees.get(file)
+        if tree is not None:
+            mustprints._parented(tree)
+        func = _named(tree, name)
+        loop = (
+            next(
+                (one for one in own_nodes(func) if isinstance(one, (ast.For, ast.AsyncFor)) and one.lineno == target.line),
+                None,
+            )
+            if func is not None
+            else None
+        )
+        if loop is None or func is None:
+            continue
+        target.keyed_runs = _turn_runs(loop, set(target.targets), file, func, calls, keyed)
+        found += bool(target.keyed_runs)
+    return found
+
+
+def _named(tree: Optional[ast.AST], name: str) -> Optional[ast.AST]:
+    """The function of *tree* :func:`def_name` spells *name*."""
+    if tree is None:
+        return None
+    return next(
+        (one for one in ast.walk(tree) if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) and def_name(one) == name),
+        None,
+    )
+
+
+def _turn_runs(
+    loop: ast.AST, names: set[str], file: str, func: ast.AST, calls, keyed: dict[tuple[str, int], tuple[str, list]]
+) -> list[TurnRun]:
+    """The keyed runs the calls in *loop*'s body start, each callee's run once with every call's line."""
+    from bamboo.codemap.calls import bind
+
+    held: dict[tuple[str, int], TurnRun] = {}
+    for node in (one for statement in loop.body for one in [statement, *own_nodes(statement)]):  # type: ignore[attr-defined]
+        if not isinstance(node, ast.Call):
+            continue
+        try:
+            placed = calls.callees(file, func, node)
+        except Exception:  # noqa: BLE001 -- a call not placed starts no run read here
+            continue
+        for callee_target in placed.targets:
+            callee, runs = keyed.get((callee_target.file, getattr(callee_target.func, "lineno", 0)), ("", []))
+            for run in runs:
+                try:
+                    handed = bind(node, callee_target, placed.on_class)
+                except Exception:  # noqa: BLE001 -- not bound: nothing said of its parameters
+                    continue
+                keys = {}
+                for key in run.key:
+                    parameter = key.parameter.rpartition(".")[2]
+                    value = handed.get(parameter) if parameter else None
+                    if value is not None and any(
+                        isinstance(one, ast.Name) and one.id in names for one in ast.walk(value)
+                    ):
+                        keys[parameter] = ast.unparse(value)
+                if not keys:
+                    continue
+                one = held.setdefault((callee, run.line), TurnRun(callee=callee, run=run.line, mark=run.mark))
+                one.keys.update(keys)
+                if node.lineno not in one.lines:
+                    one.lines.append(node.lineno)
+                one.every = one.every or _every_turn(loop, node)
+    return sorted(held.values(), key=lambda one: (one.lines[0], one.callee))
+
+
+def _every_turn(loop: ast.AST, call: ast.Call) -> bool:
+    """Whether every turn of *loop* reaches *call*: it is in a simple statement of the loop's body itself, and no
+    statement before it there may leave the turn (``continue``, ``break``, ``return``, ``raise``)."""
+    statement: Optional[ast.AST] = call
+    while statement is not None and getattr(statement, "parent", None) is not loop:
+        statement = getattr(statement, "parent", None)
+    body = loop.body  # type: ignore[attr-defined]
+    if statement is None or statement not in body or isinstance(statement, _COMPOUND):
+        return False
+    return not any(
+        isinstance(one, (ast.Continue, ast.Break, ast.Return, ast.Raise))
+        for before in body[: body.index(statement)]
+        for one in ast.walk(before)
+    )
+
+
+#: Statements holding others: a call in one runs on some of its ways only.
+_COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match)
 
 
 def _functions(

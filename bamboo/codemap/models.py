@@ -2767,6 +2767,30 @@ class ConditionReading(BaseModel):
     tree: ConditionNode
 
 
+class TimedBy(BaseModel):
+    """A print a reader takes a statement's run time from (:mod:`bamboo.codemap.panda.timing`).
+
+    ``reactivatePendingTasks_JEDI`` prints ``start`` at 4663 and selects at 4695: every way to the ``execute`` passes
+    the print, and between them the statement's text and map are built, the clock is read, the transaction begins.
+    The line's time is the select's start, give or take what *between* names (a driver's ``begin`` may wait on the
+    database); the select's own run prints nothing.
+    """
+
+    line: int = Field(..., description="The print statement's line: :attr:`PrintStatement.line` of the function's prints.")
+    where: str = Field(
+        ...,
+        description="``before`` the ``execute`` (every way to it passes the print) or ``after`` the fetch (every way on from it).",
+    )
+    between: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The calls on a way between them a reader may weigh, as spelled: ``self.conn.begin`` (the driver starts a "
+            "transaction; no statement runs), ``naive_utcnow``, ``datetime.timedelta``, another print.  Builtins and "
+            "text or container methods are not named."
+        ),
+    )
+
+
 class PrintedBy(BaseModel):
     """A logging call that prints this statement's text and the bind map it runs with.
 
@@ -3501,6 +3525,14 @@ class ReadSiteNode(BaseNode):
             "statement that ran, and its binds, in a log.  50 read statements "
             "of the corpus print ``<sql> + comment + str(<map>)``; most print "
             "nothing of their SQL, and this is empty for them."
+        ),
+    )
+    timed_by: list[TimedBy] = Field(
+        default_factory=list,
+        description=(
+            "The prints of the statement's own function a reader takes its run's time from "
+            "(:class:`TimedBy`): the last before the ``execute`` on every way to it, and the first after the "
+            "fetch, each with nothing between that can wait.  Empty where none is."
         ),
     )
     condition_trees: list[ConditionReading] = Field(
@@ -6027,6 +6059,33 @@ class ChangePoint(BaseModel):
     under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
 
 
+class TurnRun(BaseModel):
+    """A call in a loop's turn into a function whose run is keyed by what the call hands it of the turn's target
+    (:func:`bamboo.codemap.panda.exitkeeps.attach_turn_runs`).  ``reactivatePendingTasks_JEDI``'s loop at 4700 calls
+    ``checkParentTask_JEDI(parent_tid, jediTaskID, use_commit=False)`` at 4705, whose run's mark
+    ``<jediTaskID={jedi_task_id} parent={parent_task_id}>`` carries the turn's task: the turn's lines in the callee's
+    log are that run's with the turn's key, though the loop's own function prints none of them."""
+
+    callee: str = Field(description="``module::function`` called.")
+    lines: list[int] = Field(default_factory=list, description="The lines of the calls in the turn.")
+    run: int = Field(description="The line of the callee's run start (:attr:`RunStart.line`).")
+    mark: str = Field(default="", description="Its mark, holes as ``{}`` (:attr:`RunStart.mark`).")
+    keys: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Each parameter keying the run (:attr:`RunKey.parameter`) that a call hands the turn's target, and what "
+            "it hands: ``{\"jedi_task_id\": \"jediTaskID\", \"parent_task_id\": \"parent_tid\"}``."
+        ),
+    )
+    every: bool = Field(
+        default=False,
+        description=(
+            "Whether every turn calls it: a call in a simple statement of the loop's body itself, with no "
+            "``continue``, ``break``, ``return`` or ``raise`` before it there."
+        ),
+    )
+
+
 class LoopTarget(BaseModel):
     """A loop of a function :attr:`MapFragment.exit_keeps` reads, and the names each turn binds
     (:mod:`bamboo.codemap.panda.exitkeeps`): ``for jediTaskID, dsList in task_ds_list`` binds ``jediTaskID`` and
@@ -6037,6 +6096,10 @@ class LoopTarget(BaseModel):
     iter: str = Field(default="", description="What a ``for`` walks, as the source spells it; empty for a ``while``.")
     targets: list[str] = Field(default_factory=list, description="The names its target binds, as spelled, in order.")
     last: int = Field(default=0, description="The loop's last line, its ``else`` included.")
+    keyed_runs: list[TurnRun] = Field(
+        default_factory=list,
+        description="The calls in a turn into functions whose run is keyed by the turn's target (:class:`TurnRun`).",
+    )
 
 
 class MessageEdge(BaseModel):

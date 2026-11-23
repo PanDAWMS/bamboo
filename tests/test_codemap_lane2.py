@@ -790,3 +790,102 @@ def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
     first = "    for t in xs:\n        i += 1\n        m[f':t{i}'] = t\n        seen.add(t)\n"
     assert read("    i = 0\n    seen = set()\n" + first + join) == []
 
+
+
+def _timed(source: str, line_of_run: int):
+    from bamboo.codemap.panda import timing
+
+    tree = ast.parse(source)
+    attach_parents(tree)
+    (run,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute" and node.lineno == line_of_run
+    ]
+    return [(one.line, one.where, one.between) for one in timing.timed_by(run, timing._fetch_after(run))]
+
+
+def test_a_print_before_a_run_with_nothing_that_can_wait_between_times_it():
+    """reactivatePendingTasks_JEDI's ``start`` at 4663 times the select at 4695: on every way to it, with the text and
+    map built, the clock read and the transaction begun between -- those last named."""
+    source = (
+        "def f(self, vo):\n"
+        "    tmpLog.debug('start')\n"
+        "    varMap = {}\n"
+        "    varMap[':t'] = naive_utcnow() - datetime.timedelta(minutes=5)\n"
+        "    sql = 'SELECT a FROM t WHERE x=:t '\n"
+        "    if vo is not None:\n"
+        "        sql += 'AND vo=:vo '.format(vo)\n"
+        "    self.conn.begin()\n"
+        "    self.cur.execute(sql, varMap)\n"
+        "    res = self.cur.fetchall()\n"
+        "    tmpLog.debug(f'got {len(res)}')\n"
+    )
+    assert _timed(source, 9) == [
+        (2, "before", ("naive_utcnow", "datetime.timedelta", "self.conn.begin")),
+        (11, "after", ()),
+    ]
+
+
+def test_a_print_not_on_every_way_or_with_a_call_that_can_wait_between_times_nothing():
+    branch = "def f(self, c):\n    if c:\n        log.debug('start')\n    self.cur.execute(sql)\n"
+    assert _timed(branch, 4) == []
+    call = "def f(self):\n    log.debug('start')\n    self.other()\n    self.cur.execute(sql)\n"
+    assert _timed(call, 4) == []
+    loop = "def f(self, xs):\n    log.debug('start')\n    for x in xs:\n        self.cur.execute(sql, x)\n"
+    assert _timed(loop, 4) == []
+    turn = "def f(self, xs):\n    for x in xs:\n        log.debug(x)\n        self.cur.execute(sql, x)\n"
+    assert _timed(turn, 4) == [(3, "before", ())]
+
+
+_TURN_PROXY = """
+class TaskModule:
+    def reactivate(self, rows):
+        for jediTaskID, parent_tid in rows:
+            if parent_tid not in [None, jediTaskID]:
+                self.checkParent(parent_tid, jediTaskID)
+            self.other(jediTaskID)
+            self.checkParent(1, 2)
+
+    def checkParent(self, parent_task_id, jedi_task_id):
+        pass
+
+    def other(self, task_id):
+        pass
+"""
+
+
+def test_a_turn_calling_a_function_whose_run_is_keyed_by_the_turn_s_target_says_so(tmp_path):
+    """reactivatePendingTasks_JEDI's loop calls checkParentTask_JEDI(parent_tid, jediTaskID) at 4705 under a test: the
+    callee's run, marked ``<jediTaskID={jedi_task_id} parent={parent_task_id}>``, carries the turn's task -- on some
+    turns only.  A call handing the run's keys no target value is none of the turn's."""
+    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.panda import exitkeeps
+
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, _record = _keyed_corpus(tmp_path, {proxy: _TURN_PROXY})
+    tree = next(module.tree for module in modules if module.rel_path == proxy)
+    attach_parents(tree)
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "reactivate")
+    loop = next(node for node in ast.walk(func) if isinstance(node, ast.For))
+    run = RunStart(
+        line=11,
+        at=f"{proxy}::TaskModule.checkParent",
+        logger="tmpLog",
+        builder="create_tagged_logger",
+        mark="<jediTaskID={} parent={}>",
+        key=[
+            RunKey(expression="jedi_task_id", parameter="checkParent.jedi_task_id"),
+            RunKey(expression="parent_task_id", parameter="checkParent.parent_task_id"),
+        ],
+    )
+    keyed = {(proxy, 10): (f"{proxy}::TaskModule.checkParent", [run])}
+
+    (found,) = exitkeeps._turn_runs(loop, {"jediTaskID", "parent_tid"}, proxy, func, calls, keyed)
+
+    assert (found.callee, found.lines, found.keys, found.every) == (
+        f"{proxy}::TaskModule.checkParent",
+        [6],
+        {"parent_task_id": "parent_tid", "jedi_task_id": "jediTaskID"},
+        False,
+    )
