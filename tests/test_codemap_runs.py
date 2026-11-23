@@ -405,6 +405,24 @@ def marks(task, n):
 """
 
 
+TURNS = """\
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+
+_logger = None
+
+
+def feed(tasks):
+    head = MsgWrapper(_logger)
+    head.debug("start")
+    for task in tasks:  # L0
+        tmpLog = MsgWrapper(_logger, f"<jediTaskID={task.jediTaskID}>")  # T0
+        tmpLog.debug("turn")
+        if task.done:
+            continue
+        tmpLog.debug("end")
+"""
+
+
 #: The tables the spec classes hold, as the build learns them (EntityNode.spec_class).
 ENTITIES = [
     EntityNode(
@@ -2036,6 +2054,16 @@ def test_a_mark_given_none_is_a_time_stamp_or_nothing_as_its_factory_writes(
     assert [statement.runs for statement in node.statements] == [
         [by_logger[name].line] for name in "abcde"
     ]
+
+
+def test_a_run_bound_in_a_loop_starts_anew_each_turn(tmp_path: Path) -> None:
+    """``ContentsFeeder``'s ``tmpLog = MsgWrapper(..., f"<jediTaskID={...} gshare={...}>")`` at 173 inside the loop at
+    146: the same task's turns, hours apart, print under one mark, each turn a run of its own.  The run says the loop
+    it starts anew in; one bound before the loop says none."""
+    fragment = _build(tmp_path, [], marks=TURNS)
+    (node,) = fragment.function_prints
+    by_logger = {run.logger: run for run in node.runs}
+    assert (by_logger["tmpLog"].per_turn_of, by_logger["head"].per_turn_of) == (_line(TURNS, "L0"), 0)
 
 
 def test_an_objects_run_is_its_init_logger_unless_bound_again(tmp_path: Path) -> None:

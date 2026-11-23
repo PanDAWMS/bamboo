@@ -668,6 +668,8 @@ class _Reader:
             "object": is_object,
             "path_condition": tests,
             "calls": self._run_calls(file, func, bound.statement) if tests else [],
+            # Bound anew each turn of the innermost loop around it: one run per turn.
+            "per_turn_of": next((one.lineno for one in _loops(bound.statement, func)), 0),
         }
         if not given or (
             isinstance(expression, ast.Constant) and expression.value is None
@@ -3417,9 +3419,9 @@ def _always_passes(
     return True, sorted(set(given))
 
 
-def _loops(node: ast.AST, func: ast.AST) -> list[ast.AST]:
-    """The loops of *func* holding *node*."""
-    held: list[ast.AST] = []
+def _loops(node: ast.AST, func: ast.AST) -> list[ast.stmt]:
+    """The loops of *func* holding *node*, innermost first."""
+    held: list[ast.stmt] = []
     for one in pathcond.ancestors(node):
         if one is func:
             break

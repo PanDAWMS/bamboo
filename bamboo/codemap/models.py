@@ -9100,6 +9100,16 @@ class RunStart(BaseModel):
             "a branch's own): the run starts only on ways passing them."
         ),
     )
+    per_turn_of: int = Field(
+        default=0,
+        description=(
+            "The header line of the innermost loop of the function holding the binding statement: the logger is "
+            "bound anew each turn, so a mark's lines over many turns are as many runs, one turn's lines each.  "
+            "``ContentsFeeder``'s ``<jediTaskID={} gshare={}>`` at 173 in the loop at 146: the same task's turns, "
+            "hours apart, print under one mark.  A turn's ends are the loop's: :class:`FallOff` and "
+            ":class:`TurnKeeps` with *loop* this line, :class:`LoopTarget` with *line* it.  0 outside a loop."
+        ),
+    )
     calls: list[RunCall] = Field(
         default_factory=list,
         description=(
