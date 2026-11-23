@@ -25276,7 +25276,10 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
     not said.  Only a pair the map reads taken on every way, its call writing on every way through it, is a recorder
     for it (the map's AI): a reachable pair, or one whose call may skip the write, is not.  AI-3: a pair taken where the
     arm's write landed (taken_if_landed) is one too, said so, with the configuration its writing takes as given
-    (writes_given); a pair whose row only can be the arm's ('can') is none; P90: a stuck stay is read to as_of."""
+    (writes_given); a pair whose row only can be the arm's ('can') is none; P90: a stuck stay is read to as_of, and
+    (the map's BA-1) a pair whose call writes only where the value changed is a recorder for an arm writing a literal
+    other than the stay's value, its tests said -- not for one writing the stay's value or a value known at run time,
+    which can write the held value unrecorded."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -25285,28 +25288,39 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
         # recorders(taken=True) keeps a pair the map reads taken on every way whose call writes on every way through it
         pair = lambda call, row="same", **kw: N(order="after", writes=["p/b.py::record:980"], caller="p/tsm.py::M.kick",
                                                 call=call, point=1982, row=row, **kw)
-        RR.AT.arms = lambda fragment, subject, at: [N(placed=[
+        outcome = ["exhausted"]
+        RR.AT.arms = lambda fragment, subject, at: [N(outcome=outcome[0], placed=[
             pair(1989, taken=True, writes_taken=True), pair(1990, taken=True, writes_taken=False), pair(1991),
             pair(1992, taken=False, taken_if_landed=True, writes_taken=True, writes_given=["b.py:723 cfg is True"]),
             pair(1993, taken=False, taken_if_landed=True, writes_taken=False),
-            pair(1994, row="can", taken=True, writes_taken=True)])]
+            pair(1994, row="can", taken=True, writes_taken=True),
+            pair(1995, taken=True, writes_taken=False, writes_taken_if_changed=True,
+                 writes_if_changed=["tcm.py:1569 statusUpdated is True"])])]
         RR.mapdump.fragment = lambda: None
         taken_calls = {"taken": [[x.call, x.landed, list(x.given)] for x in RR.recorders("T.status", "o", 1982, taken=True)],
-                       "reachable": [x.call for x in RR.recorders("T.status", "o", 1982)]}
+                       "reachable": [x.call for x in RR.recorders("T.status", "o", 1982)],
+                       "changes": [[x.call, list(x.if_changed)] for x in RR.recorders("T.status", "o", 1982, taken=True,
+                                                                                      held="running")],
+                       "the held value": [x.call for x in RR.recorders("T.status", "o", 1982, taken=True, held="exhausted")]}
+        outcome[0] = "runtime(taskStatus)"
+        taken_calls["at run time"] = [x.call for x in RR.recorders("T.status", "o", 1982, taken=True, held="running")]
 
         t = datetime.datetime.fromisoformat
         q = N(subject="T.status", since=t("2026-11-13 23:14:21.652010"), moved=t("2026-11-14 10:18:13.418200"))
         RR.PT.history_of_class = lambda cls: N(subject="T.status") if cls == "T" else None
         recs = {1982: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), ())],
                 1983: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), (), True,
-                                   ("b.py:723 cfg is True",))]}
-        RR.recorders = lambda subject, owner, line, taken=False: recs.get(line, []) if taken else []
+                                   ("b.py:723 cfg is True",))],
+                1984: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), (), False,
+                                   (), ("tcm.py:1569 statusUpdated is True",))]}
+        RR.recorders = lambda subject, owner, line, taken=False, held=None: recs.get(line, []) if taken and held == "exhausted" else []
         r = RR.Rerun.__new__(RR.Rerun)
         edge = [{"time": "2026-11-13 23:14:21.652010", "status": "exhausted"}, {"time": "2026-11-14 10:18:13.418200", "status": "running"}]
 
         def go(states, lines=(1982,), subject="T.status", stuck=False, **log):
             r.data = {"statuslog": {"states": states, **log}}
-            got = r._history_shows_no_write(N(subject=subject, since=q.since, moved=q.moved), "p/tsm.py::M.kickExhaustedTasks_JEDI",
+            got = r._history_shows_no_write(N(subject=subject, observed="exhausted", since=q.since, moved=q.moved),
+                                            "p/tsm.py::M.kickExhaustedTasks_JEDI",
                                             list(lines), stuck=stuck)
             return RR.T.text(got) if got else None
 
@@ -25323,6 +25337,7 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
             "kept late": go(edge, retained_from="2026-11-14 00:00:00"),
             "not the history column": go(edge, subject="T.modificationTime"),
             "landed, given, stuck": go(edge[:1], (1983,), stuck=True),
+            "if changed": go(edge, (1984,)),
             "taken": taken_calls}))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -25340,8 +25355,15 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
         "every pass of its arm(s) 1983 records the row's history after it (tsm.py:1989) where its write changed the row, "
         "and the history holds no row from the stay's start (2026-11-13 23:14:21) to as_of (2026-11-14 10:18:13): it did "
         "not write the row in the stay, given b.py:723 cfg is True (P1)"), got
+    assert got["if changed"] == (
+        "every pass of its arm(s) 1984 records the row's history after it (tsm.py:1989) where the value changed "
+        "(tcm.py:1569 statusUpdated is True), as a write of another value than the row held changes it (P90), and the "
+        "history holds no row from the stay's start (2026-11-13 23:14:21) to the move (2026-11-14 10:18:13): it did not "
+        "write the row in the stay (P1)"), got
     assert got["taken"] == {"taken": [[1989, False, []], [1992, True, ["b.py:723 cfg is True"]]],
-                            "reachable": [1989, 1990, 1991, 1992, 1993, 1994]}, got
+                            "reachable": [1989, 1990, 1991, 1992, 1993, 1994, 1995],
+                            "changes": [[1989, []], [1992, []], [1995, ["tcm.py:1569 statusUpdated is True"]]],
+                            "the held value": [1989, 1992], "at run time": [1989, 1992]}, got
 
 
 
@@ -25359,7 +25381,7 @@ def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_
         r = object.__new__(rerun.Rerun)
         r._late_ran, r.args = (), N(key="7")
         unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "since": "s",
-                                                      "end": "the move", "moved": "m", "given": "", "kept": ""})
+                                                      "end": "the move", "moved": "m", "given": "", "changed": "", "kept": ""})
         r._history_shows_no_write = lambda q, owner, lines, stuck=False: unwritten
         r._keep_unanswered = lambda missed: None
         rerun.prints_nothing = lambda owner, lines: True
@@ -26988,6 +27010,27 @@ def test_p100_a_caller_s_pass_keeping_the_row_prints_no_line_with_the_key(tmp_pa
         "the turn from the call at 292 (the map's exit_keeps), and from every line of the turn naming the key (195, 291); "
         "why its passes kept the row is those exits' tests, which no line with the key says (P100)"), got
     assert got["no exit"] is None and got["a key print not kept"] is None and got["no dump"] is None, got
+
+
+def test_p108_a_keeping_exit_is_said_with_the_test_it_sits_under(tmp_path):
+    """P108 (the map's BG, a4a508c): a keeping exit is said with the test of the innermost ``if`` holding it -- the last
+    of ``ExitKeeps.tests``, outermost first -- and its side: doForPreStaging's continue@191 under 190.  An exit in an
+    ``else`` says the test is false; a dump before BG (no tests) says the exit alone."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        under = lambda line, test, orelse=False: N(line=line, test=test, orelse=orelse, loop=187)
+        holds = N(exit="continue@191", tests=[under(186, "a"), under(190, "userName in keep")])
+        false = N(exit="continue@193", tests=[under(192, "x > 1", True)])
+        print(json.dumps([T.text(w) if isinstance(w, T.Said) else w
+                          for w in (RR._exit_under(holds), RR._exit_under(false), RR._exit_under(N(exit="continue@189")))]))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == ["continue@191 (where 190's `userName in keep` holds)", "continue@193 (where 192's `x > 1` is false)",
+                   "continue@189"], got
 
 
 def test_p52_b_a_place_in_an_inner_loop_ran_in_no_turn_where_each_turn_printed_its_end(tmp_path):

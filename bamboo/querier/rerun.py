@@ -3444,6 +3444,10 @@ class Recorder:
     landed: bool = False
     #: read with *taken*: the configuration tests its writing takes as given (``HistoryPair.writes_given``)
     given: tuple[str, ...] = ()
+    #: read with *held* (P90, the map's BA-1): the call writes the row only where the value changed, on these tests
+    #: (``HistoryPair.writes_if_changed``: task_complex_module.py 1569 ``statusUpdated``) -- the arm writes a literal
+    #: other than *held*
+    if_changed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3486,26 +3490,37 @@ def _joined_calls(calls: list[str]) -> str:
     return ", ".join(f"{f}:{' / '.join(lines)}" if f else " / ".join(lines) for f, lines in files.items())
 
 
-def recorders(subject: str, owner: str, line: int, taken: bool = False) -> list[Recorder]:
+def recorders(subject: str, owner: str, line: int, taken: bool = False, held: str | None = None) -> list[Recorder]:
     """The calls that record the history row of *owner*'s arm at *line* after it, in its pass (:class:`Recorder`).
     A history pair is reachable, not taken (``HistoryPair``): a call made on some ways only pairs too.  With *taken*,
     only the pairs the map reads as taken on every way from the arm -- or on every way where the arm's own statement
     changed its row (``taken_if_landed``, AI-3: kickExhaustedTasks_JEDI's 1989 under ``if nRow > 0``) -- whose every
     call writes the row on every way through it (``writes_taken``), the configuration that takes as given kept
     (``writes_given``), and whose history row is the arm's own (``row`` 'same'; a 'can' pair's row is one the pass can
-    write, an element among others, not the one it wrote); a dump without the fields pairs none."""
+    write, an element among others, not the one it wrote); a dump without the fields pairs none.  With *held*, the
+    value the row holds (P90, the map's BA-1, d15dd68), a call writing the row only where the value changed
+    (``writes_taken_if_changed``: updateTask_JEDI's callers, task_complex_module.py 1515 ``nRows > 0`` / 1569
+    ``statusUpdated``; updateJob's, job_complex_module.py 712 ``status_changed``) records the arm too, its tests kept -- where the arm writes a literal
+    other than *held*, so that every write of it changes the value.  An arm writing a value known at run time can
+    write the held one, which such a call does not record: it ran, and no row shows it."""
     found: dict[tuple, list[int]] = {}
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
+    changed: dict[tuple, list[str]] = {}
     for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]):
+        # every write of the arm changes the value: a literal other than the one held
+        moves = (held is not None and a.outcome is not None and not a.outcome.startswith(SV.RUN_TIME)
+                 and a.outcome not in ("NO_TRANSITION", "None") and a.outcome.strip("'\"") != held)
         for p in a.placed:
             if p.order != HISTORY_AFTER or not p.writes:
                 continue
             on_every = getattr(p, "taken", False) is True
             # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the
             # pass can write, not the one it wrote: no recorder of the arm's row
+            writes_every = getattr(p, "writes_taken", False) is True
+            if_changed = (moves and not writes_every and getattr(p, "writes_taken_if_changed", False) is True)
             if taken and not (p.row == HISTORY_ROW_SAME and (on_every or getattr(p, "taken_if_landed", False) is True)
-                              and getattr(p, "writes_taken", False) is True):
+                              and (writes_every or if_changed)):
                 continue
             methods: dict[str, list[int]] = {}
             for w in p.writes:
@@ -3519,8 +3534,10 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False) -> list[
                 landed[key] = landed.get(key, False) or (taken and not on_every)
                 kept = given.setdefault(key, [])
                 kept += [g for g in getattr(p, "writes_given", None) or [] if taken and g not in kept]
+                tests = changed.setdefault(key, [])
+                tests += [t for t in (getattr(p, "writes_if_changed", None) or []) if taken and if_changed and t not in tests]
     return [Recorder(caller, call, methods, tuple(points), landed[(caller, call, methods)],
-                     tuple(given[(caller, call, methods)]))
+                     tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]))
             for (caller, call, methods), points in found.items()]
 
 
@@ -5336,6 +5353,20 @@ def print_loops(owner: str, line: int) -> list[int] | None:
         _PL[:] = [pls, {(_bare(p.owner), p.line): list(p.loops) for p in pls}]
     held: dict[tuple[str, int], list[int]] = _PL[1]
     return held.get((_bare(owner), line), [])
+
+
+def _exit_under(ek: Any) -> T.Said | str:
+    """P108 (the map's BG, a4a508c): an exit as the keeping ways say it, with the test of the innermost ``if`` holding it
+    (``ExitKeeps.tests``, outermost first, the last the under) and the side it sits on: doForPreStaging's continue@191
+    where 190's ``userName in user_motion_to_keep_throttled and transferType in ...[userName]`` holds -- why a pass
+    kept the row, which no line with the key says.  The exit alone from a dump before BG, or for an exit under no
+    ``if``."""
+    tests = list(getattr(ek, "tests", None) or [])
+    if not tests:
+        return str(ek.exit)
+    under = tests[-1]
+    return T.Said("an-exit-where-false" if under.orelse else "an-exit-where-holds",
+                  {"exit": str(ek.exit), "line": under.line, "test": under.test})
 
 
 def _kept_lines(keeps) -> set[int]:
@@ -14606,7 +14637,7 @@ class Rerun:
                     # a print of the key in the turn the exit does not keep it from: a keeping pass may print it
                     if not inside or any(p not in (tk.prints or []) for p in inside):
                         return None
-                    exits.append(ek.exit)
+                    exits.append(_exit_under(ek))
                     named.update(inside)
                     break
             if not exits:
@@ -18421,7 +18452,8 @@ class Rerun:
         hist = PT.history_of_class(cls)
         if hist is None or hist.subject != q.subject or not lines:
             return None
-        found = {line: recorders(q.subject, owner, line, taken=True) for line in lines}
+        # a call recording only a change records an arm writing a literal other than the stay's value too
+        found = {line: recorders(q.subject, owner, line, taken=True, held=q.observed) for line in lines}
         if not all(found.values()):
             return None
         log = (self.data.get("statuslog") or {}) if isinstance(getattr(self, "data", None), dict) else {}
@@ -18445,12 +18477,14 @@ class Rerun:
         recs = [r for rs in found.values() for r in rs]
         calls = sorted({f"{Path(r.caller.partition('::')[0]).name}:{r.call}" for r in recs})
         given = sorted({g for r in recs for g in r.given})
+        if_changed = sorted({t for r in recs for t in r.if_changed})
         return T.Said("history-shows-no-write", {
             "arms": sorted(lines), "calls": calls,
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
             "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
             "given": T.Said("history-written-given", {"tests": given}) if given else "",
+            "changed": T.Said("history-written-if-changed", {"tests": if_changed}) if if_changed else "",
             # the history's span, checked above to cover the stay: said, as judgement 3 says its window
             "kept": T.Said("history-kept", {"start": str(kept)[:19] if kept else "its first row",
                                             "end": str(as_of)[:19] if as_of else "the rows file's reading"})

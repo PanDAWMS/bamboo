@@ -500,6 +500,9 @@ TEMPLATES: dict[str, str] = {
                                           "passes kept the row is those exits' tests, which no line with the key says (P100)"),
     "kept-from-the-call": "{exits:join= / } keep the turn from the call at {call}",
     "kept-from-the-arm": "{exits:join= / } keep the turn from the arm at {arm}",
+    # P108: a keeping exit with the test it sits under (the map's BG)
+    "an-exit-where-holds": "{exit} (where {line}'s `{test}` holds)",
+    "an-exit-where-false": "{exit} (where {line}'s `{test}` is false)",
     # P106: an END over a caller's passes read only in part is a stop
     "an-end-over-passes-read": "{what} -- but {unread:join=; } (P106)",
     "passes-left-unread": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its other "
@@ -856,9 +859,11 @@ TEMPLATES: dict[str, str] = {
     "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
     # P1's value-free way (walk w6's W6-b, w7's q4): an arm whose every pass records a history row, none in the stay
     "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
-                               "{landed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
+                               "{landed}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
                                "it did not write the row in the stay{given} (P1)"),
     "history-kept": ", kept from {start} to {end},",
+    "history-written-if-changed": (" where the value changed ({tests:join=; }), as a write of another value than the row "
+                                   "held changes it (P90)"),
     "history-recorded-where-landed": " where its write changed the row",
     "history-written-given": ", given {tests:join=; }",
     # P95: a caller's test on the way to its call into a mover that did not run, read off the value its callee printed
