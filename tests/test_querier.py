@@ -15402,6 +15402,100 @@ def test_cro_a_callees_test_false_on_its_calls_constant_rules_a_way_out(tmp_path
     assert got["said again"] == []
 
 
+_CAUGHT = """
+class Failed(Exception):
+    def __init__(self, fatal):
+        self.fatal = fatal
+
+
+def feed():
+    try:
+        step()
+    except Failed as e:
+        broken = e.fatal
+    try:
+        step()
+    except Failed as e:
+        broken = e.fatal
+    return broken
+"""
+
+
+def test_at_a_source_ending_at_several_places_is_read_at_each(tmp_path):
+    # AT: the map's HeldSource.at holds every place one source ends at (feed_contents_to_tasks' taskBroken = True at
+    # 298, 453, 640 and 714, its line 714): a callee's test rules out the way to one place only, a parameter's way and
+    # a guard's end are at each place, an exception's field at each handler, and a row fill read at every place
+    (_corpus(tmp_path) / "pandaserver" / "j.py").write_text(_LISTER)
+    (_corpus(tmp_path) / "pandaserver" / "h.py").write_text(_CAUGHT)
+    lines = _LISTER.splitlines()
+    locked, unlocked = (lines.index(t) + 1 for t in ("            ret = self.cur.fetchall()", "        else:"))
+    unlocked += 1
+    handlers = [n + 1 for n, t in enumerate(_CAUGHT.splitlines()) if t == "    except Failed as e:"]
+    out = _ok(_run(tmp_path, f"""
+        import ast
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.codemap import models as M
+        from bamboo.querier import mapdump
+        from bamboo.querier import sources as SR
+
+        P, TB = "pandaserver/j.py::list_reports", "pandaserver/t.py::list_reports"
+        mapdump._FRAGMENT[:] = [N(
+            guard_froms=[N(owner=P, test_line={locked - 1}, name="only_unlocked", test="only_unlocked", arms=[], stops=[],
+                           calls=[{locked}, {unlocked}],
+                           sources=[M.HeldSource(kind="parameter", name="only_unlocked", line={locked - 1}, site_owner=P)])],
+            runnables=[],
+            parameter_froms=[
+                N(owner=P, parameter="only_unlocked", line=3, stops=[], sources=[
+                    M.HeldSource(kind="parameter", name="only_unlocked", line=20, site_owner=TB, route=["pandaserver/t.py:20"])]),
+                N(owner=TB, parameter="only_unlocked", line=18, stops=[], sources=[
+                    M.HeldSource(kind="constant", name="True", line=200, route=["pandaserver/m.py:199"])]),
+            ],
+            entered_froms=[])]
+        SR._calls_in.cache_clear()
+        both = M.HeldSource(kind="database", name="self.cur.fetchall", line={unlocked},
+                            route=["pandaserver/t.py:20", "pandaserver/m.py:199"],
+                            at=["pandaserver/j.py:{unlocked}", "pandaserver/j.py:{locked}"])
+        got = {{"cut": SR._cut(both), "said by cut": SR.take_cuts(),
+                "uncut": SR._uncut(both), "said by uncut": SR.take_cuts()}}
+        flag = M.HeldSource(kind="constant", name="True", line=714, route=["pandaserver/c.py:900"],
+                            at=["pandaserver/c.py:298", "pandaserver/c.py:453", "pandaserver/c.py:640", "pandaserver/c.py:714"])
+        got["ways"] = [[w.end_at, w.bound_at, w.value] for w in SR._param_source_ways(flag, (), frozenset())]
+        own = M.HeldSource(kind="constant", name="True", line=714,
+                           at=["pandaserver/c.py:298", "pandaserver/c.py:453", "pandaserver/c.py:640", "pandaserver/c.py:714"])
+        got["ends"] = [[e.at, e.why] for e in SR._guard_ends("taskBroken", own, "pandaserver/c.py", None, 722)]
+        one = M.HeldSource(kind="constant", name="False", line=147, at=["pandaserver/c.py:147"])
+        got["one end"] = [[e.at, e.why] for e in SR._guard_ends("taskBroken", one, "pandaserver/c.py", None, 722)]
+        fn = N(rel="pandaserver/h.py", node=next(n for n in ast.walk(ast.parse({_CAUGHT!r}))
+                                                 if isinstance(n, ast.FunctionDef) and n.name == "feed"))
+        caught = M.HeldSource(kind="object", name="e", line={handlers[0]}, site_owner="pandaserver/h.py::Failed",
+                              steps=[".fatal"], at=["pandaserver/h.py:{handlers[0]}", "pandaserver/h.py:{handlers[1]}"])
+        got["handlers"] = [h.lineno for h in SR.caught_names(fn, caught)]
+        half = caught.model_copy(update={{"at": ["pandaserver/h.py:{handlers[0]}", "pandaserver/h.py:2"]}})
+        got["half handlers"] = [h.lineno for h in SR.caught_names(fn, half)]
+        SR._returned_row_at = lambda s, keys, at: None if at.endswith(":2") else (at,)
+        got["filled"] = SR._returned_row(caught, frozenset({{"x"}}))
+        got["half filled"] = SR._returned_row(half, frozenset({{"x"}}))
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    why = f"'not (only_unlocked)' false at pandaserver/j.py:{unlocked} (only_unlocked=True by pandaserver/t.py:20)"
+    # one place left: the way is kept whole by a reader of the source, and nothing is said
+    assert (got["cut"], got["said by cut"]) == ("", [])
+    # read place by place: the way to the else branch is ruled out and said, the if branch's kept
+    assert got["uncut"] == [f"pandaserver/j.py:{locked}"]
+    assert got["said by uncut"] == [f"pandaserver/j.py:{unlocked} by pandaserver/t.py:20 -> pandaserver/m.py:199: {why}"]
+    # a parameter's constant bound at four places in the caller: a way each, bound at its own line (not 714 alone)
+    assert got["ways"] == [[f"pandaserver/c.py:{n}", n, "True"] for n in (298, 453, 640, 714)]
+    # a guard's end placed by the source's line: at each place; one place stays as it was
+    assert got["ends"] == [[f"pandaserver/c.py:{n}", "True"] for n in (298, 453, 640, 714)]
+    assert got["one end"] == [["pandaserver/c.py:147", "False"]]
+    assert got["handlers"] == handlers
+    assert got["half handlers"] == []
+    assert got["filled"] == [f"pandaserver/h.py:{n}" for n in handlers]
+    assert got["half filled"] is None
+
+
 _PEEK = """\
 from pandaserver.spec import JobSpec
 
@@ -25165,6 +25259,30 @@ def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_
 
 
 
+
+def test_w12b_a_turn_s_pass_goes_round_the_per_turn_loop_once(tmp_path):
+    """Walk W12-b (u25a MT-ready-stuck): a pass cut at the turns of the loop each turn of which makes the run's mark
+    anew (P30, the map's RunStart.per_turn_of) goes round that loop once, so S3 reads the rows it printed inside it --
+    ContentsFeeder's 765, only in the else of 733's ``not runningTask`` -- as it reads rows outside any loop.  A run
+    printing a row twice (several turns) has no such loop."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import which_ran as WR
+
+        node = ast.parse("def feed(tasks):\\n    for t in tasks:\\n        if not t:\\n            pass\\n").body[0]
+        fn = N(node=node)
+        WR.per_turn_loop = lambda fn, run: 2
+        WR.R.once_loops = lambda node, absent: {}
+        WR.keyed_loops = lambda fn, sn, run: {}
+        once = WR.once_loops_of(fn, N(single_call=lambda: True), N(), "outside")
+        twice = WR.once_loops_of(fn, N(single_call=lambda: False), N(), "outside")
+        loop = node.body[0]
+        print(json.dumps({"once": [once.get(id(loop))], "twice": twice}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"once": ["each turn makes the run's mark anew (the map's RunStart.per_turn_of)"], "twice": {}}, got
+
 def test_p82_a_glued_callee_run_s_turn_is_its_pass_at_the_window(tmp_path):
     """P82 (u26: NT-registered-late 4): checkParentTask_JEDI's mark is the same in every turn, so a day's calls for one
     task glue into one run; the turn at the window is the pass of it nearest the window with a record within EDGE (cut
@@ -25212,6 +25330,7 @@ def test_p30_a_run_whose_mark_is_made_anew_each_turn_is_cut_at_that_loop(tmp_pat
         from bamboo.querier import which_ran as WR
 
         WR.mapdump.fragment = lambda: N(read_sites=[])
+        WR.mapdump.installed = lambda: {"path": "stub"}
         fn = N(rel="pandajedi/jediorder/ContentsFeeder.py", name="ContentsFeederThread.runImpl", node=N(lineno=120))
         starts = {"per": [N(line=173, mark="<jediTaskID={} gshare={}>", per_turn_of=146)],
                   "none": [N(line=173, mark="<jediTaskID={} gshare={}>", per_turn_of=0)]}

@@ -716,6 +716,31 @@ read:* that the lock then kept CF's next selection off the row until the watchdo
 whether 139 is in the machine's log.  The map's AB (an uncaught exception's exit in exit_keeps) would let the second
 be read.
 
+### K80. A source that ends at several places is read at each
+
+The map's HeldSource holds every place a source of a ParameterFrom, GuardFrom or FieldFrom binding ends at (`at`;
+"several where ways ending at one source at several lines are this one"): feed_contents_to_tasks' `taskBroken = True`
+ends at 298, 453, 640 and 714, its `line` 714.  The querier read one place, `at[0]` or `line`: CRO (ii) ruled a way
+out by the tests at the first place though another place's kept it (546 parameter sources with several places and a
+route on x21abcs), a parameter's way ended and was bound at one place (S2's (a) told its constants apart by that
+place's `if`, P20's `guarded_ways` read that place's guard), a guard's end was placed at `line` alone (taskBroken's
+at 714, not at 298 inside an `except`), and a returned object was read as filled from one row, or an exception's
+field by its handler, at the first place alone.
+
+*Changed (AT, 2026-11-23, from the map's answer to AY):* `sources.places` is every place; `_uncut` reads CRO (ii)
+place by place (a callee's test at a place rules out the way to it; a route's call's test rules out every place),
+and `_cut` rules a source out only where every place is, saying nothing where one is left; `_param_source_ways`
+gives a way per place left for a way ending at the source itself, bound at its place's line (`_ends_at`); a guard's
+end placed by the source's own line is placed at each place (`_at_places`); `_returned_row` reads every place (None
+where one is not so filled) and `caught_names` every handler.  A source with one place reads as before (on x21abcs its
+`line` is its place in all 35644).  Still one place: `End.returned_line` and `Way.elements_of`, said, not decided by.
+Measured (q6b vs q6a, 0a90cc2's x23{s,d}): no output of the 57 runs moved by it.  On the dumps, of the parameter
+sources with several places and a route (546 on x23s, 527 on x23d), 12 now rule out one place by its own test
+(ddm.py:1147 under `items == [] and (not use_file_lookup)`, use_file_lookup True from DataCarousel.py:927; 1139 kept)
+and 2 keep the places another place's test had ruled out with it (setErrDiag's `diag` None at 449 and 454 beside 447
+under `mergeScout`; `num_avalanche` of _get_datasets_with_unprocessed_inputs beside 2290 under `to_skip`), on each
+pin; feed_contents_to_tasks' taskBroken = True ends at its four places on x23d.
+
 ## L2 -- the movers of a late value (`Rerun.missed`, `Rerun._movers_in_window`)
 
 ### K15. A writer that takes a row by its key is ruled out only by judgement 3, and one that ran is followed alone
@@ -3448,7 +3473,7 @@ field of `self` is matched by its file and name.
 S2 (`which_ran.judge`) reads a row and a site in one loop as possibly printed in different rounds of it
 (`rows.share_loop`): a printed row's arms then do not leave the site out, and rule 3 does not order them.  A loop
 that no way through its body runs to the end of, each of whose `continue`s comes after a row inside it that the
-pass did not print, went round once in that pass (`rows.once_loops`, `which_ran.once_loops_of`).  Two shapes:
+pass did not print, went round once in that pass (`rows.once_loops`, `which_ran.once_loops_of`).  Its shapes:
 - the DB proxy's retry, `for iTry in range(nTry)`, with no "retry: {iTry}" in the run (on pin m: activateJob,
   updateJobStatus, updateJob, retryJob, keepJob, peekJob, peekJobLog, addMetadata, countFilesWithMap; and
   workflow_core's process_step_checking);
@@ -3456,7 +3481,14 @@ pass did not print, went round once in that pass (`rows.once_loops`, `which_ran.
 - a loop over objects one of whose rows in the run printed an attribute of the element whose value is the run's mark
   (`which_ran.keyed_loops`; the mark whole, or a `name=value` field of it): the records are of the round on that
   object, resting on the object being once in what the loop goes over (datasetManager's `for job in jobs`, rows
-  printing `job.PandaID`: the pass printed 696 and later rows, so it did not take 664's `continue`).
+  printing `job.PandaID`: the pass printed 696 and later rows, so it did not take 664's `continue`);
+- the loop each turn of which makes the run's mark anew (the map's RunStart.per_turn_of, `which_ran.per_turn_loop`):
+  a pass cut at its turns (P30) is one turn, so it goes round that loop once (W12-b part 1, walk w12, 2026-11-23).
+  feed_contents_to_tasks' turns of loop 145 in MT-ready-stuck print 765 'unlock task with True', in the else of 733's
+  `not runningTask`: runningTask is true, and the arms 746, 750 and 753 under it are shown kept off.  Measured (q6b vs
+  q6a, 0a90cc2's x23{s,d}): MT-ready-stuck's S3 says so, its STOP left with 725, 727 and 731 (under 722's
+  taskBroken / taskToFinish, read once the map's at_prints lands); NT-running-late's S3 settles `impl is None` false
+  by row 154 (END the same); no other run moved.
 
 S2 (`Rerun._which_way`) reads a pass whose candidates left, kept, are all `continue`s or `break`s of loops that hold no
 arm (`rows.free_jumps`), even one the judgement chose by elimination, as taking none (`took_none_but`): such a jump

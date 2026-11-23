@@ -85,14 +85,20 @@ from bamboo.querier.records import LEADING_HOLE, Run  # noqa: E402
 def once_loops_of(fn, sn, run: Run, mode: str) -> dict[int, str]:
     """``rows.once_loops`` of *fn* in one call's run *run*: a row is not printed where rule 4 would read it as
     missing -- at a level the run prints, its absence trusted.  And the loops over objects one of whose rows in the
-    run printed the run's mark as the element's (:func:`keyed_loops`)."""
+    run printed the run's mark as the element's (:func:`keyed_loops`), and the loop each turn of which makes the run's
+    mark anew (:func:`per_turn_loop`, the map's RunStart.per_turn_of; walk W12-b): a run of that mark printing each
+    row once is one turn of it -- ContentsFeeder's 765 'unlock task with True', in the else of 733's ``not
+    runningTask``, read in the turn it printed."""
     def absent(stmt: ast.stmt) -> bool:
         row = fn.row_at(stmt)
         return (row is not None and not sn.present(row) and R.absence_trusted(row, run.log, mode)[0]
                 and run.would_print(row.level, row.func, row))
     if not sn.single_call():
         return {}
-    return R.once_loops(fn.node, absent) | keyed_loops(fn, sn, run)
+    per = per_turn_loop(fn, run)
+    turn = {id(node): "each turn makes the run's mark anew (the map's RunStart.per_turn_of)"
+            for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and per and node.lineno == per}
+    return R.once_loops(fn.node, absent) | keyed_loops(fn, sn, run) | turn
 
 
 def _names_key(token: str, value: str) -> bool:
@@ -202,8 +208,9 @@ def turn_parts(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
 
 def per_turn_loop(fn: R.Function, run: Run) -> int | None:
     """The line of the loop of *fn* each turn of which makes *run*'s mark anew (the map's ``RunStart.per_turn_of``,
-    AR): the run start whose mark *run*'s token holds; None where none says one, or no map dump is installed."""
-    if mapdump.fragment() is None:
+    AR): the run start whose mark *run*'s token holds; None where none says one, or no map dump is installed (it reads
+    the map's prints, ``mapdump.code_map``)."""
+    if not mapdump.installed():
         return None
     for start in getattr(R._prints_of(f"{fn.rel}::{fn.name}", [fn.node.lineno]), "runs", None) or []:
         loop = getattr(start, "per_turn_of", 0) or 0
