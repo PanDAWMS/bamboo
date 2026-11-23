@@ -1029,8 +1029,10 @@ def _uncaught(held: _Function) -> list[ExitKeeps]:
     """An exception no handler of the function catches, leaving a turn of each loop or the body: one record each,
     ``uncaught@<the loop's line>`` (``@<the function's line>`` for the body), where a call may raise outside every
     ``try`` of the function catching all.  Its *before*: the prints on every way from the turn's start (the entry) to
-    the first such call, by line; *may_skip_arms* / *may_skip_prints* / *may_skip_calls*: those after it there, not
-    under such a ``try``, that the exception may skip.  None where nothing may be skipped."""
+    every such call; *may_skip_arms* / *may_skip_prints* / *may_skip_calls*: those reachable from any such call there
+    -- under a later ``try`` too, which does not catch what was raised before it -- that the exception may skip.
+    process_job_report's first such call (397) is in an early branch that returns: its 472 and the rest raise on the
+    other ways, skipping 479 ... 531.  None where nothing may be skipped."""
     owner = _owner(held)
     entry = [held.func.args]  # type: ignore[attr-defined]
     found: list[ExitKeeps] = []
@@ -1038,17 +1040,16 @@ def _uncaught(held: _Function) -> list[ExitKeeps]:
     for loop in scopes:
         body = loop.body if loop is not None else held.func.body  # type: ignore[attr-defined]
         inside = [node for statement in body for node in (statement, *own_nodes(statement)) if isinstance(node, ast.stmt)]
-        raising = [statement for statement in inside if _may_raise(statement) and not _caught_all(statement)]
+        raising = [statement for statement in inside if may_raise(statement) and not _caught_all(statement)]
         if not raising:
             continue
-        first = min(raising, key=lambda one: (one.lineno, one.col_offset))
         start = [loop] if loop is not None else entry
         killers = [loop] if loop is not None else []
         kept = {id(one) for one in inside}
-        arms, prints, calls = (_skipped(of, kept, first, killers) for of in (held.arms, held.prints, held.calls))
+        arms, prints, calls = (_skipped(of, kept, raising, killers) for of in (held.arms, held.prints, held.calls))
         if not (arms or prints or calls):
             continue
-        before = _before(held, first, start)
+        before = _before_every(held, raising, start)
         found.append(
             ExitKeeps(
                 owner=owner,
@@ -1062,33 +1063,50 @@ def _uncaught(held: _Function) -> list[ExitKeeps]:
     return found
 
 
+def _before_every(held: _Function, points: list[ast.stmt], start: list) -> list[ast.stmt]:
+    """The print statements on every way from *start* to every one of *points* that a way reaches (:func:`_before`
+    of each, kept where each has it)."""
+    reached = [point for point in points if reaching(point, start)]
+    if not reached:
+        return []
+    first, *others = sorted(reached, key=lambda one: (one.lineno, one.col_offset))
+    found = _before(held, first, start)
+    for point in others:
+        found = [statement for statement in found if not reaching(point, start, [statement])]
+    return found
+
+
 def _skipped(
-    of: dict[int, tuple[ast.stmt, set[int]]], kept: set[int], first: ast.stmt, killers: list[ast.AST]
+    of: dict[int, tuple[ast.stmt, set[int]]], kept: set[int], raising: list[ast.stmt], killers: list[ast.AST]
 ) -> list[int]:
-    """The lines of *of*'s statements among *kept* not under a ``try`` catching all, at *first* or after it on a way
-    not passing *killers*."""
+    """The lines of *of*'s statements among *kept* that are one of *raising* or come after one on a way not passing
+    *killers* -- under a ``try`` catching all or not: a raise before that ``try`` is not its to catch."""
+    raised = {id(one) for one in raising}
     return sorted(
         {
             line
             for key, (statement, lines) in of.items()
-            if key in kept
-            and not _caught_all(statement)
-            and (statement is first or reaching(statement, [first], killers))
+            if key in kept and (id(statement) in raised or reaching(statement, raising, killers))
             for line in lines
         }
     )
 
 
-def _may_raise(statement: ast.stmt) -> bool:
+def may_raise(statement: ast.stmt) -> bool:
     """Whether *statement* runs a call of its own that may raise into the function -- a simple statement's, a compound
-    one's test, iterable or context: not a print, a builtin, or a text's or builtin container's method."""
+    one's test, iterable, context or ``match`` subject: not a print, a builtin, or a text's or builtin container's
+    method.  An explicit ``raise`` is no call that may raise: it is its own exit (``raise@``)."""
     if isinstance(statement, (ast.If, ast.While)):
         parts: list[ast.AST] = [statement.test]
     elif isinstance(statement, (ast.For, ast.AsyncFor)):
         parts = [statement.iter]
     elif isinstance(statement, (ast.With, ast.AsyncWith)):
         parts = [item.context_expr for item in statement.items]
-    elif isinstance(statement, (ast.Try, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+    elif isinstance(statement, ast.Match):
+        parts = [statement.subject]
+    elif isinstance(statement, (ast.Try, ast.Raise, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or (
+        type(statement).__name__ == "TryStar"
+    ):
         return False
     else:
         parts = [statement]

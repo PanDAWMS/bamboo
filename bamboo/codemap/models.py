@@ -4226,6 +4226,14 @@ class HandlerMark(BaseModel):
             f"{HANDLER_MARKED!r}; a raise inside the handler that leaves it is no exit counted, as for :attr:`kind`."
         ),
     )
+    raised_by: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the guarded ``try`` body's statements that may raise into it -- a call that is not a print, "
+            "a builtin or a text's method (:func:`bamboo.codemap.panda.exitkeeps.may_raise`), outside an inner ``try`` "
+            "that catches every exception first: AdderGen.run's ``self.process_job_report()`` at 114, caught at 126."
+        ),
+    )
 
 
 class ReadingStop(BaseModel):

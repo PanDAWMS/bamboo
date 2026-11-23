@@ -2777,3 +2777,165 @@ def test_flag_values_reads_a_case_body_a_finally_left_by_a_jump_and_no_flag_a_ne
     assert pathcond.flag_values(f, f.body[1], {"s": 1})[id(test_f)]["ok"] is pathcond.FLAG_UNKNOWN
     assert pathcond.flag_values(h, h.body[1], {"s": 1})[id(test_h)]["ok"] is pathcond.FLAG_UNKNOWN
     assert "ok" not in pathcond.flags_of(k)
+
+
+_JOB_REPORT = '''\
+import logging
+
+_logger = logging.getLogger("x")
+
+
+class AdderGen:
+    def process_job_report(self):
+        _logger.debug("start")  # P0
+        if self.job is None:
+            _logger.debug("no job")  # P1
+            return True
+        if self.event_service:
+            self.register_event_service_files()  # R1
+            return True
+        self.updated = self.taskBuffer.updateJobs([self.job])  # R2
+        _logger.debug(f"updated {self.updated}")  # P2
+        try:
+            self.taskBuffer.archive(self.job)  # R3
+            _logger.debug("archived")  # P3
+        except Exception:
+            _logger.error("archive failed")  # P4
+        _logger.debug("end")  # P5
+        return True
+
+    def run(self):
+        try:
+            self.process_job_report()  # C1
+            count = len(self.files)
+            _logger.debug(f"{count}")
+            try:
+                self.inner()  # C2
+            except Exception:  # H2
+                pass
+            try:
+                self.other()  # C3
+            except KeyError:  # H3
+                pass
+        except Exception:  # H1
+            _logger.error("failed")
+
+    def mixed(self, kind):
+        try:
+            match self.pick(kind):  # M1
+                case "a":
+                    self.handle_a()  # M2
+                case _:
+                    try:
+                        self.handle_b()  # M3
+                    except Exception:
+                        pass
+            if kind is None:
+                raise ValueError("no kind")  # X1
+            try:
+                self.grouped()  # T1
+            except* KeyError:
+                pass
+        except Exception:  # HM
+            _logger.error("failed")
+'''
+
+
+def test_an_uncaught_exception_may_skip_what_any_raising_call_reaches_a_later_try_s_statements_too(tmp_path):
+    """process_job_report's shape: its first call that may raise (R1) is in an early branch that returns, and 472's
+    (R2) is not the first by line -- what an exception may skip is read from every such call; the prints under the
+    later try catching all (P3, P4) are skipped all the same, that try not catching a raise from before it.  *before*:
+    the prints on every way to every such call (P0)."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        FunctionPrintsNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import exitkeeps
+
+    package, file = "pandaserver", "pandaserver/dataservice/adder_gen.py"
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_JOB_REPORT)
+    parsed = calls_mod.parsed(path)
+    modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=_JOB_REPORT, blob_sha=blob_sha(_JOB_REPORT))]
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({package: tmp_path / package}, [file])
+    ]
+    fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    exitkeeps.attach(fragment, modules, None)
+    lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_JOB_REPORT.splitlines(), 1) if "  # " in held}
+    report = lines["P0"] - 1
+
+    (keep,) = [one for one in fragment.exit_keeps if one.exit == f"uncaught@{report}"]
+    assert keep.before == [lines["P0"]]
+    assert keep.may_skip_prints == [lines["P2"], lines["P3"], lines["P4"], lines["P5"]]
+
+
+def test_a_handler_mark_says_the_statements_of_its_try_that_may_raise_into_it(tmp_path):
+    """AdderGen.run's handler at 126 catches what ``self.process_job_report()`` at 114 raises: its mark's *raised_by*.
+    A builtin's call and a print raise nothing here; a call an inner try catching all holds is that try's (H2), one
+    an inner try naming a class holds is both (H3, H1)."""
+    from bamboo.codemap import pathcond as pathcond_mod
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import handlermarks
+
+    package = "pkg"
+    file = f"{package}/m.py"
+    root = tmp_path / package
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_JOB_REPORT)
+    tree = ast.parse(_JOB_REPORT)
+    pathcond_mod.attach_parents(tree)
+    module = SourceModule(package=package, rel_path=file, tree=tree, source=_JOB_REPORT, blob_sha=blob_sha(_JOB_REPORT))
+    calls = sqlwrite.corpus_calls([module], {package: root})
+    marks = {one.line: one for one in handlermarks.handler_marks([module], calls, {})}
+    lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_JOB_REPORT.splitlines(), 1) if "  # " in held}
+
+    assert marks[lines["H1"]].raised_by == [lines["C1"], lines["C3"]]
+    assert marks[lines["H2"]].raised_by == [lines["C2"]]
+    assert marks[lines["H3"]].raised_by == [lines["C3"]]
+    assert marks[lines["R3"] + 2].raised_by == [lines["R3"]]
+    # A match's subject and its cases' calls, an explicit raise, a call under an inner try* naming a class -- not the
+    # match line for a case's call, nor one under an inner try catching all, nor the try* line.
+    assert marks[lines["HM"]].raised_by == [lines["M1"], lines["M2"], lines["X1"], lines["T1"]]
+
+
+def test_may_raise_reads_a_match_s_subject_alone_and_no_explicit_raise_or_try_star():
+    from bamboo.codemap.panda import exitkeeps
+
+    tree = ast.parse(
+        "match kind:\n"
+        "    case 'a':\n"
+        "        handle()\n"
+        "raise Custom('x')\n"
+        "try:\n"
+        "    handle()\n"
+        "except* KeyError:\n"
+        "    pass\n"
+        "match pick(kind):\n"
+        "    case _:\n"
+        "        pass\n"
+    )
+    match, raised, star, picked = tree.body
+    assert not exitkeeps.may_raise(match)
+    assert not exitkeeps.may_raise(raised)
+    assert not exitkeeps.may_raise(star)
+    assert exitkeeps.may_raise(picked)
