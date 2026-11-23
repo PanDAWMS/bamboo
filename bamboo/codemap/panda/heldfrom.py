@@ -926,6 +926,23 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
     return found
 
 
+def _target_steps(target: Optional[ast.AST], name: str) -> Optional[list[str]]:
+    """The slots from a loop's element down to *name* in its target, unpacked at any depth: ``[1]``, ``[0]`` for
+    scanSiteList in ``for i_loop, (scanSiteList, checkDataLocality) in ...``.  ``None`` where *name* is not there or a
+    ``*`` comes before it (its place is not fixed)."""
+    if isinstance(target, ast.Name):
+        return [] if target.id == name else None
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return None
+    for slot, element in enumerate(target.elts):
+        if isinstance(element, ast.Starred):
+            return None
+        inner = _target_steps(element, name)
+        if inner is not None:
+            return [f"[{slot!r}]", *inner]
+    return None
+
+
 def _ends_at_mapping(way: _Way) -> bool:
     """Whether *way* ends at a dict made empty, whole -- whose keys are its puts' (:func:`_keys_joined`) --, not at an
     element of one: ``lfnMap[datasetID]`` is the dict stored under it, and lfnMap kept beside it (:func:`_joined`)
@@ -2238,7 +2255,11 @@ class _Reader:
         else:
             return carried
         if binding.unpacked:
-            ways = self._stepped(ways, f"[{binding.slot!r}]" if binding.slot is not None else "[*]")
+            # A name in a tuple inside the target: each slot down to it (``for i_loop, (scanSiteList,
+            # checkDataLocality) in enumerate(...)``), not any element of the element.
+            nested = _target_steps(getattr(site, "target", None), expr.id) if binding.slot is None else None
+            for step in nested or [f"[{binding.slot!r}]" if binding.slot is not None else "[*]"]:
+                ways = self._stepped(ways, step)
         return ways
 
     def _entered(
@@ -2562,6 +2583,9 @@ class _Reader:
         taken = self._taken(call, placed, file, func, selves=selves)
         if taken is not None:
             return self._of_field(taken, field)
+        numbered = self._numbered(call, file, func, selves=selves)
+        if numbered is not None:
+            return self._of_field(numbered, field)
         # A container made, not a value made of what it is handed: ``WeightedLists(lock)``.
         made = self._made_empty(call, file, func)
         named = None if made else self._through(call, file, func)
@@ -2787,6 +2811,21 @@ class _Reader:
         elif gives.none:
             found.append(_Way(KEY_CONSTANT, name="None", line=call.lineno))
         return found
+
+    def _numbered(self, call: ast.Call, file: str, func: ast.AST, selves: _Selves = ()) -> Optional[list[_Way]]:
+        """The pairs the builtin ``enumerate(xs)`` hands out: each pair's ``[1]`` an element of *xs*, its ``[0]`` the
+        position, a value the call makes and no element's -- AtlasProdJobBroker's ``for weightIdx, tmpWeight in
+        enumerate(weightList)``: weightIdx counts, it is not ``weightList``'s element's ``[0]``.  A start handed is
+        said with the call (``enumerate(start=1)``).  ``None`` for another call."""
+        if not call.args or len(call.args) > 2 or any(isinstance(one, ast.Starred) for one in call.args):
+            return None
+        function = callfacts.builtin_function(self.calls.types, file, func, call)
+        if function is None or function.gives != callfacts.NUMBERED:
+            return None
+        start = call.args[1] if len(call.args) > 1 else next((one.value for one in call.keywords if one.arg == "start"), None)
+        name = ast.unparse(call.func) + (f"(start={ast.unparse(start)})" if start is not None else "")
+        elements = self._stepped(self.read(call.args[0], call, file, func, selves=selves), "[*]")
+        return _at("[*][1]", elements) + [_Way(KEY_CALL, name, call.lineno, paths=("[*][0]",))]
 
     def _made_empty(self, call: ast.Call, file: str, func: ast.AST) -> str:
         """What *call* makes empty holds: a builtin container's of no argument (``dict()``), a class outside the

@@ -559,3 +559,71 @@ def test_a_change_levelled_again_keeps_its_readings():
     assert once == again
     assert once.key_pending is read
     assert once.pending is not read and heldfrom._own_level(once).pending is heldfrom._own_level(once).pending
+
+
+_NUMBERED_PROXY = """
+class TaskModule:
+    def ranked(self, jediTaskID):
+        self.cur.execute("SELECT lfn,fileID FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE jediTaskID=:jediTaskID ",
+                         {":jediTaskID": jediTaskID})
+        tmpRes = self.cur.fetchall()
+        lfns = []
+        for lfn, fileID in tmpRes:
+            lfns.append(lfn)
+        for idx, one in enumerate(lfns):
+            self.note(idx, one)
+        for idx, one in enumerate(lfns, 1):
+            self.later(idx)
+        loops = [(lfns, True)]
+        loops.append((lfns, False))
+        for idx, (part, check) in enumerate(loops):
+            self.nested(idx, part, check)
+
+    def note(self, idx, one):
+        pass
+
+    def later(self, idx):
+        pass
+
+    def nested(self, idx, part, check):
+        pass
+"""
+
+
+def _numbered(tmp_path, function: str, parameter: str):
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy: _NUMBERED_PROXY})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[proxy]) if isinstance(node, ast.FunctionDef) and node.name == function)
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=[(proxy, target, parameter)])
+    (found,) = [one for one in parameters if one.parameter == parameter]
+    return found
+
+
+def test_an_enumerate_target_s_index_is_the_position_and_its_element_the_list_s(tmp_path):
+    """AtlasProdJobBroker's ``for weightIdx, tmpWeight in enumerate(weightList)``: the index is a value enumerate
+    makes, not the element's ``[0]``; the element is what the list holds, the row's lfn."""
+    assert [(one.kind, one.name, one.steps) for one in _numbered(tmp_path, "note", "idx").sources] == [
+        ("call", "enumerate", [])
+    ]
+    assert [(one.kind, one.column) for one in _numbered(tmp_path, "note", "one").sources] == [
+        ("rows", "jedi_dataset_contents.lfn")
+    ]
+
+
+def test_an_enumerate_start_is_said_with_the_position(tmp_path):
+    assert [one.name for one in _numbered(tmp_path, "later", "idx").sources] == ["enumerate(start=1)"]
+
+
+def test_a_name_in_a_tuple_inside_a_loop_target_is_read_slot_by_slot(tmp_path):
+    """AtlasAnalJobBroker's ``for i_loop, (scanSiteList, checkDataLocality) in enumerate(scan_site_list_loops)``:
+    checkDataLocality is each pair's ``[1][1]`` -- True or False --, not any element of the pair (the position, the
+    tuple, the list)."""
+    assert sorted(one.name for one in _numbered(tmp_path, "nested", "check").sources) == ["False", "True"]
+    part = _numbered(tmp_path, "nested", "part").sources
+    assert {one.kind for one in part} == {"unknown", "rows"} and "enumerate" not in [one.name for one in part]
+    assert [one.name for one in _numbered(tmp_path, "nested", "idx").sources] == ["enumerate"]
+
