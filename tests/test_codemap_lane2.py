@@ -2460,3 +2460,151 @@ def test_a_route_key_is_a_run_s_key_where_the_run_s_binding_leads_to_the_call_un
         "changed between: a setter of a part": 1,
         "changed between: a call handed a part": 1,
     }
+
+
+_STATUS_FAILURES = "".join(
+    f"""
+        if flag == {index}:
+            return failedRet"""
+    for index in range(11)
+)
+_STATUS = {
+    "pandaserver/jedicore/Interaction.py": """\
+class StatusCode(object):
+    def __init__(self, value):
+        self.value = value
+
+    def __eq__(self, other):
+        try:
+            return bool(self.value == other.value)
+        except Exception:
+            return False
+
+
+SC_SUCCEEDED = StatusCode(0)
+SC_FAILED = StatusCode(1)
+SC_FATAL = StatusCode(2)
+
+statusCodeMap = {
+    "SC_SUCCEEDED": SC_SUCCEEDED,
+    "SC_FAILED": SC_FAILED,
+    "SC_FATAL": SC_FATAL,
+}
+
+
+def installSC(cls):
+    for sc, val in statusCodeMap.items():
+        setattr(cls, sc, val)
+""",
+    "pandaserver/jediorder/JobGenerator.py": """\
+from pandaserver.jedicore import Interaction
+
+
+class JobGeneratorThread:
+    SC_SUCCEEDED: Interaction.StatusCode
+    SC_FAILED: Interaction.StatusCode
+
+    def doGenerate(self, taskSpec, flag):
+        failedRet = (
+            Interaction.SC_FAILED,
+            [],
+            [],
+        )"""
+    + _STATUS_FAILURES
+    + """
+        jobSpecList = [taskSpec]
+        if flag == 99:
+            return self.compute(), jobSpecList, []
+        return Interaction.SC_SUCCEEDED, jobSpecList, []
+
+    def byFlag(self, taskSpec, flag):
+        goForward = True
+        try:
+            tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+        except Exception:
+            tmpStat = Interaction.SC_FAILED
+        if tmpStat != Interaction.SC_SUCCEEDED:
+            goForward = False
+        if goForward:
+            flagged = pandaJobs
+
+    def direct(self, tasks, flag):
+        for taskSpec in tasks:
+            tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+            if tmpStat != Interaction.SC_SUCCEEDED:
+                continue
+            direct = pandaJobs
+
+    def bySelf(self, taskSpec, flag):
+        tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+        if tmpStat == self.SC_FAILED:
+            return
+        bySelf = pandaJobs
+
+    def failedOnly(self, taskSpec, flag):
+        tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+        if tmpStat != self.SC_FAILED:
+            return
+        failedOnly = pandaJobs
+
+    def unresolved(self, taskSpec, flag):
+        tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+        if tmpStat != self.SC_UNKNOWN:
+            return
+        unresolved = pandaJobs
+
+
+Interaction.installSC(JobGeneratorThread)
+""",
+}
+
+
+def test_a_callee_s_return_whose_status_the_caller_s_test_rules_out_is_left_out_where_it_is_read(tmp_path):
+    """JobGenerator 771's ``tmpStat, pandaJobs, ... = self.doGenerate(...)``: doGenerate returns ``failedRet``
+    (``Interaction.SC_FAILED``) at 11 places and ``Interaction.SC_SUCCEEDED`` once.  A read of pandaJobs past ``if
+    tmpStat != Interaction.SC_SUCCEEDED: continue`` has the success return's ways alone; past ``if tmpStat ==
+    self.SC_FAILED: return`` too -- ``self.SC_FAILED`` is what ``Interaction.installSC`` sets on the class, the same
+    value as ``Interaction.SC_FAILED``; past ``if tmpStat != self.SC_FAILED: return`` the failures' alone, a spelling
+    not being a value.  A return whose status is not read (``self.compute()``) is never left out, nor a way that may
+    have left by it as well as by a failure.  A test of a flag set under one of the status (779's ``goForward``) rules
+    nothing out here, nor a constant the corpus does not bind (``self.SC_UNKNOWN``)."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path, _STATUS)
+    rel = "pandaserver/jediorder/JobGenerator.py"
+    try:
+        said = {}
+        for name in ("flagged", "direct", "bySelf", "failedOnly", "unresolved"):
+            (statement,) = [
+                node
+                for node in ast.walk(trees[rel])
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
+            ]
+            func = next(one for one in heldfrom.pathcond.ancestors(statement) if isinstance(one, ast.FunctionDef))
+            said[name] = {
+                place.rpartition(":")[2]
+                for one in reader.read(statement.value, statement, rel, func)
+                for place in one.chosen
+                if place.startswith(rel)
+            }
+        ruled = {kind: len(marks) for kind, marks in reader.status_ruled.items()}
+        lines = _STATUS[rel].splitlines()
+        failures = {str(number) for number, text in enumerate(lines, 1) if text.strip() == "return failedRet"}
+        (success,) = [str(number) for number, text in enumerate(lines, 1) if "return Interaction.SC_SUCCEEDED" in text]
+        (unread,) = [str(number) for number, text in enumerate(lines, 1) if "return self.compute()" in text]
+        # A way that may have left by a failure or by the unread return, past `continue` on a failure: kept.
+        direct = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "direct")
+        site = next(node for node in ast.walk(direct) if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple))
+        (read,) = [node for node in ast.walk(direct) if isinstance(node, ast.Name) and node.id == "pandaJobs" and node.lineno > site.lineno]
+        both = heldfrom._Way("unknown", "[]", 1, chosen=(f"{rel}:{min(failures)}", f"{rel}:{unread}"))
+        once = both._replace(chosen=(f"{rel}:{min(failures)}",))
+        kept = reader._status_kept("pandaJobs", read, site, rel, direct, [both, once])
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    assert len(failures) == 11
+    assert kept == [both]
+    assert said["direct"] == said["bySelf"] == {success, unread}
+    assert said["failedOnly"] == failures | {unread}
+    assert said["flagged"] >= failures | {success, unread}
+    assert said["unresolved"] >= failures | {success, unread}
+    assert ruled["left out"] == 11 + 11 + 1

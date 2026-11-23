@@ -1144,6 +1144,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     "the entry: %s",
                     ", ".join(f"{kind} {len(reads)}" for kind, reads in sorted(values.entry_changes.items())),
                 )
+                logger.info(
+                    "PandaCodeMapPlugin: a call's returns by a constant status, at a read after the call, read so "
+                    "far: %s",
+                    ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.status_ruled.items())),
+                )
             # The arms whose object no row is written from, read on the same records: what a reader of a row's
             # value skips.
             off = offrow.attach(fragment, self._modules, self._calls)

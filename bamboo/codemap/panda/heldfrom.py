@@ -139,6 +139,7 @@ from bamboo.codemap.models import (
 )
 from bamboo.codemap.panda import changes as changes_mod
 from bamboo.codemap.panda import flow, specwrites, sqltext
+from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
 from bamboo.codemap.reaching import reaching
 from bamboo.codemap.setters import Setters, setting_none
 
@@ -311,6 +312,21 @@ def _chosen(ways: list[_Way], file: str, site: ast.AST) -> list[_Way]:
         one if one.kind == _STOP or here in one.chosen else one._replace(chosen=(*one.chosen, here))
         for one in ways
     ]
+
+
+def _status_element(func: ast.AST, value: ast.expr) -> Optional[ast.expr]:
+    """The first element of what a ``return`` of *value* hands back: a tuple literal's, or that of the one tuple
+    literal *func* binds a returned name to by ``=`` alone (``failedRet``); ``None`` else."""
+    if isinstance(value, ast.Name):
+        bound = [one for one in pathcond.bindings(func, value.id) if not one.nested]
+        site = bound[0].site if len(bound) == 1 else None
+        targets = pathcond.targets_of(site) if isinstance(site, (ast.Assign, ast.AnnAssign)) else []
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name) or site.value is None:  # type: ignore[union-attr]
+            return None
+        value = site.value  # type: ignore[union-attr]
+    if isinstance(value, ast.Tuple) and len(value.elts) >= 2 and not isinstance(value.elts[0], ast.Starred):
+        return value.elts[0]
+    return None
 
 
 def _returns_from(func: ast.AST) -> list[tuple[ast.expr, Optional[ast.Return]]]:
@@ -1674,6 +1690,12 @@ class _Reader:
         #: the carry says a value holds (:meth:`_formed`), by whether the function may change it before the read: each
         #: read once.
         self.entry_changes: dict[str, set] = collections.defaultdict(set)
+        #: The ways of a call's return a caller's test of its status rules out where they are read
+        #: (:meth:`_status_kept`), each (call, read, return) once, and the ones a constant status still reaches.
+        self.status_ruled: dict[str, set] = collections.defaultdict(set)
+        self.constants = Constants(calls)
+        self._statuses_at: dict[int, dict[str, Any]] = {}
+        self._known_in: dict[int, dict[str, Any]] = {}
         self._route_calls: dict[tuple, Optional[tuple]] = {}
         self._after_changes: dict[tuple, list] = {}
         self._cursor_fields: dict[int, set[str]] = {}
@@ -2542,7 +2564,8 @@ class _Reader:
         found: list[_Way] = []
         for site, (call, index) in bound:
             ways = self._call(call, file, func, index, field=expr.attr, selves=selves)
-            found += self._with_changes(value, site, ways, file, func, last, selves=selves)
+            ways = self._with_changes(value, site, ways, file, func, last, selves=selves)
+            found += self._status_kept(value.id, point, site, file, func, ways, selves=selves)
         return found
 
     def _called_at(
@@ -2611,7 +2634,7 @@ class _Reader:
             if element is not None:
                 found += self.read(_field_of(element, field), site, file, func, selves=selves)
             elif from_call is not None:
-                found += from_call
+                found += self._status_kept(value.id, point, site, file, func, from_call, selves=selves)
             else:
                 ways = self._stepped(
                     self._site_ways(value, point, site, file, func, last, selves=selves), f"[{index!r}]"
@@ -2675,10 +2698,12 @@ class _Reader:
         selves: _Selves = (),
     ) -> list[_Way]:
         """The ways *site*, a binding reaching the read at *point*, gives *expr*, with what may change the object
-        in place between."""
-        return self._with_changes(
+        in place between -- but those a test of the status *site* unpacks with them rules out there
+        (:meth:`_status_kept`)."""
+        ways = self._with_changes(
             expr, site, self._bound(expr, point, site, file, func, selves=selves), file, func, last, selves=selves
         )
+        return self._status_kept(expr.id, point, site, file, func, ways, selves=selves)
 
     def _with_changes(
         self, expr: ast.Name, site: ast.AST, ways: list[_Way], file: str, func: ast.AST, last: Optional[ast.stmt],
@@ -3275,6 +3300,104 @@ class _Reader:
         found = _onto_each(receiver, inner, fields, route)
         if said in ("self, the read not placed", "self, the field read changed"):
             return [one if one.kind == _STOP else one._replace(levelled=True) for one in found]
+        return found
+
+    def _status_kept(
+        self,
+        name: str,
+        point: ast.AST,
+        site: ast.AST,
+        file: str,
+        func: ast.AST,
+        ways: list[_Way],
+        selves: _Selves = (),
+    ) -> list[_Way]:
+        """*ways*, what *site* gives *name* read at *point*, where *site* unpacks a call's value into a status name
+        first (``tmpStat, pandaJobs, ... = self.doGenerate(...)``) -- but each that left the callee by a return whose
+        status is a constant the caller cannot read *point* with: a test ``if tmpStat != Interaction.SC_SUCCEEDED:
+        continue`` before the read leaves out doGenerate's ``return failedRet`` (``Interaction.SC_FAILED``).  The
+        statuses are read by value (:class:`constvalues.Constants`: two spellings of one constant are one value, one
+        not read to a value decides nothing), the tests as :func:`pathcond.ruled_out_on` reads them -- an ``if``
+        holding *point*, an ``if`` before it that leaves, no binding of the status name between --, the constants
+        they read put by their texts (:meth:`_known`).  As :meth:`_at_call` leaves out what a call's constants rule
+        out in its callee, nothing is said of it; each is counted (:attr:`status_ruled`).  A test of a flag set under
+        one of the status is not read."""
+        statuses = self._statuses(site, file, func, selves)
+        if not statuses:
+            return ways
+        status = site.targets[0].elts[0].id  # type: ignore[attr-defined]
+        if status == name:
+            return ways
+        known = self._known(file, func)
+        probe = ast.Name(id=status, ctx=ast.Load())
+        kept: list[_Way] = []
+        for way in ways:
+            places = [one for one in way.chosen if one in statuses] if way.kind != _STOP else []
+            values = {id(statuses[one]): statuses[one] for one in places}
+            if len(values) != 1 or UNRESOLVED in values.values():
+                # Left by no return of the call's, by several statuses, or perhaps by one whose status is not read.
+                kept.append(way)
+                continue
+            (value,) = values.values()
+            mark = (f"{file}:{getattr(site, 'lineno', 0)}", f"{file}:{getattr(point, 'lineno', 0)}", places[0])
+            if pathcond.ruled_out_on(point, func, probe, value, known):
+                self.status_ruled["left out"].add(mark)
+                continue
+            self.status_ruled["a constant status the read may run with"].add(mark)
+            kept.append(way)
+        return kept
+
+    def _statuses(self, site: ast.AST, file: str, func: ast.AST, selves: _Selves = ()) -> dict[str, Any]:
+        """``file:line`` of each return of the call *site* unpacks into a status name first, with its status -- the
+        returned tuple's first element, or that of the one tuple literal a returned name is bound to (doGenerate's
+        ``failedRet``), by value -- or :data:`UNRESOLVED` where it is no constant (``return ret``, a call): a way that
+        may have left by such a return is kept.  None where *site* is no such unpacking, or no return's status is a
+        constant."""
+        key = id(site)
+        held = self._statuses_at.get(key)
+        if held is not None:
+            return held
+        found: dict[str, Any] = {}
+        self._statuses_at[key] = found
+        if not (
+            isinstance(site, ast.Assign)
+            and len(site.targets) == 1
+            and isinstance(site.targets[0], ast.Tuple)
+            and site.targets[0].elts
+            and isinstance(site.targets[0].elts[0], ast.Name)
+            and isinstance(site.value, ast.Call)
+        ):
+            return found
+        placed = self.calls.callees(file, func, site.value, bound=selves)
+        if placed.thread:
+            return found
+        for target in placed.targets:
+            for value, returned in _returns_from(target.func):
+                if returned is None:
+                    continue
+                first = _status_element(target.func, value)
+                status = self.constants.value(target.file, target.func, first) if first is not None else UNRESOLVED
+                found[f"{target.file}:{returned.lineno}"] = status
+        if all(one is UNRESOLVED for one in found.values()):
+            found.clear()
+        return found
+
+    def _known(self, file: str, func: ast.AST) -> dict[str, Any]:
+        """The constants *func*'s tests read, by value, keyed by their texts (:func:`evaluate.text_of`)."""
+        key = id(func)
+        held = self._known_in.get(key)
+        if held is not None:
+            return held
+        found: dict[str, Any] = {}
+        for node in own_nodes(func):
+            if not isinstance(node, (ast.If, ast.While)):
+                continue
+            for one in walk(node.test):
+                if isinstance(one, (ast.Name, ast.Attribute)):
+                    value = self.constants.value(file, func, one)
+                    if value is not UNRESOLVED:
+                        found[evaluate.text_of(one)] = value
+        self._known_in[key] = found
         return found
 
     def _handed_constants(self, call: ast.Call, target: Target, file: str, func: ast.AST) -> dict[str, object]:
