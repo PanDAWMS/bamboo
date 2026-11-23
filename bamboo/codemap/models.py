@@ -5375,6 +5375,62 @@ class TableRecord(BaseModel):
             "the corpus writes."
         ),
     )
+    column_values: list["ColumnValues"] = Field(
+        default_factory=list,
+        description=(
+            "For each column of *rows_of* the map reads writes of (:attr:`MapFragment.set_froms`), the values those "
+            "writes put and whether they are all (:class:`ColumnValues`): which statuses a row of this table can be "
+            "in, by column.  Empty where the table holds no spec class's rows."
+        ),
+    )
+
+
+class ColumnWrite(BaseModel):
+    """One statement writing a table's column, as :class:`ColumnValues` folds it: the values it puts, and why the rest
+    are not read."""
+
+    owner: str = Field(description="The function running the write (``file::name``), as :attr:`SetFrom.owner`.")
+    statement: int = Field(description="The line the write runs on, as :attr:`SetFrom.statement`.")
+    new_row: Optional[bool] = Field(
+        default=None, description="As :attr:`SetFrom.new_row`: True an insert's, False an update's, None either."
+    )
+    values: list[str] = Field(
+        default_factory=list,
+        description="The values its literal, or its ways' constant ends, put -- as a print shows them: ``holding``.",
+    )
+    open: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Why some of its values are not read: each way's end that is no constant (``parameter jobStatus``, "
+            "``rows ...@227``), each stop, or the write's own kind where it is neither a literal nor a way "
+            "(``expression attemptNr+1``, ``column status``).  Empty where every value it puts is in *values*."
+        ),
+    )
+
+
+class ColumnValues(BaseModel):
+    """What one column of a table holds by the writes the map reads of it (:class:`SetFrom`): the values they put,
+    and whether those are all.
+
+    ``jobsActive4``'s ``jobStatus`` is written ``holding`` (``finalizePendingJobs``), ``sent`` (``getJobs``),
+    ``activated`` and ``throttled`` (the throttling updates) ..., and open by ``updateJobStatus`` 241 (its parameter
+    ``jobStatus``, the pilot's report) and ``updateJob`` 539 (the object its caller hands).  The writes are those
+    :attr:`MapFragment.set_froms` holds -- of the columns some guard reads -- so a column no guard reads has none.  A
+    write by text the map does not read as a statement is not among them.
+    """
+
+    attribute: str = Field(description="The column as its table's spec class names it: ``JobSpec.jobStatus``.")
+    column: str = Field(description="The column, lowered: ``jobstatus``.")
+    values: list[str] = Field(default_factory=list, description="Every value *writes* put, sorted.")
+    closed: bool = Field(
+        default=False,
+        description=(
+            "Whether *values* are every value the column holds: the corpus inserts the table's rows "
+            "(:attr:`TableRecord.inserted`; rows the schema's procedure copies in carry values no write here puts) "
+            "and no write has an *open*."
+        ),
+    )
+    writes: list[ColumnWrite] = Field(default_factory=list, description="Each statement writing it, by owner and line.")
 
 
 class TableReference(BaseModel):

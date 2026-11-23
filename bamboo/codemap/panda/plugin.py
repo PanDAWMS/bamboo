@@ -970,6 +970,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._declaring,
             self._references,
         )
+        # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
+        # can be in.
+        tables.attach_column_values(fragment.tables, fragment.set_froms, attributor)
         lap("tables")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a

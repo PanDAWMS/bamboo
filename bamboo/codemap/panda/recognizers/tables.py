@@ -15,9 +15,16 @@ from typing import Callable, Iterable, Optional
 from bamboo.codemap import values
 from bamboo.codemap.calls import def_name
 from bamboo.codemap.models import (
+    KEY_CONSTANT,
+    SET_BIND,
+    SET_LITERAL,
+    SET_OBJECT,
+    ColumnValues,
+    ColumnWrite,
     EntityNode,
     KeyFrom,
     ReadSiteNode,
+    SetFrom,
     SourceModule,
     TableRecord,
     TableReference,
@@ -138,6 +145,69 @@ def rows_of(columns: frozenset[str], classes: dict[str, frozenset[str]]) -> str:
     learns.  ``""`` where none, or more than one, is."""
     found = [cls for cls, names in classes.items() if names and names <= columns]
     return found[0] if len(found) == 1 else ""
+
+
+def attach_column_values(records: Iterable[TableRecord], set_froms: Iterable[SetFrom], attributor: SpecAttributor) -> None:
+    """Fill :attr:`TableRecord.column_values` from *set_froms*: for each column of a record's *rows_of* class some
+    write sets, every statement writing it, the values its literal or its ways' constant ends put, and why the rest
+    are not read.  ``jobsActive4``'s ``jobStatus`` by its ten statements, open by the three whose ways end at a
+    parameter."""
+    by_table = {record.name: record for record in records if record.rows_of}
+    spelled = {
+        cls: {name.lower(): name for name in attributor.declared_attributes(cls)}
+        for cls in {record.rows_of for record in by_table.values()}
+    }
+    found: dict[tuple[str, str], dict[tuple[str, int], ColumnWrite]] = {}
+    for one in set_froms:
+        table, _sep, column = one.column.rpartition(".")
+        record = by_table.get(table)
+        if record is None or column not in spelled[record.rows_of]:
+            continue
+        put, why = _written(one)
+        # One statement may carry several records of a column (a row and the object's map); it is one write.
+        write = found.setdefault((table, column), {}).setdefault(
+            (one.owner, one.statement), ColumnWrite(owner=one.owner, statement=one.statement, new_row=one.new_row)
+        )
+        write.values = sorted(set(write.values) | set(put))
+        write.open = sorted(set(write.open) | set(why))
+    for (table, column), writes in found.items():
+        record = by_table[table]
+        held = [writes[key] for key in sorted(writes)]
+        record.column_values.append(
+            ColumnValues(
+                attribute=f"{record.rows_of}.{spelled[record.rows_of][column]}",
+                column=column,
+                values=sorted({value for write in held for value in write.values}),
+                closed=record.inserted and not any(write.open for write in held),
+                writes=held,
+            )
+        )
+    for record in by_table.values():
+        record.column_values.sort(key=lambda one: one.column)
+
+
+def _written(one: SetFrom) -> tuple[list[str], list[str]]:
+    """The values *one* puts into its column, and why the rest are not read (:class:`ColumnWrite`)."""
+    if one.value == SET_LITERAL:
+        return [one.text], []
+    if one.value not in (SET_BIND, SET_OBJECT):
+        return [], [f"{one.value} {one.text}"]
+    put = [_shown(source.name) for source in one.sources if source.kind == KEY_CONSTANT]
+    why = [f"{source.kind} {source.name}".strip() for source in one.sources if source.kind != KEY_CONSTANT]
+    why += [f"stop {stop.kind} {stop.name}".strip() for stop in one.stops]
+    if not one.sources and not one.stops:
+        why.append("no way read")
+    return put, why
+
+
+def _shown(constant: str) -> str:
+    """A constant way's end as a print shows the value: ``'holding'`` is ``holding``; ``None`` and numbers as
+    written."""
+    try:
+        value = ast.literal_eval(constant)
+    except (ValueError, SyntaxError):
+        return constant
+    return value if isinstance(value, str) else constant
 
 
 @functools.lru_cache(maxsize=4)
