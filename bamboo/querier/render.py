@@ -818,6 +818,38 @@ TEMPLATES: dict[str, str] = {
                                "did not write the row in the stay{given} (P1)"),
     "history-recorded-where-landed": " where its write changed the row",
     "history-written-given": ", given {tests:join=; }",
+    # P95: a caller's test on the way to its call into a mover that did not run, read off the value its callee printed
+    "caller-judged": ("{caller} calls {mover} (at {calls:join=, }) only where `{test}` ({test_line}), {name} being what "
+                      "{callee} gives, printed at {print} ({expression}) (the map's GuardFrom): of its {n} run(s) of "
+                      "the key in the window{held}{opened}{unread}{silent}; {tie}{others} (P95)"),
+    "judged-held": ", {n} printed a value the test is false on ({values:join=; }), so the call was not made after them",
+    "judged-opened": ", {n} printed a value the test is not false on ({values:join=; }): the call's way was open then",
+    "judged-unread": ", {n} printed a value not read ({spans:join=, })",
+    "judged-silent": ", {n} did not print it: a way the print is not on ({ways:join=, }), not read",
+    "turn-tie": "each run is the turn of the loop at {loop} that holds the call, as the map's TurnRun says{guarded}",
+    "turn-tie-guarded": ", and the call at {calls:join=, } hands the turn's own target: no other turn hands it the key",
+    "turn-tie-no-loop": "neither call is in a loop: a pass makes each once",
+    "turn-tie-apart": "the loop at {loop} holds one of the calls (at {at}) and not the other: which pass made which is not read",
+    "turn-tie-missing": "the map does not tie a run of the call at {at} to a turn of the loop at {loop} (no TurnRun): that a run is the turn holding the call is not read",
+    "turn-tie-not-read": "the call at {at} is not read: that a run is the pass holding the call is not read",
+    "judged-other-doors": "; the callee's way is entered from elsewhere too ({others:join=, }): a run may be theirs",
+    "for-a-caller-s-judgment": "for {callee}'s print at {line}, what {caller}'s test `{test}` ({test_line}) reads",
+    # P98: no reading of the map wrote the row; the value the row was made with came in from outside the corpus
+    "came-in-from-outside": ("{attr} came in from outside the corpus: {maker} made the row{birth} from its {param}, the object "
+                             "built at {built} and handed on by {route:join= -> }, which {stores:join=, } filled with "
+                             "every attribute (by {via:join= -> }) from what came in by {outside:join=; }{off}{parts}; "
+                             "no reading of the map writes it on the way (P98)"),
+    "came-in-birth": " (its first status row {status!r} at {time} on {host})",
+    "came-in-off": "; not by {stores:join=, }, a literal other than the row's value",
+    "came-in-parts": "; with the fill's own part, a literal through an operator at {parts:join=, }",
+    # P93: a caller handing the mover only objects filled from rows a select picked, which the select could not pick
+    "handed-rows-refuse": ("{caller} at {lines}: not the caller of a pass on the row: its call hands {mover} only "
+                           "objects filled from rows picked by {ties:join=; } (P93)"),
+    "handed-rows-select": ("{element}{expression} at {at}, the rows of {select} (via {via:join=, }), which asks {subject} in "
+                           "{values}: {why} -- the select never took the row, whatever the fill ({fill:join=, }) read "
+                           "of it later"),
+    "every-caller-hands-other-rows": ("no caller of {mover} the map lists hands it the row: each of the {n} hands only "
+                                      "objects of rows a select could not pick (P93)"),
     "saves-all-ruled-out": "; every write the map names as persisting its object is ruled out on its way ({saves:join=, }): the write that saved it is not read (P87){open}",
     "failure-caught-not-read": "; its statement's failure is caught in {fn} (except at {line}) and the call returns: that it "
                                "wrote is not read (KNOWN_ISSUES.md K41)",
@@ -987,7 +1019,17 @@ TEMPLATES: dict[str, str] = {
     "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here{aside}",
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
     # P53's rest: every pass that ran no arm handed the key at once to a function that writes only the observed value
-    "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): it kept the value, or its call refused the row; why it took that way is not read here",
+    "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): it kept the value, or its call refused the row{why}",
+    "why-the-way-not-read": "; why it took that way is not read here",
+    # P14: why a pass took the way to its keyed print, read off the other prints of the same loop turn
+    "turn-reasons": ("; why it took that way, by the other prints of its turn of the loop at {loop} (the turn's "
+                     "{hole}, a value of {columns:join=/}, and {values}) (P14): {prints:join=; }"),
+    "turn-print-seen": "{line} in {n} of the {of} passes ({ranges:join=, })",
+    "turn-print-none": "{line} in none of them",
+    "turn-prints-asked": ("; why it took that way is in the other prints of its turn of the loop at {loop} "
+                          "({prints:join=, }), which hold the turn's {hole} (a value of {columns:join=/}) and "
+                          "{values}, not the key: asked of the logs by it ({n} ask(s) kept for a records round) (P14)"),
+    "for-a-turn-s-prints": "for {func}'s prints {prints} in the turn of its print at {line}, by its hole {hole}",
     # P50: every pass's exit read off the test holding it, on what the pass printed before it
     "left-by-an-exit-on-the-values-read": "every pass ({n}) of {fn_name} left by {exits:join=, }, its test {tests:join=; } on the values it printed before it, and each exit keeps a pass from the arms {arms:join=, } (the map's ExitKeeps): no arm was come to; why those values were what they were is not read here",
     "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}",

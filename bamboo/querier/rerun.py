@@ -105,6 +105,7 @@ from bamboo.codemap.models import (
     KEY_HANDED,
     KEY_KEPT,
     KEY_NO_USE,
+    KEY_OBJECT,
     KEY_PARAMETER,
     KEY_RETURNED,
     KEY_ROWS,
@@ -117,10 +118,13 @@ from bamboo.codemap.models import (
     RESULT_AGGREGATE,
     REWRITE_NOT_ATTRIBUTE,
     SKELETON_PRINT,
+    THROUGH_CONVERTED,
+    THROUGH_COPY,
+    THROUGH_TEXT,
     Symptom,
     required_values,
 )
-from bamboo.codemap.panda import flow, sqltext
+from bamboo.codemap.panda import flow, heldfrom, sqltext
 from bamboo.codemap.panda import sql as sql_mod
 from bamboo.codemap.panda.provenance import facade_calls
 from bamboo.codemap.panda.recognizers.sqlwrite import _flag_parameters
@@ -5018,6 +5022,42 @@ def _by_subject(pairs) -> dict[str, set[str]]:
     return out
 
 
+def _store_literal(change: Any) -> str | None:
+    """P98: the text of the one literal a store of a put object puts (``'NULL'`` as ``NULL``, ``None`` as ``None``),
+    as a row's value is compared; None where it puts anything else."""
+    values = list(getattr(change, "value", None) or [])
+    if len(values) != 1 or values[0].kind != KEY_CONSTANT:
+        return None
+    try:
+        return str(ast.literal_eval(values[0].name))
+    except (ValueError, SyntaxError, TypeError):
+        return None
+
+
+def _source_ties(s: Any, rest: tuple[str, ...]) -> list | None:
+    """P93: the map's RowKeyTies of what the ParameterFrom source *s* hands, *rest* the steps still to take off it: an
+    object a select's rows fill (``HeldSource.row_keys``) taken whole, or each object a container made empty is put
+    (``heldfrom.held_elements``) taken as an element -- a ``None`` put is no object and no row.  None where a way ends
+    at anything else, a put is not read, or steps are left past the object."""
+    if not rest:
+        ties = list(getattr(s, "row_keys", None) or [])
+        return ties or None
+    if len(rest) != 1 or not rest[0].startswith("[") or not getattr(s, "made_empty", ""):
+        return None
+    values, stays = heldfrom.held_elements(s, rest[0])
+    if stays or not values:
+        return None
+    ties = []
+    for v in values:
+        if v.kind == KEY_CONSTANT and v.name == "None":
+            continue
+        got = list(getattr(v, "row_keys", None) or [])
+        if not got or getattr(v, "steps", None):
+            return None
+        ties += got
+    return ties or None
+
+
 def _at(where: str) -> str:
     return where.rsplit("/", 1)[-1]
 
@@ -5327,11 +5367,24 @@ def _held_reading(g, rel: str, lo: int, hi: int) -> tuple | None:
         return ("constant", value, sources[0].line) if _hashable(value) else None
     prints: set[tuple] = set()
     for s in sources:
-        if getattr(s, "steps", None) or len(getattr(s, "printed", None) or []) != 1 or s.printed[0].steps:
+        if (getattr(s, "steps", None) or len(getattr(s, "printed", None) or []) != 1 or s.printed[0].steps
+                or not _prints_the_value(s.printed[0])):
             return None
         p = s.printed[0]
         prints.add((p.at, p.statement, p.hole, p.expression))
     return ("printed", *prints.pop()) if len(prints) == 1 else None
+
+
+#: what a call outside the corpus a printed hole goes through may make of the value, where the hole still says the
+#: value (the map's ``HeldThrough.gives``): the value itself, or its text (``str(extraInfo)``)
+SAYS_THE_VALUE = (THROUGH_COPY, THROUGH_CONVERTED, THROUGH_TEXT)
+
+
+def _prints_the_value(p: Any) -> bool:
+    """Whether the map's HeldPrinted *p* prints the value its call gives, whole or as its text, not something computed
+    of it: getTaskParamsWithID_JEDI's 1421 prints ``len(retStr)`` (the map's ``computed``), a length, not the
+    parameters a test reads (NT-pending-stuck, q4d)."""
+    return all(getattr(t, "gives", "") in SAYS_THE_VALUE for t in getattr(p, "through", None) or [])
 
 
 def _hole_value(text: str) -> Any:
@@ -7929,6 +7982,87 @@ class Rerun:
             "site": f"{site.owner.split('::')[-1]}@{site.anchor.line_start}", "line": line, "at": str(rec.stamp)[:23],
             "text": rec.text})
 
+    def _came_in(self, subject: str, value: str) -> T.Said | None:
+        """P98 (u25a MR-J-7390438721-destinationDBlock 1, walk W11-a; the map's spread sets and a put object's changes):
+        where no reading of the map can have written the row (P97), the value the row was made with, read up the object
+        each function making a row of the class saves (``KeyFrom.new_row``, its ``object`` a parameter): of that
+        parameter's ways (ParameterFrom) ending at an object a constructor made, the object's last change on the way
+        setting the attribute -- a store of every attribute (a spread set: JobSpec.__setstate__'s ``state[i]``) or of
+        the attribute -- whose value is a parameter of the store's function, read up its ways through the store's
+        *via*.  A store of a literal other than the row's *value* (__setstate__'s ``'NULL'`` where the state is short)
+        did not put it.  Said where every such value way ends outside the corpus (a parameter no corpus call hands, or
+        across a send): the row holds what came in there, job_api.submit's ``jobs``; a literal through an operator on
+        the way (the fill's own part) is said beside it.  None where a way ends anywhere else."""
+        cls, _, attr = subject.partition(".")
+        makers = set(_row_makers(cls))
+        if not makers or not attr:
+            return None
+        # the row's birth: the makers whose arm writes the first status row's value (P57's reading of a row with none
+        # before it), and the host it was recorded on (H-3: a way handed in from pandajedi's code ran in JEDI)
+        states = list((self.data.get("statuslog") or {}).get("states") or []) if getattr(self, "data", None) else []
+        history = PT.history_of_class(cls)
+        births = self._row_writers(history.subject, states[0]) if states and history is not None else None
+        if births is not None and births[0]:
+            makers &= {owner for owner, _ in births[0]}
+        host = str(states[0].get("host") or "") if states else ""
+        service_of = getattr(getattr(self, "logs", None), "service_of", None)
+        service = service_of(host) if host and service_of is not None else None
+        objects = {(_bare(k.owner), str(k.object)) for k in key_froms()
+                   if getattr(k, "new_row", False) and _bare(k.owner) in makers and getattr(k, "object", "")}
+        found: list[T.Said] = []
+        for owner, param in sorted(objects):
+            for w in SR.param_ways(owner, param):
+                if service not in (None, "jedi") and w.route and w.route[0].startswith("pandajedi/"):
+                    continue
+                stores = [c for c in w.held if getattr(c, "kind", "") == "store"
+                          and str(getattr(c, "key", "")) in ("*", f".{attr}")]
+                if w.why != KEY_OBJECT or not stores:
+                    continue
+                off = [c for c in stores if (lit := _store_literal(c)) is not None and lit != value]
+                kept = [c for c in stores if c not in off]
+                if not kept:
+                    continue
+                outside: list[str] = []
+                parts: list[str] = []
+                for store in kept:
+                    read = self._store_value_ways(store, list(w.route))
+                    if read is None:
+                        return None
+                    outside += read[0]
+                    parts += read[1]
+                found.append(T.Said("came-in-from-outside", {
+                    "attr": attr, "maker": owner.split("::")[-1], "param": param, "route": list(w.route),
+                    "birth": T.Said("came-in-birth", {"status": states[0].get("status"), "time": states[0].get("time"),
+                                                      "host": host.split(".")[0]}) if states and host else "",
+                    "built": w.end_at, "stores": [f"{c.at} ({c.key})" for c in kept],
+                    "via": list(getattr(kept[0], "via", None) or []), "outside": sorted(set(outside)),
+                    "off": T.Said("came-in-off", {"stores": [f"{c.at} ({_store_literal(c)!r})" for c in off]}) if off else "",
+                    "parts": T.Said("came-in-parts", {"parts": sorted(set(parts))}) if parts else ""}))
+        return found[0] if len(found) == 1 else None
+
+    def _store_value_ways(self, store: Any, route: list[str]) -> tuple[list[str], list[str]] | None:
+        """P98: where the value a store of a put object puts comes from -- each value a parameter of the store's
+        function, read up its ParameterFrom ways entered by the store's *via* and kept to the object's own *route*'s
+        first call --: ``(the ways ending outside the corpus, the literals through an operator on the way)``; None
+        where a way ends anywhere else, or none ends outside."""
+        via = [str(v) for v in getattr(store, "via", None) or []]
+        outside: list[str] = []
+        parts: list[str] = []
+        for v in getattr(store, "value", None) or []:
+            if v.kind != KEY_PARAMETER or not getattr(v, "site_owner", ""):
+                return None
+            entered = tuple(via[-1:])
+            for w in SR.param_ways(v.site_owner, v.name, entered=entered):
+                if route and route[0] not in w.route and not (w.end == SR.CONSTANT and w.why == SR.THROUGH):
+                    continue
+                if w.end == SR.CONSTANT and w.why == SR.THROUGH:
+                    parts.append(w.end_at or (w.route[-1] if w.route else ""))
+                elif w.end == SR.API or w.sent or "no_caller" in str(w.why).split(","):
+                    outside.append(" -> ".join(w.route) + (f" (sent at {w.sent})" if w.sent else ""))
+                else:
+                    return None
+        return (sorted(set(outside)), sorted(set(parts))) if outside else None
+
     def _off_its_host(self, cands: list[Candidate], state: dict | None) -> tuple[list[Candidate], T.Said | None]:
         """P97 (out/gm/qk-design.md, the section on u25a's answers; the investigator's u25a MR-J-7390438721-destinationDBlock
         2): H-3 before H2 asks at a statuslog row -- *cands* less each whose every route runs in JEDI's processes alone,
@@ -8130,7 +8264,7 @@ class Rerun:
         when = hi if lo == hi else f"{lo}..{hi}"
         cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
         if none is not None:
-            self.say(f"  {T.text(none)}")
+            self.say(f"  {T.text(self._came_in(subject, value) or none)}")
             return []
         self._mark_row_after(cands, subject, readings, state)
         # P62: a row at the value's own time holds its write; a line writing its clock plus an offset did not write it
@@ -8169,7 +8303,7 @@ class Rerun:
                       for c in cands for run in at_hand if run.log.name in c.log_files], env)
         j = judge(
             cands, runs, mode=self.mode, decide=self.decide, window=(lo, hi), subject=attr, observed=value,
-            question_run=question, env=env, called_at=self._called_at, keeps=self._keeps(subject),
+            question_run=question, env=env, called_at=self._called_at, keeps=self._keeps(subject), key=key,
         )
         self.say(j.report(question))
         self._dropped_by_guard = self._dropped_by_guard | self._guard_dropped(j.verdicts)
@@ -8380,7 +8514,7 @@ class Rerun:
         when = hi if lo == hi else f"{lo}..{hi}"
         cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
         if none is not None:
-            raise Stop(T.at(self.hop, none))
+            raise Stop(T.at(self.hop, self._came_in(subject, value) or none))
         self._mark_row_after(cands, subject, readings, state)
         if asking.holds_write:
             cands = self._selected_out(cands, subject, W.when(hi))
@@ -8413,7 +8547,7 @@ class Rerun:
         j = judge(
             cands, runs, mode=self.mode, decide=self.decide, window=(lo, hi),
             subject=attr, observed=value, question_run=question, env=env, called_at=self._called_at,
-            holds_write=asking.holds_write, keeps=self._keeps(subject),
+            holds_write=asking.holds_write, keeps=self._keeps(subject), key=key,
         )
         if j.chosen is None and row:
             return None
@@ -9599,6 +9733,12 @@ class Rerun:
             elif unwritten is not None and passes:
                 entry["reasons"].append({"code": "history", "record": unwritten})
             unanswered += missed
+            if not passes and entry["verdict"] in ("did-not-run", "no-run-found"):
+                # P95: why it did not run, where a caller's test on the way to it reads what a callee printed of the key
+                judged: list = []
+                self._say_judged(owner, q.key, asking, rest, owners, judged, entry["reasons"])
+                for j in judged:
+                    self.say(f"  {owner.split('::')[-1]}: {T.text(j)}")
             if (not passes and entry["verdict"] in ("did-not-run", "no-run-found")) or entry["verdict"] == "unkeyed":
                 # P25 (i)'s rest, stuck side: no run of an arm of the value, but a pass that took the row the row's own
                 # time column names -- for a selection P32 hands to S2 too (its runs' marks hold no key), whose S1
@@ -12095,6 +12235,9 @@ class Rerun:
         self.need(T.Said("a-caller-the-map-lists", {"func": func}), found, "K55")
         found = self._callers_by_printed(q, found)
         found = self._callers_by_service(q, found)
+        found = self._callers_by_selects(q, found)
+        if not found:
+            return None
         ways = {"marks": "asked for its marks holding the key", "key": "asked for the key alone (a row of it prints it)",
                 "none": "its runs print no key"}
         for c in found:
@@ -12105,6 +12248,118 @@ class Rerun:
         if len(asks) == 1:
             return asks[0]
         return Fork(asks, [T.Said("caller-branch", {"caller": c.owner.split("::")[-1], "lines": c.lines}) for c in found])
+
+    def _callers_by_selects(self, q: Callers, found: list[Caller]) -> list[Caller]:
+        """P93 (u25a NJ-defined-stuck 5, walk w9's W9-b; the map's AM): of the callers U1 lists, those whose call hands
+        the mover, for the parameter its arms' keys come from (the map's KeyFrom), only objects filled from rows picked
+        by a key that comes from a select's rows (the map's RowKeyTie, read up the ParameterFrom records and a
+        container's puts) -- datasetManager's ActivatorThr.run hands activateJobs the jobs peekJobs fills for its
+        ``ids``, the rows of lockJobsForActivator@946 --, where each such select restricts the class's status to values
+        the row's status history before the window's end never holds: the select never took the row, whatever the fill
+        read of it later.  A caller with a way the map does not so end stays.  Every caller refused: U1 ends, no caller
+        handing the row."""
+        params = self._arm_key_parameters(q)
+        cls = q.subject.partition(".")[0]
+        status = getattr(PT.history_of_class(cls), "subject", "")
+        if not params or not status or not found:
+            return found
+        keys = self._key_columns(q.subject, q.key)
+        sites = {(_plain(r.owner), r.anchor.line_start): r for r in getattr(mapdump.fragment(), "read_sites", None) or []}
+        end = SimpleNamespace(moved=_when(q.window[1]))
+        kept: list[Caller] = []
+        refused: list[T.Said] = []
+        for c in found:
+            rel = c.owner.partition("::")[0]
+            at = {f"{rel}:{line}" for line in c.lines}
+            ties: list = []
+            for p in params:
+                got = self._handed_ties(q.mover, p, at)
+                if got is None:
+                    ties = []
+                    break
+                ties += got
+            said = self._ties_refuse(ties, keys, status, sites, end) if ties else None
+            if said is None:
+                kept.append(c)
+                continue
+            line = T.Said("handed-rows-refuse", {"caller": c.owner.split("::")[-1], "lines": c.lines,
+                                                 "mover": q.mover.split("::")[-1], "ties": said})
+            self.say(f"  {T.text(line)}")
+            refused.append(line)
+        if refused and not kept:
+            self.end(T.Said("every-caller-hands-other-rows", {"mover": q.mover.split("::")[-1], "n": len(refused)}))
+        return kept
+
+    def _arm_key_parameters(self, q: Callers) -> list[str]:
+        """The mover's parameters its arms writing *q*'s subject take their rows' keys from (the map's KeyFrom
+        ``parameter`` sources): activateJob's ``job``.  Empty where an arm's key has no such source."""
+        here = _plain(q.mover)
+        lines = {a.line for a in q.arms}
+        out: list[str] = []
+        for kf in key_froms():
+            if getattr(kf, "reads", False) or _plain(kf.owner) != here:
+                continue
+            if not lines & set((kf.writes or {}).get(q.subject, [])):
+                continue
+            named = [s.name for s in kf.sources or [] if s.kind == KEY_PARAMETER]
+            if not named:
+                return []
+            out += named
+        return sorted(set(out))
+
+    def _handed_ties(self, owner: str, parameter: str, at: set[str], steps: tuple[str, ...] = (),
+                     seen: frozenset = frozenset()) -> list | None:
+        """The map's RowKeyTies of the objects the calls *at* (``file:line``) hand *owner*'s *parameter*, *steps* still
+        to take off its value, read up the ParameterFrom records through the callers' own parameters; [] where no way
+        comes from those calls, None where one does and ends at no object a select's rows fill."""
+        index: dict = vars(self).setdefault("_pf_by_bare", {})
+        if not index:
+            for pf in getattr(mapdump.fragment(), "parameter_froms", None) or []:
+                index.setdefault((_bare(pf.owner), pf.parameter), []).append(pf)
+        mark = (_bare(owner), parameter)
+        if mark in seen:
+            return []
+        seen = seen | {mark}
+        ties: list = []
+        for pf in index.get(mark, []):
+            for s in pf.sources or []:
+                route = list(s.route or [])
+                rest = (*tuple(getattr(s, "steps", None) or ()), *steps)
+                if route and route[-1] in at:
+                    got = _source_ties(s, rest)
+                    if got is None:
+                        return None
+                    ties += got
+                elif s.kind == KEY_PARAMETER and getattr(s, "site_owner", "") and route:
+                    up = self._handed_ties(s.site_owner, s.name, at, rest, seen)
+                    if up is None:
+                        return None
+                    ties += up
+        return ties
+
+    def _ties_refuse(self, ties: list, keys: set[str], status: str, sites: dict, end: Any) -> list[T.Said] | None:
+        """Each tie's select refusing the row by its status pair, as :meth:`_callers_by_selects` reads it; None where
+        one does not, or a tie is not by the row's key or ends at no read site."""
+        said: list[T.Said] = []
+        for tie in ties:
+            if tie.column not in keys or not tie.sources:
+                return None
+            for k in tie.sources:
+                if k.kind != KEY_ROWS or not getattr(k, "site_owner", ""):
+                    return None
+                site = sites.get((_plain(k.site_owner), int(k.site_line)))
+                values = _by_subject(getattr(site, "restricts", None) or []).get(status) if site is not None else None
+                if not values:
+                    return None
+                why = self._status_history(status, values, end)
+                if why is None or why[0] is None:
+                    return None
+                said.append(T.Said("handed-rows-select", {
+                    "expression": tie.expression, "at": tie.at, "element": "an element of " if tie.element else "",
+                    "select": f"{k.site_owner.rpartition('::')[2]}@{k.site_line}",
+                    "via": list(getattr(k, "via", None) or []), "subject": status, "values": sorted(values),
+                    "why": why[0], "fill": list(tie.sites or [])}))
+        return said
 
     def _callers_by_printed(self, q: Callers, found: list[Caller]) -> list[Caller]:
         """Bundle G, G-5 (P28, out/gm/qk-design.md, tmaeno's OK 2026-11-17 16:0x): of the callers U1 lists, those every
@@ -15655,11 +15910,103 @@ class Rerun:
             found.append(got)
         for n, (line, call, callees, span) in enumerate(found, 1):
             self.say(f"  pass {n}: printed {line} with the key ({span}), then called {callees} at {call}")
+        why = self._turn_reasons(fn, [(run, got[0]) for run, got in zip(q.passes, found, strict=True)])
         self.end(T.Said("rewrote-the-observed-value", {
             "fn_name": fn.shown, "n": len(found), "rows": sorted({f[0] for f in found}),
             "calls": sorted({f[1] for f in found}), "callees": sorted({c for f in found for c in f[2]}),
-            "observed": getattr(args, "observed", "")}))
+            "observed": getattr(args, "observed", ""), "why": why or T.Said("why-the-way-not-read")}))
         return True
+
+    def _turn_reasons(self, fn: R.Function, passes: list[tuple[Any, int]]) -> T.Said | None:
+        """P14 (u2 NT-throttled-late 2, walk W6-c; the map's AE, exit_keeps turns, loop_targets): why each pass took the
+        way to the print it printed with the key, read off the other prints of the same loop turn --
+        doForPreStaging's 180 ``action=throttle_{transferType} jediTaskID=<key> for user={userName}`` sits in the turn
+        of (userName, transferType) with 173 (the user's total) and 176 (``has too large ... > limit``), which print
+        the turn's values but not the row's key, so the key's asks did not bring them: the log is asked, over the
+        passes, for the value of the turn's hole a column holds (the user, the map's AE), and each pass's records of
+        those prints with the same turn values are read.  Said: each turn print, in how many passes, with the range
+        of its numeric holes; the column-held value itself is not said.  None where the map places the print in no
+        turn, its holes hold no turn value a column names, or the passes printed different lines."""
+        lines = {line for _, line in passes}
+        node = getattr(fn, "node", None)
+        if len(lines) != 1 or node is None:
+            return None
+        line = lines.pop()
+        owner = f"{fn.rel}::{pathcond.qualified_name(node)}"
+        fragment = mapdump.fragment()
+        turns = [t for e in getattr(fragment, "exit_keeps", None) or [] if _bare(e.owner) == _bare(owner)
+                 for t in getattr(e, "turns", None) or [] if line in (t.prints or [])]
+        if not turns:
+            return None
+        turn = turns[0]
+        loops = [lt for lt in getattr(fragment, "loop_targets", None) or [] if _bare(lt.owner) == _bare(owner)
+                 and lt.line <= turn.loop and line <= (lt.last or lt.line)]
+        names = {n for lt in loops for n in lt.targets or []}
+        rows = {r.line: r for r in fn.rows}
+        row = rows.get(line)
+        if row is None:
+            return None
+        keyed = {h.expression: list(h.columns or []) for m in row.map_rows for h in m.holes or []
+                 if h.expression in names}
+        held = sorted(e for e, cols in keyed.items() if cols)
+        values: dict[str, str] = {}
+        for run, _ in passes:
+            for i, _, _ in R.seen(fn, run, self.mode).hits.get(line, ()):
+                got = row.capture(run.records[i])
+                for e in keyed:
+                    if e in got:
+                        values.setdefault(e, got[e])
+        if len(held) != 1 or held[0] not in values or any(e not in values for e in keyed):
+            return None
+        asked = values[held[0]]
+        others = sorted(set(turn.prints or []) - {line})
+        firsts = [W.when(run.first) for run, _ in passes]
+        lasts = [W.when(run.last) for run, _ in passes]
+        window = (W._down(min(firsts)), W._down(max(lasts) + datetime.timedelta(seconds=1)))
+        ask = W.Asking(window, None, T.Said("for-a-turn-s-prints", {"func": fn.shown, "prints": others, "line": line,
+                                                                     "hole": held[0]}), strings=(asked,))
+        logs, unanswered = self._logs_at(asked, list(dict.fromkeys(self.files_of(owner, [], [line]))), ask,
+                                         owners_of([owner]))
+        turn_values = {e: v for e, v in values.items() if e != held[0]}
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return T.Said("turn-prints-asked", {"prints": others, "loop": turn.loop, "hole": held[0],
+                                                "columns": keyed[held[0]], "values": turn_values, "n": len(unanswered)})
+        # each turn print's records in the passes, same turn values, by machine and time
+        by: dict[int, list[dict[str, str]]] = {p: [] for p in others}
+        seen_in: dict[int, set[int]] = {p: set() for p in others}
+        for log in logs.values():
+            for r in runs_for(log, asked):
+                if not of_mover(r, owner):
+                    continue
+                hits = R.seen(fn, r, self.mode).hits
+                for p in others:
+                    prow = rows.get(p)
+                    if prow is None:
+                        continue
+                    for i, _, _ in hits.get(p, ()):
+                        rec = r.records[i]
+                        got = prow.capture(rec)
+                        if got.get(held[0]) != asked or any(got.get(e, v) != v for e, v in turn_values.items()):
+                            continue
+                        for n, (run, _) in enumerate(passes):
+                            if run.machine == r.machine and W.when(run.first) <= W.when(rec.stamp) <= W.when(run.last):
+                                seen_in[p].add(n)
+                                by[p].append(got)
+                                break
+        said = []
+        for p in others:
+            if not seen_in[p]:
+                said.append(T.Said("turn-print-none", {"line": p}))
+                continue
+            ranges = []
+            for e in sorted({e for got in by[p] for e in got} - set(keyed)):
+                nums = [x for got in by[p] if (x := _number(got.get(e))) is not None]
+                if nums:
+                    ranges.append(f"{e} {min(nums):g}..{max(nums):g}" if min(nums) != max(nums) else f"{e} {nums[0]:g}")
+            said.append(T.Said("turn-print-seen", {"line": p, "n": len(seen_in[p]), "of": len(passes), "ranges": ranges}))
+        return T.Said("turn-reasons", {"loop": turn.loop, "hole": held[0], "columns": keyed[held[0]],
+                                       "values": turn_values, "prints": said})
 
     def _left_on_values(self, q: Blocked) -> bool:
         """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it
@@ -15882,6 +16229,169 @@ class Rerun:
         if value is E.UNKNOWN:
             return None
         return value, f"{cdef.name}'s print at {line}, its hole {expression}, at {hits[0].span}"
+
+    def _callers_judged(self, owner: str, key: str, windows: list[W.Asking], owners: Owners | None) -> list[T.Said]:
+        """P95 (u25a NJ-defined-stuck 9, walk w9's W9-c; the map's AL, AV): for the mover *owner* with no run of *key*
+        found in *windows*, each caller's test on the way to its call reaching the mover whose name the map's
+        ``GuardFrom`` reads back through one call whose callee prints what it gives (``HeldPrinted``) -- copyArchive's
+        ``isValid is False`` at 1249 before killJobs at 1251, isValid what isValidMergeJob prints at JSM:1991 --: the
+        callee's runs of *key* over *windows*, the value each printed, and the test read with it.  A way the print is
+        not on (an exception's None) leaves a run that printed nothing there unread.  The map's ``TurnRun`` at the
+        caller's loop holding both calls ties a callee run to the turn holding the guarded call; without one the
+        reading names the runs' values, not the turn.  A callee other functions reach too: said, its runs may be
+        theirs."""
+        record = MR.graph()
+        if record is None:
+            return []
+        mover = _bare(owner)
+        out: list[T.Said] = []
+        for target in [o for o in record.rows if _bare(o) == mover]:
+            for caller in sorted(MR.reaching(target, 3)):
+                guards = guard_froms(caller)
+                if not guards:
+                    continue
+                into = {ln for call, reached in MR.by_call(caller, 3)
+                        if _bare(call.to) == mover or any(_bare(o) == mover for o in reached)
+                        for ln in call.lines or [call.line]}
+                for g in guards:
+                    calls = sorted(set(g.calls or []) & into)
+                    if calls and (said := self._caller_judged(caller, g, calls, mover, key, windows, owners)) is not None:
+                        out.append(said)
+        return out
+
+    def _say_judged(self, owner: str, key: str, asking: W.Asking, rest: W.Asking | None, owners: Owners | None,
+                    said: list, reasons: list) -> None:
+        """P95 beside a mover's no-run verdict, L2's and S1's alike: each of :meth:`_callers_judged`'s readings said and
+        kept as a reason."""
+        for judged in self._callers_judged(owner, key, [w for w in (asking, rest) if w is not None], owners):
+            said.append(judged)
+            reasons.append({"code": "P95", "record": judged})
+
+    def _caller_judged(self, caller: str, g, calls: list[int], mover: str, key: str, windows: list[W.Asking],
+                       owners: Owners | None) -> T.Said | None:
+        """:meth:`_callers_judged` for one test *g* of *caller* on the way to its *calls* into *mover*."""
+        sources = list(getattr(g, "sources", None) or [])
+        printed = [s for s in sources if getattr(s, "printed", None)]
+        if not printed or any(getattr(s, "steps", None) or len(s.printed) != 1 or s.printed[0].steps
+                              or not _prints_the_value(s.printed[0]) for s in printed):
+            return None
+        prints = {(s.printed[0].at, s.printed[0].statement, s.printed[0].expression) for s in printed}
+        if len(prints) != 1:
+            return None
+        at, statement, expression = prints.pop()
+        unprinted = sorted({f"{s.name} at {s.line}" for s in sources if not getattr(s, "printed", None)})
+        crel, _, cline = statement.rpartition(":")
+        if not cline.isdigit() or (cdef := R.def_holding(crel, int(cline))) is None:
+            return None
+        line = int(cline)
+        callee = f"{crel}::{cdef.name}"
+        try:
+            cfn = R.function(crel, cdef.name, within=[line])
+            test = ast.parse(E.strip_annotation(g.test), mode="eval").body
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        stmt = R.statement_at(cfn.node, line)
+        row = cfn.row_at(stmt) if stmt is not None else None
+        if row is None:
+            return None
+        runs: list[tuple[str, Any]] = []  # (span, the value printed or E.UNKNOWN)
+        silent = 0
+        # each print once, by its own time in the window: a log is read whole for each window, and a run (a mark's
+        # records) may begin before the window it printed in; a run with no such print counts once where it touches it
+        seen_runs: set[tuple[str, str, str]] = set()
+        seen_prints: set[tuple[str, str]] = set()
+        for asking in windows:
+            if asking.window is None:
+                continue
+            lo, hi = W.when(asking.window[0]), W.when(asking.window[1]) + datetime.timedelta(seconds=1)
+            ask = W.Asking(asking.window, None, T.Said("for-a-caller-s-judgment", {
+                "callee": cdef.name, "line": line, "caller": caller.split("::")[-1], "test": g.test,
+                "test_line": g.test_line}))
+            logs, unanswered = self._logs_at(key, list(dict.fromkeys(self.files_of(callee, [], [line]))), ask,
+                                             owners_of([callee]))
+            if unanswered:
+                # kept for the asks file, stopping nothing: the mover's own verdict stands without it
+                self._keep_unanswered(unanswered)
+                continue
+            for log in logs.values():
+                for r in runs_for(log, key, self._other_of(key, log)):
+                    if not of_mover(r, callee):
+                        continue
+                    hits = R.seen(cfn, r, self.mode).hits.get(row.line, ())
+                    if not hits:
+                        mark = (r.machine, r.token, r.first)
+                        if mark not in seen_runs and W.when(r.first) < hi and lo <= W.when(r.last):
+                            seen_runs.add(mark)
+                            silent += 1
+                        continue
+                    for i, _, _ in hits:
+                        rec = r.records[i]
+                        if (r.machine, rec.stamp) in seen_prints or not lo <= W.when(rec.stamp) < hi:
+                            continue
+                        seen_prints.add((r.machine, rec.stamp))
+                        text = row.capture(rec).get(expression)
+                        runs.append((rec.span, _hole_value(text) if text is not None else E.UNKNOWN))
+        if not runs and not silent:
+            return None
+        held: list[str] = []
+        opened: list[str] = []
+        unread: list[str] = []
+        for span, value in sorted(runs, key=lambda x: x[0]):
+            if value is E.UNKNOWN:
+                unread.append(span)
+                continue
+            env = E.Env()
+            env.put(g.name, value, f"{cdef.name}'s print at {line}")
+            (held if E.truth(test, {}, env) is False else opened).append(f"{value!r} at {span}")
+        # the way's other doors: each function on it, from the callee up its route to the caller, called from elsewhere
+        record = MR.graph()
+        chain = [next((o for o in (record.rows if record is not None else ()) if _bare(o) == _bare(callee)), callee)]
+        for site in getattr(printed[0], "route", None) or []:
+            srel, _, sline = str(site).rpartition(":")
+            held_in = record.function_at(srel, int(sline)) if record is not None and sline.isdigit() else None
+            if held_in is None:
+                break
+            chain.append(held_in)
+        others = sorted({_bare(c) for a, b in itertools.pairwise(chain) for c in MR.callers(a) if c != b})
+        return T.Said("caller-judged", {
+            "caller": caller.split("::")[-1], "calls": calls, "mover": mover.split("::")[-1], "test": g.test,
+            "test_line": g.test_line, "name": g.name, "callee": cdef.name, "print": statement, "expression": expression,
+            "n": len(runs) + silent,
+            "held": T.Said("judged-held", {"n": len(held), "values": held}) if held else "",
+            "opened": T.Said("judged-opened", {"n": len(opened), "values": opened}) if opened else "",
+            "unread": T.Said("judged-unread", {"n": len(unread), "spans": unread}) if unread else "",
+            "silent": T.Said("judged-silent", {"n": silent, "ways": unprinted or ["none the map names"]}) if silent else "",
+            # the caller's own call the value came back through: the last of the way's route (HeldPrinted's *at* is the
+            # call whose return is printed, TaskBuffer's 1957 under copyArchive's 1248)
+            "tie": self._turn_tie(caller, ([*(getattr(printed[0], "route", None) or [])] or [at])[-1], calls),
+            "others": T.Said("judged-other-doors", {"others": others}) if others else ""})
+
+    def _turn_tie(self, caller: str, at: str, calls: list[int]) -> T.Said:
+        """Whether the map ties a run of the call at *at* (the GuardFrom's way's call in *caller*) to the turn of a loop
+        holding the guarded *calls*: a ``LoopTarget`` of *caller* holding both lines whose ``keyed_runs`` has a run for
+        that call, keyed by what it hands of the turn's target.  Neither in a loop: each pass makes both once."""
+        _rel, _, line = at.rpartition(":")
+        if not line.isdigit():
+            return T.Said("turn-tie-not-read", {"at": at})
+        first = int(line)
+
+        def holds(lt, ln: int) -> bool:
+            return bool(lt.line <= ln <= (lt.last or lt.line))
+
+        loops = [lt for lt in getattr(mapdump.fragment(), "loop_targets", None) or []
+                 if _bare(lt.owner) == _bare(caller) and (holds(lt, first) or any(holds(lt, c) for c in calls))]
+        if not loops:
+            return T.Said("turn-tie-no-loop", {})
+        loop = max(loops, key=lambda lt: lt.line)
+        if not holds(loop, first) or not all(holds(loop, c) for c in calls):
+            return T.Said("turn-tie-apart", {"loop": loop.line, "at": first})
+        turn = set(loop.targets or [])
+        keyed = [t for t in getattr(loop, "keyed_runs", None) or [] if set((t.keys or {}).values()) & turn]
+        if not any(first in (t.lines or []) for t in keyed):
+            return T.Said("turn-tie-missing", {"loop": loop.line, "at": first})
+        guarded = any(c in (t.lines or []) for t in keyed for c in calls)
+        return T.Said("turn-tie", {"loop": loop.line,
+                                   "guarded": T.Said("turn-tie-guarded", {"calls": calls}) if guarded else ""})
 
     def blocked(self, q: Blocked):
         self.start("S3", "what kept it from moving")
@@ -17138,12 +17648,15 @@ class Rerun:
                 if unwritten is not None:
                     said.append(unwritten)
                     reasons.append({"code": "K15", "record": unwritten})
+                    self._say_judged(owner, key, asking, rest, owners(), said, reasons)
                     return "did not run", {**static, **held}
                 return verdict, {"window": {"held": None, "why": T.Said("window-not-asked")}, **static}
         entry: dict = {"verdict": None, "reasons": [], "premises": None}
         passes, missed = self._absence(owner, arms, today, entry, q.writers, q.subject, key, asking, rest, way, owners())
         self._keep_unanswered(missed)
         reasons += entry["reasons"]
+        if not passes and entry["verdict"] == "no-run-found" and unwritten is None:
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
         if passes:
             # a mover that ran is followed on its own, as S1 follows a stuck value's: why its passes in the stay did not
             # move the value (analyzer handover qk-design.md (M), M3)
@@ -17157,7 +17670,10 @@ class Rerun:
         elif unwritten is not None and entry["verdict"] != "did-not-run":
             said.append(unwritten)
             reasons.append({"code": "K15", "record": unwritten})
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
             return "did not run", {**(entry["premises"] or {}), **held}
+        elif entry["verdict"] == "did-not-run":
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
         elif entry["verdict"] == "asks-unanswered":
             said.append(T.Said("asks-of-its-logs-not-recorded", {"n": len({ask.key for ask, _ in missed}), "why": asking.why}))
             reasons.append({"code": "asks", "record": said[-1]})

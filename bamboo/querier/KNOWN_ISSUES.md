@@ -2585,7 +2585,97 @@ and in the scan's `_row_at` alike (`Rerun._off_its_host`), not only for the arms
 job's 'defined' row was recorded on a server; its destinationDBlock is read to JobGenerator's doGenerate,
 doGenerateBuild and doGeneratePrePro alone, each JEDI's, so each is said not its row, and with none left H2 stops on
 a-reading-that-can-write-the-row: the writer is outside the map's readings (the client's job_api.submit, which the
-map's junctions do not hold: the map's AJ).  A scan's row with no candidate left has no arm.  @P97MEASURE@
+map's junctions do not hold: the map's AJ).  A scan's row with no candidate left has no arm.  Measured (p9xw and q3y,
+filled in later: the commit left this placeholder): MR-J-7390438721-destinationDBlock's stop moved from "a run of <key>"
+to a-reading-that-can-write-the-row, with the three readings each said not its row.
+
+*Changed (P95, 2026-11-23, walk w9's W9-c; the investigator's u25a NJ-defined-stuck 9):* a mover with no run of the
+key found (killJob, K19 or P1) said nothing of the callers whose judgement kept it from running: copyArchive's
+"kill invalid pmerge" calls killJobs at 1251 only where `isValid is False` (1249), and isValidMergeJob prints its
+answer at 1991 (`ret=`) in a run whose mark holds the job's key.  S1 and L2 now read, beside such a mover's verdict,
+each caller's test on the way to its call reaching the mover whose name the map's GuardFrom reads back through one
+callee's print of what it gives (HeldPrinted, the map's AL): the callee's runs of the key over the window, the value
+each printed, and the test read with it (`Rerun._callers_judged`, caller-judged).  A run that printed nothing there
+took a way the print is not on (the exception's None) and is unread.  Which turn of the caller's loop a run is, is the
+map's TurnRun (the map's AV): copyArchive's loop at 1246 calls isValidMergeJob through TaskBuffer, and x20fs ties no
+run to it, so the reading says that tie is not read.  Another function entering the callee's way is said: its runs may
+be theirs.  Measured (q4d to q4g, the 57 runs on x20g{s,d}): no END or STOP line moved by it; NJ-defined-stuck
+reads 9 runs of isValidMergeJob, walk W9-c's count, and NJ-transferring-stuck AdderGen's test off
+checkInputFileStatusInJEDI's print (1 run in the window, each print counted once by its own time).
+
+*Changed (P93, 2026-11-23, walk w9's W9-b; the investigator's u25a NJ-defined-stuck 5):* U1 listed datasetManager's
+ActivatorThr.run and ActivatorWithRuleThr.run as callers of activateJob and U2 stopped on "none found, and not ruled
+out", though each hands activateJobs only the jobs peekJobs fills for the PandaIDs lockJobsForActivator@946 locked,
+and that select takes 'assigned' rows alone while the job stayed 'defined'.  U1 now drops a caller whose call hands
+the mover, for the parameter its arms take their keys from (the map's KeyFrom), only objects filled from rows picked
+by a key from a select's rows (the map's RowKeyTie on the ParameterFrom's way and a container's puts, the map's AM),
+where each such select restricts the class's status to values the row's status history before the window's end never
+holds (`Rerun._callers_by_selects`, handed-rows-refuse; the history read whole, as P18 reads another function's
+select).  The fill (peekJob@511) reads the row by its key with no status term: a row the select took while it held one
+of the values would pass whatever it held at the fill, so only a history that never held one refuses.  A caller with a
+way the map does not so tie stays (activator.py's run, the file callback, setupper's update_jobs).  Every caller
+refused: U1 ends, no caller handing the row.  Measured (q4g vs q4f): NJ-defined-stuck only: ActivatorThr.run and
+ActivatorWithRuleThr.run go (946 takes assigned rows; the row's history holds defined, pending), as W9-b; the three
+other callers stay at U2 (P92's).  q4d to q4f refused nothing: the tie's column was compared bare with the key columns
+spelled Class.attribute (the test stubbed them bare; it now copies the real shape).
+
+*Changed (P14, 2026-11-23, walk W6-c; the investigator's u2 NT-throttled-late 2):* P53's end said every pass of
+doForPreStaging printed 180 (`action=throttle_... jediTaskID=<key> for user=...`) and throttled the task again, "why
+it took that way is not read here".  The way is decided in the same turn of the loop over (userName, transferType):
+176 (`... has too large ... total > limit`) prints under the test at 175 that leads to 180, and 173 the user's total.
+Those prints hold the turn's values, not the row's key, so the key's asks never brought them.  The end now reads them
+(`Rerun._turn_reasons`, turn-reasons): the turn is the map's (exit_keeps' turn holding the keyed print, loop_targets
+naming its values); the turn's value a column holds (userName, JobSpec.prodUserName / workingGroup by the map's AE) is
+read from the passes' keyed print and asked of the log over the passes; each turn print with the same turn values is
+counted per pass and its numeric holes ranged.  The name's value is not said, only its columns.  Unanswered, the ask
+is kept for a records round and the end says the reason is in those prints.  The release itself (195, keyed) is L1's;
+which round's total fell under the limit is the next reading (the moving pass's turn), not built.  Measured (q4e vs q4d): NT-throttled-late only: its end says the reason is in the turn prints 173 and
+176, asked by the turn's userName (one ask kept for a records round).
+
+*Changed (P98, 2026-11-23, walk W11-a; the investigator's u25a MR-J-7390438721-destinationDBlock 1):* where H-3 leaves
+no reading of the map that can have written the row (P97), H2 reads the value the row was made with
+(`Rerun._came_in`, came-in-from-outside): the makers of the class's rows (KeyFrom.new_row) narrowed to the birth arms
+of the first status row (P57's reading), each one's saved object (KeyFrom.object, a parameter) read up its
+ParameterFrom ways to an object a constructor made, whose changes on the way (`sources.Way.held`, the map's
+HeldSource.changes) hold the store of the attribute -- JobSpec.__setstate__'s spread set `*` at 475 (pin d) by
+JobUtils 237 -> JobSpec 1085 --; a literal store other than the row's value ('NULL', the short state's else) did not
+put it; the store's value, __setstate__'s `state`, is read up entered at the via's last call and kept to the object's
+route: it ends at job_api.submit's `jobs`, an API's parameter no corpus call hands, and across the client's send at
+Client.py:200.  A way handed in from pandajedi on a row recorded on another service is not read (H-3: the JEDI pipe's
+pickle copy goes through the same 475, W11-a).  Any value way ending elsewhere (a database copy) says nothing.  Said
+as H2's stop sentence: the value is the client's; an END from inside H2's window step is not built.  Measured (q4e vs q4d):
+MR-J-7390438721-destinationDBlock only: its stop says the value came in from outside the corpus.
+
+*Changed (S-3 and P95, 2026-11-23, q4d's NT-pending-stuck):* a callee's print read as the value of a tested name must
+print that value, whole or as its text: getTaskParamsWithID_JEDI's 1421 prints `len(retStr)`, and P95 read the length as
+the task parameters TaskRefinerThread's tests read.  A HeldPrinted whose way goes through a call the map says computes
+of the value (`HeldThrough.gives` computed: `len`) is no longer read, in S-3's `_held_reading` as in P95's
+(`_prints_the_value`).  Measured (q4e vs q4d): NT-pending-stuck no longer reads 1421's `len(retStr)` as the task
+parameters; no END moved.
+
+*Changed (P82, 2026-11-23, walk W4-b; the investigator's u1 NT-registered-late 4; the map's N, M, O):* H2 said of
+reactivatePendingTasks_JEDI only "no pass of the key: 7 run(s) under another method's mark": its mark holds no key, and
+in its turn the key is printed only by checkParentTask_JEDI's run (4705, mark `jediTaskID={} parent={}`).  A run of
+another method's mark is now read as the candidate's turn for the key where the map's TurnRun (LoopTarget.keyed_runs)
+says the candidate's loop calls that method with the turn's value and the key sits in a hole whose parameter the
+TurnRun names and whose columns are the row's key columns (`which_ran.turn_of`): said with where the candidate's list
+is timed (ReadSiteNode.timed_by: 4663 'start' before the select at 4695) and which of its writes may wait for another
+transaction's lock on the row, inside which transaction (MapFragment.transactions: 4729's UPDATE, no NOWAIT,
+4694..4749) (`which_ran.turn_notes`).  The key in another hole (`parent=`) is a child's turn.  The turn is said, not
+read: the candidate stays unexamined ("no pass of the key" is of its own runs); asking the pass's start by the turn's
+mark head and saying the row's turn as T + delta (W4-b) are not built.  Measured (q4g vs q4f): 8 task cases'
+unexamined lines gain the turn (reactivatePendingTasks_JEDI, getTasksToExecCommand_JEDI, prepareTasksToBeFinished_JEDI,
+releaseThrottledTasks_JEDI); no END moved.
+
+*Changed (P30 / W21, 2026-11-23, walk w10's W10-d; the investigator's u25a MT-ready-stuck; the map's AR):*
+ContentsFeeder makes its mark `<jediTaskID={} gshare={}>` anew in each turn of the task loop (173 in the loop at 146 on
+pin s, 145 on pin d), so one machine's records of a task glued hours of rounds into one run ("no entry row: the run is
+not split", K76's undecided pauses), and 646 was read positive on such a glued run.  Where no loop over the run's
+objects is found, turn_parts now cuts at the loop the map's RunStart.per_turn_of names for the run's mark
+(`which_ran.per_turn_loop`).  Measured (q4g vs q4f): MT-ready-stuck only: its runs are cut into turns (2 to 8 per
+machine), the stay's 5 rounds (09:25 .. 13:25) as W10-d counts, each running no arm; its branches 2 and 4 move from
+"one exit every pass took" to S3, a guard false against every arm and none shown (W10-d's taskBroken / taskToFinish
+tests are the next reading).
 
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'

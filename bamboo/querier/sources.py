@@ -574,6 +574,10 @@ class Way:
     #: a way ending at the database by a statement's rows: the map's read site of that statement (I-4,
     #: ``Rerun._selection_false``); empty for any other way
     site: str = ""
+    #: a way ending at an object a constructor made (``KEY_OBJECT``): the map's changes of that object on the way
+    #: (``HeldSource.changes``: the stores a fill made, JobSpec.__setstate__'s ``*`` with its *via*), for P98's
+    #: reading of which store put an attribute's value; empty for any other way
+    held: tuple = dc_field(default=(), compare=False, hash=False, repr=False)
 
 
 def _made_of(s: Any) -> str:
@@ -1399,6 +1403,8 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
         # a call in the caller the map reads as a clock (S2's (b)); one in a callee the value came back from is in a
         # file the record does not name, and stops as before
         return [Way(CLOCK, "", s.name, route, end_at=here)]
+    if s.kind == M.KEY_OBJECT:
+        return [Way(STOP, "", s.kind, route, end_at=here, held=tuple(getattr(s, "changes", None) or ()))]
     return [Way(STOP, "", s.kind, route, end_at=here)]
 
 

@@ -24600,6 +24600,74 @@ def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_valu
     assert got["checked kept.log"] == [False, []], got
 
 
+def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(tmp_path):
+    """P14 (u2 NT-throttled-late 2, walk W6-c): doForPreStaging's 180 ``action=throttle_{transferType} jediTaskID=<key>
+    for user={userName}`` sits in the turn of the loop at 169 (inside 167's) with 173 (the total) and 176 (over the
+    limit); those hold the turn's userName (a JobSpec.prodUserName / workingGroup value, the map's AE) and
+    transferType, not the key.  The log is asked by the userName the passes' 180 printed; each pass's 173 / 176 of the
+    same turn values are counted, their numeric holes ranged, the name itself not said.  Another type's turn is not
+    the pass's.  Unanswered: asked, kept for a records round.  Passes printing different lines: not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/aaw.py::AtlasAnalWatchDog.doForPreStaging"
+        hole = lambda e, cols=(): N(expression=e, columns=list(cols))
+        user = hole("userName", ["JobSpec.prodUserName", "JobSpec.workingGroup"])
+        row = lambda line, *hs: N(line=line, map_rows=[N(holes=list(hs))], capture=lambda rec: rec.cap)
+        rows = [row(173, user, hole("transferType"), hole("total")),
+                row(176, user, hole("transferType"), hole("total"), hole("maxSize")),
+                row(180, hole("transferType"), hole("taskID", ["JediTaskSpec.jediTaskID"]), user)]
+        RR.pathcond.qualified_name = lambda node: "AtlasAnalWatchDog.doForPreStaging"
+        RR.mapdump.fragment = lambda: N(
+            exit_keeps=[N(owner=OWN, turns=[N(loop=169, prints=[173, 176, 180])])],
+            loop_targets=[N(owner=OWN, line=167, last=184, targets=["userName", "userDict"]),
+                          N(owner=OWN, line=169, last=184, targets=["transferType", "maxSize"]),
+                          N(owner=OWN, line=178, last=182, targets=["taskID"])])
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        rec = lambda stamp, **cap: N(stamp=stamp, cap=cap)
+        p180 = lambda t: rec(t, transferType="transfer", taskID="5", userName="U1")
+        passes = [N(first="2026-11-14 16:00:00", last="2026-11-14 16:00:09", machine="m1",
+                    records=[p180("2026-11-14 16:00:05,100")], hits={180: [(0, 0, 0)]}),
+                  N(first="2026-11-14 18:00:00", last="2026-11-14 18:00:09", machine="m2",
+                    records=[p180("2026-11-14 18:00:05,100")], hits={180: [(0, 0, 0)]})]
+        turn = lambda t, total, kind="transfer": [rec(t, userName="U1", transferType=kind, total=total),
+                                                  rec(t, userName="U1", transferType=kind, total=total, maxSize="6000")]
+        u_runs = [N(machine="m1", records=turn("2026-11-14 16:00:03,000", "6100") + turn("2026-11-14 16:00:03,500", "9", "prestaging"),
+                    hits={173: [(0, 0, 0), (2, 0, 0)], 176: [(1, 0, 0), (3, 0, 0)]}),
+                  N(machine="m2", records=turn("2026-11-14 18:00:03,000", "6200"), hits={173: [(0, 0, 0)], 176: [(1, 0, 0)]})]
+        RR.runs_for = lambda log, key: u_runs if key == "U1" else []
+        RR.of_mover = lambda run, owner: True
+        RR.owners_of = lambda ids: {}
+        answer = {"logs": ({"aaw.log": N()}, [])}
+        asked = []
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        r.files_of = lambda owner, today, lines: ["aaw.log"]
+        r._logs_at = lambda key, names, ask, owners: (asked.append([key, list(ask.strings)]), answer["logs"])[1]
+        r._keep_unanswered = lambda missed: None
+        fn = N(rel="p/aaw.py", node=object(), rows=rows, shown="doForPreStaging")
+        said = lambda x: T.text(x) if x is not None else None
+        got = {"read": said(r._turn_reasons(fn, [(p, 180) for p in passes]))}
+        answer["logs"] = ({}, [("ask", "why")])
+        got["asked"] = said(r._turn_reasons(fn, [(p, 180) for p in passes]))
+        got["mixed"] = said(r._turn_reasons(fn, [(passes[0], 180), (passes[1], 176)]))
+        got["asks"] = asked
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["read"] == ("; why it took that way, by the other prints of its turn of the loop at 169 (the turn's "
+                           "userName, a value of JobSpec.prodUserName/JobSpec.workingGroup, and {'transferType': "
+                           "'transfer'}) (P14): 173 in 2 of the 2 passes (total 6100..6200); 176 in 2 of the 2 passes "
+                           "(maxSize 6000, total 6100..6200)"), got
+    assert got["asked"].startswith("; why it took that way is in the other prints of its turn of the loop at 169 (173, "
+                                   "176)") and got["asked"].endswith("(1 ask(s) kept for a records round) (P14)"), got
+    assert got["mixed"] is None, got
+    assert got["asks"] == [["U1", ["U1"]], ["U1", ["U1"]]], got
+
+
 def test_a_callee_behind_a_factory_runs_only_for_the_rows_its_choice_hands_it_out_for(tmp_path):
     """The harness's rnd16 (NT-ready-late): U2 read JobGenerator's thread by its callees' runs, and asked the production
     brokers' logs for a user task, whose brokerage is AtlasAnalJobBroker's.  The map's plugin_choices (JFC) hand out, by
@@ -25039,6 +25107,326 @@ def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_
                                    ["history", "window"]], got
     assert got["ran"][0] == "ran" and got["ran"][1][-1] == p1 and got["ran"][2][-2:] == ["K15", "history"], got
     assert got["did-not-run"] == ["did not run", ["a writer [1], which takes a row by its key too"], [], ["window"]], got
+
+def test_p82_a_run_of_a_callee_keyed_by_the_turn_is_the_candidates_turn_for_the_key(tmp_path):
+    """P82 (u1 NT-registered-late 4, walk W4-b; the map's N, M, O): reactivatePendingTasks_JEDI's mark holds no key, but
+    its loop at 4700 calls checkParentTask_JEDI at 4705, whose run's mark ``jediTaskID={} parent={}`` carries the turn's
+    task (TurnRun): a run of it with the key in ``jediTaskID=`` is the candidate's turn for the key, said with where
+    the list's time is printed (timed_by 4663 before the select at 4695) and the UPDATE that may wait for a lock
+    inside one transaction (4694 .. 4749).  The key in ``parent=`` (columns jediTaskID and parent_tid) is a child's
+    turn, not the row's; another method's run stays counted as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import which_ran as WR
+
+        OWN = "p/tcm.py::TaskComplexModule.reactivatePendingTasks_JEDI"
+        CPT = "p/tum.py::TaskUtilsModule.checkParentTask_JEDI"
+        WR.R.named = lambda owner: owner.split("::")[0] + "::" + owner.split("::")[1].split(".")[-1]
+        WR.mapdump.fragment = lambda: N(
+            loop_targets=[N(owner=OWN, line=4700, keyed_runs=[N(callee=CPT, lines=[4705], run=2141, mark="jediTaskID={} parent={}",
+                                                                  keys={"jedi_task_id": "jediTaskID", "parent_task_id": "parent_tid"})])],
+            read_sites=[N(owner=OWN, anchor=N(line_start=4695), timed_by=[N(line=4663, where="before")])],
+            transactions=[N(owner=OWN, runs=[N(line=4695, verb="select", lock="", begins=[4694], ends=[4749, 4756]),
+                                             N(line=4729, verb="update", lock="wait", begins=[4694], ends=[4749, 4756])])])
+        start = N(line=2141, mark="jediTaskID={} parent={}",
+                  key=[N(parameter="checkParentTask_JEDI.jedi_task_id", columns=["JediTaskSpec.jediTaskID"]),
+                       N(parameter="checkParentTask_JEDI.parent_task_id", columns=["JediTaskSpec.jediTaskID", "JediTaskSpec.parent_tid"])])
+        WR.R._prints_of = lambda owner, lines: N(runs=[start]) if owner.endswith("::checkParentTask_JEDI") else N(runs=[])
+        own = WR.turn_of(OWN, N(token="checkParentTask_JEDI < jediTaskID=7 parent=1 >"), "7", frozenset({"jediTaskID"}))
+        child = WR.turn_of(OWN, N(token="checkParentTask_JEDI < jediTaskID=9 parent=7 >"), "7", frozenset({"jediTaskID"}))
+        other = WR.turn_of(OWN, N(token="getTaskParamsWithID_JEDI < jediTaskID=7 >"), "7", frozenset({"jediTaskID"}))
+        print(json.dumps({"own": own[0].line if own else None, "child": child, "other": other,
+                          "notes": WR.turn_notes(OWN)}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["own"] == 4700 and got["child"] is None and got["other"] is None, got
+    assert got["notes"] == ("; its list's time printed at 4663 (before the select at 4695, the map's timed_by); its update "
+                            "at 4729 may wait for another transaction's lock on the row, inside one transaction from "
+                            "[4694] to [4749, 4756] (the map's transactions)"), got
+
+
+def test_p30_a_run_whose_mark_is_made_anew_each_turn_is_cut_at_that_loop(tmp_path):
+    """W21 / P30 (walk w10's W10-d; the map's AR): ContentsFeeder.runImpl makes its logger's mark
+    ``<jediTaskID={} gshare={}>`` at 173 in each turn of the loop at 146 (RunStart.per_turn_of), so a run of that mark
+    is cut at that loop; a run of another mark, or a run start the map gives no such loop, is not."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import which_ran as WR
+
+        WR.mapdump.fragment = lambda: N(read_sites=[])
+        fn = N(rel="pandajedi/jediorder/ContentsFeeder.py", name="ContentsFeederThread.runImpl", node=N(lineno=120))
+        starts = {"per": [N(line=173, mark="<jediTaskID={} gshare={}>", per_turn_of=146)],
+                  "none": [N(line=173, mark="<jediTaskID={} gshare={}>", per_turn_of=0)]}
+        got = {}
+        for name, runs in starts.items():
+            WR.R._prints_of = lambda owner, lines, runs=runs: N(runs=runs) if owner.endswith("::ContentsFeederThread.runImpl") else N(runs=[])
+            got[name] = [WR.per_turn_loop(fn, N(token=t)) for t in ("<jediTaskID=7 gshare=Express>", "<vo=atlas label=managed>")]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"per": [146, None], "none": [None, None]}, got
+
+
+def test_p98_a_value_no_reading_wrote_came_in_with_the_object_the_row_was_made_from(tmp_path):
+    """P98 (u25a MR-J-7390438721-destinationDBlock 1, walk W11-a): no reading of the map wrote the row (P97); the row
+    was made by insertNewJob (its first status row's birth arm) from its ``job``, whose way from job_api.submit ends at
+    the JobSpec load_jobs_json built and __setstate__ filled whole (store ``*`` at 475, by 237 -> 1085): the store's
+    value, __setstate__'s ``state`` read up entered at 1085 and kept to the object's route, ends at the API's ``jobs``
+    and across the client's send; the else branch's 'NULL' store is not the row's value; the fill's own '+' literal
+    is said.  JobGenerator's way, handed in from pandajedi on a server's row, is not read (H-3).  A value way ending
+    in the database (a copy of a row) says nothing."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import sources as SR
+
+        INS, SET = "p/jcm.py::insertNewJob", "p/JobSpec.py::__setstate__"
+        RR._row_makers = lambda cls: {INS: [3180], "p/jcm.py::retryJob": [3927]}
+        RR.key_froms = lambda: [N(owner=INS, new_row=True, object="job"), N(owner="p/jcm.py::retryJob", new_row=True, object="job")]
+        RR.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus")
+        const = lambda name: N(kind="constant", name=name)
+        store = lambda at, *values: N(kind="store", key="*", at=at, via=["p/JobUtils.py:237", "p/JobSpec.py:1085"], value=list(values))
+        api = N(kind="object", why="object", route=("p/job_api.py:710", "p/job_api.py:757", "p/TaskBuffer.py:455"),
+                end_at="p/JobUtils.py:236", held=(store("p/JobSpec.py:475", N(kind="parameter", name="state", site_owner=SET)),
+                                                  store("p/JobSpec.py:477", const("'NULL'"))))
+        jg = N(kind="object", why="object", route=("pandajedi/JobGenerator.py:771", "p/TaskBuffer.py:455"),
+               end_at="pandajedi/JobGenerator.py:1151", held=(store("pandajedi/JobGenerator.py:1786", N(kind="rows", name="x")),))
+        way = lambda end, why, route, sent="": N(end=end, why=why, route=tuple(route), sent=sent, end_at="")
+        state_ways = {"ok": [way(SR.STOP, "missed,no_caller", ["p/job_api.py:681", "p/job_api.py:710", "p/JobUtils.py:237", "p/JobSpec.py:1085"]),
+                             way(SR.STOP, "unknown", ["p/Client.py:200", "p/job_api.py:710", "p/JobUtils.py:237"], sent="p/Client.py:200"),
+                             way(SR.CONSTANT, SR.THROUGH, ["p/JobSpec.py:1085"]),
+                             way(SR.STOP, "missed", ["p/JobSpec.py:471"])],
+                      "db": [way(SR.DATABASE, "rows", ["p/job_api.py:710", "p/JobSpec.py:1085"])]}
+        pick = {"state": "ok"}
+        entered = []
+        def param_ways(owner, param, entered_=(), **kw):
+            if owner == SET:
+                entered.append(list(kw.get("entered", entered_)))
+                return state_ways[pick["state"]]
+            return [api, jg] if owner == INS else []
+        SR.param_ways = param_ways
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [{"status": "defined", "time": "2026-10-29 02:22:10", "host": "srv1.cern.ch"}]}}
+        r.logs = N(service_of=lambda h: "server")
+        r._row_writers = lambda subject, row: ({(INS, 3060)}, "defined", "", subject)
+        got = {"read": T.text(r._came_in("JobSpec.destinationDBlock", "hc_value"))}
+        pick["state"] = "db"
+        got["db"] = r._came_in("JobSpec.destinationDBlock", "hc_value")
+        got["entered"] = entered
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["read"] == (
+        "destinationDBlock came in from outside the corpus: insertNewJob made the row (its first status row 'defined' at "
+        "2026-10-29 02:22:10 on srv1) from its job, the object built at p/JobUtils.py:236 and handed on by "
+        "p/job_api.py:710 -> p/job_api.py:757 -> p/TaskBuffer.py:455, which p/JobSpec.py:475 (*) filled with every "
+        "attribute (by p/JobUtils.py:237 -> p/JobSpec.py:1085) from what came in by p/Client.py:200 -> p/job_api.py:710 "
+        "-> p/JobUtils.py:237 (sent at p/Client.py:200); p/job_api.py:681 -> p/job_api.py:710 -> p/JobUtils.py:237 -> "
+        "p/JobSpec.py:1085; not by p/JobSpec.py:477 ('NULL'), a literal other than the row's value; with the fill's own "
+        "part, a literal through an operator at p/JobSpec.py:1085; no reading of the map writes it on the way (P98)"), got
+    assert got["db"] is None, got
+    assert got["entered"] == [["p/JobSpec.py:1085"], ["p/JobSpec.py:1085"]], got
+
+def test_p93_a_caller_handing_only_rows_a_select_could_not_pick_is_not_the_caller(tmp_path):
+    """P93 (u25a NJ-defined-stuck 5, walk w9's W9-b): activateJob's arm takes its key from its parameter ``job``, which
+    TaskBuffer's activateJobs hands it as an element of ``jobs``; datasetManager's ActivatorThr.run hands ``jobs`` the
+    list it made empty at 826 and put each job peekJobs filled for an element of its ``ids`` (the map's RowKeyTie),
+    the rows of lockJobsForActivator@946, which asks jobStatus 'assigned' -- never in the row's status history before
+    the window's end: that caller goes, said; activator.py's run, whose list's put the map does not tie, stays.  A
+    history holding 'assigned', a tie by another column, a put not read: each keeps the caller.  Every caller refused:
+    U1 ends."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        tie = lambda column="JobSpec.PandaID": N(column=column, expression="ids", element=True, at="p/dm.py:824",
+                                                 sites=["panda:p/jsm.py::peekJob@511"],
+                                                 sources=[N(kind="rows", site_owner="p/jsm.py::lockJobsForActivator",
+                                                            site_line=946, via=["p/tb.py:611", "p/dm.py:896"])])
+        job = lambda ties: N(kind="object", name="JobSpec", row_keys=ties, steps=[])
+        none = N(kind="constant", name="None", row_keys=[], steps=[])
+        listed = lambda at, puts, stays=False: N(kind="unknown", name="[]", route=[at], steps=[], made_empty="collection",
+                                                row_keys=[], puts=puts, stays=stays)
+        state = {"dm": listed("p/dm.py:873", [none, job([tie()])]),
+                 "act": listed("p/act.py:81", [N(kind="unknown", name="x", row_keys=[], steps=[])])}
+        pfs = lambda: [N(owner="p/jsm.py::activateJob", parameter="job",
+                         sources=[N(kind="parameter", name="jobs", site_owner="p/tb.py::activateJobs", route=["p/tb.py:803"],
+                                    steps=["[*]"], row_keys=[])]),
+                       N(owner="p/tb.py::activateJobs", parameter="jobs", sources=[state["dm"], state["act"]])]
+        site = N(owner="p/jsm.py::lockJobsForActivator", anchor=N(line_start=946), restricts=["JobSpec.jobStatus=assigned"])
+        RR.mapdump.fragment = lambda: N(parameter_froms=pfs(), read_sites=[site])
+        RR.key_froms = lambda: [N(owner="p/jsm.py::activateJob", reads=False, writes={"JobSpec.jobStatus": [72]},
+                                  sources=[N(kind="parameter", name="job")])]
+        RR.heldfrom.held_elements = lambda s, step: (s.puts, s.stays)
+        RR.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus")
+        history = {"why": "no row of its status history before 2026-11-15 10:17:38 holds one (['defined'])"}
+        said, ends = [], []
+        r = object.__new__(RR.Rerun)
+        r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+        r._status_history = lambda subject, values, q: (history["why"],) if values == {"assigned"} else None
+        r.say = said.append
+        r.end = ends.append
+        q = RR.Callers("p/jsm.py::activateJob", [RR.Arm(72, ["activated"], [])], "JobSpec.jobStatus", "7",
+                       ("2026-11-14 22:00:15", "2026-11-15 10:17:38"), "after", [])
+        dm, act = N(owner="p/dm.py::main.ActivatorThr.run", lines=[873]), N(owner="p/act.py::run", lines=[81])
+
+        def go(found):
+            del said[:], ends[:]
+            r.__dict__.pop("_pf_by_bare", None)
+            kept = r._callers_by_selects(q, found)
+            return [[c.owner for c in kept], list(said), [T.text(e) for e in ends]]
+        got = {"read": go([dm, act])}
+        history["why"] = None
+        got["held"] = go([dm, act])
+        history["why"] = "no row of its status history before 2026-11-15 10:17:38 holds one (['defined'])"
+        state["dm"] = listed("p/dm.py:873", [job([tie("JobSpec.jediTaskID")])])
+        got["column"] = go([dm, act])
+        state["dm"] = listed("p/dm.py:873", [job([tie()])], stays=True)
+        got["unread"] = go([dm, act])
+        state["dm"] = listed("p/dm.py:873", [none, job([tie()])])
+        got["all"] = go([dm])
+        # the history is not whole for the row (its first state one other arms write too): the caller stays
+        r._status_history = lambda subject, values, q: None
+        got["not-whole"] = go([dm, act])
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    line = ("  main.ActivatorThr.run at [873]: not the caller of a pass on the row: its call hands activateJob only objects "
+            "filled from rows picked by an element of ids at p/dm.py:824, the rows of lockJobsForActivator@946 (via "
+            "p/tb.py:611, p/dm.py:896), which asks JobSpec.jobStatus in ['assigned']: no row of its status history before "
+            "2026-11-15 10:17:38 holds one (['defined']) -- the select never took the row, whatever the fill "
+            "(panda:p/jsm.py::peekJob@511) read of it later (P93)")
+    assert got["read"] == [["p/act.py::run"], [line], []], got
+    for case in ("held", "column", "unread"):
+        assert got[case] == [["p/dm.py::main.ActivatorThr.run", "p/act.py::run"], [], []], (case, got)
+    assert got["all"] == [[], [line], ["no caller of activateJob the map lists hands it the row: each of the 1 hands "
+                                       "only objects of rows a select could not pick (P93)"]], got
+    assert got["not-whole"] == [["p/dm.py::main.ActivatorThr.run", "p/act.py::run"], [], []], got
+
+def test_p95_a_callers_test_read_off_its_callees_print_says_why_a_mover_did_not_run(tmp_path):
+    """P95 (u25a NJ-defined-stuck 9, walk w9's W9-c): copyArchive's main calls killJob through killJobs at 1251 only where
+    ``isValid is False`` (1249); the map's GuardFrom reads isValid back through TaskBuffer.isValidMergeJob (TB:1957 <-
+    CA:1248) to isValidMergeJob's print at JSM:1991 (hole retVal) for True and False, and to an unprinted None (an
+    exception).  Its runs of the key printed True twice and nothing once: the test false on two, one unread.  The map's
+    TurnRun at the loop 1246 ties a run to the turn holding the call (and the guarded call's, the turn's own key);
+    without one that is said not read.  A False printed opens the call's way; another door into the callee's way is said;
+    a way with steps reads nothing.  L2 says it beside a mover with no run found."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        CA, TB, JSM = "p/copyArchive.py::main", "p/TaskBuffer.py::TaskBuffer.isValidMergeJob", "p/jsm.py::JSM.isValidMergeJob"
+        KILLS, KILL = "p/TaskBuffer.py::TaskBuffer.killJobs", "p/jcm.py::JCM.killJob"
+        callers = {JSM: {TB}, TB: {CA}, KILL: {KILLS}, KILLS: {CA}}
+        rows = {CA: None, TB: None, JSM: None, KILLS: None, KILL: None}
+        RR.MR.graph = lambda: N(rows=rows, function_at=lambda rel, line: {("p/TaskBuffer.py", 1957): TB,
+                                                                          ("p/copyArchive.py", 1248): CA}.get((rel, line)))
+        RR.MR.reaching = lambda target, depth: {CA, KILLS} if target == KILL else set()
+        RR.MR.callers = lambda o: callers.get(o, set())
+        RR.MR.by_call = lambda owner, depth: [(N(to=KILLS, line=1251, lines=[1179, 1251]), {KILL: 2}),
+                                              (N(to=TB, line=1248, lines=[1248]), {JSM: 2})] if owner == CA else []
+        P = lambda: [N(at="p/TaskBuffer.py:1957", statement="p/jsm.py:1991", hole=0, expression="retVal", steps=[],
+                       route=["p/TaskBuffer.py:1957", "p/copyArchive.py:1248"])]
+        src = lambda name, line, printed=True, steps=(): N(kind="constant", name=name, line=line, steps=list(steps),
+                                                           printed=P() if printed else [],
+                                                           route=["p/TaskBuffer.py:1957", "p/copyArchive.py:1248"])
+        guard = lambda *s: N(owner=CA, test_line=1249, test="isValid is False", name="isValid",
+                             calls=[1251, 1252, 1253, 1254, 1255], sources=list(s))
+        good = guard(src("True", 1917), src("False", 1979), src("None", 1998, printed=False))
+        gfs = {CA: [good]}
+        RR.guard_froms = lambda owner: gfs.get(owner, [])
+        RR.R.def_holding = lambda rel, line: N(name="JSM.isValidMergeJob")
+        row = N(line=1991, capture=lambda rec: {"retVal": rec.text})
+        RR.R.function = lambda rel, name, within=(): N(node=N(), row_at=lambda stmt: row)
+        RR.R.statement_at = lambda node, line: "stmt"
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        rec = lambda span, text, stamp="2026-11-15 05:00:01,000": N(span=span, text=text, stamp=stamp)
+        printed = {"runs": []}
+        RR.runs_for = lambda log, key, other: printed["runs"]
+        RR.of_mover = lambda run, owner: True
+        RR.owners_of = lambda ids: {}
+        loops = {"targets": []}
+        RR.mapdump.fragment = lambda: N(loop_targets=loops["targets"])
+        r = object.__new__(RR.Rerun)
+        r.mode, r.args = "m", N(key="7")
+        r.files_of = lambda owner, today, lines: ["panda-DBProxy.log"]
+        r._other_of = lambda key, log: None
+        r._logs_at = lambda key, names, ask, owners: ({"panda-DBProxy.log": N()}, [])
+        r._keep_unanswered = lambda missed: None
+        windows = [RR.W.Asking(("2026-11-15 04:00:00", "2026-11-15 10:00:00"), None, "w"),
+                   RR.W.Asking(("2026-11-14 22:00:00", "2026-11-15 04:00:00"), None, "w")]
+
+        def said():
+            return [T.text(x) for x in r._callers_judged("p/jcm.py::killJob", "7", windows, None)]
+        run = lambda first, recs, hits, m="m1": N(machine=m, token="tok", first=first, last=first, records=recs, hits=hits)
+        # each window reads the log whole: the runs come back for both, and each print counts once, by its own time; a
+        # run (a mark's records) that began before the window counts by its print inside it
+        printed["runs"] = [run("2026-11-14 20:00:00", [rec("t1", "True")], {1991: [(0, 0, 0)]}),
+                           run("2026-11-14 23:00:00", [rec("t2", "True", "2026-11-14 23:00:01,000")], {1991: [(0, 0, 0)]}),
+                           run("2026-11-15 06:00:00", [], {}),
+                           run("2026-11-13 06:00:00", [rec("t0", "False", "2026-11-13 06:00:01,000")], {1991: [(0, 0, 0)]})]
+        got = {"no-loop": said()}
+        loop = N(owner=CA, line=1246, last=1257, targets=["pandaID", "jediTaskID"], keyed_runs=[])
+        loops["targets"] = [loop]
+        got["untied"] = said()
+        loop.keyed_runs.append(N(callee=TB, lines=[1248], keys={"pandaID": "pandaID"}))
+        got["tied"] = said()
+        loop.keyed_runs.append(N(callee=KILLS, lines=[1251], keys={"ids": "pandaID"}))
+        got["guarded"] = said()
+        printed["runs"] = [run("2026-11-15 05:00:00", [rec("t3", "False")], {1991: [(0, 0, 0)]})]
+        callers[TB] = {CA, "p/other.py::x"}
+        got["opened"] = said()
+        gfs[CA] = [guard(src("True", 1917, steps=["[0]"]))]
+        got["steps"] = said()
+        lengths = guard(src("True", 1917))
+        lengths.sources[0].printed[0].through = [N(call="len", gives="computed")]
+        gfs[CA] = [lengths]
+        got["computed"] = said()
+        gfs[CA] = [good]
+        r._callers_judged = lambda owner, key, windows, owners: [T.Said("judged-held", {"n": 1, "values": ["v"]})]
+        r._late_ran, r._history_shows_no_write = (), lambda q, owner, lines, stuck=False: None
+        RR.prints_nothing = lambda owner, lines: True
+
+        def absence(owner, arms, today, entry, *a):
+            entry["verdict"], entry["premises"] = "no-run-found", {}
+            return None, []
+        r._absence = absence
+        late_said, reasons = [], []
+        q = N(writers=[], reader_log_files=["a.log"], paths={}, movers={}, subject="T.status")
+        r._late_absence(q, "p/jcm.py::killJob", {1: None}, "by key", late_said, reasons, windows[0], None, lambda: {})
+        got["late"] = [[T.text(x) if isinstance(x, T.Said) else x for x in late_said], [x["code"] for x in reasons]]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("main calls killJob (at 1251) only where `isValid is False` (1249), isValid being what JSM.isValidMergeJob "
+            "gives, printed at p/jsm.py:1991 (retVal) (the map's GuardFrom): of its 3 run(s) of the key in the window, 2 "
+            "printed a value the test is false on (True at t1; True at t2), so the call was not made after them, 1 did "
+            "not print it: a way the print is not on (None at 1998), not read; ")
+    assert got["no-loop"] == [head + "neither call is in a loop: a pass makes each once (P95)"], got
+    assert got["untied"] == [head + "the map does not tie a run of the call at 1248 to a turn of the loop at 1246 (no "
+                             "TurnRun): that a run is the turn holding the call is not read (P95)"], got
+    assert got["tied"] == [head + "each run is the turn of the loop at 1246 that holds the call, as the map's TurnRun "
+                           "says (P95)"], got
+    assert got["guarded"] == [head + "each run is the turn of the loop at 1246 that holds the call, as the map's TurnRun "
+                              "says, and the call at 1251 hands the turn's own target: no other turn hands it the key "
+                              "(P95)"], got
+    assert got["opened"][0].startswith("main calls killJob (at 1251) only where `isValid is False` (1249)"), got
+    assert ("of its 1 run(s) of the key in the window, 1 printed a value the test is not false on (False at t3): the "
+            "call's way was open then;") in got["opened"][0], got
+    assert got["opened"][0].endswith("; the callee's way is entered from elsewhere too (p/other.py::x): a run may be "
+                                     "theirs (P95)"), got
+    assert got["steps"] == [] and got["computed"] == [], got  # a length printed is not the value
+    assert got["late"] == [["a writer [1], which takes a row by its key too",
+                            ", 1 printed a value the test is false on (v), so the call was not made after them"],
+                           ["P95"]], got
 
 def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what_they_pick_it_by(tmp_path):
     """P13 (u1 NJ-defined-late 9): activateJob's key comes from updateInFilesReturnPandaIDs@1448 by FileSpec.dispatchDBlock,

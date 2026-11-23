@@ -161,6 +161,14 @@ def turn_parts(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
     sn = R.seen(fn, run, mode)
     keyed = keyed_loops(fn, sn, run)
     loops = [node for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and id(node) in keyed]
+    why = "whose rows print the run's mark as its element's"
+    if len(loops) != 1:
+        # W21 / P30 (walk w10's W10-d; the map's AR): a run whose mark's logger is made anew in each turn of a loop is
+        # that turn -- ContentsFeeder's `<jediTaskID={} gshare={}>` at 173, in the loop at 146, the same mark in every
+        # round on a machine
+        per = per_turn_loop(fn, run)
+        loops = [node for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and node.lineno == per]
+        why = "each turn making the run's mark anew (the map's RunStart.per_turn_of)"
     if len(loops) != 1:
         return [run], ""
     loop = loops[0]
@@ -188,8 +196,20 @@ def turn_parts(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
         return [run], ""
     cuts = starts + [len(run.records)]
     parts = [run.part(a, b) for a, b in zip(cuts, cuts[1:], strict=False)]
-    return parts, (f"cut at the turns of the loop at {loop.lineno}, whose rows print the run's mark as its element's: "
+    return parts, (f"cut at the turns of the loop at {loop.lineno}, {why}: "
                    f"{len(parts)} pass(es), one starting where a record's row cannot run after the one before it in a turn")
+
+
+def per_turn_loop(fn: R.Function, run: Run) -> int | None:
+    """The line of the loop of *fn* each turn of which makes *run*'s mark anew (the map's ``RunStart.per_turn_of``,
+    AR): the run start whose mark *run*'s token holds; None where none says one, or no map dump is installed."""
+    if mapdump.fragment() is None:
+        return None
+    for start in getattr(R._prints_of(f"{fn.rel}::{fn.name}", [fn.node.lineno]), "runs", None) or []:
+        loop = getattr(start, "per_turn_of", 0) or 0
+        if loop and _mark_values(run.token, getattr(start, "mark", "") or "") is not None:
+            return int(loop)
+    return None
 
 
 def cut_passes(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
@@ -500,7 +520,8 @@ def _cut(run: Run, cuts: list[int]) -> list[Run]:
 
 
 def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
-              called_at: Callable[[R.Function, Candidate], list[str]] | None = None) -> tuple[list[Run], list[str]]:
+              called_at: Callable[[R.Function, Candidate], list[str]] | None = None, key: str = "",
+              key_columns: frozenset[str] = frozenset()) -> tuple[list[Run], list[str]]:
     """``(passes, why the rest went)``: of the key's runs whose span holds *window*, the passes of *c*'s function the
     window is in and that hold the key -- what *c* is judged on (KNOWN_ISSUES.md K47).
 
@@ -520,11 +541,12 @@ def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dic
     passes that ended before the row, from the row before on, are read instead (:func:`ends_before`, P37): *found*
     holds the runs meeting that stretch too (:func:`before_stretch`)."""
     kept, why = _passes(c, [r for r in found if spans(r, window)], window, logs, mode, called_at,
-                        lambda p: at_window(p, window))
+                        lambda p: at_window(p, window), key, key_columns)
     if kept or c.row_after is None:
         return kept, why
     since = c.row_after
-    before, _ = _passes(c, found, window, logs, mode, called_at, lambda p: ends_before(p, window, since))
+    before, _ = _passes(c, found, window, logs, mode, called_at, lambda p: ends_before(p, window, since), key,
+                        key_columns)
     return (before, why) if before else (kept, why)
 
 
@@ -536,15 +558,24 @@ def before_stretch(window: tuple[str, str], since: str) -> tuple[str, str]:
 
 
 def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
-            called_at: Callable[[R.Function, Candidate], list[str]] | None, near: Callable[[Run], bool]) -> tuple[list[Run], list[str]]:
-    """:func:`passes_at`'s reading, a pass taken where *near* holds of it."""
+            called_at: Callable[[R.Function, Candidate], list[str]] | None, near: Callable[[Run], bool],
+            key: str = "", key_columns: frozenset[str] = frozenset()) -> tuple[list[Run], list[str]]:
+    """:func:`passes_at`'s reading, a pass taken where *near* holds of it.  P82: a run of another function's mark that
+    is a turn of the candidate's loop for the key (:func:`turn_of`) is said as that turn, with where the candidate's
+    list is timed and whether its write waits for a lock (:func:`turn_notes`)."""
     fn = R.function(c.rel, c.func, c.lines)
     kept: list[Run] = []
     why: list[str] = []
     others: dict[str, int] = {}
+    turns: list[str] = []
     for run in found:
         where = f"{run.machine.split('.')[0] or run.log.name} {run.token!r}"
         if not of_mover(run, c.owner):
+            if key and near(run) and (turn := turn_of(c.owner, run, key, key_columns)) is not None:
+                turns.append(f"{where}: a turn of {c.func}'s loop at {turn[0].line} for the key at {run.first}, by "
+                             f"{turn[1].callee.split('::')[-1].split('.')[-1]}'s run of it at {turn[1].lines} (the map's "
+                             f"TurnRun){turn_notes(c.owner)}")
+                continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1
             continue
@@ -562,9 +593,75 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
             why.append(f"{where}: its pass at the window holds no record of the key, nor a run of it inside a call")
             continue
         kept += keyed
+    why += turns
     if others:
         why.append(f"{sum(others.values())} run(s) under another method's mark ({', '.join(sorted(others))})")
     return kept, why
+
+
+def turn_runs(owner: str) -> list[tuple[Any, Any]]:
+    """``(loop, TurnRun)`` for each call in a turn of *owner*'s loops into a function whose run is keyed by what the
+    call hands of the turn's target (the map's ``LoopTarget.keyed_runs``): reactivatePendingTasks_JEDI's loop at 4700
+    calls checkParentTask_JEDI at 4705, whose run's mark ``jediTaskID={} parent={}`` carries the turn's task."""
+    return [(lt, t) for lt in getattr(mapdump.fragment(), "loop_targets", None) or [] if R.named(lt.owner) == R.named(owner)
+            for t in getattr(lt, "keyed_runs", None) or []]
+
+
+def turn_of(owner: str, run: Run, key: str, key_columns: frozenset[str]) -> tuple[Any, Any] | None:
+    """P82 (u1 NT-registered-late 4, walk W4-b; the map's N): the ``(loop, TurnRun)`` of *owner*'s that *run* -- a run
+    of another function's mark -- is a turn of for the key: a TurnRun whose callee *run* is a run of, its mark holding
+    *key* in a hole whose columns are the row's key columns alone (*key_columns*, as ``Env.keys`` names them) and
+    whose parameter the call hands the turn's target.  checkParentTask_JEDI's ``parent={}`` holds a task's id as its
+    child's parent (columns jediTaskID and parent_tid): a run with the key there is the child's turn, not the row's.
+    None where none is."""
+    for lt, t in turn_runs(owner):
+        rel, _, qual = str(t.callee).partition("::")
+        callee = f"{rel}::{qual.rpartition('.')[2]}"
+        if not of_mover(run, callee) or run.token.partition(" <")[0] != callee.split("::")[-1]:
+            continue
+        for start in getattr(R._prints_of(callee, [t.run]), "runs", None) or []:
+            if getattr(start, "line", None) != t.run:
+                continue
+            values = _mark_values(run.token, start.mark)
+            holes = list(start.key or [])
+            if values is None or len(values) != len(holes):
+                continue
+            handed = set((t.keys or {}).keys())
+            for hole, value in zip(holes, values, strict=True):
+                columns = {str(c).partition(".")[2] for c in hole.columns or []}
+                if (value == key and columns and columns <= set(key_columns)
+                        and str(getattr(hole, "parameter", "")).rpartition(".")[2] in handed):
+                    return lt, t
+    return None
+
+
+def _mark_values(token: str, mark: str) -> list[str] | None:
+    """The values *token* holds in the holes of *mark*, in order (``rerun.mark_values``)."""
+    parts = mark.split("{}")
+    m = re.search("(.+?)".join(re.escape(p) for p in parts) + r"\s*>?\s*$", token)
+    return [v.strip() for v in m.groups()] if m and len(parts) > 1 else None
+
+
+def turn_notes(owner: str) -> str:
+    """P82: what the map says of *owner*'s pass beside its turn -- where its list's time is printed (a read site's
+    ``timed_by``: 4663 'start' before the select at 4695, nothing on the database or I/O between) and which of its
+    writes may wait for another transaction's lock on the row, inside which transaction (``MapFragment.transactions``:
+    4729's UPDATE, no NOWAIT, in one transaction from 4694 to 4749)."""
+    fragment = mapdump.fragment()
+    out = []
+    for rs in getattr(fragment, "read_sites", None) or []:
+        if R.named(rs.owner) == R.named(owner):
+            for tb in getattr(rs, "timed_by", None) or []:
+                out.append(f"its list's time printed at {tb.line} ({tb.where} the select at {rs.anchor.line_start}, the "
+                           "map's timed_by)")
+    for tx in getattr(fragment, "transactions", None) or []:
+        if R.named(tx.owner) != R.named(owner):
+            continue
+        waits = [r for r in tx.runs or [] if getattr(r, "lock", "") == "wait"]
+        for r in waits:
+            out.append(f"its {r.verb} at {r.line} may wait for another transaction's lock on the row, inside one "
+                       f"transaction from {list(r.begins)} to {list(r.ends)} (the map's transactions)")
+    return ("; " + "; ".join(out)) if out else ""
 
 
 @dataclass
@@ -2636,6 +2733,7 @@ def judge(
     called_at: Callable[[R.Function, Candidate], list[str]] | None = None,
     holds_write: bool = False,
     keeps: CH.Keeps | None = None,
+    key: str = "",
 ) -> Judgement:
     """*called_at* says where a function calls on, by the map, into a candidate's function: the ``file:line`` of every
     call from which it goes on there.  Given it, and no *question_run*, runs of the key in several logs are read as
@@ -2663,7 +2761,8 @@ def judge(
                 stretch = before_stretch(window, c.row_after) if window is not None and c.row_after is not None else None
                 found = [r for r in logs[name] if window is None or spans(r, window) or (stretch and spans(r, stretch))]
                 if found and window is not None:
-                    found, dropped = passes_at(c, found, window, logs, mode, called_at)
+                    found, dropped = passes_at(c, found, window, logs, mode, called_at, key=key,
+                                               key_columns=frozenset(env.keys) if env is not None else frozenset())
                     if not found:
                         reasons.append(f"{name}: no pass of the key at {window}: {'; '.join(dropped)}")
                         continue
