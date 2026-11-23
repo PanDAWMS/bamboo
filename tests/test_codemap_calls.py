@@ -1337,6 +1337,45 @@ def test_a_route_handing_a_value_not_known_names_no_value_of_the_bind_it_fills(t
     assert constant.restricts == ["JEDI_Tasks.prodSourceLabel=user"]
 
 
+def test_a_bind_written_again_with_a_value_not_settled_restricts_the_rows_to_no_value(tmp_path):
+    """``getOutputFiles_JEDI`` binds ``:type1`` to ``'output'``, then under its flags to ``'trn_' + varMap[':type1']``
+    and the like: the rows are not ``output`` ones alone, and the literal is not every value of the bind.  A bind
+    written again with another literal restricts the rows to both."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def outputs(cur, merging):\n"
+        "    varMap = {}\n"
+        "    varMap[':type'] = 'output'\n"
+        "    if merging:\n"
+        "        varMap[':type'] = 'trn_' + varMap[':type']\n"
+        "    sql = 'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE type=:type'\n"
+        "    cur.execute(sql, varMap)\n"
+        "\n"
+        "def statuses(cur, late):\n"
+        "    varMap = {}\n"
+        "    varMap[':status'] = 'ready'\n"
+        "    if late:\n"
+        "        varMap[':status'] = 'pending'\n"
+        "    sql = 'SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:status'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    roots = _tree(tmp_path, db=db)
+    modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    by_owner = {owner.rsplit("::", 1)[-1]: statement for (owner, _line), statement in side.statements.items()}
+    assert sorted(by_owner["outputs"].restricts) == []
+    assert sorted(by_owner["statuses"].restricts) == [("JEDI_Tasks.status", "pending"), ("JEDI_Tasks.status", "ready")]
+
+
 def test_a_call_placed_nowhere_is_on_no_route_naming_a_placed_call_past_it(tmp_path):
     """``getConfigValue`` is reached through ``TaskBuffer.getConfigValue``, and calls by either name on an object of no
     known class are placed nowhere: neither function's calls are all known.  Those calls are not the route through a

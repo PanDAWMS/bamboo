@@ -3284,6 +3284,11 @@ class _CallReading:
         self.consults |= other.consults
 
 
+#: A bind's write the reading settles to no value (``'trn_' + varMap[':type1']``): a value not known, handed through
+#: no call, so on every route.
+_UNSETTLED = values.Handed("", unknown=True)
+
+
 def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str], missed: bool = False) -> bool:
     """Whether a value handed through the calls *via* reaches the statement along the route *chain*.
 
@@ -4087,7 +4092,11 @@ def read_side(
         and none the same way where one of them is not known:
         ``prepareTasksToBeFinished_JEDI`` fills ``:prodSourceLabel`` with the
         label handed or else ``'managed'``, and a route handing a label read
-        at run time is no route restricting the rows to ``'managed'``.
+        at run time is no route restricting the rows to ``'managed'``.  A write
+        the reading settles to no value is one not known the same way, on
+        every route: ``getOutputFiles_JEDI`` binds ``:type1`` to ``'output'``
+        and then, under its flags, to ``'trn_' + varMap[':type1']`` and the
+        like, and its rows are not ``output`` ones alone.
         """
         held = settled.get((id(run), key, file))
         if held is None or held[0] is not run:
@@ -4103,7 +4112,7 @@ def read_side(
                 at_file = file
                 if where is not func and calls is not None:
                     at_file = calls.types.file_of(where) or file
-                found.extend((bind.site, one) for one in settle(bind.value, where, at_file))
+                found.extend((bind.site, one) for one in settle(bind.value, where, at_file) or [_UNSETTLED])
             held = settled[(id(run), key, file)] = (run, found)
         chain = routing["chain"]
         if chain is None:
