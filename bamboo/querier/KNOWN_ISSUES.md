@@ -2677,6 +2677,15 @@ machine), the stay's 5 rounds (09:25 .. 13:25) as W10-d counts, each running no 
 "one exit every pass took" to S3, a guard false against every arm and none shown (W10-d's taskBroken / taskToFinish
 tests are the next reading).
 
+*Changed (P14 on the map's L, 2026-11-23, walk W6-c; the investigator's u2 NT-throttled-late 2):* P53's end now says
+the tests on the way to the call each pass made after its keyed print, as the map writes that call's path condition
+(ReachCall.conditions, the map's L, f9f9f10; `Rerun._call_conditions`, call-runs-under): doForPreStaging's
+throttleTask_JEDI at 182 runs only where `userTotal > maxSize`, the task is not in `thrUserTasks` for its user and
+type, the lock was taken and the type is in `userDict`.  Every pass called it, so every pass found the task outside
+the throttled list getThrottledUsersTasks_JEDI returned, which no pass prints; why is the next reading (a hand walk
+first).  L was asked for P19 and landed on 2026-11-22; until now no querier function read it.  Measured (q4h vs q4g,
+NT-throttled-late, the one case reaching P53's end, x20gs): its END gains the clause; nothing else moves.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's

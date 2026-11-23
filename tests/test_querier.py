@@ -24549,8 +24549,9 @@ def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_valu
     """P53's rest (rerun._rewrote_observed; the investigator's u6 NT-throttled-late 4): AtlasAnalWatchDog's
     doForPreStaging prints ``action=throttle_... jediTaskID={taskID}`` at 180 and calls throttleTask_JEDI(taskID, ...)
     at 182, which S1 reads as writing only 'throttled'.  Every pass that ran no arm and printed such a row for the key,
-    the call handing the key's name right after it, kept the value: the branch ends.  A pass printing the row for
-    another key only, or one with a call between that may leave, is not so read."""
+    the call handing the key's name right after it, kept the value: the branch ends, saying the tests on the way to
+    that call as the map writes its path condition (L, ReachCall.conditions).  A pass printing the row for another key
+    only, or one with a call between that may leave, is not so read."""
     corpus = _corpus(tmp_path)
     (corpus / "pandajedi" / "d.py").write_text(_REWROTE)
     lines = _REWROTE.splitlines()
@@ -24573,7 +24574,9 @@ def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_valu
         from bamboo.querier.records import read_log, runs_for
 
         R.ROWS_FROM = "walk"
-        rerun.mapdump = N(fragment=lambda: N())
+        # the map's L: the throttle call's path condition (ReachCall.conditions, one CallWay per line)
+        way = N(line=THROTTLE, path_condition=["total > limit", "taskID not in held"])
+        rerun.mapdump = N(fragment=lambda: N(reach_graph=[N(owner="pandajedi/d.py::run", calls=[N(conditions=[way])])]))
         run = lambda name: runs_for(read_log(name), "M")[0]
         got = {}
         for func, name, calls in (("run", "kept.log", [THROTTLE]), ("run", "other.log", [THROTTLE]),
@@ -24595,7 +24598,9 @@ def test_p53_a_pass_that_handed_the_key_at_once_to_a_writer_of_the_observed_valu
     assert kept is True and len(ends) == 1, got
     assert ends[0] == (f"every pass (1) of run ran none of its arms, and on the key printed {printed} and then called "
                        f"throttleTask_JEDI at {throttle}, which writes only 'throttled' (S1): it kept the "
-                       "value, or its call refused the row; why it took that way is not read here"), ends
+                       f"value, or its call refused the row; the call at {throttle} runs only where each of these holds "
+                       "(the map's ReachCall.conditions): `total > limit`, `taskID not in held`; why it took that way is "
+                       "not read here"), ends
     assert got["run other.log"] == [False, []], got
     assert got["checked kept.log"] == [False, []], got
 

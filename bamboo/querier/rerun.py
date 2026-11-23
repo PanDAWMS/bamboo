@@ -15911,11 +15911,31 @@ class Rerun:
         for n, (line, call, callees, span) in enumerate(found, 1):
             self.say(f"  pass {n}: printed {line} with the key ({span}), then called {callees} at {call}")
         why = self._turn_reasons(fn, [(run, got[0]) for run, got in zip(q.passes, found, strict=True)])
+        call_lines = sorted({f[1] for f in found})
         self.end(T.Said("rewrote-the-observed-value", {
             "fn_name": fn.shown, "n": len(found), "rows": sorted({f[0] for f in found}),
-            "calls": sorted({f[1] for f in found}), "callees": sorted({c for f in found for c in f[2]}),
-            "observed": getattr(args, "observed", ""), "why": why or T.Said("why-the-way-not-read")}))
+            "calls": call_lines, "callees": sorted({c for f in found for c in f[2]}),
+            "observed": getattr(args, "observed", ""), "under": self._call_conditions(fn, call_lines),
+            "why": why or T.Said("why-the-way-not-read")}))
         return True
+
+    def _call_conditions(self, fn: R.Function, calls: list[int]) -> T.Said | str:
+        """P14 (walk W6-c; the map's L, ReachCall.conditions): the tests each pass met on its way to the call it made
+        after its keyed print, as the map writes the call's path condition -- doForPreStaging's throttleTask_JEDI at
+        182 runs only where ``userTotal > maxSize`` and the task is not in ``thrUserTasks`` for its user and type, the
+        lock taken and the type in ``userDict``.  Empty where the passes made more than one call, or the map gives the
+        call not one way."""
+        node = getattr(fn, "node", None)
+        if len(calls) != 1 or node is None:
+            return ""
+        owner = f"{fn.rel}::{pathcond.qualified_name(node)}"
+        reach = next((n for n in getattr(mapdump.fragment(), "reach_graph", None) or []
+                      if _bare(str(getattr(n, "owner", ""))) == _bare(owner)), None)
+        ways = [w for c in getattr(reach, "calls", None) or [] for w in getattr(c, "conditions", None) or []
+                if w.line == calls[0]]
+        if len(ways) != 1 or not ways[0].path_condition:
+            return ""
+        return T.Said("call-runs-under", {"line": calls[0], "conditions": [f"`{c}`" for c in ways[0].path_condition]})
 
     def _turn_reasons(self, fn: R.Function, passes: list[tuple[Any, int]]) -> T.Said | None:
         """P14 (u2 NT-throttled-late 2, walk W6-c; the map's AE, exit_keeps turns, loop_targets): why each pass took the
