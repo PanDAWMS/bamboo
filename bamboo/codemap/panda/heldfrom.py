@@ -1696,6 +1696,7 @@ class _Reader:
         self.constants = Constants(calls)
         self._statuses_at: dict[int, dict[str, Any]] = {}
         self._known_in: dict[int, dict[str, Any]] = {}
+        self._flag_walks: dict[tuple, dict[int, dict[str, Any]]] = {}
         self._route_calls: dict[tuple, Optional[tuple]] = {}
         self._after_changes: dict[tuple, list] = {}
         self._cursor_fields: dict[int, set[str]] = {}
@@ -3319,9 +3320,11 @@ class _Reader:
         statuses are read by value (:class:`constvalues.Constants`: two spellings of one constant are one value, one
         not read to a value decides nothing), the tests as :func:`pathcond.ruled_out_on` reads them -- an ``if``
         holding *point*, an ``if`` before it that leaves, no binding of the status name between --, the constants
-        they read put by their texts (:meth:`_known`).  As :meth:`_at_call` leaves out what a call's constants rule
-        out in its callee, nothing is said of it; each is counted (:attr:`status_ruled`).  A test of a flag set under
-        one of the status is not read."""
+        they read put by their texts (:meth:`_known`) -- and, where a test on the way to *point* reads one of the
+        function's flags, the flag's value there given the status (:meth:`_flag_known`): 779's ``goForward = False``
+        under ``if tmpStat != Interaction.SC_SUCCEEDED:`` keeps 818's ``readyToSubmitJob = True`` from running, and 829's
+        ``if readyToSubmitJob:`` the read at 845.  As :meth:`_at_call` leaves out what a call's constants rule out in its
+        callee, nothing is said of it; each is counted (:attr:`status_ruled`)."""
         statuses = self._statuses(site, file, func, selves)
         if not statuses:
             return ways
@@ -3343,9 +3346,42 @@ class _Reader:
             if pathcond.ruled_out_on(point, func, probe, value, known):
                 self.status_ruled["left out"].add(mark)
                 continue
+            flagged = self._flag_known(name, point, site, func, status, value, known)
+            # ruled_out_on reads known as holding at every test on the way: a flag is in it only with one value at
+            # every guard of point that reads it (_flag_known).
+            if flagged and pathcond.ruled_out_on(point, func, probe, value, {**known, **flagged}):
+                self.status_ruled["left out by a flag"].add(mark)
+                continue
             self.status_ruled["a constant status the read may run with"].add(mark)
             kept.append(way)
         return kept
+
+    def _flag_known(
+        self, name: str, point: ast.AST, site: ast.AST, func: ast.AST, status: str, value: Any, known: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The flags of *func* (:func:`pathcond.flags_of`) the guards of *point* read, each with the one value it holds
+        at every one of them that reads it, the walk from *site* given *status* holding *value*
+        (:func:`pathcond.flag_values`, ended where *name* is bound again); none of a flag with two values or one not
+        known."""
+        guards = pathcond.guards(point, func)
+        flags = pathcond.flags_of(func)
+        reads = {
+            id(guard.test): {one.id for one in walk(guard.test) if isinstance(one, ast.Name)} & flags
+            for guard in guards
+        }
+        if not any(reads.values()):
+            return {}
+        key = (id(site), name, id(value))
+        tests = self._flag_walks.get(key)
+        if tests is None:
+            stops = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+            tests = self._flag_walks[key] = pathcond.flag_values(func, site, {status: value}, known, stops)  # type: ignore[arg-type]
+        found: dict[str, Any] = {}
+        for flag in set().union(*reads.values()):
+            seen = [tests[test].get(flag, pathcond.FLAG_UNKNOWN) for test, read in reads.items() if flag in read and test in tests]
+            if seen and all(one is not pathcond.FLAG_UNKNOWN and one == seen[0] for one in seen):
+                found[flag] = seen[0]
+        return found
 
     def _statuses(self, site: ast.AST, file: str, func: ast.AST, selves: _Selves = ()) -> dict[str, Any]:
         """``file:line`` of each return of the call *site* unpacks into a status name first, with its status -- the

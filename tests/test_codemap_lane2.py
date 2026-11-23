@@ -2553,6 +2553,53 @@ class JobGeneratorThread:
             return
         unresolved = pandaJobs
 
+    def doSetup(self, taskSpec, pandaJobs):
+        if taskSpec:
+            return Interaction.SC_FAILED
+        return Interaction.SC_SUCCEEDED
+
+    def runImpl(self, inputList, flag):
+        for taskSpec in inputList:
+            readyToSubmitJob = False
+            goForward = True
+            if not taskSpec:
+                goForward = False
+            if goForward:
+                try:
+                    tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+                except Exception:
+                    tmpStat = Interaction.SC_FAILED
+                if tmpStat != Interaction.SC_SUCCEEDED:
+                    goForward = False
+                elif not pandaJobs:
+                    goForward = False
+            if goForward:
+                tmpStat = self.doSetup(taskSpec, pandaJobs)
+                if tmpStat != Interaction.SC_SUCCEEDED:
+                    taskSpec = None
+                else:
+                    readyToSubmitJob = True
+            if readyToSubmitJob:
+                submitted = pandaJobs
+
+    def runAgain(self, inputList, flag):
+        for taskSpec in inputList:
+            readyToSubmitJob = False
+            goForward = True
+            if goForward:
+                try:
+                    tmpStat, pandaJobs, datasetToRegister = self.doGenerate(taskSpec, flag)
+                except Exception:
+                    tmpStat = Interaction.SC_FAILED
+                if tmpStat != Interaction.SC_SUCCEEDED:
+                    goForward = False
+                if flag:
+                    goForward = True
+            if goForward:
+                readyToSubmitJob = True
+            if readyToSubmitJob:
+                again = pandaJobs
+
 
 Interaction.installSC(JobGeneratorThread)
 """,
@@ -2567,7 +2614,8 @@ def test_a_callee_s_return_whose_status_the_caller_s_test_rules_out_is_left_out_
     value as ``Interaction.SC_FAILED``; past ``if tmpStat != self.SC_FAILED: return`` the failures' alone, a spelling
     not being a value.  A return whose status is not read (``self.compute()``) is never left out, nor a way that may
     have left by it as well as by a failure.  A test of a flag set under one of the status (779's ``goForward``) rules
-    nothing out here, nor a constant the corpus does not bind (``self.SC_UNKNOWN``)."""
+    them out through the flag's value there; a constant the corpus does not bind (``self.SC_UNKNOWN``) rules nothing
+    out."""
     reader, _calls, trees, stack = _packed_reader(tmp_path, _STATUS)
     rel = "pandaserver/jediorder/JobGenerator.py"
     try:
@@ -2588,7 +2636,9 @@ def test_a_callee_s_return_whose_status_the_caller_s_test_rules_out_is_left_out_
         ruled = {kind: len(marks) for kind, marks in reader.status_ruled.items()}
         lines = _STATUS[rel].splitlines()
         failures = {str(number) for number, text in enumerate(lines, 1) if text.strip() == "return failedRet"}
-        (success,) = [str(number) for number, text in enumerate(lines, 1) if "return Interaction.SC_SUCCEEDED" in text]
+        (success,) = [
+            str(number) for number, text in enumerate(lines, 1) if "return Interaction.SC_SUCCEEDED, jobSpecList" in text
+        ]
         (unread,) = [str(number) for number, text in enumerate(lines, 1) if "return self.compute()" in text]
         # A way that may have left by a failure or by the unread return, past `continue` on a failure: kept.
         direct = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "direct")
@@ -2605,6 +2655,125 @@ def test_a_callee_s_return_whose_status_the_caller_s_test_rules_out_is_left_out_
     assert kept == [both]
     assert said["direct"] == said["bySelf"] == {success, unread}
     assert said["failedOnly"] == failures | {unread}
-    assert said["flagged"] >= failures | {success, unread}
+    # 779's flag: goForward is False past the status test on every way a failure comes by (the walk, R4b).
+    assert said["flagged"] & (failures | {success, unread}) == {success, unread}
     assert said["unresolved"] >= failures | {success, unread}
     assert ruled["left out"] == 11 + 11 + 1
+
+
+def test_a_flag_set_under_a_test_of_the_status_rules_the_failure_returns_out_through_the_flag(tmp_path):
+    """P43's shape (JobGenerator.runImpl): 630 / 632 set readyToSubmitJob and goForward at the turn's top; 779's ``if
+    tmpStat != Interaction.SC_SUCCEEDED:`` sets goForward False (784); 799's ``if goForward:`` holds 802's tmpStat bound
+    again and 818's ``readyToSubmitJob = True``; 829's ``if readyToSubmitJob:`` holds the read at 845.  With doGenerate's
+    status a failure the walk (pathcond.flag_values) finds readyToSubmitJob False at 829 on every way: the failure
+    returns are left out.  Where a way past the status test sets the flag True again (runAgain), nothing is."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path, _STATUS)
+    rel = "pandaserver/jediorder/JobGenerator.py"
+    try:
+        said = {}
+        for name in ("submitted", "again"):
+            (statement,) = [
+                node
+                for node in ast.walk(trees[rel])
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
+            ]
+            func = next(one for one in heldfrom.pathcond.ancestors(statement) if isinstance(one, ast.FunctionDef))
+            said[name] = {
+                place.rpartition(":")[2]
+                for one in reader.read(statement.value, statement, rel, func)
+                for place in one.chosen
+                if place.startswith(rel)
+            }
+        flagged = len(reader.status_ruled["left out by a flag"])
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    lines = _STATUS[rel].splitlines()
+    failures = {str(number) for number, text in enumerate(lines, 1) if text.strip() == "return failedRet"}
+    (success,) = [str(number) for number, text in enumerate(lines, 1) if "return Interaction.SC_SUCCEEDED, jobSpecList" in text]
+    (unread,) = [str(number) for number, text in enumerate(lines, 1) if "return self.compute()" in text]
+    returns = failures | {success, unread}
+    assert said["submitted"] & returns == {success, unread}
+    assert said["again"] & returns == returns
+    assert flagged == 11
+
+
+def test_flag_values_walks_only_the_arms_the_known_values_leave():
+    """pathcond.flag_values from the unpacking with ``s`` failing: ``ok`` is False at ``if ok:`` on every way (779's
+    ``else`` is not taken); with ``s`` unknown it is not known there; a flag no test reads is not walked; ``s`` bound
+    again is no longer known."""
+    from bamboo.codemap import pathcond
+
+    tree = ast.parse(
+        "def f(items):\n"
+        "    for item in items:\n"
+        "        ok = True\n"
+        "        count = 0\n"
+        "        s, value = g(item)\n"
+        "        if s != 0:\n"
+        "            ok = False\n"
+        "        s = h()\n"
+        "        if ok:\n"
+        "            use(value)\n"
+        "        if s:\n"
+        "            pass\n"
+    )
+    attach_parents(tree)
+    func = tree.body[0]
+    loop = func.body[0]
+    start, test_ok, test_s = loop.body[2], loop.body[5].test, loop.body[6].test
+    assert pathcond.flags_of(func) == {"ok"}
+    failed = pathcond.flag_values(func, start, {"s": 1})
+    assert failed[id(test_ok)]["ok"] is False
+    assert failed[id(test_s)]["s"] is pathcond.FLAG_UNKNOWN
+    unknown = pathcond.flag_values(func, start, {"s": pathcond.FLAG_UNKNOWN})
+    assert unknown[id(test_ok)]["ok"] is pathcond.FLAG_UNKNOWN
+
+
+def test_flag_values_reads_a_case_body_a_finally_left_by_a_jump_and_no_flag_a_nested_function_binds():
+    """A flag a ``case`` sets is walked (the case bodies and the way past them all), so ``ok`` is not False at ``if
+    ok:``; a ``break`` leaving a ``try`` whose ``finally`` sets the flag leaves it unknown; a name a nested function
+    binds (``nonlocal``) is no flag."""
+    from bamboo.codemap import pathcond
+
+    tree = ast.parse(
+        "def f(items, kind):\n"
+        "    ok = True\n"
+        "    s, value = g()\n"
+        "    if s != 0:\n"
+        "        ok = False\n"
+        "    match kind:\n"
+        "        case 'x':\n"
+        "            ok = True\n"
+        "    if ok:\n"
+        "        use(value)\n"
+        "\n"
+        "def h(items):\n"
+        "    ok = True\n"
+        "    s, value = g()\n"
+        "    if s != 0:\n"
+        "        ok = False\n"
+        "    while True:\n"
+        "        try:\n"
+        "            break\n"
+        "        finally:\n"
+        "            ok = True\n"
+        "    if ok:\n"
+        "        use(value)\n"
+        "\n"
+        "def k(items):\n"
+        "    ok = True\n"
+        "    def reset():\n"
+        "        nonlocal ok\n"
+        "        ok = True\n"
+        "    if ok:\n"
+        "        reset()\n"
+    )
+    attach_parents(tree)
+    f, h, k = tree.body
+    test_f = f.body[4].test
+    test_h = h.body[4].test
+    assert pathcond.flag_values(f, f.body[1], {"s": 1})[id(test_f)]["ok"] is pathcond.FLAG_UNKNOWN
+    assert pathcond.flag_values(h, h.body[1], {"s": 1})[id(test_h)]["ok"] is pathcond.FLAG_UNKNOWN
+    assert "ok" not in pathcond.flags_of(k)
