@@ -4638,6 +4638,17 @@ class HeldSource(KeySource):
     """Where one way a :class:`GuardFrom` or :class:`ParameterFrom` reads ends: a :class:`KeySource`, its *kind* one
     of :data:`HELD_KINDS` and its *line* where the way ends, with what the way went through on the way to the read."""
 
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For a way that a change puts into a container, ending at an object a call of the corpus fills from one "
+            "statement's rows: the value the change's function handed to pick those rows, as :attr:`WriteFrom.row_keys` "
+            "says it of an arm's object, with that value's own *sources*.  ``ActivatorThr.run`` appends each job "
+            "``peekJobs(ids)`` gives to the ``actJobs`` it hands ``activateJobs``: the job's row is picked by an "
+            "element of ``ids``, which is ``self.ids``, the rows of ``lockJobsForActivator``'s select."
+        ),
+    )
+
     aggregate: Optional[RowAggregate] = Field(
         default=None,
         description=(
@@ -8554,6 +8565,20 @@ class RowKeyTie(BaseModel):
     )
     at: str = Field(description="``file:line`` of the call in the arm's function, where *expression* holds the value.")
     sites: list[str] = Field(default_factory=list, description="The read sites whose rows fill the object, by name.")
+    sources: list[KeySource] = Field(
+        default_factory=list,
+        description=(
+            "On a :attr:`HeldSource.row_keys` tie: where *expression*'s value comes from, its ways read at *at* and on "
+            "through the records as :attr:`KeyFrom.sources` are for a tie (a field bound once to its binding, a "
+            "parameter of it to its callers, an element of a container made empty to what its changes put): "
+            "``ActivatorThr.run``'s ``ids`` ends at the rows of ``lockJobsForActivator``'s select.  Empty where a "
+            "way ends where no reader takes it, and on a :class:`WriteFrom`'s ties, whose :class:`KeyFrom` says it."
+        ),
+    )
+    through: list[str] = Field(
+        default_factory=list,
+        description="The fields those ways went through (``datasetManager.py::main.ActivatorThr.ids``), as :attr:`KeyFrom.tied_through`.",
+    )
 
 
 class GivenField(BaseModel):

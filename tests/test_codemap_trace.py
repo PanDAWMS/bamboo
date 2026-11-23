@@ -2776,6 +2776,25 @@ def f(job, a, b):
     assert said == {"f'ret={True}'": [(3, [])], "f'ret={False}'": [(5, [5, 7])]}
 
 
+def test_a_container_made_empty_and_filled_before_its_print_keeps_its_name_in_the_hole(tmp_path):
+    """worker_module's ``getCommands``: ``command_ids = []``, appended to in a loop, then printed as
+    ``f"command_ids {command_ids}"``.  The literal is not what prints; the hole keeps the name, so a reader of the
+    name reads what was put into it.  A constant still writes out: ``retVal = True`` prints ``ret={True}``."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+def f(job, rows):
+    job.status = "x"
+    command_ids = []
+    for row in rows:
+        command_ids.append(row[0])
+    logger.debug(f"command_ids {command_ids}")
+''',
+    )
+    said = [(row.text, [hole.expression for hole in row.holes]) for row in _rows_at(roots, 6)]
+    assert said == [("f'command_ids {command_ids}'", ["command_ids"])]
+
+
 def test_a_message_built_with_plus_is_written_out(tmp_path):
     """154 lines of the corpus print ``a + b``, and every one was refused."""
     roots = _tree(

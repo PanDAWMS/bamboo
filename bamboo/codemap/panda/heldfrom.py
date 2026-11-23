@@ -4522,6 +4522,49 @@ def _tied_keys(
             record.tied_through += [name for name in fields if name not in record.tied_through]
 
 
+def _put_ties(
+    records: list,
+    trees: dict[str, ast.AST],
+    terms: dict[tuple[str, int], dict[str, tuple[str, str]]],
+    handing: dict[tuple[str, str], Optional[ParameterFrom]],
+    calls: Calls,
+    reader: "_Reader",
+) -> None:
+    """:attr:`HeldSource.row_keys` of each way a change on a record's way puts into a container, where it ends at an
+    object a call fills from one statement's rows: the tie :func:`_row_keys` reads in the function the change is in,
+    and the tie's value read on as :func:`_tied_keys` reads a KeyFrom's (:func:`_tie_ends`) -- its *sources* where
+    every way ends where a reader takes it."""
+    for record in records:
+        for source in record.sources:
+            for change in source.changes:
+                file, _, line = change.at.rpartition(":")
+                tree = trees.get(file)
+                func = _innermost_function(tree, int(line)) if tree is not None and line.isdigit() else None
+                if func is None:
+                    continue
+                for put in change.value:
+                    if put.kind != KEY_OBJECT or put.row_keys:
+                        continue
+                    nodes: dict[str, tuple[ast.expr, ast.Call]] = {}
+                    ties = _row_keys([put], [], file, func, terms, handing, calls, nodes)
+                    for tie in ties:
+                        value, call = nodes[tie.column]
+                        ways, stops = _said(reader._safely(value, call, file, func))
+                        if stops:
+                            continue
+                        rest: tuple[str, ...] = ("[*]",) if tie.element else ()
+                        reader.queue(ways, rest)
+                        reader.settle()
+                        ends = _tie_ends(reader, ways, rest, (), frozenset())
+                        if ends is None:
+                            continue
+                        for made, fields in ends:
+                            if made not in tie.sources:
+                                tie.sources.append(made)
+                            tie.through += [name for name in fields if name not in tie.through]
+                    put.row_keys = ties
+
+
 #: The kinds a :class:`KeyFrom`'s source may end at, a reader taking it from there.
 _TIE_ENDS = (KEY_ROWS, KEY_PARAMETER, KEY_SELF_FIELD, KEY_CONSTANT, KEY_SEQUENCE)
 
@@ -5173,6 +5216,9 @@ def guard_froms(
             bound_in = _function_at(tree, method, int(number)) if tree is not None and number.isdigit() else None
             if binding.how == FIELD_ASSIGN and binding.sources and bound_in is not None:
                 binding.row_keys = _row_keys(binding.sources, binding.stops, where, bound_in, terms, handing, calls)
+    # And of each object a change puts into a container on a way: the row it was picked by, read in the change's
+    # function -- the jobs ``ActivatorThr.run`` appends and hands ``activateJobs``.
+    _put_ties([*found.values(), *list(reader.parameters.values())], trees, terms, handing, calls, reader)
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()

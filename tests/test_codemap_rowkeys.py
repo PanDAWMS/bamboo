@@ -134,6 +134,11 @@ class DBProxy:
             varMap[":name"] = dataset.name
             self.cur.execute("UPDATE ATLAS_PANDA.Datasets SET status=:status WHERE name=:name", varMap)
 
+    def activateJob(self, job):
+        job.jobStatus = "activated"  # ACT_ARM
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID", varMap)
+
     def setStatus(self, pandaID, status):
         varMap = {}
         varMap[":PandaID"] = pandaID
@@ -173,6 +178,10 @@ class TaskBuffer:
     def updateJobs(self, jobs):
         for job in jobs:
             self.proxy.setStatus(job.PandaID, job.jobStatus)
+
+    def activateJobs(self, jobs):
+        for job in jobs:
+            self.proxy.activateJob(job)
 
     def queryDatasetWithMap(self, map):
         ret = self.proxy.queryDatasetWithMap(map)
@@ -344,6 +353,22 @@ def lookup(taskBuffer: TaskBuffer, dataset):
     return Lookup(taskBuffer).by_vuid("v1", dataset)  # L_LAST
 
 
+class Activator:
+    def __init__(self, taskBuffer: TaskBuffer, ids):
+        self.taskBuffer = taskBuffer
+        self.ids = ids
+
+    def run(self):
+        ids = self.ids
+        jobs = self.taskBuffer.peekJobs(ids)  # A_CALL
+        actJobs = []
+        for job in jobs:
+            if job is None:
+                continue
+            actJobs.append(job)  # A_PUT
+        self.taskBuffer.activateJobs(actJobs)
+
+
 def main(taskBuffer: TaskBuffer):
     for ii in range(10):
         ret, res = taskBuffer.lockJobsForFinisher(200)
@@ -351,6 +376,8 @@ def main(taskBuffer: TaskBuffer):
             break
         thr = Finisher(taskBuffer, res)
         thr.run()
+        act = Activator(taskBuffer, res)
+        act.run()
 """
 
 FILES = {"spec": SPEC, "proxy": PROXY, "buffer": BUFFER, "watcher": WATCHER}
@@ -363,6 +390,7 @@ ARMS = [
     ("watcher", "Adder.process", "AD_ARM", "JobSpec.jobStatus"),
     ("watcher", "Renamer.process", "RN_ARM", "JobSpec.jobStatus"),
     ("watcher", "Finisher.run", "F_ARM", "JobSpec.jobStatus"),
+    ("proxy", "DBProxy.activateJob", "ACT_ARM", "JobSpec.jobStatus"),
     ("watcher", "Closer.run", "C_ARM", "DatasetSpec.status"),
 ]
 
@@ -631,6 +659,35 @@ def test_a_row_picked_by_an_element_of_a_handed_list_is_tied_to_the_list_and_key
     ]
     (branch,) = [one for junction in fragment.junctions for one in junction.branches if one.outcome == "F_ARM"]
     assert branch.must_names == []
+
+
+def test_an_object_a_change_puts_into_a_list_handed_on_is_tied_to_what_picked_its_row(tmp_path: Path) -> None:
+    """datasetManager's ``ActivatorThr.run``: it appends each job ``peekJobs(ids)`` gives to ``actJobs`` and hands the
+    list to ``activateJobs``, and ``activateJob`` writes the job.  The way ``activateJobs``' ``jobs`` takes is the
+    list made empty, the append putting the job: that job carries the tie ``Finisher``'s arm has -- an element of
+    ``ids`` at the call -- and the tie's value read on: ``self.ids``, bound once in ``__init__`` from the ``res`` of
+    ``lockJobsForFinisher``, the rows of its select."""
+    fragment = _built(tmp_path)
+    (peek,) = [one.name for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::peekJob"]
+    (lock,) = [one for one in fragment.read_sites if one.owner == f"{PACKAGE}/proxy.py::lockJobsForFinisher"]
+    (handed,) = [
+        one for one in fragment.parameter_froms if one.owner == f"{PACKAGE}/buffer.py::activateJobs" and one.parameter == "jobs"
+    ]
+    put_at = f"{PACKAGE}/watcher.py:{_line(WATCHER, 'A_PUT')}"
+    puts = [put for source in handed.sources for change in source.changes if change.at == put_at for put in change.value]
+    (job,) = [put for put in puts if put.kind == KEY_OBJECT]
+    assert job.name == "JobSpec"
+    assert [put.row_keys for put in puts if put.kind != KEY_OBJECT] == [[] for put in puts if put.kind != KEY_OBJECT]
+    (tie,) = job.row_keys
+    assert (tie.column, tie.expression, tie.element, tie.at, tie.sites) == (
+        "JobSpec.PandaID",
+        "ids",
+        True,
+        f"{PACKAGE}/watcher.py:{_line(WATCHER, 'A_CALL')}",
+        [peek],
+    )
+    assert [(one.kind, one.name, one.column) for one in tie.sources] == [(KEY_ROWS, lock.name, "jobsactive4.pandaid")]
+    assert tie.through == [f"{PACKAGE}/watcher.py::Activator.ids"]
 
 
 def test_a_row_picked_by_a_term_built_from_a_mapping_s_keys_is_tied_to_the_dict_display_s_value(tmp_path: Path) -> None:

@@ -1315,6 +1315,21 @@ _PRINTF_NUMBER = {"d": "d", "i": "d", "u": "d", "o": "o", "x": "x", "X": "X",
                   "e": "e", "E": "E", "f": "f", "F": "F", "g": "g", "G": "G"}
 
 
+def _empty_container(value: ast.expr) -> bool:
+    """Whether *value* makes an empty container: ``[]``, ``{}``, ``()``, ``set()``, ``list()``, ``dict()``."""
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("set", "list", "dict", "tuple")
+        and not value.args
+        and not value.keywords
+    )
+
+
 def _hole(value: ast.expr, spec: str = "", conversion: int = -1) -> ast.FormattedValue:
     """A hole holding *value*, as an f-string would write it."""
     return ast.FormattedValue(
@@ -3505,6 +3520,11 @@ class _Walk:
         # told is printed as before, its text then a hole, and the ``+=`` parts then each a row of their own.
         alone = not plain
         for value in plain:
+            if isinstance(expr, ast.Name) and _empty_container(value):
+                # ``command_ids = []`` then appended to before ``f"command_ids {command_ids}"``: the literal is not
+                # the value printed, and a reader of the name reads what was put into it -- the hole keeps the name.
+                ways.append([_hole(expr)])
+                continue
             found, why = self._message_ways(frame, value, value, depth + 1, seen)
             chains = _added_after(value, appended, at, spelled) if appended else [[]]
             joined = [
