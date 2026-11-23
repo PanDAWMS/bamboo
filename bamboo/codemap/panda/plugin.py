@@ -1120,6 +1120,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 parameters_added,
                 fields_added,
             )
+            # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
+            # route's statement's.
+            routed = heldfrom.route_runs(
+                fragment, {module.rel_path: module.tree for module in self._modules}, self._calls
+            )
+            logger.info(
+                "PandaCodeMapPlugin: route keys and run keys of the same expression: %s",
+                ", ".join(f"{why} {count}" for why, count in routed.most_common()),
+            )
             # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
             # keys: a turn's lines in another log.
             turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)

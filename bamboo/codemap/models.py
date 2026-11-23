@@ -2945,6 +2945,14 @@ class JoinPair(BaseModel):
     b_attr: str = ""
 
 
+class RouteRun(BaseModel):
+    """A run whose mark key holds a route key's value at the route's call (:attr:`RouteKey.runs`)."""
+
+    owner: str = Field(description="The function holding the run, as :attr:`FunctionPrintsNode.owner`.")
+    run: int = Field(description="The run's :attr:`RunStart.line`.")
+    key: int = Field(description="The key's place in :attr:`RunStart.key`.")
+
+
 class RouteKey(BaseModel):
     """What one route of calls hands for a term picking the statement's rows by one of its function's parameters
     (:attr:`CallReading.keys`): the value at the route's last call, where the values are written down."""
@@ -2988,6 +2996,19 @@ class RouteKey(BaseModel):
         ),
     )
     stops: list[KeyStop] = Field(default_factory=list, description="Each way of the value at *at* not read to its end.")
+    runs: list[RouteRun] = Field(
+        default_factory=list,
+        description=(
+            "Each run bound in the function holding *at* whose binding leads to the call there, a key of which is "
+            "*expression* as the mark spells it, nothing on a way between changing it -- the root bound again, the "
+            "chain or a part of it written, a setter of an attribute of it called on the root or handed it "
+            "(:class:`bamboo.codemap.setters.Setters`), a part of it handed to a call that may set the attribute "
+            "next in the chain: Activator.run's run at 65, key 1 ``self.dataset.name``, for activator.py:70's route "
+            "into updateInFilesReturnPandaIDs.  A setter is read one level down: one reached through a second call "
+            "is not read.  A run bound anew each turn counts only for a call in that loop's body; an object's run "
+            "(bound in ``__init__``) is not read here (:func:`bamboo.codemap.panda.heldfrom.route_runs`)."
+        ),
+    )
 
 
 #: Why a :class:`RouteKey` says no value.

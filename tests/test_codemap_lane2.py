@@ -2320,3 +2320,143 @@ def test_two_ways_differing_only_in_being_caught_are_one_source():
     way = heldfrom._Way("object", name="FileError", line=3, steps=(".lfn",))
     sources, _stops = heldfrom._said([way, way._replace(caught=True)])
     assert len(sources) == 1
+
+
+_ROUTED = {
+    "pandaserver/dataservice/activated.py": """\
+        def rename(dataset):
+            dataset.name = "renamed"
+
+
+        def look(dataset):
+            return dataset.name
+
+
+        class Activator:
+            def __init__(self, dataset, taskBuffer):
+                self.dataset = dataset
+                self.taskBuffer = taskBuffer
+
+            def run(self):
+                tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R1
+                ids = self.taskBuffer.update(self.dataset.name)  # C1
+
+            def changed(self):
+                tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R2
+                self.dataset.name = "other"
+                ids = self.taskBuffer.update(self.dataset.name)  # C2
+
+            def branch(self, flag):
+                if flag:
+                    tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R3
+                else:
+                    ids = self.taskBuffer.update(self.dataset.name)  # C3
+
+            def reloaded(self):
+                tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R4
+                self.reload()
+                ids = self.taskBuffer.update(self.dataset.name)  # C4
+
+            def handed(self):
+                tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R5
+                rename(self.dataset)
+                ids = self.taskBuffer.update(self.dataset.name)  # C5
+
+            def looked(self):
+                tmpLog = LogWrapper(_logger, f"run-{self.dataset.name}")  # R6
+                look(self.dataset)
+                ids = self.taskBuffer.update(self.dataset.name)  # C6
+
+            def turn(self, datasets):
+                for ds in datasets:  # L7
+                    ids = self.taskBuffer.update(ds.name)  # C7
+                    tmpLog = LogWrapper(_logger, f"run-{ds.name}")  # R7
+
+            def turnBefore(self, datasets):
+                for ds in datasets:  # L8
+                    tmpLog = LogWrapper(_logger, f"run-{ds.name}")  # R8
+                    ids = self.taskBuffer.update(ds.name)  # C8
+
+            def reload(self):
+                self.dataset = None
+        """,
+}
+
+
+def test_a_route_key_is_a_run_s_key_where_the_run_s_binding_leads_to_the_call_unchanged(tmp_path):
+    """Activator.run's run at 65 is keyed ``self.dataset.name``, and its route at 70 into
+    updateInFilesReturnPandaIDs hands the same: the route key holds the run's key.  Not where the chain is stored
+    between (changed()), where the run is bound in one branch and the call is in the other (branch()), where a
+    setter of a part of the chain is called between (reloaded(): ``self.reload()`` sets ``self.dataset``), or a
+    part is handed to a call that sets the next attribute (handed(): ``rename(self.dataset)``) -- but one that sets
+    none does not count (looked()).  A run bound after the call in its turn reaches the call only around the loop's
+    top, where the loop binds the key's root again (turn()); one bound before the call in its turn holds it
+    (turnBefore())."""
+    import textwrap
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import RouteKey, RunKey, RunStart
+
+    rel = "pandaserver/dataservice/activated.py"
+    marks = ("R1", "C1", "R2", "C2", "R3", "C3", "R4", "C4", "R5", "C5", "R6", "C6", "L7", "C7", "R7", "L8", "R8", "C8")
+    _reader, calls, trees, stack = _packed_reader(tmp_path, _ROUTED)
+    try:
+        lines = {
+            mark: number
+            for number, text in enumerate(textwrap.dedent(_ROUTED[rel]).splitlines(), 1)
+            for mark in marks
+            if f"# {mark}" in text
+        }
+
+        def node(name, run_mark, expression="self.dataset.name", per_turn_of=0):
+            owner = f"{rel}::Activator.{name}"
+            run = RunStart(
+                line=lines[run_mark], at=owner, logger="tmpLog", builder="LogWrapper", mark="run-{}",
+                key=[RunKey(expression=expression)], per_turn_of=per_turn_of,
+            )
+            return SimpleNamespace(owner=owner, runs=[run])
+
+        keys = {
+            mark: RouteKey(
+                column="FileSpec.dispatchDBlock",
+                expression="ds.name" if mark in ("C7", "C8") else "self.dataset.name",
+                at=f"{rel}:{lines[mark]}",
+            )
+            for mark in ("C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8")
+        }
+        fragment = SimpleNamespace(
+            function_prints=[
+                node("run", "R1"),
+                node("changed", "R2"),
+                node("branch", "R3"),
+                node("reloaded", "R4"),
+                node("handed", "R5"),
+                node("looked", "R6"),
+                node("turn", "R7", "ds.name", lines["L7"]),
+                node("turnBefore", "R8", "ds.name", lines["L8"]),
+            ],
+            read_sites=[SimpleNamespace(call_readings=[SimpleNamespace(keys=list(keys.values()))])],
+        )
+        said = heldfrom.route_runs(fragment, trees, calls)
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    linked = {mark: [(one.owner.rpartition(".")[2], one.run, one.key) for one in key.runs] for mark, key in keys.items()}
+    assert linked == {
+        "C1": [("run", lines["R1"], 0)],
+        "C2": [],
+        "C3": [],
+        "C4": [],
+        "C5": [],
+        "C6": [("looked", lines["R6"], 0)],
+        "C7": [],
+        "C8": [("turnBefore", lines["R8"], 0)],
+    }
+    assert said == {
+        "linked": 3,
+        "changed between": 2,
+        "the binding does not lead to the call": 1,
+        "changed between: a setter of a part": 1,
+        "changed between: a call handed a part": 1,
+    }

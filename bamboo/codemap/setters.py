@@ -62,12 +62,7 @@ class Setters:
                 placed = self.calls.callees(file, func, call)
             except Exception:  # noqa: BLE001 -- a call not placed: read as one that may set it
                 placed = None
-            if (
-                (placed is None or not placed.targets)
-                and isinstance(call.func, ast.Name)
-                and call.func.id in _SETTING_NONE
-                and not _shadowed(func, call.func.id)
-            ):
+            if (placed is None or not placed.targets) and setting_none(func, call):
                 continue
             if placed is None or not placed.targets or any(
                 attribute in self.sets(one.func) or "*" in self.sets(one.func) for one in placed.targets
@@ -94,6 +89,12 @@ class Setters:
                     names.add("*")
             self._setters[key] = frozenset(names)
         return self._setters[key]
+
+
+def setting_none(func: ast.AST, call: ast.Call) -> bool:
+    """Whether *call*, in *func*, calls a builtin that sets no attribute of what it is handed (:data:`_SETTING_NONE`),
+    by a name nothing binds there."""
+    return isinstance(call.func, ast.Name) and call.func.id in _SETTING_NONE and not _shadowed(func, call.func.id)
 
 
 def _shadowed(func: ast.AST, name: str) -> bool:

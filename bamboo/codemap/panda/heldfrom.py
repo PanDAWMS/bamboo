@@ -130,14 +130,17 @@ from bamboo.codemap.models import (
     ParameterFrom,
     ReadSiteNode,
     RouteKey,
+    RouteRun,
     RowAggregate,
     RowKeyTie,
+    RunStart,
     SetFrom,
     WriteFrom,
 )
 from bamboo.codemap.panda import changes as changes_mod
 from bamboo.codemap.panda import flow, specwrites, sqltext
 from bamboo.codemap.reaching import reaching
+from bamboo.codemap.setters import Setters, setting_none
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The classes ``self`` can be in the function a reading is in, where the call entering it says
@@ -6012,6 +6015,171 @@ def run_key_ways(
         )
         fragment.field_froms = sorted([*fragment.field_froms, *fields], key=lambda one: (one.owner, one.field))
     return found, len(parameters), len(fields)
+
+
+def route_runs(fragment: MapFragment, trees: dict[str, ast.AST], calls: Optional[Calls]) -> collections.Counter:
+    """Fill each :attr:`RouteKey.runs`: the runs whose mark key holds the route key's value at the route's call
+    (:class:`RouteRun`) -- Activator.run binds its run at 65 keyed ``self.dataset.name``, and its route at 70 into
+    updateInFilesReturnPandaIDs hands the same expression, nothing between changing it.  One rule: the run bound in
+    the function holding the call, its binding leading to the call (flow, not line order), a key of the same
+    expression; a run bound anew each turn only for a call in that loop's body; nothing on a way between the binding
+    and the call that may change the chain (:func:`_route_run_why`).  An object's run (bound in ``__init__``) is not
+    read: its binding and the call are in two functions.  Returns the count of each outcome."""
+    said: collections.Counter = collections.Counter()
+    if calls is None:
+        return said
+    setters = Setters(calls)
+    functions: dict[str, list[ast.AST]] = {}
+
+    def holding(file: str, line: int) -> tuple[Optional[ast.AST], Optional[ast.stmt]]:
+        tree = trees.get(file)
+        if tree is None:
+            return None, None
+        if file not in functions:
+            functions[file] = [one for one in walk(tree) if isinstance(one, _FUNCTIONS)]
+        func = _function_holding(functions[file], line)
+        return func, (_statement_holding(func, line) if func is not None else None)
+
+    by_function: dict[tuple[str, int], list[tuple[str, RunStart, ast.stmt]]] = collections.defaultdict(list)
+    for node in fragment.function_prints:
+        for run in node.runs:
+            file = run.at.partition("::")[0]
+            func, binding = holding(file, run.line)
+            if func is None or binding is None:
+                continue
+            by_function[(file, id(func))].append((node.owner, run, binding))
+    for site in fragment.read_sites:
+        for reading in site.call_readings:
+            for key in reading.keys:
+                if not key.expression or not key.at:
+                    continue
+                file, _sep, number = key.at.rpartition(":")
+                func, call = holding(file, int(number)) if number.isdigit() else (None, None)
+                if func is None or call is None:
+                    continue
+                spelled = _spelled_key(key.expression)
+                for owner, run, binding in by_function.get((file, id(func)), []):
+                    for index, run_key in enumerate(run.key):
+                        if not run_key.expression or _spelled_key(run_key.expression) != spelled:
+                            continue
+                        why = _route_run_why(run, binding, call, func, file, key.expression, setters)
+                        said[why or "linked"] += 1
+                        if not why:
+                            key.runs.append(RouteRun(owner=owner, run=run.line, key=index))
+    return said
+
+
+def _spelled_key(expression: str) -> Optional[str]:
+    try:
+        return ast.unparse(ast.parse(expression, mode="eval").body)
+    except SyntaxError:
+        return None
+
+
+def _route_run_why(
+    run: RunStart,
+    binding: ast.stmt,
+    call: ast.stmt,
+    func: ast.AST,
+    file: str,
+    expression: str,
+    setters: Setters,
+) -> str:
+    """Why *run*'s key, *expression*, is not known to hold the same value at the statement *call* as where *binding*
+    binds the run; empty where it is.  Changed between: a statement on a way from the binding to the call that binds
+    the chain's root again, writes the chain or a part of it (:func:`pathcond.chain_writes`), calls a setter of an
+    attribute of it on the root or handed the root (:meth:`Setters.on`, one level), or hands a part of it to a call
+    that may set the attribute next in the chain (:func:`_handed_part`) -- each counted apart."""
+    if run.object:
+        return "an object's run"
+    if not pathcond.leads_to(binding, call):
+        return "the binding does not lead to the call"
+    if run.per_turn_of:
+        loop = next(
+            (
+                one
+                for one in walk(func)
+                if isinstance(one, (ast.For, ast.AsyncFor, ast.While)) and one.lineno == run.per_turn_of
+            ),
+            None,
+        )
+        if loop is None or not any(one is call for one in walk(loop)):
+            return "another turn's run"
+    try:
+        chain = ast.parse(expression, mode="eval").body
+    except SyntaxError:
+        return "not read"
+    # The chain and each part of it the root is read through, the chain first.
+    parts: list[ast.expr] = []
+    root = chain
+    while isinstance(root, (ast.Attribute, ast.Subscript)):
+        parts.append(root)
+        root = root.value
+
+    def between(writers: Iterable[ast.AST]) -> bool:
+        """Whether a way from the binding runs one of *writers*, then reaches the call with no run of the binding
+        between -- a loop holding the binding is run again at its top, where it binds its target anew."""
+        return any(
+            one is not binding
+            and one is not call
+            and (
+                any(inner is binding for inner in walk(one))
+                if isinstance(one, (ast.For, ast.AsyncFor))
+                else pathcond.leads_to(binding, one)
+            )
+            and pathcond.leads_to(one, call, through=[binding])
+            for one in writers
+        )
+
+    writers: list[ast.AST] = []
+    if isinstance(root, ast.Name):
+        writers += [one.site for one in pathcond.bindings(func, root.id) if not one.nested]
+    writers += [one for part in parts for one in pathcond.chain_writes(func, ast.unparse(part))]
+    if isinstance(chain, ast.Attribute):
+        writers += setters.on(file, func, chain)
+    if between(writers):
+        return "changed between"
+    if between(one for part in parts[1:] if isinstance(part, ast.Attribute) for one in setters.on(file, func, part)):
+        return "changed between: a setter of a part"
+    if between(_handed_part(parts, file, func, setters)):
+        return "changed between: a call handed a part"
+    return ""
+
+
+def _handed_part(parts: list[ast.expr], file: str, func: ast.AST, setters: Setters) -> list[ast.stmt]:
+    """The statements of *func* with a call handed one of *parts* -- a chain, then the parts of it its root is read
+    through -- that may set the attribute next in the chain on it: one not placed (but a builtin that sets nothing,
+    :func:`setting_none`), one a target of which assigns that attribute (:meth:`Setters.sets`), one handed a part an
+    element step follows.  Handed the chain itself, a placed call sets nothing of it; handed the root, it is
+    :meth:`Setters.on`'s."""
+    places = {ast.unparse(part): index for index, part in enumerate(parts)}
+    found: list[ast.stmt] = []
+    for node in walk(func):
+        if not isinstance(node, ast.Call):
+            continue
+        handed = [places[text] for one in [*node.args, *(k.value for k in node.keywords)] if (text := ast.unparse(one)) in places]
+        if not handed:
+            continue
+        try:
+            placed = setters.calls.callees(file, func, node)
+        except Exception:  # noqa: BLE001 -- a call not placed: read as one that may set it
+            placed = None
+        if placed is None or not placed.targets:
+            may = not setting_none(func, node)
+        else:
+            may = False
+            for index in handed:
+                after = parts[index - 1] if index else None
+                if after is None:
+                    continue
+                if not isinstance(after, ast.Attribute) or any(
+                    after.attr in setters.sets(one.func) or "*" in setters.sets(one.func) for one in placed.targets
+                ):
+                    may = True
+        statement = next((one for one in pathcond.ancestors(node) if isinstance(one, ast.stmt)), None)
+        if may and statement is not None and statement not in found:
+            found.append(statement)
+    return found
 
 
 def _hole_node(statement: ast.stmt, expression: str) -> ast.expr:
