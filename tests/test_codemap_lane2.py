@@ -1387,6 +1387,16 @@ _PACKED = {
         comment = " /* x */"
 
 
+        class Holder:
+            def __init__(self):
+                self.spec = None
+
+
+        class FileError(Exception):
+            def __init__(self, lfn):
+                self.lfn = lfn
+
+
         class TaskStandaloneModule:
             def getLib(self, fileID):
                 try:
@@ -1465,6 +1475,87 @@ _PACKED = {
                 ret = []
                 return ret
 
+            def buildAll(self, jediTaskID, flag):
+                built = []
+                spec = JediFileSpec()
+                spec.jediTaskID = jediTaskID
+                built.append(spec)
+                maybe = JediFileSpec()
+                if flag:
+                    maybe.jediTaskID = jediTaskID
+                built.append(maybe)
+                return built
+
+            def bare(self):
+                spec = JediFileSpec()
+                return [spec]
+
+            def listed(self, fileID):
+                sqlF = "SELECT jediTaskID,fileID,lfn FROM ATLAS_PANDA.JEDI_Dataset_Contents WHERE fileID=:fileID "
+                varMap = {}
+                varMap[":fileID"] = fileID
+                self.cur.execute(sqlF + comment, varMap)
+                resF = self.cur.fetchone()
+                spec = JediFileSpec()
+                spec.pack(resF)
+                return [spec]
+
+            def keyed(self):
+                spec = JediFileSpec()
+                spec.lfn = "keyed"
+                byKey = {}
+                byKey[spec] = 1
+                return byKey
+
+            def fillSpec(self, spec):
+                spec.lfn = "by-call"
+
+            def loopChanged(self):
+                specs = []
+                spec = JediFileSpec()
+                specs.append(spec)
+                for s in specs:
+                    s.lfn = "loop"
+                return specs
+
+            def indexChanged(self):
+                specs = []
+                spec = JediFileSpec()
+                specs.append(spec)
+                specs[0].lfn = "index"
+                return specs
+
+            def handedAfterPut(self):
+                specs = []
+                spec = JediFileSpec()
+                specs.append(spec)
+                self.fillSpec(spec)
+                return specs
+
+            def aliasAfterPut(self):
+                specs = []
+                spec = JediFileSpec()
+                specs.append(spec)
+                other = spec
+                other.lfn = "alias"
+                return specs
+
+            def putThenChanged(self):
+                specs = []
+                spec = JediFileSpec()
+                specs.append(spec)
+                spec.lfn = "later"
+                return specs
+
+            def chained(self):
+                other = JediFileSpec()
+                other.lfn = "inner"
+                middle = Holder()
+                middle.spec = other
+                holder = Holder()
+                holder.spec = middle
+                return [holder]
+
             def alive(self, flag):
                 try:
                     machines = ["a"] if flag else []  # ELSE
@@ -1491,6 +1582,31 @@ _PACKED = {
                 for user, spec in self.getHelped(fileID):
                     helped = spec.jediTaskID
                 alive = self.alive(True)
+                for spec in self.buildAll(fileID, False):
+                    stored = spec.jediTaskID  # STORED
+                for spec in self.bare():
+                    made = spec.lfn  # MADE
+                for spec in self.listed(fileID):
+                    filled = spec.lfn  # FILLED
+                    unlisted = spec.extra
+                for holder in self.chained():
+                    deep = holder.spec.spec.lfn
+                for key in self.keyed():
+                    keyField = key.lfn
+                for spec in self.putThenChanged():
+                    afterPut = spec.lfn
+                for spec in self.loopChanged():
+                    afterLoop = spec.lfn
+                for spec in self.indexChanged():
+                    afterIndex = spec.lfn
+                for spec in self.handedAfterPut():
+                    afterHanded = spec.lfn
+                for spec in self.aliasAfterPut():
+                    afterAlias = spec.lfn
+                try:
+                    self.listed(fileID)
+                except FileError as error:
+                    caught = error.lfn
         """,
 }
 
@@ -1542,9 +1658,9 @@ def _packed_line(marker: str) -> int:
 def test_a_field_of_an_object_a_row_filled_is_the_row_s_column_and_a_returned_empty_literal_holds_none(tmp_path):
     """AtlasAnalWatchDog 84's ``tmpFileSpec.jediTaskID``: the object getLibForWaitingRunJob_JEDI packs a row of the
     statement at 2666 into is that row's column -- not the object and its fill -- and the except branch's
-    ``return []`` gives no element.  A store of the field after the fill keeps the object, so do a fill under a test,
-    a select of ``columnNames(skipDefaultAttr=True)`` and an unread call handed the object after the fill; a name
-    bound to ``[]`` keeps its element (a put may not be read)."""
+    ``return []`` gives no element.  A store of the field after the fill gives the store's value; a fill under a
+    test, a select of ``columnNames(skipDefaultAttr=True)`` and an unread call handed the object after the fill keep
+    the object; a name bound to ``[]`` keeps its element (a put may not be read)."""
     reader, _calls, trees, stack = _packed_reader(tmp_path)
     try:
         caller = next(
@@ -1575,7 +1691,8 @@ def test_a_field_of_an_object_a_row_filled_is_the_row_s_column_and_a_returned_em
 
     select = str(_packed_line("SELECT"))
     assert said["packed"] == {("rows", select, (), "jedi_dataset_contents.jeditaskid", "", False)}
-    assert {one[0] for one in said["changed"]} == {"object"}
+    # A store of the field after the fill: the store's value (R3).
+    assert said["changed"] == {("constant", "None", (), "", "", False)}
     assert any(one[0] == "unknown" and one[5] for one in said["bound"])
     # The list read whole: the two empty literals one source, as before the returned one was marked.
     assert [sorted(int(at.rpartition(":")[2]) for at in one.at) for one in empties] == [
@@ -1624,6 +1741,9 @@ def test_a_run_key_is_read_to_its_ways_and_a_parameter_key_s_parameter_from_is_a
     assert (handed.kind, handed.name) == ("parameter", "jedi_task_id")
     (added,) = [one for one in fragment.parameter_froms if one.parameter == "jedi_task_id"]
     assert {(one.kind, one.column) for one in added.sources} == {("rows", "jedi_dataset_contents.jeditaskid")}
+    # The key was read through the object's field to the rows' column: the field's FieldFrom is read as where the way
+    # ended at the object -- the field catalog keeps it.
+    assert ("jediTaskID") in {one.field for one in fragment.field_froms if one.owner.endswith("::JediFileSpec")}
 
 
 _STRICT = """
@@ -1871,3 +1991,332 @@ def test_a_call_s_value_the_turn_binds_is_the_turn_s_where_its_ways_end_at_the_t
     assert turns.admitted == 1
     assert turns.refused["a binding not a call handed a turn's name"] == 2  # other(), first_of(groups)
     assert turns.refused["a binding from another turn"] == 1  # prev
+
+
+def test_a_field_of_an_object_is_read_through_the_last_change_touching_it(tmp_path):
+    """JobGenerator 1233's ``jobSpec.jediTaskID = taskSpec.jediTaskID``, read at 845 through doGenerate's return: the
+    store's value, taken out through the call as a return is -- the caller's argument.  A store under a test of its
+    own is not taken (the object stays); a field no change touched since the making is marked ``made``, one since a
+    row fill whose column cannot be named (an explicit select) ``filled``."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path)
+    try:
+        caller = next(
+            node for node in ast.walk(trees[_PACKED_PROXY]) if isinstance(node, ast.FunctionDef) and node.name == "caller"
+        )
+        said = {}
+        after = ("afterPut", "afterLoop", "afterIndex", "afterHanded", "afterAlias")
+        for name in ("stored", "made", "filled", "unlisted", "deep", "caught", "keyField", *after):
+            (statement,) = [
+                node
+                for node in ast.walk(caller)
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name
+            ]
+            said[name] = {
+                (one.kind, one.name, one.steps, one.untouched)
+                for one in reader.read(statement.value, statement, _PACKED_PROXY, caller)
+            }
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    # The unconditional store: the caller's fileID, handed as jediTaskID.  The store under `if flag:` keeps its object.
+    assert ("parameter", "fileID", (), "") in said["stored"]
+    assert any(one[0] == "object" and one[2] == (".jediTaskID",) and not one[3] for one in said["stored"])
+    assert said["made"] == {("object", "JediFileSpec", (".lfn",), "made")}
+    assert said["filled"] == {("object", "JediFileSpec", (".lfn",), "filled")}
+    # A field the fill does not set (not in _attributes): no change touched it since the making.
+    assert said["unlisted"] == {("object", "JediFileSpec", (".extra",), "made")}
+    # other.lfn was stored, but its change is dropped where middle is stored in holder: not "made".
+    assert not any(one[3] for one in said["deep"])
+    # An object a handler catches: what was done to it before the raise is not on the way.
+    assert said["caught"] == {("object", "FileError", (".lfn",), "")}
+    # An object used as a dict's key, its changes dropped where the key is read: not "made".
+    assert not any(one[3] for one in said["keyField"])
+    # An object changed after it was put into a list -- through the name it was put by, by a call handed it, through an
+    # alias, through the list's element by index or by a loop over the list: none of them "made", none a store's value.
+    for name in after:
+        assert said[name] == {("object", "JediFileSpec", (".lfn",), "")}, name
+
+
+_TWO_FILES = {
+    "pandaserver/taskbuffer/JediFileSpec.py": _PACKED[_PACKED_SPEC],
+    "pandaserver/taskbuffer/maker.py": """\
+        from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+
+        def make():
+            return JediFileSpec()
+        """,
+    "pandaserver/taskbuffer/storer.py": """\
+        from pandaserver.taskbuffer.maker import make
+        def fill(flag):
+            spec = make()
+            if flag:
+                x = 0
+                spec.lfn = "set"
+            return [spec]
+
+
+        def read(flag):
+            for spec in fill(flag):
+                got = spec.lfn
+        """,
+}
+
+
+def test_a_store_in_another_file_than_the_making_is_not_taken_by_line(tmp_path):
+    """The making's line is its own file's: maker.py's ``JediFileSpec()`` at 5 is not storer.py's line 5 (``x = 0``,
+    in the store's block, before it) -- the store under ``if flag:`` is not taken; the object stays."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path, _TWO_FILES)
+    try:
+        rel = "pandaserver/taskbuffer/storer.py"
+        read = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "read")
+        (statement,) = [node for node in ast.walk(read) if isinstance(node, ast.Assign)]
+        said = {(one.kind, one.name) for one in reader.read(statement.value, statement, rel, read)}
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    assert ("constant", "'set'") not in said
+    assert ("object", "JediFileSpec") in said
+
+
+_CALLEE_CHANGED = {
+    _PACKED_SPEC: _PACKED[_PACKED_SPEC],
+    "pandaserver/dataservice/closer.py": """\
+        class Closer:
+            def __init__(self, taskBuffer, job):
+                self.task_buffer = taskBuffer
+                self.job = job
+                self.all_subscription_finished = None
+
+            def check_sub_datasets_in_jobset(self):
+                if self.all_subscription_finished is not None:
+                    return self.all_subscription_finished  # EARLY
+                jobs = self.task_buffer.getOriginalConsumers(self.job.jediTaskID)
+                for job_spec in jobs:
+                    if job_spec.x != 0:
+                        self.all_subscription_finished = False
+                        break
+                if self.all_subscription_finished is None:
+                    self.all_subscription_finished = True
+                return self.all_subscription_finished
+
+            def deeper(self):
+                self.all_subscription_finished = True
+                return self.inner()
+
+            def inner(self):
+                return self.all_subscription_finished
+
+            def keep(self, spec):
+                self.held = spec
+                spec.lfn = "kept"
+                return self.held
+
+            def other(self):
+                self.job = None
+                return self.all_subscription_finished
+        """,
+    "pandaserver/dataservice/later.py": """\
+        from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+
+        def make():
+            spec = JediFileSpec()
+            return spec
+
+
+        def wrap(spec):
+            box = []
+            box.append(spec)
+            spec.lfn = "late"
+            return box[0]
+
+
+        def by_name(spec):
+            spec.lfn = "named"
+            named = {}
+            named["a"] = spec
+            return named["a"]
+
+
+        def pair():
+            spec = JediFileSpec()
+            return spec, 1
+        """,
+    "pandaserver/daemons/scripts/datasetManager.py": """\
+        from pandaserver.dataservice.closer import Closer
+        from pandaserver.dataservice.later import by_name, make, pair, wrap
+        from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+
+        def run(taskBuffer, job):
+            cThr = Closer(taskBuffer, job)
+            allFinished = cThr.check_sub_datasets_in_jobset()
+            dThr = Closer(taskBuffer, job)
+            deeper = dThr.deeper()
+            kThr = Closer(taskBuffer, job)
+            kept = kThr.keep(JediFileSpec()).lfn
+            oThr = Closer(taskBuffer, job)
+            other = oThr.other()
+            made = make()
+            made.lfn = "set"
+            later = made.lfn
+            wrapped = wrap(JediFileSpec()).lfn
+            named = by_name(JediFileSpec()).lfn
+            untouched = make().lfn
+            listed = [make().lfn]
+            r = pair()
+            r[0].lfn = "set"
+            element = r[0].lfn
+        """,
+}
+
+
+def test_a_field_a_callee_changes_before_the_read_is_not_untouched(tmp_path):
+    """Freezer.run 352's ``allFinished``: ``Closer.check_sub_datasets_in_jobset`` stores
+    ``self.all_subscription_finished`` (in a loop, under ``is None``) before it returns it -- the receiver's field is
+    not what ``__init__`` left.  Where the callee may change the field it reads off its ``self`` between its entry and
+    the read -- also through a call on ``self`` (``self.inner()``) --, or a parameter a field of ``self`` holds
+    (``return self.held``), the end is left as it is; a store of another field (other()) leaves the mark.  A store the
+    caller makes after the call is on the way before the field is read (a field read at the callee's returns is not
+    taken there), so is one of the element a container's change reaches (``r[0].lfn = x``); a put in the callee and
+    the changes it dropped there go out of the call with the way.  The early return, before any store, and
+    ``make().lfn`` -- also put into a list -- are ``made``."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path, _CALLEE_CHANGED)
+    try:
+        rel = "pandaserver/daemons/scripts/datasetManager.py"
+        run = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "run")
+        said = {}
+        for statement in ast.walk(run):
+            if not isinstance(statement, ast.Assign) or not isinstance(statement.targets[0], ast.Name):
+                continue
+            name = statement.targets[0].id
+            said[name] = {
+                (one.kind, one.name, one.steps, one.untouched, tuple(change.at.rpartition(":")[2] for change in one.changes))
+                for one in reader.read(statement.value, statement, rel, run)
+                if one.kind != "stop"
+            }
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    field = (".all_subscription_finished",)
+    assert said["allFinished"] == {("object", "Closer", field, "made", ()), ("object", "Closer", field, "", ())}
+    assert said["deeper"] == {("object", "Closer", field, "", ())}
+    assert ("object", "JediFileSpec", (".lfn",), "", ()) in said["kept"]
+    assert said["other"] == {("object", "Closer", field, "made", ())}
+    assert said["later"] == {("object", "JediFileSpec", (".lfn",), "", ("16",))}
+    assert not any(one[3] for one in said["wrapped"] | said["named"])
+    assert said["untouched"] == {("object", "JediFileSpec", (".lfn",), "made", ())}
+    assert ("object", "JediFileSpec", (".lfn",), "made", ()) in said["listed"]
+    assert {one[3] for one in said["element"]} == {""}
+
+
+_PUT_FORMS = {
+    _PACKED_SPEC: _PACKED[_PACKED_SPEC],
+    "pandaserver/taskbuffer/puts.py": """\
+        from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+
+        class Holder:
+            def __init__(self):
+                self.spec = None
+
+
+        def path_put():
+            specs = []
+            holder = Holder()
+            holder.spec = JediFileSpec()
+            specs.append(holder.spec)
+            holder.spec.lfn = "path"
+            return specs
+
+
+        def enumerated():
+            specs = []
+            specs.append(JediFileSpec())
+            for i, s in enumerate(specs):
+                s.lfn = "enumerated"
+            return specs
+
+
+        def items():
+            by_name = {}
+            by_name["a"] = JediFileSpec()
+            for name, s in by_name.items():
+                s.lfn = "items"
+            return list(by_name.values())
+
+
+        def copied():
+            specs = []
+            specs.append(JediFileSpec())
+            for s in specs[:]:
+                s.lfn = "copied"
+            return specs
+
+
+        def kept_in_place():
+            specs = []
+            specs.append(JediFileSpec())
+            for s in list(specs):
+                count = 1
+            return specs
+
+
+        def caller():
+            for spec in path_put():
+                viaPath = spec.lfn
+            for spec in enumerated():
+                viaEnumerate = spec.lfn
+            for spec in items():
+                viaItems = spec.lfn
+            for spec in copied():
+                viaCopy = spec.lfn
+            for spec in kept_in_place():
+                viaKept = spec.lfn
+        """,
+}
+
+
+def test_a_change_after_the_put_through_a_path_put_or_a_loop_of_any_form_over_the_container_is_read(tmp_path):
+    """``specs.append(holder.spec)`` then ``holder.spec.lfn = x`` changes what was put; so does a loop over the
+    container's ``enumerate``, ``items()``, a copy -- each name its target binds read.  None of them ``made``; a loop
+    over the container that changes nothing leaves the mark."""
+    reader, _calls, trees, stack = _packed_reader(tmp_path, _PUT_FORMS)
+    try:
+        rel = "pandaserver/taskbuffer/puts.py"
+        caller = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "caller")
+        said = {}
+        for statement in ast.walk(caller):
+            if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
+                said[statement.targets[0].id] = {
+                    (one.kind, one.name, one.steps, one.untouched)
+                    for one in reader.read(statement.value, statement, rel, caller)
+                    if one.kind == "object"
+                }
+        ends = dict(reader.field_ends)
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+
+    for name in ("viaPath", "viaEnumerate", "viaItems", "viaCopy"):
+        assert said[name] == {("object", "JediFileSpec", (".lfn",), "")}, name
+    assert said["viaKept"] == {("object", "JediFileSpec", (".lfn",), "made")}
+    assert len(ends["taken out of a container: a change after the put"]) == 1
+    assert len(ends["taken out of a container: a change through an element after the put"]) == 3
+
+
+def test_a_put_s_values_are_read_by_the_name_and_the_path_read_off_it():
+    roots = heldfrom._put_roots([ast.parse(text, mode="eval").body for text in ("tmp.spec", "self.spec[k]", "(a, b)")])
+    assert roots == [("a", ""), ("b", ""), ("k", ""), ("self", ".spec"), ("tmp", ".spec")]
+    assert heldfrom._loop_names(ast.parse("for i, (k, *s) in x: pass").body[0].target) == ["i", "k", "s"]
+    assert heldfrom._loop_names(ast.parse("for self.s in x: pass").body[0].target) is None
+
+
+def test_two_ways_differing_only_in_being_caught_are_one_source():
+    way = heldfrom._Way("object", name="FileError", line=3, steps=(".lfn",))
+    sources, _stops = heldfrom._said([way, way._replace(caught=True)])
+    assert len(sources) == 1

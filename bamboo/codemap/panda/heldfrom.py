@@ -47,6 +47,7 @@ changed in place, and its changes are not read.
 from __future__ import annotations
 
 import ast
+import collections
 import re
 import weakref
 from typing import Any, Callable, Iterable, NamedTuple, Optional
@@ -67,6 +68,7 @@ from bamboo.codemap.calls import (
 )
 from bamboo.codemap.lowlink import Lowlink
 from bamboo.codemap.models import (
+    CHANGE_DELETE,
     CHANGE_ESCAPED,
     CHANGE_INNER,
     CHANGE_METHOD,
@@ -104,6 +106,8 @@ from bamboo.codemap.models import (
     THROUGH_DECODED,
     THROUGH_TEXT,
     THROUGH_UNKNOWN,
+    UNTOUCHED_FILLED,
+    UNTOUCHED_MADE,
     VALUE_TEXT_CUT,
     WRITE_INPUT,
     WRITE_OBJECT,
@@ -219,6 +223,16 @@ class _Way(NamedTuple):
     #: The end is a literal made empty that its function returns itself (``return []``, ``return False, {}``): nothing
     #: on the way there puts into it (:func:`_without_empty_elements`).
     returned_empty: bool = False
+    #: :attr:`HeldSource.untouched` (:meth:`_Reader._field_end`).
+    untouched: str = ""
+    #: The end's own changes were dropped where it was stored (:func:`_without_changes`, :meth:`_Reader._put_value`):
+    #: no change on it is known, not that none was made.  Not said in the record.
+    levelled: bool = False
+    #: The end is the object an ``except X as e`` catches (:meth:`_Reader._caught`): what was done to it between its
+    #: making and the raise is not on the way.  Not said in the record.
+    caught: bool = False
+    #: :attr:`HeldSource._read_through`: each object field the way was read through to this end.
+    read_through: tuple = ()
 
 
 class _Printed(NamedTuple):
@@ -424,7 +438,12 @@ def _without_changes(ways: Iterable[_Way]) -> tuple[_Way, ...]:
     """*ways* carrying no changes of their own -- a container made empty its puts, read so in turn
     (:func:`_holds_puts`) --, and a stop for each whose dropped changes may have changed it."""
     ways = tuple(ways)
-    kept = tuple(way._replace(changes=tuple(map(_own_level, way.changes)) if _holds_puts(way) else ()) for way in ways)
+    kept = tuple(
+        way._replace(changes=tuple(map(_own_level, way.changes)))
+        if _holds_puts(way)
+        else way._replace(changes=(), levelled=way.levelled or bool(way.changes))
+        for way in ways
+    )
     return kept + tuple(stop for way in ways if not _holds_puts(way) for stop in _uncarried(way))
 
 
@@ -816,6 +835,10 @@ def _onto(
                 changes=one.changes + inner.changes,
                 chosen=_chosen_of(inner, one),
                 keyed=one.keyed + inner.keyed,
+                # What *inner* dropped of the callee's changes is not on the caller's way either, and a put it was
+                # taken out by is read for changes after it (:meth:`_Reader._changed_after_put`).
+                levelled=one.levelled or inner.levelled,
+                put_at=(*one.put_at, *inner.put_at),
             )
         )
     return found
@@ -1032,6 +1055,105 @@ def _empty_literal(expr: ast.expr) -> str:
     if isinstance(expr, ast.Dict) and not expr.keys:
         return callfacts.MAPPING
     return ""
+
+
+#: The methods of the builtin containers, which change no element they hold.
+_CONTAINER_OWN = frozenset(
+    {
+        "append", "extend", "insert", "add", "update", "setdefault", "pop", "remove", "clear", "sort", "reverse",
+        "discard", "popitem", "copy", "index", "count", "keys", "values", "items", "get",
+    }
+)
+
+
+def _put_container_of(put: ast.stmt) -> Optional[str]:
+    """The name of the container the statement *put* puts into (``specs`` of ``specs.append(spec)``, ``d`` of
+    ``d[k] = spec``), where it is one name."""
+    if isinstance(put, ast.Expr) and isinstance(put.value, ast.Call) and isinstance(put.value.func, ast.Attribute):
+        receiver = put.value.func.value
+        return receiver.id if isinstance(receiver, ast.Name) else None
+    if isinstance(put, ast.Assign):
+        for target in put.targets:
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                return target.value.id
+    return None
+
+
+def _put_values_of(put: ast.stmt) -> Optional[list[ast.expr]]:
+    """What the statement *put* puts into its container, not the container: a method call's arguments
+    (``specs.append(spec)``, ``retList.append((user, ds, spec))``), a subscript store's value (``d[k] = spec``);
+    ``None`` for any other statement."""
+    if isinstance(put, ast.Expr) and isinstance(put.value, ast.Call) and isinstance(put.value.func, ast.Attribute):
+        return [*put.value.args, *(one.value for one in put.value.keywords)]
+    if isinstance(put, ast.Assign) and any(isinstance(one, ast.Subscript) for one in put.targets):
+        return [put.value]
+    return None
+
+
+def _put_roots(values: list[ast.expr]) -> list[tuple[str, str]]:
+    """Each name a put's *values* read, with the first step of the path read off it there, ``""`` for the name
+    itself: ``(spec, "")`` of ``specs.append(spec)``, ``(tmp, ".spec")`` of ``specs.append(tmp.spec)``, ``(self,
+    ".spec")`` of ``d[k] = self.spec``, ``(k, "")`` too."""
+    found: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST) -> None:
+        base, first = node, ""
+        while isinstance(base, (ast.Attribute, ast.Subscript)):
+            first = f".{base.attr}" if isinstance(base, ast.Attribute) else "[*]"
+            if isinstance(base, ast.Subscript):
+                visit(base.slice)
+            base = base.value
+        if isinstance(base, ast.Name):
+            if isinstance(base.ctx, ast.Load):
+                found.add((base.id, first))
+            return
+        for child in ast.iter_child_nodes(base):
+            visit(child)
+
+    for value in values:
+        visit(value)
+    return sorted(found)
+
+
+def _touches_path(change: _Change, first: str) -> bool:
+    """Whether *change*, of a name, may reach what a path read off the name from its step *first* holds: a change
+    of the whole (a method, an escape, an unread call, a row fill, key ``*``), or one keyed *first* -- any element
+    step for an element's."""
+    if change.kind in (CHANGE_METHOD, CHANGE_ESCAPED, CHANGE_UNREAD, CHANGE_ROW) or change.key == "*":
+        return True
+    return change.key == first or (first.startswith("[") and change.key.startswith("["))
+
+
+def _loop_names(target: ast.expr) -> Optional[list[str]]:
+    """The names a loop's *target* binds, where it binds names only (unpacked or not); ``None`` else."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Starred):
+        return _loop_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        found: list[str] = []
+        for one in target.elts:
+            names = _loop_names(one)
+            if names is None:
+                return None
+            found += names
+        return found
+    return None
+
+
+def _touches(change: _Change, field: str, listed: tuple[str, ...] = ()) -> bool:
+    """Whether *change* may touch the field *field* of its object: a store, delete or inner change of it, or a change
+    of the whole -- a method, an escape, an unread call, a store by a computed name (key ``*``), and a row fill where
+    the class lists the field among the attributes its fill sets (*listed*, every field where it lists none) --, or a
+    change keyed by no field: a container's change of the element the object is, carried on its way (``r = pair();
+    r[0].lfn = x``: an inner change of ``r`` at ``0``)."""
+    if change.kind == CHANGE_ROW:
+        return not listed or field in listed
+    return (
+        change.kind in (CHANGE_METHOD, CHANGE_ESCAPED, CHANGE_UNREAD)
+        or change.key == f".{field}"
+        or not change.key.startswith(".")
+    )
 
 
 def _columns_call(node: ast.AST, cls: str) -> bool:
@@ -1542,6 +1664,15 @@ class _Reader:
         self._row_sites: dict[str, tuple[Any, ReadSiteNode]] = {}
         #: Whether a statement selects a class's ``columnNames()`` alone, by the statement and the class.
         self._column_selects: dict[tuple[str, str], bool] = {}
+        #: The object ends a field step was read on (:meth:`_field_end`), by what the last change touching the field
+        #: made of them: each end once.
+        self.field_ends: dict[str, set] = collections.defaultdict(set)
+        #: The reads of a function's ``self`` a call took to its receiver (:meth:`_self_changed`), and of a parameter
+        #: the carry says a value holds (:meth:`_formed`), by whether the function may change it before the read: each
+        #: read once.
+        self.entry_changes: dict[str, set] = collections.defaultdict(set)
+        self._route_calls: dict[tuple, Optional[tuple]] = {}
+        self._after_changes: dict[tuple, list] = {}
         self._cursor_fields: dict[int, set[str]] = {}
         #: What a callee returns or yields, by the function and the classes ``self`` is there (:data:`_Selves`).
         self._returns: dict[tuple[int, tuple, Optional[str]], list[_Way]] = {}
@@ -1739,6 +1870,208 @@ class _Reader:
             texts=self._text_columns(lists, held, site) if unread == KEY_COLUMN_TEXTS else (),
         )
 
+    def _field_end(self, way: _Way, depth: int = 0) -> list[_Way]:
+        """*way*, an object end whose first step is a field, read through the last change on the way touching the
+        field (:func:`_touches`): a store of it, its value (:meth:`_stored_value`); a row fill, the rows' column
+        (:meth:`_row_field`), else -- the fill running whenever the making does -- the end marked ``filled``; none, the
+        end marked ``made``.  Any other way, and an end the rules leave, as it is: an inner change of the field (an
+        append into ``self.Files``) changed its object, not its binding; an end whose changes were dropped where it was
+        stored, or an object a handler catches, knows no changes, not that none was made.  Each end once in
+        :attr:`field_ends`, by what became of it."""
+        if way.kind != KEY_OBJECT or way.paths or not way.steps or not way.steps[0].startswith("."):
+            return [way]
+        field = way.steps[0][1:]
+        mark = (way.kind, way.name, way.line, way.site_owner, way.steps, tuple(one.at for one in way.changes))
+        if way.levelled:
+            self.field_ends["changes not carried"].add(mark)
+            return [way]
+        if way.caught:
+            self.field_ends["caught: the raise not read"].add(mark)
+            return [way]
+        after = self._changed_after_put(way, field)
+        if after:
+            # Taken out of a container: a change made after the put, through the name put, is not among its changes.
+            self.field_ends[f"taken out of a container: {after}"].add(mark)
+            return [way]
+        listed = self._row_attributes(way.site_owner)
+        touching = [one for one in way.changes if _touches(one, field, listed)]
+        if not touching:
+            self.field_ends["untouched since made"].add(mark)
+            return [way._replace(untouched=UNTOUCHED_MADE)]
+        last = touching[-1]
+        through = (way.site_owner, field, tuple(way.steps[1:]))
+        if last.kind == CHANGE_ROW:
+            named = self._row_field(way)
+            if named[0] is not way:
+                self.field_ends["the rows' column"].add(mark)
+                return [one._replace(read_through=one.read_through + (through,)) for one in named]
+            if self._filled_always(way, last):
+                self.field_ends["untouched since filled"].add(mark)
+                return [way._replace(untouched=UNTOUCHED_FILLED)]
+            self.field_ends["a fill not shown to run with the making"].add(mark)
+            return [way]
+        if last.kind == CHANGE_STORE and last.key == f".{field}":
+            stored, why = self._stored_value(way, last) if depth < 3 else (None, "stores read three deep")
+            if stored is None:
+                self.field_ends[f"a store not taken: {why}"].add(mark)
+                return [way]
+            self.field_ends["the store's value"].add(mark)
+            if any(step.startswith("[") for step in way.steps[1:]):
+                # Taken as the read's steps are, without its element / key reading of them (``for k in d``).
+                self.field_ends["the store's value, an element step after the field"].add(mark)
+            return [
+                end._replace(read_through=end.read_through + (through,))
+                for one in stored
+                for end in self._field_end(one, depth + 1)
+            ]
+        if last.kind == CHANGE_INNER:
+            kind = "an inner change of the field"
+        elif last.kind == CHANGE_DELETE:
+            kind = "a delete of the field"
+        else:
+            kind = f"a change of the whole ({last.kind})"
+        self.field_ends[kind].add(mark)
+        return [way]
+
+    def _changed_after_put(self, way: _Way, field: str) -> str:
+        """Why *way*'s changes may miss one of its field, it having been taken out of a container (:attr:`_Way.put_at`):
+        read after each put by the reader of changes (:func:`changes.object_changes`, the same calls) -- a change of a
+        name the put put that touches the field (:func:`_touches`: a store, a method, an alias's, a call handed it),
+        or of the name a path the put put is read off -- ``self`` too -- that may reach the path (:func:`_touches_path`:
+        ``specs.append(tmp.spec)`` then ``tmp.spec.lfn = x``); a change of the container that may reach its elements
+        (an inner change, an escape, an unread call, a method not of the builtin containers' own); a change touching
+        the field of a name the target of a loop over the container binds (``for s in specs: s.lfn = x``, ``for i, s
+        in enumerate(specs)``, ``for k, s in d.items()``, which the reader of changes does not give the container) --
+        or a put whose values are not read, a loop over the container whose target binds other than names.
+        ``specs.append(spec)`` then ``spec.lfn = "x"``: the element's changes end at the put.  Empty where none may."""
+        if not way.put_at:
+            return ""
+        listed = self._row_attributes(way.site_owner)
+        for place in way.put_at:
+            file, _sep, number = place.rpartition(":")
+            tree = self.trees.get(file)
+            func = _innermost_function(tree, int(number)) if tree is not None and number.isdigit() else None
+            put = _statement_holding(func, int(number)) if func is not None else None
+            values = _put_values_of(put) if put is not None else None
+            if func is None or put is None or values is None:
+                return "the put not read"
+            for name, first in _put_roots(values):
+                if any(
+                    _touches_path(one, first) if first else _touches(one, field, listed)
+                    for one in self._object_changes(file, func, name, put)
+                ):
+                    return "a change after the put"
+            container = _put_container_of(put)
+            if container is None:
+                continue
+            if any(
+                one.kind in (CHANGE_INNER, CHANGE_ESCAPED, CHANGE_UNREAD)
+                or (one.kind == CHANGE_METHOD and one.what.rpartition(".")[2] not in _CONTAINER_OWN)
+                for one in self._object_changes(file, func, container, put)
+            ):
+                return "a change of the container after the put"
+            for loop in walk(func):
+                if (
+                    not isinstance(loop, (ast.For, ast.AsyncFor))
+                    or not any(isinstance(one, ast.Name) and one.id == container for one in walk(loop.iter))
+                    or not pathcond.leads_to(put, loop)
+                ):
+                    continue
+                bound = _loop_names(loop.target)
+                if bound is None:
+                    return "a loop over the container not read"
+                if any(
+                    _touches(one, field, listed)
+                    for name in bound
+                    for one in self._object_changes(file, func, name, loop)
+                ):
+                    return "a change through an element after the put"
+        return ""
+
+    def _object_changes(self, file: str, func: ast.AST, name: str, first: ast.AST) -> list:
+        """:func:`changes.object_changes` of *name* after *first* to the function's end, read once for each; a reading
+        that fails is a change of the whole not read."""
+        key = (file, id(func), name, id(first))
+        held = self._after_changes.get(key)
+        if held is None:
+            try:
+                held = list(changes_mod.object_changes(self.calls, file, func, name, first, None))
+            except Exception as error:  # noqa: BLE001 -- as _safely
+                held = [
+                    changes_mod.ObjectChange(
+                        file, getattr(first, "lineno", 0), CHANGE_UNREAD, changes_mod.EVERY, f"{type(error).__name__}: {error}"
+                    )
+                ]
+            self._after_changes[key] = held
+        return held
+
+    def _stored_value(self, way: _Way, store: _Change) -> tuple[Optional[list[_Way]], str]:
+        """The ways of what *store* puts into *way*'s field, at the read *way* was read at: where the store runs whenever
+        the object's making does (:meth:`_filled_always`), read where the store is and taken out through each call
+        on *way*'s route from the store's function outwards as a return is (:meth:`_at_call`), the steps after the
+        field taken on them -- JobGenerator 1233's ``jobSpec.jediTaskID = taskSpec.jediTaskID``, read at 845 through
+        doGenerate's return at 771, is 771's ``taskSpec.jediTaskID``.  ``(None, why)`` where it cannot be: a store not
+        shown to run with the making, its value not read, its function not on the route, a call of the route not
+        placed again."""
+        if store.via or not self._filled_always(way, store):
+            return None, "not shown to run with the making"
+        ways = list(_put_value_of(store))
+        if not ways:
+            return None, "its value not read"
+        file, _sep, number = store.at.rpartition(":")
+        tree = self.trees.get(file)
+        inner = _innermost_function(tree, int(number)) if tree is not None and number.isdigit() else None
+        if inner is None:
+            return None, "its function not on the route"
+        resolved: list[tuple] = []
+        for place in way.route:
+            where, _sep, at = place.rpartition(":")
+            caller_tree = self.trees.get(where)
+            caller = _innermost_function(caller_tree, int(at)) if caller_tree is not None and at.isdigit() else None
+            if caller is None:
+                return None, "a call of the route not placed"
+            resolved.append((where, caller, int(at)))
+        started = False
+        callee = inner
+        for index in range(len(resolved) - 1, -1, -1):
+            where, caller, at = resolved[index]
+            found = self._route_call(where, caller, at, callee)
+            if found is None:
+                if not started:
+                    continue
+                return None, "a call of the route not placed"
+            call, target, on_class = found
+            started = True
+            ways = self._at_call(ways, call, target, on_class, bind(call, target, on_class), where, caller)
+            callee = caller
+        if resolved and not started:
+            return None, "its function not on the route"
+        for step in way.steps[1:]:
+            ways = _taken(ways, step)
+        return ways, ""
+
+    def _route_call(self, file: str, caller: ast.AST, line: int, callee: ast.AST) -> Optional[tuple]:
+        """The call at *line* of *caller* (in *file*) that the corpus places at *callee*, with its target and whether
+        it runs on a class: ``(call, target, on_class)``; ``None`` where none there is.  Placed without the classes
+        ``self`` may be there (a read gives them; this does not): a ``self.helper()`` placed otherwise is a miss, said
+        as a call not placed.  Read once for each."""
+        key = (file, id(caller), line, id(callee))
+        if key not in self._route_calls:
+            self._route_calls[key] = self._route_call_read(file, caller, line, callee)
+        return self._route_calls[key]
+
+    def _route_call_read(self, file: str, caller: ast.AST, line: int, callee: ast.AST) -> Optional[tuple]:
+        for node in walk(caller):
+            if isinstance(node, ast.Call) and node.lineno == line:
+                try:
+                    placed = self.calls.callees(file, caller, node)
+                except Exception:  # noqa: BLE001 -- a call not placed is no route call here
+                    continue
+                for target in placed.targets:
+                    if target.func is callee:
+                        return node, target, placed.on_class
+        return None
+
     def _row_field(self, way: _Way) -> list[_Way]:
         """*way*, an object a row read filled whose first step is a field, as that field's column on the rows the read
         took: ``tmpFileSpec.pack(resF)`` at 2671 on the object made at 2670, ``resF`` a row of the statement at 2666,
@@ -1797,7 +2130,8 @@ class _Reader:
         side; not a fill under a test of its own."""
         file, _sep, number = change.at.rpartition(":")
         tree = self.trees.get(file)
-        if tree is None or not number.isdigit() or way.line is None:
+        # The making's line is its own file's: another file's line says nothing of the change's function.
+        if tree is None or not number.isdigit() or way.line is None or way.end_file != file:
             return False
         func = _innermost_function(tree, int(number))
         if func is None or _innermost_function(tree, way.line) is not func:
@@ -1910,11 +2244,11 @@ class _Reader:
         ``parameter``.  Each end made here is placed in *file* (:func:`_placed_in`).  *selves*: the classes ``self``
         can be in *func*, as the call entering it placed it (:data:`_Selves`); a call there is placed, and what may
         change a name's object in place is read, for them.  A statement's rows whose steps took one select item whole
-        are that item (:meth:`_item_read`); a field of an object a row read filled is that row's column
-        (:meth:`_row_field`); an element of a literal made empty that a function returns itself is none
+        are that item (:meth:`_item_read`); a field of an object is read through the last change touching it
+        (:meth:`_field_end`); an element of a literal made empty that a function returns itself is none
         (:func:`_without_empty_elements`)."""
         ways = [self._item_read(one) for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)]
-        return _without_empty_elements([field for one in ways for field in self._row_field(one)])
+        return _without_empty_elements([field for one in ways for field in self._field_end(one)])
 
     def binding_rows(self, expr: ast.Name, site: ast.AST, file: str, func: ast.AST) -> tuple[list[RowItem], bool]:
         """What the binding *site* of *func*, reaching the read *expr*, gives it, read as a statement's rows: a
@@ -2036,7 +2370,10 @@ class _Reader:
             )
         if isinstance(expr, ast.JoinedStr) and expr.values:
             return self._formatted(expr, at, f"{file}:{line}", file, func, selves=selves)
-        found = self._sources(expr, at, file, func)
+        found = [
+            self._carried_parameter(one, expr, at, file, func, selves=selves) if one.kind == KEY_PARAMETER else one
+            for one in self._sources(expr, at, file, func)
+        ]
         empty = _empty_literal(expr)
         returned_empty = bool(empty) and _returned_literal(expr)
         if empty:
@@ -2053,6 +2390,21 @@ class _Reader:
                 returned_empty=returned_empty,
             )
         ]
+
+    def _carried_parameter(
+        self, way: _Way, expr: ast.expr, at: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
+    ) -> _Way:
+        """*way*, a parameter the carry says *expr* holds where *at* runs, levelled where the function may change it
+        in place from its entry to the read: those changes are not on the way (``return self.held`` after ``self.held
+        = spec; spec.lfn = "z"``), so a field of what the call hands it is left as it is (:meth:`_field_end`)."""
+        last = _statement_of(expr if getattr(expr, "parent", None) is not None else at)
+        if last is None or _unchanging(func, way.name, func.args, [way]):  # type: ignore[attr-defined]
+            return way
+        changed = self._changed(file, func, way.name, func.args, last, selves=selves)  # type: ignore[attr-defined]
+        self.entry_changes["a parameter the carry reads, changed" if changed else "a parameter the carry reads"].add(
+            (owner_of(file, func), getattr(at, "lineno", 0), way.name)
+        )
+        return way._replace(levelled=True) if changed else way
 
     def _placed(
         self, expr: ast.expr, at: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
@@ -2175,6 +2527,15 @@ class _Reader:
         if not bound:
             return None
         last = _statement_of(point)
+        if any(
+            _touches(one, expr.attr)
+            for site, _called in bound
+            for one in self._changed(file, func, value.id, site, last, selves=selves)
+        ):
+            # The callee's field, read at its returns, is read there through its own changes (:meth:`_field_end`):
+            # one the caller makes between may touch it (``x = make(); x.lfn = "set"; x.lfn``) -- the field is taken
+            # off the name's ways, which carry them.
+            return None
         found: list[_Way] = []
         for site, (call, index) in bound:
             ways = self._call(call, file, func, index, field=expr.attr, selves=selves)
@@ -2226,10 +2587,14 @@ class _Reader:
         sites = pathcond.held_at(func, value.id, point).sites  # type: ignore[arg-type]
         # A binding to a call of the corpus gives the call's element: TaskBuffer's ``ret = proxy.f(...)`` then
         # ``return ret`` hands the proxy's ``return retVal, retMsg`` element by element, its prints with it.
+        last = _statement_of(point)
+        # A name the function may change in place between its binding and the read is read through its ways, which
+        # carry those changes, not through the callee's element read at its returns.
         called = {
             id(site): self._element(call, index, site, file, func, field, selves)
             for site in sites
             if (call := _call_of(site, value.id)) is not None
+            and not self._changed(file, func, value.id, site, last, selves=selves)
         }
         if not any(
             _literal_element(_literal_of(site, value.id), index) is not None or called.get(id(site)) is not None
@@ -2237,7 +2602,6 @@ class _Reader:
         ):
             return None
         found: list[_Way] = []
-        last = _statement_of(point)
         for site in sites:
             element = _literal_element(_literal_of(site, value.id), index)
             from_call = called.get(id(site))
@@ -2396,7 +2760,7 @@ class _Reader:
             cls = self.calls.types.class_named(file, one)
             if cls is None:
                 return []
-            found.append(_Way(KEY_OBJECT, cls[1].name, handler.lineno, site_owner=_class_key(*cls)))
+            found.append(_Way(KEY_OBJECT, cls[1].name, handler.lineno, site_owner=_class_key(*cls), caught=True))
         return found
 
     def _carried(
@@ -2629,7 +2993,7 @@ class _Reader:
         def later() -> tuple[_Way, ...]:
             assert one.key_value is not None and isinstance(one.func, _FUNCTIONS)
             return tuple(
-                way._replace(changes=())
+                way._replace(changes=(), levelled=way.levelled or bool(way.changes))
                 for way in self._safely(one.key_value, one.key_value, one.file, one.func)
             )
 
@@ -2653,7 +3017,7 @@ class _Reader:
         return tuple(
             way._replace(changes=tuple(map(_own_level, way.changes)))
             if way.kind == KEY_OBJECT or _holds_puts(way)
-            else way._replace(changes=())
+            else way._replace(changes=(), levelled=way.levelled or bool(way.changes))
             for way in read
         ) + tuple(stop for way in read if way.kind != KEY_OBJECT and not _holds_puts(way) for stop in _uncarried(way))
 
@@ -2872,9 +3236,42 @@ class _Reader:
                     found.append(_stop("receiver", owner_of(target.file, target.func), at=here))
                     continue
                 fields = tuple(f".{part}" for part in inner.name.split(".")[1:])
-                found += _onto_each(receiver, inner, fields, (here,) + inner.route)
+                found += self._self_changed(inner, target, receiver, fields, (here,) + inner.route)
             else:
                 found.append(inner._replace(route=(here,) + inner.route))
+        return found
+
+    def _self_changed(
+        self, inner: _Way, target: Target, receiver: list[_Way], fields: tuple[str, ...], route: tuple[str, ...]
+    ) -> list[_Way]:
+        """:func:`_onto_each` of *receiver*, the ways of the object a call runs *target* on, for *inner*, a way of
+        *target*'s ``self`` or a field of it -- levelled where *target* may change, from its entry to the read (to the
+        call *inner* comes out of, where it comes through one: its route's first place), the field the way reads off
+        the receiver, or ``self`` whole where the way reads none (:func:`_touches`).  Those changes are not carried:
+        the end is left as it is (:meth:`_field_end`).  ``Closer.check_sub_datasets_in_jobset`` stores
+        ``self.all_subscription_finished`` before it returns it: the receiver's field is that store's, not what the
+        making left.  Where the read is not placed in *target*, the ways are levelled too."""
+        spot = inner.route[0] if inner.route else f"{target.file}:{inner.line}"
+        where, _sep, number = spot.rpartition(":")
+        last = _own_statement(target.func, int(number)) if where == target.file and number.isdigit() else None
+        steps = fields + inner.steps
+        field = steps[0][1:] if steps and steps[0].startswith(".") else None
+        if last is None:
+            said = "self, the read not placed"
+        else:
+            changed = self._changed(
+                target.file, target.func, "self", target.func.args, last, selves=target.bound  # type: ignore[attr-defined]
+            )
+            if not changed:
+                said = "self, unchanged"
+            elif field is not None and not any(_touches(one, field) for one in changed):
+                said = "self, changed, not the field read"
+            else:
+                said = "self, the field read changed"
+        self.entry_changes[said].add((owner_of(target.file, target.func), spot))
+        found = _onto_each(receiver, inner, fields, route)
+        if said in ("self, the read not placed", "self, the field read changed"):
+            return [one if one.kind == _STOP else one._replace(levelled=True) for one in found]
         return found
 
     def _handed_constants(self, call: ast.Call, target: Target, file: str, func: ast.AST) -> dict[str, object]:
@@ -3340,6 +3737,9 @@ class _Reader:
                     field = FIELD_STEP.match(path[0])
                     if field is not None:
                         self._ask("field", (source.site_owner, field.group(1)), path[1:])
+            # An object field the way was read through: its FieldFrom, as where the way ended at the object.
+            for owner, field, steps in source._read_through:
+                self._ask("field", (owner, field), tuple(steps) + rest)
             for change in source.changes:
                 self.queue(change.value)
             if rest:
@@ -4100,6 +4500,9 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 printed=(),
                 put_at=(),
                 returned_empty=False,
+                levelled=False,
+                caught=False,
+                read_through=(),
             ),
             tuple(route),
         )
@@ -4130,6 +4533,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 route=route,
                 changes=[_change_said(change) for change in one.changes],
                 made_empty=one.made_empty,
+                untouched=one.untouched,
                 elements=elements,
                 elements_stops=elements_stops,
                 sent=one.sent,
@@ -4145,6 +4549,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
         if one.end_file and one.line is not None and f"{one.end_file}:{one.line}" not in held.at:
             held.at.append(f"{one.end_file}:{one.line}")
         held.chosen.extend(place for place in one.chosen if place not in held.chosen)
+        held._read_through.extend(item for item in one.read_through if item not in held._read_through)
     for held in sources.values():
         held.at.sort(key=_place_order)
         held.chosen.sort(key=_place_order)

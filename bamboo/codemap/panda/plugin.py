@@ -1124,6 +1124,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # keys: a turn's lines in another log.
             turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)
             logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
+            if values is not None:
+                # What the reader made of the object ends a field was read on so far, each end once: a limit said.
+                logger.info(
+                    "PandaCodeMapPlugin: object field ends read so far by the last change touching the field: %s",
+                    ", ".join(f"{kind} {len(ends)}" for kind, ends in sorted(values.field_ends.items())),
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: a callee's self and a carried parameter read so far, by their changes from "
+                    "the entry: %s",
+                    ", ".join(f"{kind} {len(reads)}" for kind, reads in sorted(values.entry_changes.items())),
+                )
             # The arms whose object no row is written from, read on the same records: what a reader of a row's
             # value skips.
             off = offrow.attach(fragment, self._modules, self._calls)

@@ -4377,6 +4377,10 @@ CHANGE_METHOD = "method"
 CHANGE_ESCAPED = "escaped"
 CHANGE_UNREAD = "unread"
 CHANGE_ROW = "row"
+#: :attr:`HeldSource.untouched`: no change on the way touched the field since the object was made, or since its row
+#: fill.
+UNTOUCHED_MADE = "made"
+UNTOUCHED_FILLED = "filled"
 HELD_CHANGES = (
     CHANGE_STORE,
     CHANGE_DELETE,
@@ -4731,6 +4735,11 @@ class HeldSource(KeySource):
     """Where one way a :class:`GuardFrom` or :class:`ParameterFrom` reads ends: a :class:`KeySource`, its *kind* one
     of :data:`HELD_KINDS` and its *line* where the way ends, with what the way went through on the way to the read."""
 
+    #: ``(the class's owner, field, the steps after it)`` of each object field the way was read through to this end
+    #: (a store's value, a row's column: :meth:`bamboo.codemap.panda.heldfrom._Reader._field_end`): its FieldFrom is
+    #: read as it was where the way ended at the object.  Not said in the record.
+    _read_through: list = PrivateAttr(default_factory=list)
+
     row_keys: list["RowKeyTie"] = Field(
         default_factory=list,
         description=(
@@ -4808,6 +4817,17 @@ class HeldSource(KeySource):
     after_stops: list["KeyStop"] = Field(
         default_factory=list,
         description="Each such write the changes after the read were not read for, and why: :data:`KEY_STOPS`.",
+    )
+    untouched: str = Field(
+        default="",
+        description=(
+            "Where the way ends at an object and its first step is a field no change on the way touches after its "
+            "making: ``made`` -- the field holds what the class's construction leaves in it (its ``__init__`` may set "
+            "it from an argument, with or without recording a change: a reader reads the class for that) -- or "
+            "``filled`` -- since the row fill among *changes*, running whenever the making does, whose column the map "
+            "could not name (several tables, an explicit select): what the class's fill (``pack``) gives it.  Empty "
+            "for any other end (:meth:`bamboo.codemap.panda.heldfrom._Reader._field_end`)."
+        ),
     )
     made_empty: str = Field(
         default="",
