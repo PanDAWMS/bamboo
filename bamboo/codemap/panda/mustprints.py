@@ -80,6 +80,7 @@ from bamboo.codemap.models import (
     Branch,
     FieldFrom,
     FunctionPrintsNode,
+    GuardFrom,
     JunctionNode,
     KeyFrom,
     MadeBefore,
@@ -91,11 +92,12 @@ from bamboo.codemap.models import (
     SourceModule,
     TableRecord,
     TakenBack,
+    TurnPrints,
     WriteFrom,
 )
 from bamboo.codemap.panda import changes, flow, mapentries, order
 from bamboo.codemap.panda.recognizers import progress
-from bamboo.codemap.reaching import reaching, reaching_end
+from bamboo.codemap.reaching import reaching, reaching_each, reaching_end
 
 if TYPE_CHECKING:
     from bamboo.codemap.calls import Calls
@@ -2321,3 +2323,146 @@ def _printing(
 #: The answers :func:`attach` keeps while it runs (:data:`_CHANGES`, :data:`_OBJECT_SITES`, :data:`_HOLDS_KEY`),
 #: emptied as it starts and ends: :func:`_changes_of` reads the corpus's calls only inside it.
 _KEPT: tuple[dict, ...] = (_CHANGES, _OBJECT_SITES, _HOLDS_KEY)
+
+
+# -- the prints that tell whether a guard's constant was set in a turn ----------------------------------------- #
+
+
+def attach_at_prints(
+    guard_froms: Sequence[GuardFrom], function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]
+) -> int:
+    """Fill each GuardFrom's :attr:`~GuardFrom.at_prints`: for each place of its *at_conditions* -- where a constant
+    of its name is set --, per turn read (:func:`_levels`), the prints of the function on every way to the place
+    from the turn's start, on every way on from it to the turn's end, the exits ending the turn that a way on from it
+    reaches, and the prints that cannot print in a turn it ran in.  One reading per place and name, shared by the
+    guards reading it.  Returns how many places have one."""
+    trees = {module.rel_path: module.tree for module in modules}
+    # By file and line: an owner spells a method with its class (``ContentsFeederThread.feed_contents_to_tasks``).
+    printed: dict[str, set[int]] = {}
+    for node in function_prints:
+        printed.setdefault(node.owner.partition("::")[0], set()).update(statement.line for statement in node.statements)
+    read: dict[tuple[str, str], list[TurnPrints]] = {}
+    found = 0
+    for guard in guard_froms:
+        for at in guard.at_conditions:
+            key = (at, guard.name)
+            if key not in read:
+                read[key] = _at_prints(at, guard.name, trees, printed)
+            if read[key]:
+                guard.at_prints[at] = list(read[key])
+                found += 1
+    return found
+
+
+def _at_prints(at: str, name: str, trees: dict[str, ast.AST], printed: dict[str, set[int]]) -> list[TurnPrints]:
+    file, _sep, number = at.rpartition(":")
+    tree = trees.get(file)
+    if tree is None or not number.isdigit():
+        return []
+    func = _function_at(tree, int(number))
+    place = _statement_at(func, int(number)) if func is not None else None
+    if func is None or place is None:
+        return []
+    prints: dict[int, ast.stmt] = {}
+    for line in sorted(printed.get(file, ())):
+        if func.lineno <= line <= (func.end_lineno or func.lineno) and _function_at(tree, line) is func:  # type: ignore[attr-defined]
+            statement = _statement_at(func, line)
+            if statement is not None and statement is not place:
+                prints[line] = statement
+    return [_turn_prints(func, place, turn, prints) for turn in _levels(func, place, name)]
+
+
+def _levels(func: ast.AST, place: ast.stmt, name: str) -> list[Optional[ast.AST]]:
+    """The turns a place is read in: the innermost loop around it, and the innermost loop whose turn binds *name*
+    anew on every way to the place -- ``taskBroken = False`` at the top of each task's turn, not the other ``True``
+    of the dataset loop the place is in -- else the call (None); each once."""
+    loops = flow.loops_around(place)
+    anew = next((loop for loop in loops if _binds_anew(func, loop, name, place)), None)
+    levels: list[Optional[ast.AST]] = [*loops[:1]]
+    if anew is None or anew is not levels[0]:
+        levels.append(anew)
+    return levels
+
+
+def _binds_anew(func: ast.AST, loop: ast.AST, name: str, place: ast.stmt) -> bool:
+    """Whether every way from the start of a turn of *loop* to *place* passes a statement binding *name*, *place*
+    left out."""
+    binding = [
+        statement
+        for statement in _statements_binding(loop, name)
+        if statement is not place and not flow._under(place, statement)
+    ]
+    once = [loop, *flow.loops_around(loop)]
+    return bool(binding) and bool(reaching(place, [loop], entered=[loop], once=once)) and not reaching(
+        place, [loop], binding, entered=[loop], once=once
+    )
+
+
+def _statements_binding(loop: ast.AST, name: str) -> list[ast.stmt]:
+    """The simple statements of *loop*'s body, in its function, that bind *name*."""
+    found: list[ast.stmt] = []
+    for statement in loop.body:  # type: ignore[attr-defined]
+        for node in [statement, *flow._own(statement)]:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and any(
+                isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Store)
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                for one in ast.walk(target)
+            ):
+                found.append(node)
+    return found
+
+
+def _turn_prints(func: ast.AST, place: ast.stmt, turn: Optional[ast.AST], prints: dict[int, ast.stmt]) -> TurnPrints:
+    """One turn's :class:`TurnPrints` of *place*: of *turn* (a loop, gone round once with every loop around it, the
+    loops inside it as often as they may), or of the call (None)."""
+    if turn is None:
+        start: list[ast.AST] = [func.args]  # type: ignore[attr-defined]
+        entered: list[ast.AST] = []
+        once: list[ast.AST] = []
+        inside = dict(prints)
+        jumps: list[ast.stmt] = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    else:
+        start = [turn]
+        entered = [turn]
+        once = [turn, *flow.loops_around(turn)]
+        inside = {line: one for line, one in prints.items() if flow._under(one, turn) and one is not turn}
+        jumps = [
+            node
+            for statement in turn.body  # type: ignore[attr-defined]
+            for node in [statement, *flow._own(statement)]
+            if isinstance(node, (ast.Return, ast.Raise))
+            or (isinstance(node, (ast.Break, ast.Continue)) and flow.loops_around(node)[:1] == [turn])
+        ]
+    lines = list(inside)
+    statements = list(inside.values())
+    if not reaching(place, start, entered=entered, once=once):
+        return TurnPrints(turn=getattr(turn, "lineno", 0))
+    before = [
+        line for line, one in inside.items() if not reaching(place, start, [one], entered=entered, once=once)
+    ]
+    on = reaching_each([*statements, *jumps], [place], entered=[place], once=once)
+    reached = {line for line, ways in zip(lines, on[: len(statements)], strict=True) if ways}
+    exits = sorted({jump.lineno for jump, ways in zip(jumps, on[len(statements) :], strict=True) if ways})
+    ends = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    # A run that set the place entered the handlers around it -- ContentsFeeder's 308 is in an ``except`` --, and
+    # raised into no other (:func:`flow.passes_after`'s reading).
+    entered_handlers = [
+        one
+        for one in pathcond.ancestors(place)
+        if isinstance(one, ast.ExceptHandler) and flow._under(one, func)
+    ]
+    after = [
+        line
+        for line, one in inside.items()
+        if line in reached
+        and not any(reaching_each(ends, [place], [one], entered=[place], once=once, raised=entered_handlers))
+        and not reaching_end(func, [place], [one], entered=[place], once=once, raised=entered_handlers)
+    ]
+    started = reaching_each(statements, start, entered=entered, once=once)
+    skips = [
+        line
+        for (line, one), ways in zip(inside.items(), started, strict=True)
+        if ways and line not in reached and not reaching(place, [one], once=once)
+    ]
+    return TurnPrints(turn=getattr(turn, "lineno", 0), before=before, after=after, exits=exits, skips=skips)
+

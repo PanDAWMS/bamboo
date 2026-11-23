@@ -287,6 +287,7 @@ BRANCH_FIELDS: tuple[str, ...] = (
     "path_condition",
     "row_precondition",
     "row_precondition_when",
+    "row_precondition_binds",
     "row_filter",
     "tier",
     "emits",

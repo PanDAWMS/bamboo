@@ -391,6 +391,27 @@ class ConditionalGuard(BaseModel):
     )
 
 
+class PreconditionBind(BaseModel):
+    """A bind a row precondition keeps, and the parameter of the writing function filling it.
+
+    ``throttleTask_JEDI``'s write at 2969 needs ``status=:currentStatus``: no value settles there, since one caller
+    hands its parameter a constant and another a row's value.  The term says a column is tested; this says the test
+    takes what the function was handed as ``current_status``, so a reader takes that parameter's ways
+    (:class:`ParameterFrom`) on the route of the call it holds -- ``'running'`` from JediTaskBuffer 751.
+    """
+
+    term: str = Field(..., description="The precondition as the branch keeps it, the bind in it.")
+    bind: str = Field(..., description="The bind key, ``:currentStatus``.")
+    owner: str = Field(..., description="The writing function, ``file::Class.function``.")
+    parameter: str = Field(
+        ...,
+        description=(
+            "The parameter of *owner* every value the statement's run binds the key with is, the parameter never "
+            "bound again on the way to the statement."
+        ),
+    )
+
+
 #: :attr:`MustName.row` for a hole holding a column of the row the arm writes.
 MUST_ROW_WRITTEN = "written"
 #: :attr:`MustName.part`: a hole of the message, of the logger's mark, or an entry of a printed bind map.
@@ -1347,6 +1368,15 @@ class Branch(BaseModel):
             "guard there as unconditional stays right; read where the "
             "statement was read by running the function, whose pieces say "
             "where each part of the text was written."
+        ),
+    )
+    row_precondition_binds: list[PreconditionBind] = Field(
+        default_factory=list,
+        description=(
+            "For each bind a term of ``row_precondition`` keeps, the parameter of the writing function filling it, "
+            "where the statement binds the key with that parameter alone: what the term's value is on a route is "
+            "that parameter's ways (:class:`ParameterFrom`), read from the call the reader holds.  A bind filled "
+            "otherwise -- a local, an expression, a row -- has none here."
         ),
     )
     row_filter: list[str] = Field(
@@ -2644,6 +2674,15 @@ class ConditionValue(BaseModel):
         default_factory=list,
         description="``<function>.<parameter>`` for each value the offset waits for: ``lockJobOutputReport.time_limit``.",
     )
+    need_owners: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "For each of *needs*, the owner (``file::function``) of the :class:`ParameterFrom` its parameter is read "
+            "in: the function the value was read in, or one enclosing it -- a call reading's, the outermost function "
+            "of its route (:class:`CallReading`).  The bare name is not enough: TaskBuffer's ``lockJobOutputReport`` "
+            "wraps the proxy's.  A need whose function is not found has no entry."
+        ),
+    )
     said: str = Field(
         default="",
         description=(
@@ -3066,6 +3105,10 @@ class BornTerm(BaseModel):
     needs: list[str] = Field(
         default_factory=list,
         description="``after`` / ``until``: ``<function>.<parameter>`` the offset waits for: ``listJobOutputReport.grace_period``.",
+    )
+    need_owners: dict[str, str] = Field(
+        default_factory=dict,
+        description="Each need's ParameterFrom owner, as the term's value says it (:attr:`ConditionValue.need_owners`).",
     )
     added: bool = Field(
         default=False, description="In an entry the statement adds under a test, on the routes that add it only."
@@ -5447,7 +5490,9 @@ class ColumnValues(BaseModel):
             "The candidates no write of this table puts: the values any write of the same attribute puts, on any "
             "table, that are in no write's *values* here and that every open write here excludes "
             "(:attr:`ColumnWrite.excludes`); empty where the corpus does not insert the table's rows.  "
-            "``jobsActive4``'s ``jobStatus`` holds ``defined`` only if some write puts it there."
+            "``jobsActive4``'s ``jobStatus`` holds ``defined`` only if some write puts it there.  A write whose "
+            "table is named at run time counts as an open write of each such table holding the column.  Read off "
+            "the writes whose statement text the map reads: a statement it cannot read at all is not among them."
         ),
     )
 
@@ -8556,6 +8601,47 @@ class GuardFrom(BaseModel):
             "under, as a junction's path condition spells them (:func:`bamboo.codemap.pathcond.arm_condition`, "
             "``not (...)`` for an ``else``): which way of each test sets the flag -- archiveJob's flag set at 1759 under "
             "``isEventServiceJob(job)``.  A place whose statement is not read (a parameter's default) is not listed."
+        ),
+    )
+    at_prints: dict[str, list["TurnPrints"]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place of *at_conditions* -> the prints that tell whether it ran, per turn: the innermost loop around "
+            "it, and the loop whose body binds the name anew (else the call) -- ContentsFeeder's ``taskBroken = True`` "
+            "at 657 in a dataset's turn of 251 (before: 'start loop for ...' 252; exits: the break at 658; skips: 'end "
+            "loop' 707) and in the task's turn of 146, which sets it False at 148.  A reader of a turn's prints: the "
+            "place did not run in a turn where a print of *before* is absent or a print of *skips* is there."
+        ),
+    )
+
+
+class TurnPrints(BaseModel):
+    """The prints of one turn that tell whether a place ran in it: :attr:`GuardFrom.at_prints`."""
+
+    turn: int = Field(
+        ..., description="The line of the loop whose one turn this reads; 0 for the call, where no loop is read."
+    )
+    before: list[int] = Field(
+        default_factory=list,
+        description="The print lines every way from the turn's start to the place passes, in the turn.",
+    )
+    after: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn every way on from the place passes before the turn ends; a return or a raise "
+            "ends it, and a statement raises only into the handlers the place is in "
+            "(:func:`bamboo.codemap.panda.flow.passes_after`'s reading)."
+        ),
+    )
+    exits: list[int] = Field(
+        default_factory=list,
+        description="The ``break`` / ``continue`` / ``return`` / ``raise`` lines ending the turn early that a way on from the place reaches.",
+    )
+    skips: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn that its start reaches and that cannot print in a turn the place ran in: no way "
+            "on from the place reaches them in the turn, and no way from them reaches the place in it."
         ),
     )
 

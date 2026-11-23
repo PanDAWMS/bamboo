@@ -150,6 +150,10 @@ def rows_of(columns: frozenset[str], classes: dict[str, frozenset[str]]) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+#: Why a write is open on a table it may write: the statement's table is named at run time, unread.
+OPEN_RUN_TIME_TABLE = "table named at run time"
+
+
 def attach_column_values(
     records: Iterable[TableRecord],
     set_froms: Iterable[SetFrom],
@@ -163,7 +167,9 @@ def attach_column_values(
 
     With *excluder*, each open write's :attr:`ColumnWrite.excludes` and each column's :attr:`ColumnValues.never`:
     of the values any write of the attribute puts on any table (text values; a ``None`` or a number is not asked), those
-    an open write cannot put (:func:`_excludes`)."""
+    an open write cannot put (:func:`_excludes`).  A write whose table the code names at run time (the reading left
+    it a hole: :func:`sqltext.table_unread`) is an open write of each inserted table holding the column
+    (:data:`OPEN_RUN_TIME_TABLE`): it may put any value there, unless its own ways exclude it."""
     by_table = {record.name: record for record in records if record.rows_of}
     spelled = {
         cls: {name.lower(): name for name in attributor.declared_attributes(cls)}
@@ -173,17 +179,26 @@ def attach_column_values(
     made_of: dict[int, list[SetFrom]] = {}
     for one in set_froms:
         table, _sep, column = one.column.rpartition(".")
-        record = by_table.get(table)
-        if record is None or column not in spelled[record.rows_of]:
-            continue
         put, why = _written(one)
-        # One statement may carry several records of a column (a row and the object's map); it is one write.
-        write = found.setdefault((table, column), {}).setdefault(
-            (one.owner, one.statement), ColumnWrite(owner=one.owner, statement=one.statement, new_row=one.new_row)
-        )
-        write.values = sorted(set(write.values) | set(put))
-        write.open = sorted(set(write.open) | set(why))
-        made_of.setdefault(id(write), []).append(one)
+        if table in by_table:
+            holding = [by_table[table]]
+        elif sqltext.table_unread(table):
+            # A table the code names at run time may be any table holding the column whose rows the corpus makes: an
+            # open write on each, so that none of them says a value is never there that this write may put.
+            holding = [record for record in by_table.values() if record.inserted]
+            why = [*why, OPEN_RUN_TIME_TABLE]
+        else:
+            holding = []
+        for record in holding:
+            if column not in spelled[record.rows_of]:
+                continue
+            # One statement may carry several records of a column (a row and the object's map); it is one write.
+            write = found.setdefault((record.name, column), {}).setdefault(
+                (one.owner, one.statement), ColumnWrite(owner=one.owner, statement=one.statement, new_row=one.new_row)
+            )
+            write.values = sorted(set(write.values) | set(put))
+            write.open = sorted(set(write.open) | set(why))
+            made_of.setdefault(id(write), []).append(one)
     folded: list[tuple[TableRecord, ColumnValues]] = []
     for (table, column), writes in found.items():
         record = by_table[table]

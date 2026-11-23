@@ -66,6 +66,8 @@ from typing import (
     cast,
 )
 
+from pydantic import BaseModel
+
 from bamboo.codemap import callfacts, objects, pathcond, values
 from bamboo.codemap.astwalk import derived, walk
 from bamboo.codemap.calls import (
@@ -78,6 +80,7 @@ from bamboo.codemap.calls import (
     Types,
     bare_name,
     def_name,
+    def_named,
     keyed_setattr,
     own_nodes,
     receiver_parameter,
@@ -165,6 +168,7 @@ from bamboo.codemap.models import (
     OpenCrossing,
     OrderHole,
     ParameterFrom,
+    PreconditionBind,
     PrintedBy,
     ReachNode,
     ReadingStop,
@@ -1545,12 +1549,14 @@ def extract(
                         }
                     )
                     preconditions = []
+                    precondition_binds: list[PreconditionBind] = []
                     for term in terms:
                         settled, done = sql.settled_precondition(
                             term, func, run.varmap, run.window, guard_settle, at=run
                         )
                         preconditions.append(settled)
                         if not done and ":" in term:
+                            precondition_binds.extend(_parameter_binds(func, run, settled, module.rel_path))
                             # ``reads`` left empty whatever else the text
                             # holds: this is the write's own guard, and a
                             # subquery beside it is not what failed to settle.
@@ -1656,6 +1662,7 @@ def extract(
                             # any of them failing leaves the row untouched, so
                             # they bound this write as much as its own does.
                             row_precondition=preconditions,
+                            precondition_binds=precondition_binds,
                             whens=whens,
                             row_precondition_spelled=terms,
                             row_filter=filters,
@@ -2048,6 +2055,42 @@ def _statement_at(
     return None
 
 
+def _parameter_binds(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution, term: str, rel_path: str
+) -> list[PreconditionBind]:
+    """For each bind *term* keeps, the parameter of *func* filling it (:class:`PreconditionBind`): every value *run*
+    binds the key with is that one parameter, never bound again in *func* on the way to the statement --
+    ``varMap[":currentStatus"] = current_status`` in ``throttleTask_JEDI``.  A key filled otherwise has none."""
+    parameters = {one.arg for one in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]}
+    statement = next((one for one in pathcond.ancestors(run.call) if isinstance(one, ast.stmt)), None)
+    found: list[PreconditionBind] = []
+    for key in sqltext.bind_keys(term):
+        values = (
+            sql.bound_values(func, run.varmap, key, run.window, at=run)
+            if run.varmap is not None
+            else sql.inline_binds(run.call, key)
+        )
+        names = {bind.value.id for bind in values if isinstance(bind.value, ast.Name)}
+        if not values or len(names) != 1 or not all(isinstance(bind.value, ast.Name) for bind in values):
+            continue
+        (name,) = names
+        if name not in parameters or statement is None:
+            continue
+        if any(not one.nested and pathcond.leads_to(one.site, statement) for one in pathcond.bindings(func, name)):
+            continue
+        found.append(PreconditionBind(term=term, bind=key, owner=f"{rel_path}::{def_name(func)}", parameter=name))
+    return found
+
+
+def _binds_kept(binds: list[PreconditionBind], terms: list[str]) -> list[PreconditionBind]:
+    """*binds* of the terms in *terms*, each once, in order."""
+    kept: dict[tuple[str, str, str, str], PreconditionBind] = {}
+    for one in binds:
+        if one.term in terms:
+            kept.setdefault((one.term, one.bind, one.owner, one.parameter), one)
+    return sorted(kept.values(), key=lambda one: (one.term, one.bind, one.owner, one.parameter))
+
+
 def _record(
     junctions: dict[str, JunctionNode],
     *,
@@ -2061,6 +2104,7 @@ def _record(
     row_precondition: list[str],
     setters: dict[str, progress._Setter],
     beside=None,
+    precondition_binds: Optional[list[PreconditionBind]] = None,
     whens: Optional[list[Optional[list[str]]]] = None,
     row_precondition_spelled: Optional[list[str]] = None,
     row_filter: Optional[list[str]] = None,
@@ -2156,6 +2200,9 @@ def _record(
             if held.handed != handed:
                 held.handed = None  # and two parameters, or one and another value, are neither's
             held.row_precondition = [term for term in held.row_precondition if term in guards]
+            held.row_precondition_binds = _binds_kept(
+                [*held.row_precondition_binds, *(precondition_binds or [])], held.row_precondition
+            )
             held.row_filter = [term for term in held.row_filter if term in (row_filter or [])]
             if decided_at.lineno != held.line and decided_at.lineno not in held.other_lines:
                 held.other_lines = sorted([*held.other_lines, decided_at.lineno])
@@ -2172,6 +2219,7 @@ def _record(
             outcome=outcome,
             path_condition=condition,
             row_precondition=guards,
+            row_precondition_binds=_binds_kept(precondition_binds or [], guards),
             row_filter=list(row_filter or []),
             order=len(junction.branches),
             tier=tier,
@@ -9458,6 +9506,112 @@ def parameter_ends(key_froms: Iterable[KeyFrom]) -> list[tuple[str, ast.AST, str
     return list(found.values())
 
 
+def needed_parameters(
+    read_sites: Iterable[ReadSiteNode], junctions: Iterable[JunctionNode], trees: dict[str, ast.AST]
+) -> list[tuple[str, ast.AST, str]]:
+    """``(file, function, parameter)`` for each parameter a read site's or a junction's value waits for
+    (:attr:`ConditionValue.needs`) and each a branch's kept bind is filled with (:class:`PreconditionBind`), each
+    once, and each value's :attr:`~ConditionValue.need_owners` filled: the owner of the function its need names.  A
+    need names the function bare -- ``lockJobOutputReport.time_limit`` -- and TaskBuffer's wrapper of that name is
+    another function; the one meant is the function the value was read in, or one enclosing it: a read site's or a
+    junction's own, and for a call reading the functions of its route, the outermost first, whose parameter the route
+    leaves unfixed (:class:`CallReading`).  Read with the guards' ways (:func:`heldfrom.guard_froms`' *parameters*),
+    so each ParameterFrom says what the callers hand: ``unlockJobOutputReport``'s ``lock_offset``, adder_gen's
+    ``self.lock_offset``.  A need whose function or parameter is not found is left without an owner."""
+    found: dict[tuple[str, int, str], tuple[str, ast.AST, str]] = {}
+
+    def own(record_owner: str) -> list[tuple[str, ast.AST]]:
+        file, _, name = record_owner.partition("::")
+        tree = trees.get(file)
+        func = def_named(tree, name) if tree is not None and name else None
+        return [(file, func)] if func is not None else []
+
+    def read(holders: list[tuple[str, ast.AST]], held: object) -> None:
+        for one in _needing(held):
+            if isinstance(one, PreconditionBind):
+                placed = _needed_function(own(one.owner), one.owner.partition("::")[2], one.parameter, named=False)
+                if placed is not None:
+                    file, func = placed
+                    found.setdefault((f"{file}::{def_name(func)}", func.lineno, one.parameter), (file, func, one.parameter))
+                continue
+            for need in one.needs:
+                name, _, parameter = need.rpartition(".")
+                placed = _needed_function(holders, name, parameter)
+                if placed is None:
+                    continue
+                file, func = placed
+                spelled = f"{file}::{def_name(func)}"
+                one.need_owners[need] = spelled
+                found.setdefault((spelled, func.lineno, parameter), (file, func, parameter))
+
+    for site in read_sites:
+        holders = own(site.owner)
+        read(holders, [getattr(site, name) for name in type(site).model_fields if name != "call_readings"])
+        for route in site.call_readings:
+            outward: list[tuple[str, ast.AST]] = []
+            for call in reversed(route.chain):
+                file, _, line = call.rpartition(":")
+                tree = trees.get(file)
+                func = _holding(tree, int(line)) if tree is not None and line.isdigit() else None
+                if func is not None:
+                    outward.append((file, func))
+            read([*outward, *holders], route)
+    for junction in junctions:
+        read(own(junction.owner), junction.branches)
+    return list(found.values())
+
+
+def _needing(held: object) -> Iterator["ConditionValue | PreconditionBind"]:
+    """Every :class:`ConditionValue` with needs and every :class:`PreconditionBind` in *held*, a record's fields."""
+    if isinstance(held, ConditionValue) and held.needs:
+        yield held
+    if isinstance(held, PreconditionBind):
+        yield held
+        return
+    if isinstance(held, BaseModel):
+        for name in type(held).model_fields:
+            yield from _needing(getattr(held, name))
+    elif isinstance(held, (list, tuple)):
+        for one in held:
+            yield from _needing(one)
+    elif isinstance(held, dict):
+        for one in held.values():
+            yield from _needing(one)
+
+
+def _needed_function(
+    holders: list[tuple[str, ast.AST]], name: str, parameter: str, named: bool = True
+) -> Optional[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """The first of *holders*, or a function enclosing it, named *name* (with *named*; else the holder itself) that
+    has a parameter *parameter*."""
+    for file, func in holders:
+        for one in (func, *pathcond.ancestors(func)):
+            if not isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if named and one.name != name:
+                continue
+            arguments = one.args
+            if parameter in {
+                held.arg
+                for held in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg)
+                if held is not None
+            }:
+                return file, one
+            if not named:
+                break
+    return None
+
+
+def _holding(tree: ast.AST, line: int) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The innermost function of *tree* whose lines hold *line*."""
+    found: Optional[ast.FunctionDef | ast.AsyncFunctionDef] = None
+    for node in walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            if found is None or node.lineno >= found.lineno:
+                found = node
+    return found
+
+
 def attach_routes(key_froms: Iterable[KeyFrom], calls: Optional[Calls]) -> None:
     """Fill each KeyFrom's :attr:`~KeyFrom.routes`, :attr:`~KeyFrom.routes_open` and :attr:`~KeyFrom.out_on`: the
     routes of calls into its function, whether a call by the function's name is placed nowhere, and the routes on
@@ -10234,8 +10388,9 @@ def selection_gates(
 
 
 #: A table reference that is nothing but holes -- ``{}`` or ``{0}``.  What is
-#: left when a name the source supplies at run time could not be resolved.
-_UNREAD_TABLE = re.compile(r"(?:\{\d*\})+")
+#: left when a name the source supplies at run time could not be resolved
+#: (:data:`sqltext.UNREAD_TABLE`, which the tables' fold reads too).
+_UNREAD_TABLE = sqltext.UNREAD_TABLE
 
 
 def _rows_touched(statement: str) -> list[tuple[str, str]]:

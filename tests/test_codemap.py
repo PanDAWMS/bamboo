@@ -2311,6 +2311,49 @@ def test_a_row_precondition_is_stored_with_the_value_its_bind_holds():
     assert (settled, done) == ("jobStatus=activated", True)
 
 
+def test_a_kept_bind_of_a_row_precondition_names_the_parameter_filling_it():
+    """``throttleTask_JEDI`` 2969 keeps ``status=:currentStatus``: the bind is its parameter ``current_status``, which
+    one caller hands a constant and another a row's value.  The branch says which parameter, so a reader takes its
+    ways on the route it holds.  A parameter bound again before the statement, or a local, fills it otherwise: no
+    parameter is said."""
+    source = (
+        "from typing import Any\n"
+        "class JediDBProxy:\n"
+        "    def throttleTask_JEDI(self, jediTaskID: int, current_status: str = 'running') -> bool:\n"
+        "        sqlTH = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:newStatus '\n"
+        "        sqlTH += 'WHERE jediTaskID=:jediTaskID AND status=:currentStatus '\n"
+        "        varMap: dict[str, Any] = {}\n"
+        "        varMap[':jediTaskID'] = jediTaskID\n"
+        "        varMap[':newStatus'] = 'throttled'\n"
+        "        varMap[':currentStatus'] = current_status\n"
+        "        self.cur.execute(sqlTH + comment, varMap)\n"
+        "    def pauseTask_JEDI(self, jediTaskID: int, current_status: str) -> bool:\n"
+        "        current_status = self.read()\n"
+        "        sqlTH = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:newStatus '\n"
+        "        sqlTH += 'WHERE jediTaskID=:jediTaskID AND status=:currentStatus '\n"
+        "        varMap: dict[str, Any] = {}\n"
+        "        varMap[':jediTaskID'] = jediTaskID\n"
+        "        varMap[':newStatus'] = 'paused'\n"
+        "        varMap[':currentStatus'] = current_status\n"
+        "        self.cur.execute(sqlTH + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _att = _sql_extract(source)
+    found = {
+        (junction.owner.rsplit("::", 1)[-1], branch.outcome): (branch.row_precondition, branch.row_precondition_binds)
+        for junction in junctions
+        if junction.subject.endswith(".status")
+        for branch in junction.branches
+    }
+    throttled, binds = found[("throttleTask_JEDI", "throttled")]
+    assert "status=:currentStatus" in throttled
+    assert [(one.term, one.bind, one.owner.rsplit("::", 1)[-1], one.parameter) for one in binds] == [
+        ("status=:currentStatus", ":currentStatus", "throttleTask_JEDI", "current_status")
+    ]
+    paused, binds = found[("pauseTask_JEDI", "paused")]
+    assert "status=:currentStatus" in paused
+    assert binds == []
+
+
 def test_a_row_precondition_whose_bind_arrives_from_outside_keeps_its_bind():
     """Returned unchanged, and that is the honest answer rather than a failure.
 

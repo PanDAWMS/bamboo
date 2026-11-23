@@ -2566,6 +2566,18 @@ def is_hole(name: str) -> bool:
     return bool(_NAMED_HOLE.search(name))
 
 
+#: A table reference that is nothing but holes -- ``{}`` or ``{0}``: what is left of a statement's table when the name
+#: the source supplies at run time could not be resolved (a write statement keeps the text's own braces).
+UNREAD_TABLE = re.compile(r"(?:\{\d*\})+")
+
+
+def table_unread(name: str) -> bool:
+    """Whether the table *name* (its last dotted part) is one the code supplies at run time and the reading did not
+    resolve: holes only as a statement keeps them (``{}``), or a hole a parsed text names (``__h1``)."""
+    last = name.rpartition(".")[2]
+    return bool(UNREAD_TABLE.fullmatch(last)) or is_hole(last)
+
+
 @functools.lru_cache(maxsize=None)
 def union_places(sql: str) -> tuple[tuple[str, str], ...]:
     """Each pair of distinct tables two arms of one of *sql*'s ``UNION``\\ s read in one place, lowered and sorted:

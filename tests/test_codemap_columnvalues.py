@@ -161,3 +161,50 @@ def test_a_value_no_write_of_a_table_puts_and_every_open_one_excludes_is_never_t
     blind = _Excluder({"s": {"defined"}}, set())
     tables.attach_column_values(records[:1], [status, inserted], cast(SpecAttributor, _Declared()), cast(Excluder, blind))
     assert records[0].column_values[0].never == []
+
+
+def test_a_write_whose_table_is_named_at_run_time_is_an_open_write_of_every_inserted_table_holding_the_column():
+    """A statement whose table the reading left a hole (``UPDATE {} SET jobStatus=:s``, the name supplied at run time)
+    may write any table holding the column: it is an open write of jobsActive4 and of jobsDefined4, whose rows the
+    corpus makes, so 'defined' is never in jobsActive4 only where this write's own way excludes it too -- and of no
+    table whose rows the corpus does not make."""
+    def records() -> list[TableRecord]:
+        return [
+            TableRecord(name="jobsactive4", rows_of="JobSpec", inserted=True),
+            TableRecord(name="jobsdefined4", rows_of="JobSpec", inserted=True),
+            TableRecord(name="jobsarchived", rows_of="JobSpec", inserted=False),
+        ]
+
+    def writes() -> list[SetFrom]:
+        return [
+            _read(
+                _set(f"{JCM}::JobComplexModule.updateJobStatus", 241, "jobsActive4", SET_BIND, ":jobStatus",
+                     [(KEY_PARAMETER, "jobStatus")]),
+                "jobStatus",
+            ),
+            _set(f"{JSM}::JobStandaloneModule.resetDefinedJob", 410, "jobsDefined4", SET_BIND, ":newJobStatus",
+                 [(KEY_CONSTANT, "'defined'")]),
+            _read(_set(f"{TEM}::TaskEventModule.relabel", 1740, "{}", SET_BIND, ":s", [(KEY_PARAMETER, "s")]), "s"),
+        ]
+
+    held = records()
+    tables.attach_column_values(
+        held, writes(), cast(SpecAttributor, _Declared()), cast(Excluder, _Excluder({"jobStatus": {"defined"}}, set()))
+    )
+    active, defined, archived = held
+    assert [(one.statement, one.open) for one in active.column_values[0].writes] == [
+        (241, ["parameter jobStatus"]),
+        (1740, ["parameter s", tables.OPEN_RUN_TIME_TABLE]),
+    ]
+    assert active.column_values[0].never == []
+    assert [one.statement for one in defined.column_values[0].writes] == [410, 1740]
+    assert archived.column_values == []
+
+    held = records()
+    tables.attach_column_values(
+        held,
+        writes(),
+        cast(SpecAttributor, _Declared()),
+        cast(Excluder, _Excluder({"jobStatus": {"defined"}, "s": {"defined"}}, set())),
+    )
+    assert held[0].column_values[0].never == ["defined"]

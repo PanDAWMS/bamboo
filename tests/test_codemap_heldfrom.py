@@ -146,8 +146,10 @@ def _build(
         ("setSplitRule", "S1"),
     ),
     base: str = BASE,
+    needed: bool = False,
 ) -> MapFragment:
-    """Read the sources as the build does, with a junction for each arm marked in the refiner's base."""
+    """Read the sources as the build does, with a junction for each arm marked in the refiner's base; with *needed*,
+    the parameters the read sites' values wait for read too, as the plugin passes them."""
     modules = []
     for rel, text in sources.items():
         path = tmp_path / rel
@@ -195,12 +197,14 @@ def _build(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
         record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        trees = {module.rel_path: module.tree for module in modules}
         guards, parameters, _writes, _written, fields = heldfrom.guard_froms(
             junctions,
             sites,
-            {module.rel_path: module.tree for module in modules},
+            trees,
             calls,
             record,
+            parameters=sqlwrite.needed_parameters(sites, junctions, trees) if needed else (),
         )
     return MapFragment(
         map_id="m",
@@ -3262,3 +3266,114 @@ def test_a_way_out_of_one_of_several_returns_chose_it_and_the_tests_on_the_way_t
     assert not any(set(one.chosen) & returned for one in guard("T4", "other").sources)
     assert _line(BASE, "E1", SEVERAL_RETURNS) in guard("T1", "load").calls
     assert _line(BASE, "E2", SEVERAL_RETURNS) in guard("T2", "load").calls
+
+
+NEEDS_PROXY = "pandaserver/taskbuffer/db_proxy_mods/job_standalone_module.py"
+NEEDS_BUFFER = "pandaserver/taskbuffer/TaskBuffer.py"
+NEEDS_MAIN = "pandaserver/daemons/scripts/add_main.py"
+NEEDS_SOURCES = {
+    NEEDS_PROXY: """\
+        import datetime
+        from typing import Any
+
+
+        class JobStandaloneModule:
+            def lockJobOutputReport(self, panda_id: int, attempt_nr: int, pid: str, time_limit: int, take_over_from: str | None = None) -> list[Any] | bool:
+                comment = " /* DBProxy.lockJobOutputReport */"
+                sqlGL = (
+                    "SELECT PandaID,attemptNr "
+                    "FROM ATLAS_PANDA.Job_Output_Report "
+                    "WHERE PandaID=:PandaID AND attemptNr=:attemptNr "
+                    "AND (lockedBy IS NULL OR lockedBy=:lockedBy OR lockedTime<:lockedTime) "
+                    "FOR UPDATE NOWAIT "
+                )
+                varMap: dict[str, Any] = {}
+                varMap[":PandaID"] = panda_id
+                varMap[":attemptNr"] = attempt_nr
+                varMap[":lockedBy"] = pid
+                varMap[":lockedTime"] = naive_utcnow() - datetime.timedelta(minutes=time_limit)
+                self.cur.execute(sqlGL + comment, varMap)
+                return self.cur.fetchall()
+
+            def unlockJobOutputReport(self, panda_id: int, attempt_nr: int | None, pid: str | None, lock_offset: int) -> list[Any] | bool:
+                comment = " /* DBProxy.unlockJobOutputReport */"
+                sqlUL = "UPDATE ATLAS_PANDA.Job_Output_Report SET lockedTime=:lockedTime WHERE PandaID=:PandaID AND attemptNr=:attemptNr "
+                varMap: dict[str, Any] = {}
+                varMap[":PandaID"] = panda_id
+                varMap[":attemptNr"] = attempt_nr
+                varMap[":lockedTime"] = naive_utcnow() - datetime.timedelta(minutes=lock_offset)  # UNLOCK
+                self.cur.execute(sqlUL + comment, varMap)
+                return True
+        """,
+    NEEDS_BUFFER: """\
+        class TaskBuffer:
+            def lockJobOutputReport(self, panda_id, attempt_nr, pid, time_limit, take_over_from=None):
+                with self.proxyPool.get() as proxy:
+                    return proxy.lockJobOutputReport(panda_id, attempt_nr, pid, time_limit, take_over_from)
+        """,
+    NEEDS_MAIN: """\
+        from pandaserver.taskbuffer.db_proxy_mods.job_standalone_module import JobStandaloneModule
+
+
+        def main(proxy: JobStandaloneModule) -> None:
+            lock_interval = 10  # INTERVAL
+            proxy.lockJobOutputReport(panda_id=1, attempt_nr=0, pid="me", time_limit=lock_interval)
+
+
+        def periodic(proxy: JobStandaloneModule, interval: int) -> None:
+            proxy.lockJobOutputReport(panda_id=1, attempt_nr=0, pid="me", time_limit=interval)  # PERIODIC
+        """,
+}
+
+
+def test_a_value_s_need_is_owned_by_the_function_it_was_read_in_and_its_parameter_from_is_read(
+    tmp_path: Path,
+) -> None:
+    """``lockedTime<:lockedTime`` waits for ``lockJobOutputReport.time_limit``, a bare name TaskBuffer's wrapper
+    shares: the need is the proxy's, where the statement was read, and its ParameterFrom says what the callers hand
+    (add_main's ``lock_interval`` 10, the parameter of a function no call names).  A call reading's need is the
+    route's outermost function's (``periodic.interval``).  A junction's amount and a branch's kept bind name the
+    junction's function: ``unlockJobOutputReport``'s ``lock_offset`` (AZ-2's Job_Output_Report.lockedTime at
+    2348)."""
+    from bamboo.codemap.models import ConditionValue, PreconditionBind
+
+    built = _build(tmp_path, sources=NEEDS_SOURCES, arms=(), needed=True)
+    (site,) = [one for one in built.read_sites if one.owner.endswith("::lockJobOutputReport")]
+    (value,) = [one for reading in site.condition_trees for one in sqlwrite._needing(reading)]
+    assert value.need_owners == {"lockJobOutputReport.time_limit": f"{NEEDS_PROXY}::lockJobOutputReport"}
+    (routed,) = [one for route in site.call_readings for reading in route.condition_trees for one in sqlwrite._needing(reading)]
+    assert routed.need_owners == {"periodic.interval": f"{NEEDS_MAIN}::periodic"}
+    (limit,) = [one for one in built.parameter_froms if one.parameter == "time_limit"]
+    assert limit.owner == f"{NEEDS_PROXY}::lockJobOutputReport"
+    assert {(one.kind, one.name, tuple(one.at)) for one in limit.sources} == {
+        ("constant", "10", (f"{NEEDS_MAIN}:{_line(NEEDS_MAIN, 'INTERVAL', NEEDS_SOURCES)}",)),
+        ("parameter", "interval", ()),
+    }
+    (interval,) = [one for one in built.parameter_froms if one.parameter == "interval"]
+    assert interval.owner == f"{NEEDS_MAIN}::periodic"
+    # Without them, no record reads either parameter.
+    unread = _build(tmp_path / "unread", sources=NEEDS_SOURCES, arms=())
+    assert not [one for one in unread.parameter_froms if one.parameter in ("time_limit", "interval")]
+
+    # A junction's amount and a branch's kept bind: the junction's own function.
+    amount = ConditionValue(kind="bind", text=":lockedTime", base="naive_utcnow", needs=["unlockJobOutputReport.lock_offset"])
+    kept = PreconditionBind(
+        term="PandaID=:PandaID", bind=":PandaID", owner=f"{NEEDS_PROXY}::unlockJobOutputReport", parameter="panda_id"
+    )
+    line = _line(NEEDS_PROXY, "UNLOCK", NEEDS_SOURCES)
+    junction = JunctionNode(
+        name="m:unlock",
+        map_id="m",
+        derived_from="v",
+        subject="Job_Output_Report.lockedTime",
+        owner=f"{NEEDS_PROXY}::unlockJobOutputReport",
+        anchor=Anchor(package="pandaserver", file=NEEDS_PROXY, line_start=line),
+        branches=[Branch(outcome="unlocked", line=line, amount=amount, row_precondition_binds=[kept])],
+    )
+    tree = ast.parse(textwrap.dedent(NEEDS_SOURCES[NEEDS_PROXY]))
+    needed = sqlwrite.needed_parameters([], [junction], {NEEDS_PROXY: tree})
+    assert sorted((file, func.name, parameter) for file, func, parameter in needed) == [
+        (NEEDS_PROXY, "unlockJobOutputReport", "lock_offset"),
+        (NEEDS_PROXY, "unlockJobOutputReport", "panda_id"),
+    ]
+    assert amount.need_owners == {"unlockJobOutputReport.lock_offset": f"{NEEDS_PROXY}::unlockJobOutputReport"}

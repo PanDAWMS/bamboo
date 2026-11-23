@@ -817,6 +817,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         sqlwrite.attach_routes(fragment.key_froms, self._calls)
         # The parameters the key records' sources end at, each pointed at its ParameterFrom: read with the guards'.
         key_parameters = sqlwrite.parameter_ends(fragment.key_froms)
+        # And each parameter a read site's or a junction's value waits for, or a kept bind of a branch is filled
+        # with, each value saying whose it is: what the callers hand ``lockJobOutputReport``'s ``time_limit``.
+        key_parameters += sqlwrite.needed_parameters(
+            fragment.read_sites, fragment.junctions, {module.rel_path: module.tree for module in self._modules}
+        )
         lap("key sources")
         # Where each function holding an arm is entered from, the tests each way in sits under, and why those may not
         # be every way: a reader rules an arm out by them, reading their names with the GuardFroms below.
@@ -1059,6 +1064,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.write_froms,
         )
         logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
+        # And for each place a guard's constant is set, the prints that tell whether it ran in a turn.
+        placed = mustprints.attach_at_prints(fragment.guard_froms, fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d guard place(s) have the prints of their turns", placed)
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record)
