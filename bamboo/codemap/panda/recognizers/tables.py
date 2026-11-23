@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 import functools
-from typing import Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from bamboo.codemap import values
 from bamboo.codemap.calls import def_name
@@ -33,6 +33,9 @@ from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.runs import HISTORY_TABLES
 from bamboo.codemap.pathcond import functions_with_owner
+
+if TYPE_CHECKING:
+    from bamboo.codemap.excluded import Excluder
 
 #: The database's clocks a statement can write.
 _DATABASE_CLOCKS = sqltext.DATABASE_CLOCKS
@@ -147,17 +150,27 @@ def rows_of(columns: frozenset[str], classes: dict[str, frozenset[str]]) -> str:
     return found[0] if len(found) == 1 else ""
 
 
-def attach_column_values(records: Iterable[TableRecord], set_froms: Iterable[SetFrom], attributor: SpecAttributor) -> None:
+def attach_column_values(
+    records: Iterable[TableRecord],
+    set_froms: Iterable[SetFrom],
+    attributor: SpecAttributor,
+    excluder: Optional["Excluder"] = None,
+) -> None:
     """Fill :attr:`TableRecord.column_values` from *set_froms*: for each column of a record's *rows_of* class some
     write sets, every statement writing it, the values its literal or its ways' constant ends put, and why the rest
     are not read.  ``jobsActive4``'s ``jobStatus`` by its ten statements, open by the three whose ways end at a
-    parameter."""
+    parameter.
+
+    With *excluder*, each open write's :attr:`ColumnWrite.excludes` and each column's :attr:`ColumnValues.never`:
+    of the values any write of the attribute puts on any table (text values; a ``None`` or a number is not asked), those
+    an open write cannot put (:func:`_excludes`)."""
     by_table = {record.name: record for record in records if record.rows_of}
     spelled = {
         cls: {name.lower(): name for name in attributor.declared_attributes(cls)}
         for cls in {record.rows_of for record in by_table.values()}
     }
     found: dict[tuple[str, str], dict[tuple[str, int], ColumnWrite]] = {}
+    made_of: dict[int, list[SetFrom]] = {}
     for one in set_froms:
         table, _sep, column = one.column.rpartition(".")
         record = by_table.get(table)
@@ -170,20 +183,86 @@ def attach_column_values(records: Iterable[TableRecord], set_froms: Iterable[Set
         )
         write.values = sorted(set(write.values) | set(put))
         write.open = sorted(set(write.open) | set(why))
+        made_of.setdefault(id(write), []).append(one)
+    folded: list[tuple[TableRecord, ColumnValues]] = []
     for (table, column), writes in found.items():
         record = by_table[table]
         held = [writes[key] for key in sorted(writes)]
-        record.column_values.append(
-            ColumnValues(
-                attribute=f"{record.rows_of}.{spelled[record.rows_of][column]}",
-                column=column,
-                values=sorted({value for write in held for value in write.values}),
-                closed=record.inserted and not any(write.open for write in held),
-                writes=held,
-            )
+        values = ColumnValues(
+            attribute=f"{record.rows_of}.{spelled[record.rows_of][column]}",
+            column=column,
+            values=sorted({value for write in held for value in write.values}),
+            closed=record.inserted and not any(write.open for write in held),
+            writes=held,
         )
+        record.column_values.append(values)
+        folded.append((record, values))
+    if excluder is not None:
+        # The candidates of an attribute: every text value any write of it puts, on any of its tables.
+        candidates: dict[str, set[str]] = {}
+        for _record, values in folded:
+            candidates.setdefault(values.attribute, set()).update(_texts(values))
+        read_once: dict[int, list[tuple[str, ast.AST, list]]] = {}
+        for record, values in folded:
+            asked = sorted(candidates[values.attribute] - set(values.values))
+            for write in values.writes:
+                if write.open and asked:
+                    write.excludes = [one for one in asked if _excludes(made_of[id(write)], one, excluder, read_once)]
+            if record.inserted and asked:
+                values.never = [
+                    one for one in asked if all(not write.open or one in write.excludes for write in values.writes)
+                ]
     for record in by_table.values():
         record.column_values.sort(key=lambda one: one.column)
+
+
+def _texts(values: ColumnValues) -> set[str]:
+    """The values of *values* that are texts, as a write puts them: a constant way's end shown (:func:`_shown`) as
+    ``None`` or a number is written is no text asked."""
+    found: set[str] = set()
+    for write in values.writes:
+        for one in write.values:
+            try:
+                ast.literal_eval(one)
+            except (ValueError, SyntaxError):
+                found.add(one)
+    return found
+
+
+def _excludes(
+    made_of: list[SetFrom], value: str, excluder: "Excluder", read_once: dict[int, list[tuple[str, ast.AST, list]]]
+) -> bool:
+    """Whether none of the records *made_of* one write can put *value*: each either names its table in a text a test
+    picks against *value* (:meth:`Excluder.by_text`), or has every bind's value -- at the bind's own statement --
+    never holding it (:meth:`Excluder.excluded`).  A literal puts its own text; any other kind of write is open.
+    *read_once* keeps each record's binds (:attr:`SetFrom._reads`) read once for every value asked."""
+    for one in made_of:
+        if one.value == SET_LITERAL:
+            if one.text == value:
+                return False
+            continue
+        if one.value not in (SET_BIND, SET_OBJECT) or not one._reads:
+            return False
+        if all(_text_excludes(one, file, func, value, excluder) for file, func, _read in one._reads):
+            continue
+        if id(one) not in read_once:
+            read_once[id(one)] = [(file, func, list(read())) for file, func, read in one._reads]
+        for file, func, binds in read_once[id(one)]:
+            for bind in binds:
+                if not excluder.excluded(file, func, bind.site, bind.value, value):
+                    return False
+    return True
+
+
+def _text_excludes(one: SetFrom, file: str, func: ast.AST, value: str, excluder: "Excluder") -> bool:
+    """:meth:`Excluder.by_text` for *one*: its object's attribute chain (``jobSpec.jobStatus``) for an object write."""
+    if one.value != SET_OBJECT:
+        return False
+    try:
+        written = ast.parse(one.text, mode="eval").body
+    except SyntaxError:
+        return False
+    return excluder.by_text(file, func, one._call, one.table, [written], value)
 
 
 def _written(one: SetFrom) -> tuple[list[str], list[str]]:

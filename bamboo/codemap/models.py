@@ -5406,6 +5406,16 @@ class ColumnWrite(BaseModel):
             "(``expression attemptNr+1``, ``column status``).  Empty where every value it puts is in *values*."
         ),
     )
+    excludes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Of its column's candidates (:attr:`ColumnValues.never`) not in *values*, those it cannot put although it "
+            "is open (:mod:`bamboo.codemap.excluded`): a test on the way rules the value out -- the table its text "
+            "names picked by one (``ppEventServiceJob`` 5327's jobsActive4 text never runs with ``defined``) --, or "
+            "every way ends where it cannot hold it, up through the callers (``updateJobStatus`` 241's "
+            "``jobStatus``, past ``pilot_api.update_job``'s ``VALID_JOB_STATES``).  Empty where it is not open."
+        ),
+    )
 
 
 class ColumnValues(BaseModel):
@@ -5431,6 +5441,15 @@ class ColumnValues(BaseModel):
         ),
     )
     writes: list[ColumnWrite] = Field(default_factory=list, description="Each statement writing it, by owner and line.")
+    never: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The candidates no write of this table puts: the values any write of the same attribute puts, on any "
+            "table, that are in no write's *values* here and that every open write here excludes "
+            "(:attr:`ColumnWrite.excludes`); empty where the corpus does not insert the table's rows.  "
+            "``jobsActive4``'s ``jobStatus`` holds ``defined`` only if some write puts it there."
+        ),
+    )
 
 
 class TableReference(BaseModel):
@@ -8855,6 +8874,8 @@ class SetFrom(BaseModel):
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
     _reads: list = PrivateAttr(default_factory=list)
+    #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).
+    _call: Any = PrivateAttr(default=None)
 
 
 #: Why a definition of the corpus may not be run by a reader with a run's values (:attr:`Runnable.stops`): it changes

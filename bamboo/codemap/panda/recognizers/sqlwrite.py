@@ -1186,6 +1186,7 @@ def _set_from(
             new_row=new_row,
             only_changed=only_changed,
         )
+        record._call = run.call
         set_froms.append(record)
     record._reads.append((rel_path, func, read))
 

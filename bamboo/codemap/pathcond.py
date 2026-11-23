@@ -993,6 +993,106 @@ def ruled_out_at(node: ast.AST, func: ast.AST, name: str, value: object) -> bool
     return False
 
 
+#: The name a chain is read as in a copy of a test (:func:`ruled_out_on`); no Python name is spelled so.
+_CHAIN = "_ruled_on_"
+
+
+def chain_root(expression: ast.expr) -> Optional[str]:
+    """The name an attribute chain hangs from -- ``jobSpec`` for ``jobSpec.jobStatus`` --, the name itself for a name,
+    ``None`` for any other expression."""
+    while isinstance(expression, ast.Attribute):
+        expression = expression.value
+    return expression.id if isinstance(expression, ast.Name) else None
+
+
+def chain_writes(func: ast.AST, chain: str) -> list[ast.stmt]:
+    """The statements of *func* assigning *chain* (``jobSpec.jobStatus = ...``, ``+=`` too) -- not its nested
+    functions'."""
+    found: list[ast.stmt] = []
+    for node in _own_body(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target] if isinstance(node, ast.AugAssign) else targets_of(node)
+            if any(ast.unparse(one) == chain for target in targets for one in walk(target)):
+                found.append(node)
+    return found
+
+
+def ruled_out_on(
+    node: ast.AST,
+    func: ast.AST,
+    expression: ast.expr,
+    value: object,
+    known: Optional[dict[str, object]] = None,
+    writers: Sequence[ast.AST] = (),
+) -> bool:
+    """:func:`ruled_out_at` for *expression*, a name or an attribute chain on one: whether *func* never runs *node*
+    with it holding *value* there.
+
+    A chain is read through a copy of each test with the chain put as one name: ``if jobSpec.jobStatus in
+    ["defined", "assigned", "pending", "waiting"]`` rules out those four on its ``else``.  What binds it again
+    between the test and *node* is what binds its root, an assignment to the chain itself, and *writers* -- the
+    statements the caller says may set it another way (a method setting the attribute on its object).  *known* holds
+    the values of other names the tests read: a module's constant list (``VALID_JOB_STATES``).
+    """
+    root = chain_root(expression)
+    if root is None:
+        return False
+    statement = node if isinstance(node, ast.stmt) else None
+    if statement is None:
+        statement = next((one for one in ancestors(node) if isinstance(one, ast.stmt)), None)
+    if statement is None:
+        return False
+    chain = ast.unparse(expression)
+    named = isinstance(expression, ast.Name)
+    sites: list[ast.AST] = [one.site for one in bindings(func, root) if not one.nested]
+    if not named:
+        sites += [*chain_writes(func, chain), *writers]
+    values = {**(known or {}), (root if named else _CHAIN): value}
+    for test, keeps in _tests_on(node, func):
+        probe = test if named else _with_chain(test, chain)
+        if probe is None:
+            continue
+        result = decided(probe, values)
+        if result is UNDECIDED or result is keeps:
+            continue
+        held = getattr(test, "parent", None)
+        if held is None or any(_leads_to(held, site) and _leads_to(site, statement, (held,)) for site in sites):
+            continue
+        return True
+    return False
+
+
+def leads_to(start: ast.AST, target: ast.AST, through: Sequence[ast.AST] = ()) -> bool:
+    """Whether a pass can go from *start* to *target* without running any of *through* -- the reading
+    :func:`ruled_out_at` asks of a binding between a test and its node, for a reader outside this module."""
+    return _leads_to(start, target, through)
+
+
+def _with_chain(test: ast.expr, chain: str) -> Optional[ast.expr]:
+    """A copy of *test* with each occurrence of *chain* as the name :data:`_CHAIN`; ``None`` where it has none.  Kept on
+    the test, one copy per chain."""
+    held = getattr(test, "_with_chain", None)
+    if held is None:
+        held = {}
+        test._with_chain = held  # type: ignore[attr-defined]
+    if chain not in held:
+        found = False
+
+        class _Put(ast.NodeTransformer):
+            def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+                nonlocal found
+                if ast.unparse(node) == chain:
+                    found = True
+                    return ast.copy_location(ast.Name(id=_CHAIN, ctx=ast.Load()), node)
+                return self.generic_visit(node)
+
+        # Parsed again from its text: the test's nodes carry ``parent`` up to the whole module, which a deep copy
+        # would copy too; the copy is only evaluated (:func:`decided`), never walked up.
+        copied = _Put().visit(ast.parse(ast.unparse(test), mode="eval").body)
+        held[chain] = copied if found else None
+    return cast(Optional[ast.expr], held[chain])
+
+
 #: The builtin types a test of a value's type narrows it to (:func:`narrowed`).
 _NARROWING_TYPES = frozenset({"dict", "list", "tuple", "set", "frozenset", "str", "bytes", "int", "float", "bool"})
 

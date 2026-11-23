@@ -27,6 +27,7 @@ from bamboo.codemap import callfacts, pathcond, reach, reading, trace
 from bamboo.codemap import calls as calls_mod
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.base import CodeMapPlugin
+from bamboo.codemap.excluded import Excluder
 from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.gitsource import describe as _git_describe
 from bamboo.codemap.models import (
@@ -971,8 +972,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._references,
         )
         # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
-        # can be in.
-        tables.attach_column_values(fragment.tables, fragment.set_froms, attributor)
+        # can be in, and which they never are (a write's value ruled out on its way, up through its callers).
+        tables.attach_column_values(
+            fragment.tables,
+            fragment.set_froms,
+            attributor,
+            Excluder(self._calls) if self._calls is not None else None,
+        )
         lap("tables")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a
