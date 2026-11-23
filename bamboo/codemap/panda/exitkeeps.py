@@ -39,6 +39,7 @@ from typing import Optional, Sequence
 from pydantic import BaseModel
 
 from bamboo.codemap import callfacts, pathcond, reach
+from bamboo.codemap.astwalk import walk
 from bamboo.codemap.calls import def_name, own_nodes
 from bamboo.codemap.models import (
     TURN_ENDS_LOOP,
@@ -120,19 +121,20 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
 
 def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], calls) -> int:
     """Fill each loop's :attr:`~bamboo.codemap.models.LoopTarget.keyed_runs`: the calls in a turn into functions
-    whose run is keyed by what the call hands them of the turn's target (:class:`~bamboo.codemap.models.TurnRun`).
+    whose run is keyed by what the call hands them of the turn's value (:class:`~bamboo.codemap.models.TurnRun`).
     Read after the runs are (:func:`bamboo.codemap.panda.runs.attach` keys them by parameters).  Returns how many loops
     have one."""
+    from bamboo.codemap.setters import Setters
+
     trees = {module.rel_path: module.tree for module in modules}
     # By the function's file and first line: a call's target and the prints' owner spell the function apart.
     keyed: dict[tuple[str, int], tuple[str, list]] = {}
     for node in fragment.function_prints:
-        runs = [run for run in node.runs if any(key.parameter for key in run.key)]
+        runs = [run for run in node.runs if any(key.expression for key in run.key)]
         if runs and node.anchor is not None:
             keyed[(node.owner.partition("::")[0], node.anchor.line_start)] = (node.owner, runs)
+    turns = _TurnWalk(calls, keyed, Setters(calls), trees)
     found = 0
-    cut: list[str] = []
-    looped: list[str] = []
     for target in fragment.loop_targets:
         if not target.targets:
             continue
@@ -151,17 +153,37 @@ def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], cal
         )
         if loop is None or func is None:
             continue
-        target.keyed_runs = _turn_runs(loop, set(target.targets), file, func, calls, keyed, cut, looped)
+        target.keyed_runs = _turn_runs(loop, _turn_names(loop, func, set(target.targets), turns.kept_out), file, func, turns)
         found += bool(target.keyed_runs)
-    # The chains the cap stops while the value is still handed on, and those handing it to a function already on the
-    # way: limits said, not dropped silently.
+    # Where the walk stops while the value is still handed on -- the cap, a function already on the way, a value that
+    # may change on the way -- and the names a turn binds that hold another value too: limits said, not dropped
+    # silently.
+    for said, stops in (
+        (f"still handed on at {_HANDED_HOPS} functions", turns.cut),
+        ("handing on to a function already on the way", turns.looped),
+        ("stopped where the value may change on the way", turns.changed),
+    ):
+        logger.info("exitkeeps: %d turn chain(s) %s: %s", len(stops), said, "; ".join(stops[:10]))
     logger.info(
-        "exitkeeps: %d turn chain(s) still handed on at %d functions: %s", len(cut), _HANDED_HOPS, "; ".join(cut[:10])
-    )
-    logger.info(
-        "exitkeeps: %d turn chain(s) handing on to a function already on the way: %s", len(looped), "; ".join(looped[:10])
+        "exitkeeps: %d name(s) a turn binds from its value also bound otherwise, not the turn's: %s",
+        len(turns.kept_out),
+        "; ".join(turns.kept_out[:10]),
     )
     return found
+
+
+class _TurnWalk:
+    """What a walk from the loops' turns reads with (:func:`_handed_on`), and where it stopped."""
+
+    def __init__(self, calls, keyed: dict[tuple[str, int], tuple[str, list]], setters, trees: dict[str, ast.AST]):
+        self.calls = calls
+        self.keyed = keyed
+        self.setters = setters
+        self.trees = trees
+        self.cut: list[str] = []
+        self.looped: list[str] = []
+        self.changed: list[str] = []
+        self.kept_out: list[str] = []
 
 
 def _named(tree: Optional[ast.AST], name: str) -> Optional[ast.AST]:
@@ -174,19 +196,68 @@ def _named(tree: Optional[ast.AST], name: str) -> Optional[ast.AST]:
     )
 
 
-def _turn_runs(
-    loop: ast.AST,
-    names: set[str],
-    file: str,
-    func: ast.AST,
-    calls,
-    keyed: dict[tuple[str, int], tuple[str, list]],
-    cut: Optional[list[str]] = None,
-    looped: Optional[list[str]] = None,
-) -> list[TurnRun]:
+def _turn_names(loop: ast.AST, func: ast.AST, targets: set[str], kept_out: Optional[list[str]] = None) -> set[str]:
+    """*targets* and the names *loop*'s body binds from them, to a fixed point: as the value itself, an attribute or
+    subscript of it, an element of one unpacked (``taskSpec, cloudName, inputChunk = tmpInputItem``), or the element
+    of a ``for`` over one -- only where every binding of the name in *func* is such a one in the loop's body.  A call's
+    value, an operator's, a constant are not the turn's; nor a name bound before the loop or to another value too,
+    which may hold that at the call (*kept_out*, ``file``-less ``name@line``, says those)."""
+    names = set(targets)
+    inside = {id(one) for one in walk(loop)}
+    turned = True
+    while turned:
+        turned = False
+        for node in (one for statement in loop.body for one in [statement, *own_nodes(statement)]):  # type: ignore[attr-defined]
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                from_turn = _chain_root(node.value) in names
+                bound = [one for target in _targets(node) for one in _stored(target)]
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                from_turn = _chain_root(node.iter) in names
+                bound = _stored(node.target)
+            else:
+                continue
+            for name in bound:
+                if name in names or not from_turn:
+                    continue
+                sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+                if all(id(site) in inside and _from_turn(site, names) for site in sites):
+                    names.add(name)
+                    turned = True
+                elif kept_out is not None and f"{name}@{node.lineno}" not in kept_out:
+                    kept_out.append(f"{name}@{node.lineno}")
+    return names
+
+
+def _targets(node: ast.AST) -> list[ast.expr]:
+    return list(node.targets) if isinstance(node, ast.Assign) else [node.target]  # type: ignore[attr-defined]
+
+
+def _stored(target: ast.AST) -> list[str]:
+    """The plain names *target* binds, at any depth of unpacking."""
+    return [one.id for one in ast.walk(target) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)]
+
+
+def _from_turn(site: ast.AST, names: set[str]) -> bool:
+    """Whether the binding statement *site* gives its names a value of *names* (:func:`_turn_names`' rule)."""
+    if isinstance(site, (ast.Assign, ast.AnnAssign)):
+        return site.value is not None and _chain_root(site.value) in names
+    if isinstance(site, (ast.For, ast.AsyncFor)):
+        return _chain_root(site.iter) in names
+    return False
+
+
+def _chain_root(node: Optional[ast.AST]) -> Optional[str]:
+    """The name an attribute / subscript chain hangs from (``taskSpec`` for ``taskSpec.jediTaskID``, ``jobs`` for
+    ``jobs[0].jediTaskID``), the name itself for a name; ``None`` else."""
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: _TurnWalk) -> list[TurnRun]:
     """The keyed runs the calls in *loop*'s body start, each callee's run once per route with every call's line --
-    the callee's own, or one a function of the corpus the call enters starts with the turn's value handed on unchanged
-    (:func:`_handed_on`)."""
+    the callee's own, or one a function of the corpus the call enters starts with the turn's value handed on
+    (:func:`_handed_on`).  *names*: the turn's (:func:`_turn_names`)."""
     from bamboo.codemap.calls import bind
 
     # By route too: a run reached directly and through a wrapper is two rows, each saying its own way.
@@ -195,7 +266,7 @@ def _turn_runs(
         if not isinstance(node, ast.Call):
             continue
         try:
-            placed = calls.callees(file, func, node)
+            placed = turns.calls.callees(file, func, node)
         except Exception:  # noqa: BLE001 -- a call not placed starts no run read here
             continue
         for callee_target in placed.targets:
@@ -217,8 +288,8 @@ def _turn_runs(
                 and any(isinstance(one, ast.Name) and one.id in names for one in ast.walk(value.elts[0]))
             }
             _handed_on(
-                callee_target, given, listed, [f"{file}:{node.lineno}"], node.lineno, _every_turn(loop, node), calls,
-                keyed, held, 0, cut, looped,
+                callee_target, given, listed, [f"{file}:{node.lineno}"], node.lineno, _every_turn(loop, node), turns,
+                held, 0,
             )
     return sorted(held.values(), key=lambda one: (one.lines[0], one.callee, one.route))
 
@@ -234,29 +305,42 @@ def _handed_on(
     route: list[str],
     line: int,
     every: bool,
-    calls,
-    keyed: dict[tuple[str, int], tuple[str, list]],
+    turns: _TurnWalk,
     held: dict[tuple[str, int, tuple[str, ...]], TurnRun],
     hops: int,
-    cut: Optional[list[str]] = None,
-    looped: Optional[list[str]] = None,
     chain: tuple[tuple[str, int], ...] = (),
 ) -> None:
     """The keyed runs *target* starts where its parameters hold the turn's value (*given*: parameter -> the turn's
-    expression; *listed*: a parameter handed a one-element list of it): its own run keyed by them, and, up to
-    :data:`_HANDED_HOPS` functions on, those of the functions it hands them on to unchanged -- a parameter never
-    bound again, or the element of a ``for`` over a *listed* one -- none already on the way (*chain*: each function's
-    file and line).  TaskBuffer.isValidMergeJob hands pandaID and jediTaskID to the proxy's isValidMergeJob, whose run
-    is keyed by them; *route* is the calls the value went through, in its order."""
+    expression; *listed*: a parameter handed a one-element list of it): its own run keyed by them -- a key that is a
+    parameter, or a chain read off one (``taskSpec.jediTaskID`` of ``updateTask_JEDI``'s run), the turn's expression
+    with the chain's steps -- and, up to :data:`_HANDED_HOPS` functions on, those of the functions it hands them on to:
+    a parameter never bound again, a chain read off one, or the element of a ``for`` over one, none already on the way
+    (*chain*: each function's file and line).  A chain read off holds only where nothing on a way to its read may
+    change it (:func:`_changed_before`).  TaskBuffer.isValidMergeJob hands pandaID and jediTaskID to the proxy's
+    isValidMergeJob, whose run is keyed by them; *route* is the calls the value went through, in its order."""
     from bamboo.codemap.calls import bind
 
-    callee, runs = keyed.get((target.file, getattr(target.func, "lineno", 0)), ("", []))
+    func = target.func
+    callee, runs = turns.keyed.get((target.file, getattr(func, "lineno", 0)), ("", []))
+    function = isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
     for run in runs:
         keys = {}
         for key in run.key:
-            parameter = key.parameter.rpartition(".")[2]
-            if parameter and parameter in given:
-                keys[parameter] = given[parameter]
+            if key.parameter:
+                parameter = key.parameter.rpartition(".")[2]
+                if parameter in given:
+                    keys[key.expression] = given[parameter]
+                continue
+            read = _parsed(key.expression)
+            root = _chain_root(read)
+            if read is None or isinstance(read, ast.Name) or root not in given or not function:
+                continue
+            if root in _parameter_names(func) and not _bound_again(func, root):
+                statement = _statement_at_line(func, run.line)
+                if statement is not None and _changed_before(target.file, func, read, statement, turns.setters):
+                    turns.changed.append(f"{target.file}::{def_name(func)} {key.expression} after {' -> '.join(route)}")
+                    continue
+                keys[key.expression] = _substituted(read, root, given[root])
         if not keys:
             continue
         one = held.setdefault(
@@ -266,16 +350,18 @@ def _handed_on(
         if line not in one.lines:
             one.lines.append(line)
         one.every = one.every or every
-    if not (given or listed) or not isinstance(target.func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if not (given or listed) or not function:
         return
-    unchanged = {name for name in given if not [one for one in pathcond.bindings(target.func, name) if not one.nested]}
-    elements = _elements_of(target.func, listed)
-    chain = (*chain, (target.file, getattr(target.func, "lineno", 0)))
-    for node in own_nodes(target.func):
+    unchanged = {name for name in given if not _bound_again(func, name)}
+    elements = _elements_of(func, listed)
+    for name, expression in _any_elements_of(func, {one: given[one] for one in unchanged}).items():
+        elements.setdefault(name, expression)
+    chain = (*chain, (target.file, getattr(func, "lineno", 0)))
+    for node in own_nodes(func):
         if not isinstance(node, ast.Call):
             continue
         try:
-            placed = calls.callees(target.file, target.func, node)
+            placed = turns.calls.callees(target.file, func, node)
         except Exception:  # noqa: BLE001 -- as above
             continue
         for inner in placed.targets:
@@ -289,23 +375,91 @@ def _handed_on(
                     passed[parameter] = given[value.id]
                 elif isinstance(value, ast.Name) and value.id in elements:
                     passed[parameter] = elements[value.id]
+                elif value is not None and not isinstance(value, ast.Name):
+                    root = _chain_root(value)
+                    if root in unchanged or root in elements:
+                        # A chain read off a value carried in, where nothing on the way may change it.
+                        if _changed_before(target.file, func, value, node, turns.setters):
+                            turns.changed.append(
+                                f"{target.file}::{def_name(func)} {ast.unparse(value)} after {' -> '.join(route)}"
+                            )
+                            continue
+                        passed[parameter] = _substituted(value, root, given.get(root) or elements[root])
             if not passed:
                 continue
             # A function already on the way hands on nothing new: replacePlaceHolders calling itself is not followed.
             if (inner.file, getattr(inner.func, "lineno", 0)) in chain:
-                if looped is not None:
-                    looped.append(
-                        f"{inner.file}::{def_name(inner.func)} again after {' -> '.join(route)} -> {target.file}:{node.lineno}"
-                    )
+                turns.looped.append(
+                    f"{inner.file}::{def_name(inner.func)} again after {' -> '.join(route)} -> {target.file}:{node.lineno}"
+                )
                 continue
             if hops >= _HANDED_HOPS:
-                if cut is not None:
-                    cut.append(f"{target.file}::{def_name(target.func)} after {' -> '.join(route)}")
+                turns.cut.append(f"{target.file}::{def_name(func)} after {' -> '.join(route)}")
                 return
             _handed_on(
                 inner, passed, {}, [*route, f"{target.file}:{node.lineno}"], line,
-                every and _every_of(target.func, node), calls, keyed, held, hops + 1, cut, looped, chain,
+                every and _every_of(func, node), turns, held, hops + 1, chain,
             )
+
+
+def _parsed(expression: str) -> Optional[ast.expr]:
+    try:
+        return ast.parse(expression, mode="eval").body
+    except SyntaxError:
+        return None
+
+
+def _parameter_names(func: ast.AST) -> set[str]:
+    args = func.args  # type: ignore[attr-defined]
+    return {one.arg for one in [*args.posonlyargs, *args.args, *args.kwonlyargs]}
+
+
+def _bound_again(func: ast.AST, name: str) -> bool:
+    return bool([one for one in pathcond.bindings(func, name) if not one.nested])
+
+
+def _statement_at_line(func: ast.AST, line: int) -> Optional[ast.stmt]:
+    """The innermost statement of *func* holding *line*."""
+    found: Optional[ast.stmt] = None
+    for node in walk(func):
+        if (
+            isinstance(node, ast.stmt)
+            and node is not func
+            and node.lineno <= line <= (node.end_lineno or node.lineno)
+            and (found is None or node.lineno >= found.lineno)
+        ):
+            found = node
+    return found
+
+
+def _substituted(value: ast.expr, root: str, given: str) -> str:
+    """*value*, a chain on *root*, spelled on the turn's expression *given* in its place: ``taskSpec.jediTaskID`` of
+    ``spec`` handed ``taskSpec`` is ``taskSpec.jediTaskID``; a *given* that is not itself a chain is parenthesized."""
+    text = ast.unparse(value)
+    held = _parsed(given)
+    if held is not None and _chain_root(held) is None and not isinstance(held, ast.Call):
+        given = f"({given})"
+    return given + text[len(root) :] if text.startswith(root) else text
+
+
+def _changed_before(file: str, func: ast.AST, chain: ast.expr, node: ast.AST, setters) -> bool:
+    """Whether something in *func* may change the chain *chain* (``taskSpec.jediTaskID``) on a way to *node*: a
+    statement assigning it or a part of it (:func:`pathcond.chain_writes`), or a call on its root or handed it that is
+    not placed or assigns its attribute (:meth:`bamboo.codemap.setters.Setters.on`)."""
+    statement = node if isinstance(node, ast.stmt) else next(
+        (one for one in pathcond.ancestors(node) if isinstance(one, ast.stmt)), None
+    )
+    if statement is None:
+        return True
+    parts: list[str] = []
+    part = chain
+    while isinstance(part, (ast.Attribute, ast.Subscript)):
+        parts.append(ast.unparse(part))
+        part = part.value
+    writers = [one for text in parts for one in pathcond.chain_writes(func, text)]
+    if isinstance(chain, ast.Attribute):
+        writers += setters.on(file, func, chain)
+    return any(one is not statement and pathcond.leads_to(one, statement) for one in writers)
 
 
 def _elements_of(func: ast.AST, listed: dict[str, str]) -> dict[str, str]:
@@ -325,6 +479,22 @@ def _elements_of(func: ast.AST, listed: dict[str, str]) -> dict[str, str]:
                 bound = [one for one in pathcond.bindings(func, node.target.id) if not one.nested]
                 if len(bound) == 1:
                     found[node.target.id] = expression
+    return found
+
+
+def _any_elements_of(func: ast.AST, carried: dict[str, str]) -> dict[str, str]:
+    """The names *func* binds, only, as the element of a ``for`` over a parameter of *carried* (any list): name -> the
+    turn's expression with ``[*]`` -- TaskBuffer.storeJobs' ``for job in jobs``."""
+    found: dict[str, str] = {}
+    for node in own_nodes(func):
+        if (
+            isinstance(node, (ast.For, ast.AsyncFor))
+            and isinstance(node.iter, ast.Name)
+            and node.iter.id in carried
+            and isinstance(node.target, ast.Name)
+            and len([one for one in pathcond.bindings(func, node.target.id) if not one.nested]) == 1
+        ):
+            found[node.target.id] = f"{_substituted(node.iter, node.iter.id, carried[node.iter.id])}[*]"
     return found
 
 

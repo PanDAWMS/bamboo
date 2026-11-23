@@ -6193,8 +6193,11 @@ class TurnRun(BaseModel):
     keys: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Each parameter keying the run (:attr:`RunKey.parameter`) that a call hands the turn's target, and what "
-            "it hands: ``{\"jedi_task_id\": \"jediTaskID\", \"parent_task_id\": \"parent_tid\"}``."
+            "Each key of the run the turn's value fills, keyed by the run key's expression as the mark spells it (for a "
+            "parameter key, its name), and the turn's expression it holds: ``{\"jedi_task_id\": \"jediTaskID\", "
+            "\"parent_task_id\": \"parent_tid\"}``; a chain read off a parameter the turn's value fills is the turn's "
+            "expression with the chain's steps (``updateTask_JEDI``'s ``{\"taskSpec.jediTaskID\": "
+            "\"taskSpec.jediTaskID\"}``, ``insertNewJob``'s ``job.jediTaskID`` of a list's element ``[*]``)."
         ),
     )
     every: bool = Field(

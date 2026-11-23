@@ -881,7 +881,10 @@ def test_a_turn_calling_a_function_whose_run_is_keyed_by_the_turn_s_target_says_
     )
     keyed = {(proxy, 10): (f"{proxy}::TaskModule.checkParent", [run])}
 
-    (found,) = exitkeeps._turn_runs(loop, {"jediTaskID", "parent_tid"}, proxy, func, calls, keyed)
+    from bamboo.codemap.setters import Setters
+
+    turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {})
+    (found,) = exitkeeps._turn_runs(loop, {"jediTaskID", "parent_tid"}, proxy, func, turns)
 
     assert (found.callee, found.lines, found.keys, found.every) == (
         f"{proxy}::TaskModule.checkParent",
@@ -1251,7 +1254,14 @@ def _handed_turn_runs(tmp_path, source, cut=None, looped=None):
         (proxy, at["kill"]): (f"{proxy}::Proxy.kill", [run("kill", "pandaID")]),
     }
 
-    return exitkeeps._turn_runs(loop, {"pandaID", "jediTaskID"}, proxy, func, calls, keyed, cut, looped), proxy
+    from bamboo.codemap.setters import Setters
+
+    turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {})
+    found = exitkeeps._turn_runs(loop, {"pandaID", "jediTaskID"}, proxy, func, turns)
+    for said, held in ((cut, turns.cut), (looped, turns.looped)):
+        if said is not None:
+            said.extend(held)
+    return found, proxy
 
 
 def test_a_turn_s_value_handed_on_unchanged_reaches_a_keyed_run_through_a_wrapper(tmp_path):
@@ -1614,3 +1624,148 @@ def test_a_run_key_is_read_to_its_ways_and_a_parameter_key_s_parameter_from_is_a
     assert (handed.kind, handed.name) == ("parameter", "jedi_task_id")
     (added,) = [one for one in fragment.parameter_froms if one.parameter == "jedi_task_id"]
     assert {(one.kind, one.column) for one in added.sources} == {("rows", "jedi_dataset_contents.jeditaskid")}
+
+
+_STRICT = """
+class Spec:
+    def __init__(self):
+        self.jediTaskID = None
+
+    def reset(self):
+        self.jediTaskID = None
+
+
+class Proxy:
+    def update(self, jedi_task_id):
+        pass
+
+    def touch(self, taskSpec):
+        pass
+
+    def insert(self, job):
+        pass
+
+
+class TaskBuffer:
+    def __init__(self):
+        self.proxy = Proxy()
+
+    def updateTask(self, spec):
+        self.proxy.update(spec.jediTaskID)  # H1
+
+    def touchTask(self, spec):
+        self.proxy.touch(spec)
+
+    def changed(self, spec):
+        spec.jediTaskID = 0
+        self.proxy.update(spec.jediTaskID)
+
+    def resetThen(self, spec):
+        spec.reset()
+        self.proxy.update(spec.jediTaskID)
+
+    def store(self, jobs):
+        for job in jobs:
+            self.proxy.insert(job)  # S2
+
+    def checked(self, spec):
+        for key in ("status",):
+            if hasattr(spec, key):
+                pass
+        self.proxy.update(spec.jediTaskID)
+
+    def gotten(self, spec, key):
+        getattr(spec, "set" + key)(1)
+        self.proxy.update(spec.jediTaskID)
+
+    def shadowed(self, spec, hasattr):
+        hasattr(spec, "status")
+        self.proxy.update(spec.jediTaskID)
+
+
+taskBuffer = TaskBuffer()
+
+
+def main(res, tasks):
+    before = None
+    for item in res:
+        taskSpec, other = item
+        taskBuffer.updateTask(taskSpec)  # U1
+        taskBuffer.touchTask(taskSpec)  # T1
+        taskBuffer.changed(taskSpec)
+        taskBuffer.resetThen(taskSpec)
+        before = item
+        taskBuffer.updateTask(before)  # B1
+        taskBuffer.checked(taskSpec)  # K1
+        taskBuffer.gotten(taskSpec, "X")
+        taskBuffer.shadowed(taskSpec, len)
+    for task in tasks:
+        taskBuffer.store(task.jobs)  # S1
+"""
+
+
+def _strict_turn_runs(tmp_path):
+    """The keyed runs of :data:`_STRICT`'s two loops: Proxy.update keyed by its parameter, touch by ``taskSpec``'s
+    task, insert by ``job``'s -- chains read off a parameter, no parameter of their own."""
+    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.setters import Setters
+
+    rel = "pandaserver/taskbuffer/strict.py"
+    modules, calls, _record = _keyed_corpus(tmp_path, {rel: _STRICT})
+    tree = next(module.tree for module in modules if module.rel_path == rel)
+    attach_parents(tree)
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "main")
+    loops = [node for node in ast.walk(func) if isinstance(node, ast.For)]
+    proxies = next(node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "Proxy")
+    at = {node.name: node.lineno for node in proxies.body if isinstance(node, ast.FunctionDef)}
+
+    def run(name, key):
+        return RunStart(
+            line=at[name] + 1, at=f"{rel}::Proxy.{name}", logger="tmp_log", builder="create_tagged_logger",
+            mark="jediTaskID={}", key=[key],
+        )
+
+    keyed = {
+        (rel, at["update"]): (f"{rel}::Proxy.update", [run("update", RunKey(expression="jedi_task_id", parameter="update.jedi_task_id"))]),
+        (rel, at["touch"]): (f"{rel}::Proxy.touch", [run("touch", RunKey(expression="taskSpec.jediTaskID"))]),
+        (rel, at["insert"]): (f"{rel}::Proxy.insert", [run("insert", RunKey(expression="job.jediTaskID"))]),
+    }
+    turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {rel: tree})
+    found = [
+        exitkeeps._turn_runs(loop, exitkeeps._turn_names(loop, func, set(_target_names(loop)), turns.kept_out), rel, func, turns)
+        for loop in loops
+    ]
+    return found, turns, rel
+
+
+def _target_names(loop):
+    return [one.id for one in ast.walk(loop.target) if isinstance(one, ast.Name)]
+
+
+def test_a_turn_s_projection_and_a_chain_read_off_its_value_key_a_run_unless_changed_on_the_way(tmp_path):
+    """updateTask_JEDI hands ``taskSpec.jediTaskID`` of the turn's ``taskSpec`` -- unpacked from the loop's target --
+    to record_task_status_change: the run is keyed by the turn's ``taskSpec.jediTaskID``; a run keyed by the chain
+    itself (``taskSpec.jediTaskID``, no parameter) too; ``for job in jobs`` of a carried list keys a run per element.
+    A store of the chain, or a method that sets it, between entry and the call stops the walk there; a name bound
+    before the loop too is not the turn's."""
+    (first, second), turns, rel = _strict_turn_runs(tmp_path)
+    said = {(one.callee.rpartition(".")[2], tuple(one.lines)): one.keys for one in first}
+    lines = {
+        mark: number
+        for number, text in enumerate(_STRICT.splitlines(), 1)
+        for mark in ("U1", "T1", "B1", "K1")
+        if f"# {mark}" in text
+    }
+
+    assert said[("update", (lines["U1"],))] == {"jedi_task_id": "taskSpec.jediTaskID"}
+    assert said[("touch", (lines["T1"],))] == {"taskSpec.jediTaskID": "taskSpec.jediTaskID"}
+    # checked() asks hasattr of it, which sets nothing (updateTask_JEDI's hasattr(taskSpec, tmpKey) at 1433).
+    assert said[("update", (lines["K1"],))] == {"jedi_task_id": "taskSpec.jediTaskID"}
+    # changed() stores the chain, resetThen() calls a method setting it, gotten() calls what getattr hands out,
+    # shadowed() calls a parameter named hasattr; ``before`` is bound before the loop too.
+    assert set(said) == {("update", (lines["U1"],)), ("touch", (lines["T1"],)), ("update", (lines["K1"],))}
+    assert len(turns.changed) == 4
+    assert any(one.startswith("before@") for one in turns.kept_out)
+    ((callee, keys),) = [(one.callee.rpartition(".")[2], one.keys) for one in second]
+    assert (callee, keys) == ("insert", {"job.jediTaskID": "task.jobs[*].jediTaskID"})

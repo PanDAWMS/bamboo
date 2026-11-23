@@ -26,6 +26,7 @@ from typing import Optional
 from bamboo.codemap import pathcond
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.calls import Calls, CallSite, Target
+from bamboo.codemap.setters import Setters
 
 #: How many calls a value is followed up to its callers through.
 DEPTH = 4
@@ -46,7 +47,7 @@ class Excluder:
         self.types = calls.types
         self._held: dict[tuple, bool] = {}
         self._constants: dict[tuple[str, str], object] = {}
-        self._setters: dict[int, frozenset[str]] = {}
+        self.setters = Setters(calls)
 
     def excluded(
         self, file: str, func: ast.AST, node: ast.AST, expression: Optional[ast.expr], value: object, depth: int = 0
@@ -75,7 +76,7 @@ class Excluder:
         if statement is None:
             return False
         chain = isinstance(expression, ast.Attribute)
-        setters = self._setters_on(file, func, expression) if chain else []
+        setters = self.setters.on(file, func, expression) if chain else []
         if pathcond.ruled_out_on(node, func, expression, value, self._known(file, func, node), setters):
             return True
         if depth >= DEPTH or any(pathcond.leads_to(one, statement) for one in setters):
@@ -124,7 +125,7 @@ class Excluder:
             if root is None:
                 return False
             chain = isinstance(expression, ast.Attribute)
-            setters = self._setters_on(file, func, expression) if chain else []
+            setters = self.setters.on(file, func, expression) if chain else []
             between: list[ast.AST] = [one.site for one in pathcond.bindings(func, root) if not one.nested]
             if chain:
                 between += [*pathcond.chain_writes(func, ast.unparse(expression)), *setters]
@@ -232,51 +233,6 @@ class Excluder:
                     held = _NOT_LITERAL
             self._constants[key] = held
         return self._constants[key]
-
-    def _setters_on(self, file: str, func: ast.AST, expression: ast.expr) -> list[ast.stmt]:
-        """The statements of *func* calling a function of the corpus, on the chain's root or handed it, that assigns
-        the chain's last attribute on its object or a parameter (:meth:`_sets`); none for a name."""
-        if not isinstance(expression, ast.Attribute):
-            return []
-        root = pathcond.chain_root(expression)
-        attribute = expression.attr
-        found: list[ast.stmt] = []
-        for call in walk(func):
-            if not isinstance(call, ast.Call):
-                continue
-            on_root = isinstance(call.func, ast.Attribute) and pathcond.chain_root(call.func.value) == root
-            handed = any(isinstance(one, ast.Name) and one.id == root for one in [*call.args, *(k.value for k in call.keywords)])
-            if not (on_root or handed):
-                continue
-            try:
-                placed = self.calls.callees(file, func, call)
-            except Exception:  # noqa: BLE001 -- a call not placed: read as one that may set it
-                placed = None
-            if placed is None or not placed.targets or any(
-                attribute in self._sets(one.func) or "*" in self._sets(one.func) for one in placed.targets
-            ):
-                statement = next((one for one in pathcond.ancestors(call) if isinstance(one, ast.stmt)), None)
-                if statement is not None and statement not in found:
-                    found.append(statement)
-        return found
-
-    def _sets(self, func: ast.AST) -> frozenset[str]:
-        """The attributes *func* assigns on any name (``self.jobStatus = ...``, ``job.jobStatus = ...``), and every
-        one where it calls ``setattr``."""
-        key = id(func)
-        if key not in self._setters:
-            names: set[str] = set()
-            for node in walk(func):
-                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                    targets = [node.target] if isinstance(node, ast.AugAssign) else pathcond.targets_of(node)
-                    for target in targets:
-                        for one in walk(target):
-                            if isinstance(one, ast.Attribute):
-                                names.add(one.attr)
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr":
-                    names.add("*")
-            self._setters[key] = frozenset(names)
-        return self._setters[key]
 
 
 def _parameters(func: ast.AST) -> set[str]:

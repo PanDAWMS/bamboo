@@ -183,3 +183,38 @@ def f(jobSpec, other):
     assert pathcond.ruled_out_on(second, func, chain, "defined") is True
     assert pathcond.ruled_out_on(second, func, chain, "defined", writers=[setter]) is False
     assert pathcond.ruled_out_on(last, func, chain, "defined") is False
+
+
+def test_a_builtin_handed_the_root_sets_nothing_but_getattr_and_a_shadowed_name_may(tmp_path):
+    """updateTask_JEDI asks ``hasattr(taskSpec, tmpKey)`` between a test of the chain and its read: a builtin that sets
+    nothing, so the test still rules the value out.  ``getattr(jobSpec, "set" + key)(...)`` calls what getattr hands
+    out, and a parameter named ``hasattr`` is no builtin: either may set the chain, and the value stays open."""
+    proxy = """\
+class Proxy:
+    def checked(self, jobSpec, key):
+        if jobSpec.jobStatus in ["defined"]:
+            return
+        hasattr(jobSpec, key)
+        varMap = {":jobStatus": jobSpec.jobStatus}
+
+    def gotten(self, jobSpec, key):
+        if jobSpec.jobStatus in ["defined"]:
+            return
+        getattr(jobSpec, "set" + key)("defined")
+        varMap = {":jobStatus": jobSpec.jobStatus}
+
+    def shadowed(self, jobSpec, hasattr):
+        if jobSpec.jobStatus in ["defined"]:
+            return
+        hasattr(jobSpec, "jobStatus")
+        varMap = {":jobStatus": jobSpec.jobStatus}
+"""
+    excluder, trees = _excluder(tmp_path, proxy=proxy)
+    chain = ast.parse("jobSpec.jobStatus", mode="eval").body
+
+    def excluded(name):
+        func = _function(trees["proxy"], name)
+        read = func.body[-1]
+        return excluder.excluded("pkg/proxy.py", func, read, chain, "defined")
+
+    assert (excluded("checked"), excluded("gotten"), excluded("shadowed")) == (True, False, False)
