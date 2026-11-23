@@ -25323,10 +25323,14 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
             "taken": taken_calls}))
         """))
     got = json.loads(out.splitlines()[-1])
+    # the history's span the reading checked is said
     assert got["none"] == (
+        "every pass of its arm(s) 1982 records the row's history after it (tsm.py:1989), and the history, kept from "
+        "2026-08-09 00:00:00 to 2026-11-15 09:47:28, holds no row from the stay's start (2026-11-13 23:14:21) to the move "
+        "(2026-11-14 10:18:13): it did not write the row in the stay (P1)"), got
+    assert got["seconds"] == got["bare ends"] == (
         "every pass of its arm(s) 1982 records the row's history after it (tsm.py:1989), and the history holds no row from "
         "the stay's start (2026-11-13 23:14:21) to the move (2026-11-14 10:18:13): it did not write the row in the stay (P1)"), got
-    assert got["seconds"] == got["none"] and got["bare ends"] == got["none"], got
     assert [got[k] for k in ("a row inside", "no recorder", "kept late", "not the history column",
                              "two bare in the move's second")] == [None] * 5, got
     assert got["landed, given, stuck"] == (
@@ -25352,7 +25356,7 @@ def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_
         r = object.__new__(rerun.Rerun)
         r._late_ran, r.args = (), N(key="7")
         unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "since": "s",
-                                                      "end": "the move", "moved": "m", "given": ""})
+                                                      "end": "the move", "moved": "m", "given": "", "kept": ""})
         r._history_shows_no_write = lambda q, owner, lines, stuck=False: unwritten
         r._keep_unanswered = lambda missed: None
         rerun.prints_nothing = lambda owner, lines: True

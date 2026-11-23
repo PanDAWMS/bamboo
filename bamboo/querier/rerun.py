@@ -18243,7 +18243,11 @@ class Rerun:
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
             "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
-            "given": T.Said("history-written-given", {"tests": given}) if given else ""})
+            "given": T.Said("history-written-given", {"tests": given}) if given else "",
+            # the history's span, checked above to cover the stay: said, as judgement 3 says its window
+            "kept": T.Said("history-kept", {"start": str(kept)[:19] if kept else "its first row",
+                                            "end": str(as_of)[:19] if as_of else "the rows file's reading"})
+            if kept or as_of else ""})
 
     def _late_passes(self, q: Missed) -> Passes:
         """Judgement 4: the mover that moved the value on takes the row by its key, so it moved it only then for what

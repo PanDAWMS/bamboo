@@ -1436,6 +1436,16 @@ the second and the stay's ends to the microsecond, so rows are placed by `time_e
 `time_extended` in an end's second is that end's row where it is the only one there.  *Not read yet:* P1's value side
 (the walk's (2)): which arm began the stay and each writer's offset as a number (the map's AC, AD).  A write that
 leaves no history row (killJob's DELETE meeting no row in a race saves no status either) is no write of the column.
+*Changed (2026-11-23):* the line says the history's span the reading checked to cover the stay (`history-kept`: the
+rows file's `retained_from` to `as_of`), as judgement 3 says its window.  *Not read yet (P90 on the map's BA-1,
+d15dd68):* a history call that writes the row only where the value changed (`writes_taken_if_changed`, `writes_taken`
+False: updateTask_JEDI's callers, under task_complex_module.py 1515 `if nRows > 0:` / 1569 `if statusUpdated:`;
+updateJob's, job_complex_module.py 712 `if status_changed:`) is no recorder.  Such a call would record an arm writing a
+literal other than the stay's value (every write of it changes the value), and never one writing a run-time value or
+the stay's own, which it can write unrecorded.  A reader so built took no pair on x32s / x32d: every such pair's row is
+'can' (task side 59 / 58) or '' / 'another', none 'same' -- JobGeneratorThread.runImpl's 810 / 903 / 905 / 907 hand
+their taskSpec to updateTask_JEDI at 949, whose history call keys by taskSpec.jediTaskID, and the map reads the row
+'can'.  It waits on the map's BI (reading such a row 'same').
 
 *Changed (W13, the investigator's u10, 2026-11-18):* the IS NULL notes said `lockedBy IS NULL` surely false over
 stretches where the records show JobGenerator's unlocks (updateTask_JEDI's printed binds `:lockedBy None`, 'updated 1

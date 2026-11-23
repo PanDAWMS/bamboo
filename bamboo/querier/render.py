@@ -829,8 +829,9 @@ TEMPLATES: dict[str, str] = {
     "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
     # P1's value-free way (walk w6's W6-b, w7's q4): an arm whose every pass records a history row, none in the stay
     "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
-                               "{landed}, and the history holds no row from the stay's start ({since}) to {end} ({moved}): it "
-                               "did not write the row in the stay{given} (P1)"),
+                               "{landed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
+                               "it did not write the row in the stay{given} (P1)"),
+    "history-kept": ", kept from {start} to {end},",
     "history-recorded-where-landed": " where its write changed the row",
     "history-written-given": ", given {tests:join=; }",
     # P95: a caller's test on the way to its call into a mover that did not run, read off the value its callee printed
