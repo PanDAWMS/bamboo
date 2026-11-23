@@ -4533,7 +4533,9 @@ def _put_ties(
     """:attr:`HeldSource.row_keys` of each way a change on a record's way puts into a container, where it ends at an
     object a call fills from one statement's rows: the tie :func:`_row_keys` reads in the function the change is in,
     and the tie's value read on as :func:`_tied_keys` reads a KeyFrom's (:func:`_tie_ends`) -- its *sources* where
-    every way ends where a reader takes it."""
+    every way ends where a reader takes it.  One put read once: the records' ways repeat it (2234 object puts on
+    pin s, 158 apart), each copy given its own copy of the ties."""
+    done: dict[tuple, list[RowKeyTie]] = {}
     for record in records:
         for source in record.sources:
             for change in source.changes:
@@ -4544,6 +4546,19 @@ def _put_ties(
                     continue
                 for put in change.value:
                     if put.kind != KEY_OBJECT or put.row_keys:
+                        continue
+                    key = (
+                        change.at,
+                        put.name,
+                        put.line,
+                        tuple(put.steps),
+                        tuple(put.route),
+                        tuple(put.at),
+                        len(put.through),
+                        tuple((one.kind, one.at) for one in put.changes),
+                    )
+                    if key in done:
+                        put.row_keys = [tie.model_copy(deep=True) for tie in done[key]]
                         continue
                     nodes: dict[str, tuple[ast.expr, ast.Call]] = {}
                     ties = _row_keys([put], [], file, func, terms, handing, calls, nodes)
@@ -4562,7 +4577,8 @@ def _put_ties(
                             if made not in tie.sources:
                                 tie.sources.append(made)
                             tie.through += [name for name in fields if name not in tie.through]
-                    put.row_keys = ties
+                    done[key] = ties
+                    put.row_keys = [tie.model_copy(deep=True) for tie in ties]
 
 
 #: The kinds a :class:`KeyFrom`'s source may end at, a reader taking it from there.
