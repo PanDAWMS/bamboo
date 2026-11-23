@@ -24997,6 +24997,49 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
                             "reachable": [1989, 1990, 1991, 1992, 1993, 1994]}, got
 
 
+
+def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_path):
+    """P1's place in L2 (q3z on afe669b: updateTaskStatusByContFeeder_JEDI ran in NT-assigning-late's stay, and P1, read
+    before the logs, had said it did not run): the history decides a mover the logs leave undecided -- no run found --
+    and says "did not run"; a mover that ran is followed as before, why its passes did not move the value being the
+    late answer's, the history said beside it; one the logs say did not run stays so."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        r = object.__new__(rerun.Rerun)
+        r._late_ran, r.args = (), N(key="7")
+        unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "since": "s",
+                                                      "end": "the move", "moved": "m", "given": ""})
+        r._history_shows_no_write = lambda q, owner, lines, stuck=False: unwritten
+        r._keep_unanswered = lambda missed: None
+        rerun.prints_nothing = lambda owner, lines: True
+        rerun.replace = lambda p, **kw: p
+        t = datetime.datetime(2026, 11, 13, 7, 0)
+        q = N(writers=[], reader_log_files=["a.log"], paths={}, movers={}, subject="T.status", since=t, moved=t)
+
+        def go(kind):
+            def absence(owner, arms, today, entry, *a):
+                entry["verdict"], entry["premises"] = kind, {"window": {"held": True}}
+                return (N(logs=["a.log"], asking=N(window=("x", "y"))) if kind == "ran" else None), []
+            r._absence = absence
+            said, reasons = [], []
+            verdict, premises = r._late_absence(q, "p/m.py::mover", {1: None}, "by key", said, reasons, N(why="w"),
+                                                None, lambda: {})
+            return [verdict, [T.text(x) if isinstance(x, T.Said) else x for x in said], [x["code"] for x in reasons],
+                    sorted(premises or {})]
+        print(json.dumps({k: go(k) for k in ("no-run-found", "ran", "did-not-run")}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    p1 = ("every pass of its arm(s) 1 records the row's history after it (b.py:9), and the history holds no row from the "
+          "stay's start (s) to the move (m): it did not write the row in the stay (P1)")
+    assert got["no-run-found"] == ["did not run", ["a writer [1], which takes a row by its key too", p1], ["K15"],
+                                   ["history", "window"]], got
+    assert got["ran"][0] == "ran" and got["ran"][1][-1] == p1 and got["ran"][2][-2:] == ["K15", "history"], got
+    assert got["did-not-run"] == ["did not run", ["a writer [1], which takes a row by its key too"], [], ["window"]], got
+
 def test_p13_a_key_coming_as_a_self_field_names_the_makers_that_hand_it_and_what_they_pick_it_by(tmp_path):
     """P13 (u1 NJ-defined-late 9): activateJob's key comes from updateInFilesReturnPandaIDs@1448 by FileSpec.dispatchDBlock,
     which the Activator's route hands as ``self.dataset.name`` (the map's B2 keys); Activator.dataset is __init__'s

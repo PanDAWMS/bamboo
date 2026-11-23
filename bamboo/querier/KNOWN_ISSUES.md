@@ -1387,8 +1387,11 @@ wrote, and a first measure on 712d68e that counted them ruled movers out on that
 pair is 'can' (an SQL arm's key is followed into the call, and 'can' is the most the follow says, kickExhaustedTasks_JEDI's
 1982 -> 1989 too, which walk w6 read as one task), so P1 is said on the job side alone (killJob 1139,
 killEventServiceConsumers 827, killUnusedEventServiceConsumers 1018, resetJob 371) until the map reads such a pair
-'same' where the key is bound alike (its AU).  P90: a stuck stay is read the same way to as_of (S1, before its logs
-are asked).  A dump without the fields pairs none, so nothing is said there.  A statuslog row's `time` is to
+'same' where the key is bound alike (its AU; afe669b reads them so).  P90: a stuck stay is read the same way to
+as_of.  The history decides only where the logs do not (not asked, no run found, asks unanswered): a mover that ran
+in the stay is followed as before, why its passes did not move the value being the answer's, and the history is said
+beside it.  Read before the logs, as first built, it said "did not run" of updateTaskStatusByContFeeder_JEDI, whose
+run NT-assigning-late's logs hold (q3z on afe669b).  A dump without the fields pairs none, so nothing is said there.  A statuslog row's `time` is to
 the second and the stay's ends to the microsecond, so rows are placed by `time_extended`; a row with no
 `time_extended` in an end's second is that end's row where it is the only one there.  *Not read yet:* P1's value side
 (the walk's (2)): which arm began the stay and each writer's offset as a number (the map's AC, AD).  A write that

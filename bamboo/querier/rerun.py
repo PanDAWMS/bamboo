@@ -9583,16 +9583,21 @@ class Rerun:
                 entry["verdict"] = "refused"
                 entry["reasons"].append({"code": "refused", "record": refusal})
                 continue
-            if arms and stay is not None and (unwritten := self._history_shows_no_write(
-                    stay, owner, sorted(arms), stuck=True)) is not None:
-                # P90 (u25a's stuck stays): P1's reading to as_of -- every pass of its arms records a history row, and
-                # the stay holds none; no log is asked
+            # P90 (u25a's stuck stays): P1's reading to as_of -- every pass of its arms records a history row, and the
+            # stay holds none.  It decides where the logs do not; a mover with passes on the row is followed as before
+            unwritten = (self._history_shows_no_write(stay, owner, sorted(arms), stuck=True)
+                         if arms and stay is not None else None)
+            passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
+                                           asking, rest, way, owners)
+            if unwritten is not None and not passes and entry["verdict"] != "did-not-run":
+                # its asks no record answers are kept for the asks file, stopping nothing: the history decided it
+                self._keep_unanswered(missed)
+                missed = []
                 self.say(f"  {owner.split('::')[-1]}: did not run -- {T.text(unwritten)}")
                 entry["verdict"] = "did-not-run"
                 entry["reasons"].append({"code": "K15", "record": unwritten})
-                continue
-            passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
-                                           asking, rest, way, owners)
+            elif unwritten is not None and passes:
+                entry["reasons"].append({"code": "history", "record": unwritten})
             unanswered += missed
             if (not passes and entry["verdict"] in ("did-not-run", "no-run-found")) or entry["verdict"] == "unkeyed":
                 # P25 (i)'s rest, stuck side: no run of an arm of the value, but a pass that took the row the row's own
@@ -17117,11 +17122,11 @@ class Rerun:
         today = [f for j in q.writers if j.owner == owner for f in j.log_files] or q.reader_log_files
         way = "select" if q.paths.get(owner) else "guard" if q.movers.get(owner) == GUARDED else "key"
         said.append(f"a writer {sorted(arms)}, which takes a row by its key too")
-        if (unwritten := self._history_shows_no_write(q, owner, lines)) is not None:
-            # walk w6's W6-b: every pass of its arms records a history row, and the stay holds none -- no log is asked
-            said.append(unwritten)
-            reasons.append({"code": "K15", "record": unwritten})
-            return "did not run", {"history": {"held": True, "why": unwritten}}
+        # walk w6's W6-b (P1): every pass of its arms records a history row, and the stay holds none.  It decides where
+        # the logs do not -- not asked, no run found, asks unanswered; a mover that ran is followed as before, why its
+        # passes did not move the value being the late answer's, and the history said beside it
+        unwritten = self._history_shows_no_write(q, owner, lines)
+        held = {"history": {"held": True, "why": unwritten}} if unwritten is not None else {}
         if not prints_nothing(owner, lines):
             to_hand = self.logs.names(self.files_of(owner, list(dict.fromkeys(today)), lines))
             static = {"logs": every_log_asked(owner, lines, to_hand),
@@ -17130,6 +17135,10 @@ class Rerun:
                 said.append(T.Said("logs-not-asked-not-ruled-out", {"failing": [
                     T.Said("premise-why", {"premise": k, "why": p["why"]}) for k, p in failing.items()]}))
                 reasons.append({"code": "K15", "record": said[-1]})
+                if unwritten is not None:
+                    said.append(unwritten)
+                    reasons.append({"code": "K15", "record": unwritten})
+                    return "did not run", {**static, **held}
                 return verdict, {"window": {"held": None, "why": T.Said("window-not-asked")}, **static}
         entry: dict = {"verdict": None, "reasons": [], "premises": None}
         passes, missed = self._absence(owner, arms, today, entry, q.writers, q.subject, key, asking, rest, way, owners())
@@ -17142,6 +17151,13 @@ class Rerun:
             self._late_ran = (*self._late_ran, replace(passes, since=stay[0], stay=stay))
             said.append(T.Said("ran-followed-for-late", {"logs": passes.logs, "window": list(passes.asking.window or ())}))
             reasons.append({"code": "K15", "record": said[-1]})
+            if unwritten is not None:
+                said.append(unwritten)
+                reasons.append({"code": "history", "record": unwritten})
+        elif unwritten is not None and entry["verdict"] != "did-not-run":
+            said.append(unwritten)
+            reasons.append({"code": "K15", "record": unwritten})
+            return "did not run", {**(entry["premises"] or {}), **held}
         elif entry["verdict"] == "asks-unanswered":
             said.append(T.Said("asks-of-its-logs-not-recorded", {"n": len({ask.key for ask, _ in missed}), "why": asking.why}))
             reasons.append({"code": "asks", "record": said[-1]})
