@@ -6168,9 +6168,14 @@ class Rerun:
             }))
             return None
         self.end_code = "one-of"
-        who = T.Said("the-one-arm-left") if len(left) == 1 else T.Said("one-of-the-arms-left", {"n_left": len(left)})
         listed = [T.Said("arm-ended", {"n": n, "arm": e["arm"]}) if e["kind"] == "end" else T.Said("arm-open", {"n": n, "arm": e["arm"], "kinds": e["kinds"]})
                   for n, e in left]
+        if len(left) == 1:
+            # u26 (NR-J-7423807701-cloud with its rows answered): one arm left is decided; what stays open is its run
+            self.end(T.Said("written-last-by-the-one-arm-left", {"subject": subject, "value": value, "listed": listed,
+                                                                  "others": others}))
+            return None
+        who = T.Said("one-of-the-arms-left", {"n_left": len(left)})
         self.end(T.Said("written-last-by-which-the-data-does", {"subject": subject, "value": value, "who": who, "listed": listed, "others": others}))
         return None
 
@@ -8063,6 +8068,19 @@ class Rerun:
                     return None
         return (sorted(set(outside)), sorted(set(parts))) if outside else None
 
+    def _none_at_row(self, subject: str, value: str, state: dict | None, none: T.Said) -> T.Said:
+        """What H2 says where H-3 leaves no reading of the map that can have written the statuslog row *state*
+        (:meth:`_off_its_host`'s *none*).  The row the key's history begins with: the value came in with the row
+        (P98's :meth:`_came_in`), else P97's sentence.  A later row (the key's row there before it, K29): the row's
+        change wrote other columns and kept the value it held -- the corpus holds the row's writers, a premise --, not a
+        writer outside the map's readings (u26's W22: NR-J-7425287514-VO's 'defined' and 'activated' rows on a server,
+        activateJob's INSERT carrying every column of the row insertNewJob:3088 made)."""
+        states = (self.data.get("statuslog") or {}).get("states") or []
+        if state is None or not HD.row_before(states, state):
+            return self._came_in(subject, value) or none
+        return T.Said("held-before-the-row", {"attr": subject, "status": state.get("status"), "time": state.get("time"),
+                                              "host": none.facts["host"], "service": none.facts["service"]})
+
     def _off_its_host(self, cands: list[Candidate], state: dict | None) -> tuple[list[Candidate], T.Said | None]:
         """P97 (out/gm/qk-design.md, the section on u25a's answers; the investigator's u25a MR-J-7390438721-destinationDBlock
         2): H-3 before H2 asks at a statuslog row -- *cands* less each whose every route runs in JEDI's processes alone,
@@ -8264,7 +8282,7 @@ class Rerun:
         when = hi if lo == hi else f"{lo}..{hi}"
         cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
         if none is not None:
-            self.say(f"  {T.text(self._came_in(subject, value) or none)}")
+            self.say(f"  {T.text(self._none_at_row(subject, value, state, none))}")
             return []
         self._mark_row_after(cands, subject, readings, state)
         # P62: a row at the value's own time holds its write; a line writing its clock plus an offset did not write it
@@ -8514,7 +8532,7 @@ class Rerun:
         when = hi if lo == hi else f"{lo}..{hi}"
         cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
         if none is not None:
-            raise Stop(T.at(self.hop, self._came_in(subject, value) or none))
+            raise Stop(T.at(self.hop, self._none_at_row(subject, value, state, none)))
         self._mark_row_after(cands, subject, readings, state)
         if asking.holds_write:
             cands = self._selected_out(cands, subject, W.when(hi))

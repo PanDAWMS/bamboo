@@ -422,7 +422,6 @@ TEMPLATES: dict[str, str] = {
     "the-one-arm-left-moved-it-on": "the one arm H2 left moved it on, {arm} ({premises:join=; }; KNOWN_ISSUES.md K38)",
     "the-pass-changed-it": "the pass changed it: {arm} is shown to write it, and which of it and the pass's other writes {others:join=, } wrote it last is not read",
     "or-older": "; or at an older row it may have written at: {older:join=, }",
-    "the-one-arm-left": "the one arm left",
     "one-of-the-arms-left": "one of the {n_left} arm(s) left",
     "arm-ended": "{n} {arm}: ended",
     "arm-open": "{n} {arm}: open ({kinds:join=, })",
@@ -509,6 +508,11 @@ TEMPLATES: dict[str, str] = {
     # H-3 at an H2 row (rerun._jedi_only_off)
     "not-its-row-a-jedi-writer": "it runs in JEDI's processes alone (every route into it passes {sites:join=, }), and the row was recorded on {host}, a {service} machine as the records say (H-3)",
     "a-reading-that-can-write-the-row": "a reading of the map that can have written the row recorded on {host}, a {service} machine as the records say: each runs in JEDI's processes alone (H-3), so the writer is outside the map's readings",
+    # u26's W22: a later row H-3 leaves no reading of the map for: its change kept the value
+    "held-before-the-row": ("no reading of the map writes {attr} at the statuslog's {status!r} at {time}, recorded on "
+                            "{host}, a {service} machine as the records say: each runs in JEDI's processes alone (H-3); the "
+                            "key's row was there before it, so this row's change wrote other columns and kept the value it "
+                            "held (the corpus holds the row's writers: a premise)"),
     "why-the-caller-ran-on-the-row-only": "what made {caller} run on the row: none of its passes from {start} to {end} took it, and what makes it run on the row -- its own selection, or a caller past hop {hop} of the map's two -- is not read here (KNOWN_ISSUES.md K55)",
     # P49: a caller shown to have run on the row neither in the stay nor at the move: the branch is excluded
     "own-selects-cannot-pick-the-row": "its arms write only rows its own select picks, and that select cannot pick the row: {selects:join=; }; no arm of it wrote the row (P18)",
@@ -898,6 +902,7 @@ TEMPLATES: dict[str, str] = {
     "which-way-pass-went": "which way pass {n} went",
     "why-took-it-only-at-and-it": "why {name} took it only at {q_moved}: {where} {held}, and it returns no first rows of an order (not read)",
     "written-last-by-which-the-data-does": "{subject}={value!r} written last by {who}, which the data does not decide: {listed:join=; }{others} (KNOWN_ISSUES.md K38)",
+    "written-last-by-the-one-arm-left": "{subject}={value!r} written last by the one arm left, the others excluded: {listed:join=; }{others} (KNOWN_ISSUES.md K38)",
     # a mover's premises (judgement 3): prints_naming, every_log_asked, _searched_whole
     "prints-no-key-column": "the rows file says no column of the row holds the key",
     "prints-no-arm-of-its-own": "no arm of its own: what it calls prints, if anything",

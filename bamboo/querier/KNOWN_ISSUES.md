@@ -2695,6 +2695,19 @@ within EDGE (`which_ran.turn_part`), and the line says how it was cut.  Measured
 line, on 874fcf1's x21abc{s,d}): NT-registered-late's turn is now at 03:25:25,272 (22 passes cut); the other 7 say
 their cut; no END moved.
 
+*Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
+that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"
+at every such row -- also at VO's 'defined' (05:00:25) and 'activated' (05:00:31) rows on aipanda094, where the hand
+reads the value carried over from insertNewJob:3088 (activateJob's INSERT into jobsActive4 carries every column).
+At a row that is not the key's first (the key's row there before it, K29's test), H2 now says no reading writes the
+value at that row and the row's change wrote other columns and kept it, the corpus holding the row's writers as a
+premise (`Rerun._none_at_row`, held-before-the-row).  The key's first row keeps P98's and P97's readings.  And the
+K38 END with one arm left says "the one arm left, the others excluded" -- it said "which the data does not decide",
+read as undecided though the arms are (u26's rows addendum, NR-J-7423807701-cloud); the open arm's run is said in
+its line.  Measured (q5c vs q5a, 874fcf1's x21abc{s,d}): VO's two rows say so (END unchanged, 3088 by P37);
+NR-T-53639338-mergeWalltime's and the answered-rows cloud run's ENDs gain the wording; MR-J-7390438721-destinationDBlock
+(P98, the first row) unchanged.
+
 *Changed (P72, 2026-11-20, the harness's T check: NT-scouting-stuck's S1 still asked "vo=atlas"):* B's rule needs the
 function's marks in the walk's records, and NT-scouting-stuck's hold none, so the hole fell back to the row's 'atlas'
 (every recorded mark of the function, ~114k lines in records-n, says vo=None).  A hole that is the function's

@@ -9708,7 +9708,8 @@ def test_p97_h3_before_h2_asks_a_jedi_only_candidate_goes_and_none_left_stops(tm
     records name a server's, H2's candidates that run in JEDI's processes alone go before their logs are asked, each
     said; where none is left, _wrote_at stops saying no reading of the map can have written the row, and a scan's row
     (_row_at) has no arm.  A candidate with a route entering in pandaserver stays; a JEDI machine's row, or a window
-    with no row, keeps every one."""
+    with no row, keeps every one.  At a later row (the key's row there before it, u26's W22) the row kept its value:
+    no writer outside the map's readings is said."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -9740,6 +9741,7 @@ def test_p97_h3_before_h2_asks_a_jedi_only_candidate_goes_and_none_left_stops(tm
         r._unborn = lambda readings, subject, state: (readings, "")
         r._h2_candidates = lambda subject, readings: [gen(), build()]
         asking = N(window=("2026-10-29 02:22:10", "2026-10-29 02:22:10"), holds_write=False)
+        r.data = {"statuslog": {"states": [row("m98.x")]}}
         said.clear()
         try:
             r._wrote_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], row("m98.x"), asking, True)
@@ -9749,6 +9751,12 @@ def test_p97_h3_before_h2_asks_a_jedi_only_candidate_goes_and_none_left_stops(tm
         said.clear()
         got["row"] = [r._row_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], row("m98.x"), asking, set()),
                       said[-1]]
+        # u26's W22: a later row (the key's row there before it) kept the value; no writer outside the map is said
+        r.data = {"statuslog": {"states": [{"status": "pending", "time": "2026-10-29 02:22:05", "host": "m81.x"},
+                                           row("m98.x")]}}
+        said.clear()
+        got["later"] = [r._row_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], row("m98.x"), asking,
+                                  set()), said[-1]]
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -9763,6 +9771,11 @@ def test_p97_h3_before_h2_asks_a_jedi_only_candidate_goes_and_none_left_stops(tm
     assert got["stop"] == [f"H2: {none}", [f"  not its row: doGenerate:1786 -- {off}",
                                            f"  not its row: doGenerateBuild:2050 -- {off}"]], got
     assert got["row"] == [[], f"  {none}"], got
+    assert got["later"] == [[], "  no reading of the map writes JobSpec.destinationDBlock at the statuslog's 'defined' at "
+                                "2026-10-29 02:22:10, recorded on m98, a server machine as the records say: each runs in "
+                                "JEDI's processes alone (H-3); the key's row was there before it, so this row's change "
+                                "wrote other columns and kept the value it held (the corpus holds the row's writers: a "
+                                "premise)"], got
 
 
 def test_p25_the_writers_caller_pass_whose_selection_handed_the_row_is_read_by_its_sure_print(tmp_path):
@@ -12527,8 +12540,8 @@ def test_where_h2_decides_nothing_each_arm_left_walks_on_and_those_not_excluded_
         "shown to name it; or at an older row it may have written at: 'scouting' 2026-10-29 10:06:00; the other 1 arm(s) left "
         "excluded (2)"]
     # one left that stops: the answer is still that arm, open
-    assert got["one open"]["ends"] == ["END JediTaskSpec.transUses='A' written last by the one arm left, which the data does not "
-                                       "decide: 1 g.py::gen:9: open (not in the data, not read); the other 1 arm(s) left excluded (2) "
+    assert got["one open"]["ends"] == ["END JediTaskSpec.transUses='A' written last by the one arm left, the others excluded: "
+                                       "1 g.py::gen:9: open (not in the data, not read); the other 1 arm(s) left excluded (2) "
                                        "(KNOWN_ISSUES.md K38)"]
     # none left: no arm could have
     assert got["excluded"]["said"] == ["STOP", "H2: an arm that could have written JediTaskSpec.transUses='A': each of the 1 left "
