@@ -3476,11 +3476,60 @@ def _config_only(test: ast.expr) -> bool:
     return bool(names & _CONFIG_NAMES) and names <= _CONFIG_NAMES | _CONFIG_HELPERS
 
 
+class _Shaped:
+    """A display a call hands whose items are not all literals (:func:`_handed_values`): no ``None`` and none of the
+    other constants, true where it holds an item; any other comparison of it raises ``TypeError``, which the evaluator
+    reads as undecided -- ``infoMap={"computingSite": site, ...}`` decides ``infoMap is not None``, not
+    ``infoMap == {}``."""
+
+    def __init__(self, kind: str, filled: Optional[bool]) -> None:
+        self.kind = kind
+        self.filled = filled
+
+    def __repr__(self) -> str:
+        return f"<a {self.kind} display, filled {self.filled}>"
+
+    def __bool__(self) -> bool:
+        if self.filled is None:
+            raise TypeError("a display spreading only: its truth is not known")
+        return self.filled
+
+    def __eq__(self, other: object) -> bool:
+        raise TypeError("a display's items are not known")
+
+    __ne__ = __eq__
+
+    def __lt__(self, other: object) -> bool:
+        raise TypeError("a display's items are not known")
+
+    __le__ = __gt__ = __ge__ = __lt__
+
+    def __contains__(self, item: object) -> bool:
+        raise TypeError("a display's items are not known")
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.filled))
+
+
+def _shaped(expression: ast.expr) -> Optional[_Shaped]:
+    """*expression* as a :class:`_Shaped` where it is a dict, list, tuple or set display; ``None`` for anything else.
+    A dict display holds an item where it has a key of its own (``**`` spreads none for sure), a sequence where it
+    has an element that is not ``*`` spread."""
+    if isinstance(expression, ast.Dict):
+        return _Shaped("dict", True if any(key is not None for key in expression.keys) else None)
+    if isinstance(expression, (ast.List, ast.Tuple, ast.Set)):
+        kind = type(expression).__name__.lower()
+        return _Shaped(kind, True if any(not isinstance(one, ast.Starred) for one in expression.elts) else None)
+    return None
+
+
 def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, callee: ast.AST) -> dict[str, object]:
     """The literals the call of *callee* at *lines* of *caller* hands its parameters, and the callee's literal
     defaults for those it hands nothing: ``record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)``
-    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name, is not read.
-    Empty where no one call is found there or the call spreads ``*`` or ``**``."""
+    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name, is not read.  A
+    display whose items are not all literals is read only as what it is (:class:`_Shaped`): updateJobStatus' call
+    handing ``infoMap={"computingSite": computingSite, ...}`` decides ``infoMap is not None``.  Empty where no one
+    call is found there or the call spreads ``*`` or ``**``."""
     if not isinstance(callee, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return {}
     found = [
@@ -3514,7 +3563,9 @@ def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, call
         try:
             values[name] = ast.literal_eval(expression)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-            continue
+            shaped = _shaped(expression)
+            if shaped is not None:
+                values[name] = shaped
     return values
 
 

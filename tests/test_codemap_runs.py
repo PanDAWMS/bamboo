@@ -257,6 +257,11 @@ class DBProxy:
         self.gated_note(job.PandaID, job.jobStatus, info=job)  # TK_H8
         self.gated_note(job.PandaID, job.jobStatus, info=job, now=False)  # TK_H9
 
+    def kill_mapped(self, job, site, job_info):
+        job.jobStatus = "killed"  # TK_ARM24
+        self.gated_note(job.PandaID, job.jobStatus, extra={"jobStatus": job.jobStatus, "computingSite": site})  # TK_H24
+        self.gated_note(job.PandaID, job.jobStatus, extra=job_info)  # TK_H25
+
     def finish(self, job: JobSpec):
         job.jobStatus = "finished"  # A9
         self.archive_all([job])  # C4
@@ -878,6 +883,37 @@ def test_a_call_s_constants_and_the_callee_s_defaults_decide_whether_it_writes_a
         "panda_config.record_statuschange is not True is False"
     )
     assert by_call == {_line(PROXY, "TK_H8"): (True, True, [premise]), _line(PROXY, "TK_H9"): (True, False, [])}
+
+
+def test_a_call_handing_a_display_of_names_decides_a_test_of_none_on_it(tmp_path: Path) -> None:
+    """updateJobStatus' shape (pin s job_complex_module 469): record_job_status_change handed ``infoMap={...}`` of
+    names, ``jobInfo`` left at ``None`` -- the display is no ``None``, so the ``else: return`` past ``elif infoMap is
+    not None`` is no way and the call writes, given the configuration.  Handed a name, the same test stays open."""
+    fragment = _proxy(tmp_path, ("DBProxy.kill_mapped", "TK_ARM24"))
+    by_call = {pair.call: (pair.taken, pair.writes_taken) for pair in _branch(fragment, "TK_ARM24").history or []}
+    assert by_call == {_line(PROXY, "TK_H24"): (True, True), _line(PROXY, "TK_H25"): (True, False)}
+
+
+def test_a_display_of_names_is_no_none_and_true_and_leaves_its_items_undecided() -> None:
+    """What a handed display decides: ``is None`` / ``is not None`` and its truth where it holds an item of its own;
+    no comparison of its items, and no truth for one that only spreads."""
+    values = runs._handed_values(
+        ast.parse("def f():\n    g(m={'a': x}, xs=[*ys], t=(x,))").body[0],
+        [2],
+        "g",
+        ast.parse("def g(m=None, xs=None, t=None): pass").body[0],
+    )
+    decided = {
+        test: pathcond.decided(ast.parse(test, mode="eval").body, values)
+        for test in ("m is not None", "m is None", "m", "m == {}", "'a' in m", "xs is not None", "xs", "t")
+    }
+    assert {test: side for test, side in decided.items() if isinstance(side, bool)} == {
+        "m is not None": True,
+        "m is None": False,
+        "m": True,
+        "xs is not None": True,
+        "t": True,
+    }
 
 
 def test_a_pair_after_a_loop_the_arm_s_turn_leaves_by_break_is_on_the_row_and_taken_through_its_flag(
