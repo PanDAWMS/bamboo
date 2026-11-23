@@ -499,6 +499,27 @@ TEMPLATES: dict[str, str] = {
                                           "every line of the turn naming the key ({prints:join=, }); why its "
                                           "passes kept the row is those exits' tests, which no line with the key says (P100)"),
     "kept-from-the-call": "{exits:join= / } keep the turn from the call at {call}",
+    "kept-from-the-arm": "{exits:join= / } keep the turn from the arm at {arm}",
+    # P106: an END over a caller's passes read only in part is a stop
+    "an-end-over-passes-read": "{what} -- but {unread:join=; } (P106)",
+    "passes-left-unread": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its other "
+                           "{n} there print no line with it, and a pass keeping the row prints none: {ways:join=; } (the map's "
+                           "exit_keeps), and from every line of the turn naming the key ({prints:join=, }) -- they are not read"),
+    "passes-left-unshown": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its "
+                            "other {n} there print no line with it, and it is not shown that a pass holding the row prints "
+                            "one -- they are not read"),
+    "passes-read-as-holding-none": ("the {n} pass(es) of {caller} from {start} to {end} printing no line with the key, beside "
+                                    "the {read} read, are read as holding no row of it: {premise}"),
+    "an-end-taking-passes-unread": "{what}; premise: {shown:join=; } (P106)",
+    "an-exclusion-taking-passes-unread": "{what}; premise: {premise} (P106)",
+    # P106: the premise a pass printing no line with the key is read as one for other rows on (K47)
+    "premise-unshown": "not shown that a pass holding the row prints a line with the key",
+    "premise-kept": ("a pass keeping the row prints no line with the key: {ways:join=; } (the map's exit_keeps), and from "
+                     "every line of the turn naming it ({prints:join=, })"),
+    "premise-shown": "shown that a pass holding the row prints the key: {how:join=; }{raised}",
+    "turn-prints-the-key": "every turn of the loop at {loop} prints {prints:join= / } (the map's ways ending its turns)",
+    "way-prints-the-key": "every way to {line} prints {prints:join= / }",
+    "unless-it-raised": ", unless it raised at {lines:join= / } (its error lines not checked)",
     "no-pass-of-the-caller-handed-the-row": "no pass of {caller} on the row from {start} to {end} ({n} read) handed it to {mover} by its call(s) at {lines}: {why:join=; }{after}; premises: {premises:join=; }",
     "a-handing-prints-the-element": "every way to an append filling the list its call(s) at {lines} hand prints row(s) {rows}, which begin with the element's key: a pass handing the key's element prints a record of it",
     "a-handing-prints-no-element": "a list its call(s) at {lines} hand is filled by no append every way to which prints the element's key: a pass handing the key's element may print no record of it",

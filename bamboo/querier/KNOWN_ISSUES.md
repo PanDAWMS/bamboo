@@ -4490,6 +4490,25 @@ and a value record's source an input record of the same arm reads is said by tha
 through.  Measured (q6g vs q6b, x23s, the 9 runs with P58 lines): NR-J-7424719827-prodUserName loses that line, END
 the same; the 8 others are unchanged.
 
+*Changed (P106, 2026-11-23, the harness on NT-throttled-late; the investigator's u27-ntl step 2):* a pass with no
+record of the key is read as one for other rows (above) on a premise that was not said nor checked: that a pass
+holding the row prints the key.  Both places that leave such passes unread (U2 on a caller's passes, S2 on a mover's)
+now read it from the map (`_holding_prints_key`).  *Kept*: an ExitKeeps exit keeps the turn holding the call (or the
+arm) from every print of the turn naming the key (P100's ways): doForPreStaging's continue at 189 / 191 -- the
+branch's END over the passes read is a stop (P106), its 1208 passes left unread said.  *Shown*: the anchor's
+innermost `for` loop prints a line naming the key on every way the map says ends its turns (P75's `_turn_printed`),
+or, outside a loop, every way to it prints one (a must row); the END stands and says the premise.  An exit the map
+places between the select whose rows the loop walks and the loop (the read site's row loops), keeping the run from
+those prints, is named where it is a raise ("unless it raised at 4347 (its error lines not checked)": the commit
+after getTasksToExecCommand_JEDI's 4343) and leaves the premise unshown otherwise.  *Unshown*: neither -- a stop.  It
+is read only where passes with the key are left to read after the move's own; where none are, the readers that end
+the branch (A2's wakers, a lock, a hop, a count turning) say why no pass took the row over the whole window, and S2's
+"no pass with the key in the stay" exclusion takes the same premise (said where shown, a stop otherwise).  *Not read:*
+the unread passes' error lines, which would show whether one raised at such an exit.  Measured (p106b vs tb3, x33s /
+x33d, the 14 of the 57 holding the not-read line): NT-throttled-late's END is a stop (kept); NT-tobroken-late's
+branch 2 END and NT-breaking- / NT-passed- / NT-toabort-late's excluded branch 5 say the premise (shown, unless it
+raised at 4347); the 9 others change only the not-read line (6 shown, 3 unshown, each in a branch that stops).
+
 ### K50. A row before the site implies it only where nothing on its way to the site may leave
 
 `rows.implying_rows` reads a row before the site as proof only where nothing on its way to the site can leave: no

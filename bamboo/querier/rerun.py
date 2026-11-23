@@ -5634,6 +5634,8 @@ class Rerun:
         #: printed at one time and used for a decision at another says so in its source -- and the functions that
         #: printed it (``Env.put_hole``, KNOWN_ISSUES.md K63)
         self.row_facts: dict[str, tuple[str, str, frozenset[str]]] = {}
+        #: P106: the passes in a window this branch read only in part, each with its premise (:meth:`_note_unread`)
+        self.unread: tuple = ()
         self.question: Run | None = None  # the run the symptom's value changed in
         #: (hop, ask, why) of every ask of the logs the door had no answer for; written to --asks at the end
         self.unanswered: list[tuple[str, Any, str]] = []
@@ -5702,7 +5704,15 @@ class Rerun:
 
     def end(self, what: T.Said | str) -> None:
         """An END line: what the run found (result.json's ``outcome.record``), with what the walk took on before it
-        (``rests``): an answer resting on the one arm H2 left is ``one-of``, as ``arms_left``'s is."""
+        (``rests``): an answer resting on the one arm H2 left is ``one-of``, as ``arms_left``'s is.  P106: where the
+        branch read a caller's or a mover's passes in the window only in part (``unread``, :meth:`_note_unread`) and a
+        pass holding the row is not shown to print the key, what it found is a stop's premise, not an END; where it is
+        shown, the END says it rests on that."""
+        unread = list(getattr(self, "unread", ()))
+        if stops := [u for u in unread if u.kind != "passes-read-as-holding-none"]:
+            raise Stop(T.at(self.hop, T.Said("an-end-over-passes-read", {"what": what, "unread": stops})), "P106")
+        if unread:
+            what = T.Said("an-end-taking-passes-unread", {"what": what, "shown": unread})
         if self.rests:
             what = T.Said("an-end-resting-on", {"what": what, "rests": T.Said("rests-on", {"premises": list(self.rests)})})
             self.end_code = self.end_code or "one-of"
@@ -6124,7 +6134,7 @@ class Rerun:
     def fork(self, q: Fork):
         """Each branch to its end or its stop, each from the state the fork was reached in; a stop of any is the run's."""
         stops, codes, excluded = [], set(), 0
-        kept = (list(self.touched), dict(self.row_facts), self.question)
+        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()))
         at = self.hop
         for n, (branch, label) in enumerate(zip(q.branches, q.labels, strict=True), 1):
             said = len(self.ends)
@@ -6149,6 +6159,7 @@ class Rerun:
     def _branch(self, n: int, of: int, branch, label: T.Said | str, kept: tuple) -> Stop | None:
         """Branch *n* of a fork walked to its end (None) or its stop, from the state *kept* the fork was reached in."""
         self.touched, self.row_facts, self.question = list(kept[0]), dict(kept[1]), kept[2]
+        self.unread = kept[3] if len(kept) > 3 else ()
         self.say()
         self.say(f"==== {n} of {of}: {label}")
         try:
@@ -6173,7 +6184,7 @@ class Rerun:
         if not arms:
             raise self._one_of(subject, value, q.one_of)
         at, ends, result = self.hop, len(self.ends), dict(self.result)
-        kept = (list(self.touched), dict(self.row_facts), self.question)
+        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()))
         self.say(f"{len(arms)} arm(s) left: each walks on from H3, at the newest row it may have written at (KNOWN_ISSUES.md K38)")
         # an attribute's one writer left, no other dropped by a guard and the value no default: the only way to the
         # value, so its guards held (KNOWN_ISSUES.md K66)
@@ -10368,11 +10379,21 @@ class Rerun:
         # day sits under one mark with no key (getTasksToExecCommand_JEDI's 1149 passes, none of the key's; K47)
         keyed = [p for p in found if holds_key(fn, p, runs, self.mode, self._called_at)]
         unkeyed, found = len(found) - len(keyed), keyed
-        if unkeyed:
-            self.say(f"{unkeyed} pass(es) of {func} in the window print no record of the key, nor run it inside a call: not read")
+        # P106: read as passes for other rows on the premise that a pass holding the row prints the key (U2's too)
+        premise = self._holding_prints_key(q.owner, [a.line for a in q.arms], q.subject or self.args.subject,
+                                           q.key, "arm") if unkeyed else None
+        if premise is not None:
+            self.say(f"{unkeyed} pass(es) of {func} in the window print no record of the key, nor run it inside a call: "
+                     f"not read -- {T.text(premise['said'])}")
         if q.stay is not None and not found:
             # a mover L2 follows for a late value whose runs fall outside the stay: it did not take the row there
-            raise Excluded(T.at(self.hop, T.Said("no-pass-of-in-the-stay", {"func": func, "since": q.stay[0], "moved": q.stay[1]})))
+            none = T.Said("no-pass-of-in-the-stay", {"func": func, "since": q.stay[0], "moved": q.stay[1]})
+            if premise is not None and premise["kind"] != "shown":
+                raise Stop(T.at(self.hop, T.Said("an-end-over-passes-read", {"what": none, "unread": [
+                    self._unread_said(premise, func, unkeyed, 0, q.stay[0], q.stay[1])]})), "P106")
+            if premise is not None:
+                none = T.Said("an-exclusion-taking-passes-unread", {"what": none, "premise": premise["said"]})
+            raise Excluded(T.at(self.hop, none))
         if q.before is not None:
             # judgement 4: the pass that moved the value on is not why it moved only then; the ones before it are.  The
             # one whose calls recorded the move, where the records show it (BP'); else those ending at its second or later
@@ -10403,6 +10424,9 @@ class Rerun:
             return up
         self.need(T.Said("a-pass-in-the-window-that-holds-the-key", {"func": func, "unkeyed": unkeyed}) if unkeyed
                   else T.Said("a-pass-of-the-mover-in-the-window"), found)
+        if premise is not None:
+            window_end = q.asking.window[1] if q.asking.window is not None else ""
+            self._note_unread(premise, func, unkeyed, len(found), since or "", q.before or window_end)
         blocked = self._which_way(fn, rel, func, found, q.arms)
         if q.before is None and q.stay is None and since is not None and (up := self._callers_after(q, found, blocked)) is not None:
             return up
@@ -13042,8 +13066,13 @@ class Rerun:
         else:
             found, moved_on = self._stay_edges(fn, c.owner, c.lines, up.subject, up.key, found, start, whole)
         keyed = [p for p in found if holds_key(fn, p, runs, self.mode, self._called_at)]
-        if len(found) > len(keyed):
-            self.say(f"{len(found) - len(keyed)} pass(es) of {func} in the window print no record of the key, nor run it inside a call: not read")
+        unkeyed = len(found) - len(keyed)
+        # P106: a pass with no record of the key is read as one for other rows (K47) on the premise that a pass holding
+        # the row prints the key, which is read, and said
+        premise = self._holding_prints_key(c.owner, c.lines, up.subject, up.key, "call") if unkeyed else None
+        if premise is not None:
+            self.say(f"{unkeyed} pass(es) of {func} in the window print no record of the key, nor run it inside a call: "
+                     f"not read -- {T.text(premise['said'])}")
         moving: list = moved_on
         if up.before is not None:
             if not moved_on:
@@ -13059,6 +13088,8 @@ class Rerun:
                     up = replace(up, window=(start, moved[0].first))
         if not keyed:
             return self._caller_absent(c, up, to_hand, asking, holes, moving)
+        if premise is not None:
+            self._note_unread(premise, func, unkeyed, len(keyed), start, end)
         outcomes = sorted({o for a in up.arms for o in a.outcomes})
         arms = [Arm(line, outcomes, self._call_guards(rel, line)) for line in c.lines]
         blocked = self._which_way(fn, rel, func, keyed, arms)
@@ -14551,24 +14582,27 @@ class Rerun:
         285 / 287, of 283, from 292 and 291.  Why it kept is the exits' tests, which no line with the key says.
         ``{"ways": [...], "prints": [...]}``; None where a call has no such exit, a print of the key in its turn is one
         an exit does not keep it from, no print of the key is in the turn, or the dump reads no exit."""
+        return self._keeping_ways(c.owner, up.subject, up.key, calls, "call")
+
+    def _keeping_ways(self, owner: str, subject: str, key: str, anchors: list[int], what: str) -> dict | None:
+        """:meth:`_keeping_exits` for *owner*'s *anchors* (*what*: ``call``, the calls into the mover U2 reads, or
+        ``arm``, the mover's own arms S2 reads; an ExitKeeps' turn keeps an arm or a call into one, :func:`_kept_lines`)."""
         fragment = mapdump.fragment()
-        eks = exit_keeps(c.owner)
-        if fragment is None or not eks or not calls:
+        eks = exit_keeps(owner)
+        if fragment is None or not eks or not anchors:
             return None
-        rel, _, func = _bare(c.owner).partition("::")
-        keys = self._key_columns(up.subject, up.key)
-        holes = _key_hole_lines(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
-        key_prints = sorted(line for line, cols in holes.items() if cols & keys)
+        key_prints = self._key_prints(owner, subject, key)
         if not key_prints:
             return None
         ways, named = [], set()
-        for call in calls:
+        for anchor in anchors:
             exits = []
             for _, ek in sorted(eks.items()):
                 for tk in ek.turns or []:
-                    if tk.ends != "turn" or call not in (tk.calls or []):
+                    kept = set(getattr(tk, "arms", None) or []) | set(tk.calls or [])
+                    if tk.ends != "turn" or anchor not in kept:
                         continue
-                    inside = [p for p in key_prints if tk.loop in (print_loops(c.owner, p) or [])]
+                    inside = [p for p in key_prints if tk.loop in (print_loops(owner, p) or [])]
                     # a print of the key in the turn the exit does not keep it from: a keeping pass may print it
                     if not inside or any(p not in (tk.prints or []) for p in inside):
                         return None
@@ -14577,8 +14611,94 @@ class Rerun:
                     break
             if not exits:
                 return None
-            ways.append(T.Said("kept-from-the-call", {"call": call, "exits": exits}))
+            ways.append(T.Said(f"kept-from-the-{what}", {what: anchor, "exits": exits}))
         return {"ways": ways, "prints": sorted(named)}
+
+    def _key_prints(self, owner: str, subject: str, key: str) -> list[int]:
+        """*owner*'s print lines a hole of which the map names a column of *key* by (:func:`_key_hole_lines`)."""
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return []
+        rel, _, func = _bare(owner).partition("::")
+        keys = self._key_columns(subject, key)
+        holes = _key_hole_lines(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
+        return sorted(line for line, cols in holes.items() if cols & keys)
+
+    def _holding_prints_key(self, owner: str, anchors: list[int], subject: str, key: str, what: str) -> dict:
+        """P106 (reworked on the harness's question, 2026-11-23): whether a pass of *owner* holding the row prints a
+        line with the key -- the premise on which its passes printing none are read as passes for other rows (K47).
+        *anchors* are where a pass handles the row (*what*): the calls into the mover (U2) or the mover's arms (S2).
+        ``kept``: the map's ExitKeeps show a way that keeps a turn holding each anchor from every print of the turn
+        naming the key (:meth:`_keeping_ways`, P100's): doForPreStaging's continue at 189 / 191.  ``shown``: each
+        anchor sits in a ``for`` loop every turn of which prints a line naming the key -- on every way the map says
+        ends its turns (:func:`_turn_printed`, P75's reading), a print whose hole names the key's column -- or, outside
+        a loop, every way to it prints one (a must row, P9's reading); an exit of the map's between the select whose
+        rows the loop walks (the read site's row loops) and the loop, keeping the run from those prints, is a raise
+        named (``raises``: a pass that raised there held the rows and printed no key; its error lines are not
+        checked), and any other exit there leaves it unshown.  getTasksToExecCommand_JEDI's command arms sit in 4349
+        over 4343's rows, each of whose turns prints 4350 with the task's id; raise@4347, after the select's commit,
+        is the one way out between: shown, unless it raised at 4347.  ``unshown`` otherwise.  Each with ``said``."""
+        fragment = mapdump.fragment()
+        unshown = {"kind": "unshown", "said": T.Said("premise-unshown")}
+        key_prints = set(self._key_prints(owner, subject, key))
+        if fragment is None or not key_prints or not anchors:
+            return unshown
+        if (keeps := self._keeping_ways(owner, subject, key, anchors, what)) is not None:
+            return {"kind": "kept", "keeps": keeps, "said": T.Said("premise-kept", keeps)}
+        rel, _, name = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, name, anchors)
+        except (LookupError, ValueError, SyntaxError):
+            return unshown
+        eks = exit_keeps(owner) or {}
+        how: list = []
+        raises: set[int] = set()
+        for anchor in anchors:
+            stmt = R.statement_at(fn.node, anchor)
+            if stmt is None:
+                return unshown
+            loops = _loops_holding(stmt, fn.node)
+            if not loops:
+                before, _ = R.must_rows(fn.node, stmt, None)
+                if not (on := sorted({row.lineno for row in before} & key_prints)):
+                    return unshown
+                how.append(T.Said("way-prints-the-key", {"line": anchor, "prints": on}))
+                continue
+            loop = loops[0]
+            if not isinstance(loop, (ast.For, ast.AsyncFor)) or not (names := _target_names(loop.target)):
+                return unshown
+            printed = _turn_printed(fragment, owner, loop.lineno, set(names))
+            if not printed or not (on := sorted(printed & key_prints)):
+                return unshown
+            said = T.Said("turn-prints-the-key", {"loop": loop.lineno, "prints": on})
+            if not any(T.text(h) == T.text(said) for h in how):
+                how.append(said)
+            site = next((int(at) for rs in getattr(fragment, "read_sites", None) or []
+                         if rs.owner == fn.owner and (at := rs.name.rpartition("@")[2]).isdigit()
+                         and any((getattr(lp, "lines", None) or [0])[0] == loop.lineno
+                                 for lp in getattr(rs, "row_loops", None) or [])), 0)
+            for line, ek in eks.items():
+                if site and site < line < loop.lineno and set(on) <= set(ek.prints or []):
+                    if not str(ek.exit).startswith(("raise@", "uncaught@")):
+                        return unshown
+                    raises.add(line)
+        raised = T.Said("unless-it-raised", {"lines": sorted(raises)}) if raises else ""
+        return {"kind": "shown", "said": T.Said("premise-shown", {"how": how, "raised": raised})}
+
+    def _unread_said(self, premise: dict, func: str, n: int, read: int, start: str, end: str) -> T.Said:
+        """P106: the passes of *func* in the window read only in part (*read* of them, *n* left), with *premise*
+        (:meth:`_holding_prints_key`) -- the clause an END or a stop says them by."""
+        if premise["kind"] == "kept":
+            return T.Said("passes-left-unread", {"caller": func, "n": n, "read": read, "start": start, "end": end,
+                                                 **premise["keeps"]})
+        if premise["kind"] == "unshown":
+            return T.Said("passes-left-unshown", {"caller": func, "n": n, "read": read, "start": start, "end": end})
+        return T.Said("passes-read-as-holding-none", {"caller": func, "n": n, "read": read, "start": start, "end": end,
+                                                      "premise": premise["said"]})
+
+    def _note_unread(self, premise: dict, func: str, n: int, read: int, start: str, end: str) -> None:
+        """P106: keep the part-read passes for the branch's END (:meth:`end`): a stop where the premise is not shown."""
+        self.unread = (*getattr(self, "unread", ()), self._unread_said(premise, func, n, read, start, end))
 
     def _calls_printing_key(self, c: Caller, keys: set[str]) -> list[int]:
         """P9: the call lines of *c* every way to which prints a hole the map names a column of *keys* by (a list of

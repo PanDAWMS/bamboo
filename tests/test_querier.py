@@ -10573,9 +10573,10 @@ def test_judgement_4_asks_a_late_movers_marks_over_its_stay_and_reads_its_passes
     assert got["passes before the move"] == [*asked, ["exit", 4]]
     assert got["passes before the move: lines"] == ["1 pass(es) ending at 2026-10-29 13:33:46 or later, the one that moved it on among them, not read"]
     assert got["the move alone"] == [*asked, ["stop", none, "K45"]]
-    # a pass with no record of the key went its way for other rows: counted, not read (K47); with none other before the
-    # move, the delay is upstream as above
-    keyless = "1 pass(es) of f in the window print no record of the key, nor run it inside a call: not read"
+    # a pass with no record of the key went its way for other rows: counted, not read (K47), with its premise (P106:
+    # no map here, so not shown); with none other before the move, the delay is upstream as above
+    keyless = ("1 pass(es) of f in the window print no record of the key, nor run it inside a call: not read -- not "
+               "shown that a pass holding the row prints a line with the key")
     assert got["a pass without the key"] == [*asked, ["exit", 4]]
     assert got["a pass without the key: lines"] == [keyless, got["passes before the move: lines"][0]]
     assert got["no pass holds the key"] == [*asked, ["stop", none, "K45"]]
@@ -27041,3 +27042,158 @@ def test_p52_b_a_place_in_an_inner_loop_ran_in_no_turn_where_each_turn_printed_i
                             "printed), 640 (every turn of the loop at 241 printed 690: 3, as many as 242), 714 (702 not "
                             "printed); at_conditions)"], got
     assert [got[k] for k in ("one fewer", "shared", "uncounted", "before BE")] == [None] * 4, got
+
+
+def test_p106_a_pass_holding_the_row_prints_the_key_is_read_kept_shown_or_unshown(tmp_path):
+    """P106 reworked (the harness's question, 2026-11-23): the passes printing no line with the key are read as other
+    rows' (K47) on the premise that a pass holding the row prints the key.  Shown: the arm sits in a loop every turn of
+    which prints a key line (the map's ways ending its turns), and the one way out between the select and the loop is a
+    raise, named (getTasksToExecCommand_JEDI's 4349 / 4350, raise@4347); an arm outside a loop with a key line on every
+    way to it.  Unshown: a return there instead, or no turn-wide key line.  Kept: an exit keeping the arm's turn from
+    every key line (P100's ways).  The map's lookups are stubbed by the spelling the querier keys them by."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "cmd.py").write_text(textwrap.dedent(
+        """
+        def getCommands(self):
+            tmpLog.debug("start")
+            self.cur.execute(sqlC)
+            resList = self.cur.fetchall()
+            if not self._commit():
+                raise RuntimeError("commit")
+            for jediTaskID, commandStr in resList:
+                tmpLog.debug(f"start jediTaskID={jediTaskID}")
+                if commandStr == "kill":
+                    self.update(jediTaskID)
+            return
+
+
+        def setTask(self, jediTaskID):
+            tmpLog.debug(f"set jediTaskID={jediTaskID}")
+            self.update(jediTaskID)
+        """))
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        import os
+        src = open(os.path.join(os.environ["PANDA_PIN"], "pandaserver", "cmd.py")).read().splitlines()
+        at = lambda text, k=0: [i + 1 for i, line in enumerate(src) if text in line][k]
+        select, rais, loop, key, arm = at("execute(sqlC)"), at("raise RuntimeError"), at("for jediTaskID"), at("start jediTaskID"), at("self.update", 0)
+        key2, arm2 = at("set jediTaskID"), at("self.update", 1)
+        CMD, SET = "pandaserver/cmd.py::getCommands", "pandaserver/cmd.py::setTask"
+        holes = {("pandaserver/cmd.py", "getCommands"): {key: {"JediTaskSpec.jediTaskID"}},
+                 ("pandaserver/cmd.py", "setTask"): {key2: {"JediTaskSpec.jediTaskID"}}}
+        RR._key_hole_lines = lambda fid: holes
+        RR.R._function_prints = lambda owner: None
+        RR.mapdump.fragment = lambda: N()
+        owner = RR.R.function("pandaserver/cmd.py", "getCommands", [arm]).owner
+        state = {"exits": {rais: N(exit=f"raise@{rais}", prints=[key], turns=[])}, "turn": {key}}
+        sites = [N(owner=owner, name=f"getCommands@{select}", row_loops=[N(lines=[loop])])]
+        RR.mapdump.fragment = lambda: N(read_sites=sites)
+        RR.exit_keeps = lambda owner: state["exits"]
+        RR.print_loops = lambda owner, line: [loop] if line == key and owner == CMD else []
+        RR._turn_printed = lambda fragment, owner, line, names: set(state["turn"]) if (
+            owner == CMD and line == loop and "jediTaskID" in names) else set()
+        r = RR.Rerun.__new__(RR.Rerun)
+        r._key_columns = lambda subject, k: {"JediTaskSpec.jediTaskID"}
+        read = lambda owner, anchors: (lambda g: [g["kind"], T.text(g["said"])])(
+            r._holding_prints_key(owner, anchors, "JediTaskSpec.status", "7", "arm"))
+        got = {"shown": read(CMD, [arm])}
+        state["exits"] = {}
+        got["outside a loop"] = read(SET, [arm2])
+        state["exits"] = {rais: N(exit=f"return@{rais}", prints=[key], turns=[])}
+        got["a return between"] = read(CMD, [arm])
+        state["exits"], state["turn"] = {}, set()
+        got["no turn-wide key line"] = read(CMD, [arm])
+        tk = N(loop=loop, ends="turn", calls=[], arms=[arm], prints=[key])
+        state["exits"] = {arm - 1: N(exit=f"continue@{arm - 1}", prints=[key], turns=[tk])}
+        got["kept"] = read(CMD, [arm])
+        got["lines"] = [rais, loop, key, arm, key2, arm2]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    rais, loop, key, arm, key2, arm2 = got["lines"]
+    assert got["shown"] == ["shown", f"shown that a pass holding the row prints the key: every turn of the loop at {loop} "
+                            f"prints {key} (the map's ways ending its turns), unless it raised at {rais} (its error lines "
+                            "not checked)"], got
+    assert got["outside a loop"] == ["shown", f"shown that a pass holding the row prints the key: every way to {arm2} "
+                                     f"prints {key2}"], got
+    assert got["a return between"] == got["no turn-wide key line"] == [
+        "unshown", "not shown that a pass holding the row prints a line with the key"], got
+    assert got["kept"] == ["kept", f"a pass keeping the row prints no line with the key: continue@{arm - 1} keep the turn "
+                           f"from the arm at {arm} (the map's exit_keeps), and from every line of the turn naming it "
+                           f"({key})"], got
+
+
+def test_p106_an_end_over_passes_shown_to_hold_no_row_says_its_premise(tmp_path):
+    """P106 reworked: an END over passes read in part, where a pass holding the row is shown to print the key, stands
+    and says the premise; one unshown beside it stops the branch, naming only that one."""
+    out = _ok(_run(tmp_path, """
+        import json
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.hop, r.rests, r.ends, r.lines, r.end_code = "S3", (), [], [], None
+        shown = {"kind": "shown", "said": T.Said("premise-shown", {
+            "how": [T.Said("turn-prints-the-key", {"loop": 4349, "prints": [4350]})],
+            "raised": T.Said("unless-it-raised", {"lines": [4347]})})}
+        r.unread = ()
+        r._note_unread(shown, "getTasksToExecCommand_JEDI", 3, 1, "s", "e")
+        r.end("getTasksToExecCommand_JEDI ran none of its arms that move it")
+        got = {"end": T.text(r.ends[-1][1])}
+        r._note_unread({"kind": "unshown", "said": T.Said("premise-unshown")}, "runImpl", 5, 2, "s", "e")
+        try:
+            r.end("x")
+            got["stop"] = None
+        except RR.Stop as stop:
+            got["stop"], got["code"] = T.text(stop.said), stop.code
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["end"] == (
+        "getTasksToExecCommand_JEDI ran none of its arms that move it; premise: the 3 pass(es) of "
+        "getTasksToExecCommand_JEDI from s to e printing no line with the key, beside the 1 read, are read as holding no "
+        "row of it: shown that a pass holding the row prints the key: every turn of the loop at 4349 prints 4350 (the "
+        "map's ways ending its turns), unless it raised at 4347 (its error lines not checked) (P106)"), got
+    assert got["code"] == "P106" and got["stop"].endswith(
+        "x -- but that reads only the 2 pass(es) of runImpl printing the key from s to e; its other 5 there print no line "
+        "with it, and it is not shown that a pass holding the row prints one -- they are not read (P106)"), got
+
+
+def test_p106_an_end_over_a_caller_s_passes_read_in_part_is_a_stop(tmp_path):
+    """P106 (the harness on NT-throttled-late; the investigator's u27-ntl step 2): U2 read the 96 passes of
+    doForPreStaging printing the key and ended on them, while 1208 there printed none -- and a pass keeping the row
+    prints none (P100's ways).  Those passes are not read as other rows' (K47): an END the branch reaches is a stop
+    naming both.  A branch with nothing left unread ends as before; a fork's next branch starts with its own."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.hop, r.rests, r.ends, r.lines, r.end_code = "S3", (), [], [], None
+        r.unread = ()
+        r.end("every pass (96) of doForPreStaging ran none of its arms")
+        got = {"ends": len(r.ends)}
+        r.unread = (T.Said("passes-left-unread", {
+            "caller": "doForPreStaging", "n": 1208, "read": 96, "start": "s", "end": "e",
+            "ways": [T.Said("kept-from-the-call", {"call": 196, "exits": ["continue@189", "continue@191"]})], "prints": [195]}),)
+        try:
+            r.end("every pass (96) of doForPreStaging ran none of its arms")
+            got["stop"] = None
+        except RR.Stop as stop:
+            got["stop"], got["code"] = T.text(stop.said), stop.code
+        got["ends after"] = len(r.ends)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["ends"] == 1 and got["ends after"] == 1 and got["code"] == "P106", got
+    assert got["stop"].endswith(
+        "every pass (96) of doForPreStaging ran none of its arms -- but that reads only the 96 pass(es) of doForPreStaging "
+        "printing the key from s to e; its other 1208 there print no line with it, and a pass keeping the row prints "
+        "none: continue@189 / continue@191 keep the turn from the call at 196 (the map's exit_keeps), and from every "
+        "line of the turn naming the key (195) -- they are not read (P106)"), got
