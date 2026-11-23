@@ -5936,6 +5936,53 @@ class PointTurn(BaseModel):
     )
 
 
+#: :attr:`SpreadSet.names` where the name ranges over the class's column list (``_attributes``, JEDI's
+#: ``attributes``): every attribute.
+SPREAD_EVERY = "every"
+
+
+class SpreadSet(BaseModel):
+    """A call in a method of a class setting an attribute of ``self`` by a name computed at run time
+    (:mod:`bamboo.codemap.panda.spreads`): a spec's ``__init__`` setting every attribute ``None``, its ``pack``
+    setting each from a row's values, its ``__setstate__`` from a state's elements.
+
+    Not a junction arm -- an arm is a named write with its own value; this is every attribute of the class at once.
+    A reader asking who writes ``C.attr`` takes the arms of ``C.attr`` and the spread sets of ``C`` (or of a class
+    ``C`` inherits from) whose *names* is :data:`SPREAD_EVERY`.  ``JobSpec.__setstate__`` 482 sets
+    ``destinationDBlock`` with an element of ``state``; the :class:`ParameterFrom` of ``state`` (its *owner* the
+    method's file and name, without the class; its *line* :attr:`function_line`) follows it up to ``job/submit``'s
+    ``jobs``, the JSON a client hands the server.  ``__setattr__`` and ``__delattr__`` themselves are not spread sets:
+    they write the name their caller assigned.
+    """
+
+    cls: str = Field(description="The class whose method it is: ``file::Class``.")
+    owner: str = Field(description="The method: ``file::Class.method``.")
+    function_line: int = Field(description="The line of the method's ``def``.")
+    line: int = Field(description="The line of the call.")
+    names: str = Field(
+        description=(
+            f"{SPREAD_EVERY!r} where the name ranges over the class's column list, ``_attributes`` (JEDI's specs: "
+            "``attributes``) -- ``self._attributes[i]`` in ``for i in range(len(self._attributes))``, a ``for`` over "
+            "it, its ``enumerate`` or its ``zip``, or a local bound to one of those in the loop; else the name as "
+            "written (``key`` of a ``for key, value in kwargs.items()``)."
+        )
+    )
+    value: str = Field(description="What it sets, as written: ``state[i]``, ``None``, ``'NULL'``.")
+    parameter: str = Field(
+        default="",
+        description=(
+            "The method's parameter *value* is an element of -- ``state`` of ``state[i]``, ``values`` of ``val`` in "
+            "``zip(self._attributes, values)``; empty where it is none."
+        ),
+    )
+    steps: str = Field(default="", description="The steps into *parameter* to the value: ``[*]``.")
+    under: str = Field(
+        default="",
+        description="The test of the innermost ``if`` holding the call, as written: ``i + 1 < len(state)``.",
+    )
+    under_else: bool = Field(default=False, description="Whether the call is in that ``if``'s ``else``.")
+
+
 class ChangePoint(BaseModel):
     """Where a :class:`HeldChange` runs, read as a point a run reaches (:mod:`bamboo.codemap.panda.exitkeeps`): the
     ``if`` it sits under and the prints on every way to it -- the operands a reader of a run's lines tells whether
@@ -6221,6 +6268,13 @@ class MapFragment(BaseModel):
         description=(
             "Where each change a guard's ways list runs, read as a point (:class:`ChangePoint`), in the order of "
             "the files and lines."
+        ),
+    )
+    spread_sets: list[SpreadSet] = Field(
+        default_factory=list,
+        description=(
+            "Each call in a method setting an attribute of ``self`` by a computed name (:class:`SpreadSet`): a spec's "
+            "``__init__``, ``pack`` and ``__setstate__``, sorted by owner and line."
         ),
     )
     fields_given: list["FieldsGiven"] = Field(

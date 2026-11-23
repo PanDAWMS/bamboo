@@ -66,6 +66,7 @@ from bamboo.codemap.panda import (
     rowgates,
     runnable,
     runs,
+    spreads,
     sql,
     sqltext,
     transactions,
@@ -1012,6 +1013,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # code cannot print.
         fragment.function_prints.extend(self._function_prints())
         fragment.print_calls = _print_calls(self._modules)
+        # Where a method sets attributes of self by a computed name -- a spec's __init__, pack, __setstate__: the
+        # writers of every column at once that the junctions' named assigns do not hold.
+        fragment.spread_sets = spreads.spread_sets(self._modules)
         # Which of those prints every way through a row loop's hand-on passes: what a run's lines name each row
         # a statement handed on by.
         sqlwrite.attach_hand_on_prints(fragment.read_sites, fragment.function_prints, self._modules)
