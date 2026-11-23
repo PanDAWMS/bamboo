@@ -120,3 +120,101 @@ def test_a_guard_s_constant_place_has_the_prints_of_each_turn_it_is_read_in(tmp_
         "TASKS": {"before": [], "after": [], "exits": [continued], "skips": []},
         "call": {"before": [], "after": [], "exits": [], "skips": []},
     }
+
+
+LOOP_TEXT = textwrap.dedent(
+    """\
+    import logging
+
+    logger = logging.getLogger("x")
+
+
+    class ContentsFeederThread:
+        def feed_contents_to_tasks(self, dsList):
+            for datasetSpec in dsList:  # LOOP
+                logger.debug("start loop")  # START
+                if datasetSpec.datasetName is None:
+                    logger.error("skip a dataset that has no name")  # SKIP
+                    continue  # CONT
+                logger.debug("get metadata")  # META
+                try:
+                    tmpMetadata = self.meta(datasetSpec)
+                except Exception:
+                    logger.error("failed to get metadata")  # FAILED
+                    raise  # RAISE
+                with self.lock:
+                    logger.debug("locked")  # LOCKED
+                for attempt in range(3):  # RETRY
+                    logger.debug("try")  # TRY
+                try:
+                    self.insert(datasetSpec, tmpMetadata)
+                finally:
+                    logger.debug("inserted")  # FINALLY
+                if tmpMetadata is None:
+                    logger.debug("escape")  # ESCAPE
+                    break  # BREAK
+                logger.debug("end loop")  # END
+            else:
+                logger.debug("all done")  # ELSE
+    """
+)
+LOOP_LINES = {
+    line.rpartition("# ")[2]: number for number, line in enumerate(LOOP_TEXT.splitlines(), 1) if "  # " in line
+}
+
+
+def test_a_loop_s_prints_say_which_a_turn_prints_once_every_turn_or_unless_it_leaves_early(tmp_path: Path) -> None:
+    """The dataset loop of ContentsFeeder.feed_contents_to_tasks' shape (pin d 241-690): 'start loop' every turn;
+    'end loop', 'get metadata', the ``with``'s and the ``finally``'s prints unless the turn leaves early, each with the
+    jumps skipping it -- the continue, the re-raise, the break; the prints under a test or in a handler neither.  The
+    retry loop's print is its own loop's, and the ``else``'s print no turn's."""
+    path = tmp_path / FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(LOOP_TEXT)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=FILE, tree=parsed[1], source=LOOP_TEXT, blob_sha=blob_sha(LOOP_TEXT))
+    ]
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+        )
+        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+    ]
+    assert mustprints.attach_loop_prints(prints, modules) == 2
+    named = {number: name for name, number in LOOP_LINES.items()}
+    ((node,),) = [[one for one in prints if one.loops]]
+    said = {
+        named[loop.line]: {
+            "once": [named[line] for line in loop.once],
+            "every": [named[line] for line in loop.every],
+            "unless_early": [named[line] for line in loop.unless_early],
+            "skipped_by": {named[one.line]: [named[jump] for jump in one.jumps] for one in loop.skipped_by},
+        }
+        for loop in node.loops
+    }
+    assert said == {
+        "LOOP": {
+            "once": ["START", "SKIP", "META", "FAILED", "LOCKED", "FINALLY", "ESCAPE", "END"],
+            "every": ["START"],
+            "unless_early": ["META", "LOCKED", "FINALLY", "END"],
+            "skipped_by": {
+                "SKIP": ["RAISE", "BREAK"],
+                "META": ["CONT"],
+                "FAILED": ["CONT", "BREAK"],
+                "LOCKED": ["CONT", "RAISE"],
+                "FINALLY": ["CONT", "RAISE"],
+                "ESCAPE": ["CONT", "RAISE"],
+                "END": ["CONT", "RAISE", "BREAK"],
+            },
+        },
+        "RETRY": {"once": ["TRY"], "every": ["TRY"], "unless_early": [], "skipped_by": {}},
+    }

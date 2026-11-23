@@ -190,6 +190,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     # ``statements`` holds each call's line: a line added above the function
     # moves every one of them, which between two builds of one tree is nothing.
+    # ``loops`` holds lines the same way.
     NodeType.FUNCTION_PRINTS.value: (
         "cls",
         "function",
@@ -197,6 +198,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "statements",
         "log_files",
         "runs",
+        "loops",
     ),
     # ``calls``, ``database``, ``holes``, ``history`` and the object records
     # hold lines, as ``statements`` does above: between two builds of one tree

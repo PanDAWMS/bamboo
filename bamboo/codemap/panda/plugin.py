@@ -1067,6 +1067,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # And for each place a guard's constant is set, the prints that tell whether it ran in a turn.
         placed = mustprints.attach_at_prints(fragment.guard_froms, fragment.function_prints, self._modules)
         logger.info("PandaCodeMapPlugin: %d guard place(s) have the prints of their turns", placed)
+        # And for each loop holding prints, which a turn prints at most once, every turn, or unless it leaves early.
+        looped = mustprints.attach_loop_prints(fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record)

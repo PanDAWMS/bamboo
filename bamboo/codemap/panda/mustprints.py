@@ -83,10 +83,12 @@ from bamboo.codemap.models import (
     GuardFrom,
     JunctionNode,
     KeyFrom,
+    LoopPrints,
     MadeBefore,
     MapEntry,
     MustName,
     PrintRow,
+    PrintSkip,
     RowKeyTie,
     RunStart,
     SourceModule,
@@ -2466,3 +2468,79 @@ def _turn_prints(func: ast.AST, place: ast.stmt, turn: Optional[ast.AST], prints
     ]
     return TurnPrints(turn=getattr(turn, "lineno", 0), before=before, after=after, exits=exits, skips=skips)
 
+
+def attach_loop_prints(function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]) -> int:
+    """Fill each FunctionPrintsNode's :attr:`~FunctionPrintsNode.loops`: for each loop of the function whose turn holds
+    prints of its own at the turn's level, the ones a turn prints at most once, every turn, or unless it leaves early,
+    and the jumps skipping each (:class:`LoopPrints`).  Returns how many loops have one."""
+    trees = {module.rel_path: module.tree for module in modules}
+    found = 0
+    for node in function_prints:
+        tree = trees.get(node.owner.partition("::")[0])
+        lines = sorted({statement.line for statement in node.statements})
+        func = _function_at(tree, lines[0]) if tree is not None and lines else None
+        if tree is None or func is None:
+            continue
+        turns: dict[int, tuple[ast.AST, list[tuple[int, ast.stmt]]]] = {}
+        for line in lines:
+            statement = _statement_at(func, line) if _function_at(tree, line) is func else None
+            loops = flow.loops_around(statement) if statement is not None else []
+            if statement is not None and loops:
+                turns.setdefault(id(loops[0]), (loops[0], []))[1].append((line, statement))
+        node.loops = sorted(
+            (_loop_prints(func, turn, printed) for turn, printed in turns.values()), key=lambda one: one.line
+        )
+        found += len(node.loops)
+    return found
+
+
+def _loop_prints(func: ast.AST, turn: ast.AST, printed: list[tuple[int, ast.stmt]]) -> LoopPrints:
+    """*turn*'s :class:`LoopPrints` of its prints *printed* (line, statement), each at the turn's own level."""
+    once = [turn, *flow.loops_around(turn)]
+    jumps = [
+        node
+        for statement in turn.body  # type: ignore[attr-defined]
+        for node in [statement, *flow._own(statement)]
+        if isinstance(node, (ast.Return, ast.Raise))
+        or (isinstance(node, (ast.Break, ast.Continue)) and flow.loops_around(node)[:1] == [turn])
+    ]
+    ends = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    record = LoopPrints(line=getattr(turn, "lineno", 0))
+    for line, statement in printed:
+        record.once.append(line)
+        if not any(reaching_each(ends, [turn], [statement], entered=[turn], once=once)) and not reaching_end(
+            func, [turn], [statement], entered=[turn], once=once
+        ):
+            record.every.append(line)
+            continue
+        if _runs_where_the_body_ends(statement, turn):
+            record.unless_early.append(line)
+        skipping = reaching_each(jumps, [turn], [statement], entered=[turn], once=once)
+        record.skipped_by.append(
+            PrintSkip(line=line, jumps=sorted({jump.lineno for jump, ways in zip(jumps, skipping, strict=True) if ways}))
+        )
+    return record
+
+
+#: The ``try`` statements of the running Python: ``try ... except*`` is its own node from 3.11.
+_TRIES: tuple[type, ...] = (ast.Try, *((ast.TryStar,) if hasattr(ast, "TryStar") else ()))
+
+
+def _runs_where_the_body_ends(statement: ast.stmt, turn: ast.AST) -> bool:
+    """Whether every way off the end of *turn*'s body ran *statement*: each block from it up to the body runs whole
+    where it ends normally -- the body itself, a ``with``'s, a ``finally``, a ``try``'s with no handler.  Read off the
+    tree, not by reaching: a ``continue``'s state joins the pass's end, so reaching cannot tell the two apart."""
+    child: ast.AST = statement
+    parent = getattr(statement, "parent", None)
+    while parent is not None and parent is not turn:
+        whole = (isinstance(parent, (ast.With, ast.AsyncWith)) and any(one is child for one in parent.body)) or (
+            isinstance(parent, _TRIES)
+            and (
+                any(one is child for one in parent.finalbody)  # type: ignore[attr-defined]
+                or (not parent.handlers and any(one is child for one in parent.body))  # type: ignore[attr-defined]
+            )
+        )
+        if not whole:
+            return False
+        child, parent = parent, getattr(parent, "parent", None)
+    return parent is turn and any(one is child for one in turn.body)  # type: ignore[attr-defined]

@@ -9398,6 +9398,58 @@ class RunStart(BaseModel):
     )
 
 
+class PrintSkip(BaseModel):
+    """A print of a loop's turn not every way out of the turn passes, and the turn's jumps that skip it
+    (:attr:`LoopPrints.skipped_by`)."""
+
+    line: int = Field(..., description="The print's line.")
+    jumps: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The turn's ``break`` / ``continue`` of this loop and ``return`` / ``raise`` in its body that a way from "
+            "the turn's start reaches without passing the print.  A raise out of a statement (an exception) skips any "
+            "print after it and is not listed."
+        ),
+    )
+
+
+class LoopPrints(BaseModel):
+    """One loop of a function whose turn holds prints of the function's own at the turn's level: which a turn prints
+    at most once, which every turn, which unless it leaves early (:func:`bamboo.codemap.panda.mustprints.
+    attach_loop_prints`).  ContentsFeeder.feed_contents_to_tasks' dataset loop at 241 (pin d): 'start loop for' at
+    242 every turn, 'end loop' at 690 unless the turn leaves by a continue (248, 251, 321), the raise at 405 or a break
+    (641, 646) -- so a pass printing each n times took none of those before 690 in any turn.  Prints in a callee are
+    not read, nor a call made twice in a turn whose callee prints once."""
+
+    line: int = Field(..., description="The loop's line.")
+    once: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines whose innermost loop is this one -- none in a loop inside it (a retry ``while`` is one), "
+            "in its ``else`` or in a nested function: a turn prints each at most once."
+        ),
+    )
+    every: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *once*, those every way from the turn's start out of the turn passes, any expression read as able to "
+            "raise into a handler of the function.  A raise out of the function is not such a way: a pass that raised "
+            "out in a turn may lack that turn's, so their count is the pass's turns, or one less where it raised."
+        ),
+    )
+    unless_early: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *once*, not *every*, those every way off the end of the turn's body runs: each block from the print "
+            "up to the body runs whole where it ends normally (the body, a ``with``'s, a ``finally``, a ``try``'s "
+            "without handlers).  A turn leaving early -- by a jump in *skipped_by*, or an exception -- may skip one."
+        ),
+    )
+    skipped_by: list[PrintSkip] = Field(
+        default_factory=list, description="Each print of *once* not in *every*, with the jumps that skip it."
+    )
+
+
 class FunctionPrintsNode(BaseNode):
     """Every line one function can print, for every function in the corpus that prints.
 
@@ -9474,6 +9526,10 @@ class FunctionPrintsNode(BaseNode):
             "The runs the function's lines can be in: each logger it binds by "
             "a factory, and its object's run -- see :class:`RunStart`."
         ),
+    )
+    loops: list[LoopPrints] = Field(
+        default_factory=list,
+        description="Each loop whose turn holds prints of the function's own at its level: :class:`LoopPrints`.",
     )
     anchor: Optional[Anchor] = None
 
