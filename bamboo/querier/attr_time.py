@@ -51,6 +51,9 @@ class Arm:
     amount: object = field(default=None, compare=False)
     #: the branch's ``taken_back`` (the resets that take its change back; P41, ``which_ran.taken_back``), not compared
     taken_back: object = field(default=None, compare=False)
+    #: the map's branch itself, for what is read of it by its identity (a copy's clock, ``rerun._copied_offset``); None
+    #: where the map has none.  Not compared
+    branch: object = field(default=None, compare=False)
 
 
 def arms(fragment, subject: str, readings: list, born: Callable[[str, object], bool] | None = None) -> list[Arm]:
@@ -77,7 +80,7 @@ def arms(fragment, subject: str, readings: list, born: Callable[[str, object], b
             why = "" if placed else _unplaced(pairs, b.history_hole)
             out.append(Arm(r.owner, line, b.outcome, placed, why, bool(born and born(cast(str, owner), b)),
                            tuple(getattr(b, "after_prints", None) or ()), getattr(b, "amount", None),
-                           getattr(b, "taken_back", None)))
+                           getattr(b, "taken_back", None), b))
     return out
 
 

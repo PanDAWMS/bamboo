@@ -6177,6 +6177,8 @@ class Rerun:
             "held_before": self.result.get("held_before"),
             # P79: the stays an END goes on to, as the harness's case questions (cases/h)
             **({"next": self.result["next"]} if self.result.get("next") else {}),
+            # P94: the asked questions of the columns a term read on a time written in the window
+            **({"asked_writes": self.result["asked_writes"]} if self.result.get("asked_writes") else {}),
         }
 
     def looked_up_with(self, side: V.Side, step, depth: int = 2, seen: set[str] | None = None) -> list[str]:
@@ -7812,7 +7814,8 @@ class Rerun:
         is made are read at the birth (:meth:`_births_apart`)."""
         left: list[Possible] = []
         tries = self._births_apart(subject, readings, tries)
-        named = self._named(subject, key, readings, tries)
+        # P94: with the rows a clock write's pass time took off, read from the records alone
+        named = self._named(subject, key, readings, tries + list(self.__dict__.pop("_rows_unasked", None) or []))
         tries = self._runs_as_rows(subject, key, tries)
         if not self._scan_tries(subject, attr, value, key, readings, tries, named, left) and (
                 life := self._placed_life(subject, key, readings)) is not None:
@@ -8506,9 +8509,10 @@ class Rerun:
             self.say(f"  {T.text(self._none_at_row(subject, value, state, none))}")
             return []
         self._mark_row_after(cands, subject, readings, state)
-        # P62: a row at the value's own time holds its write; a line writing its clock plus an offset did not write it
-        if (written := _time_value(value)) is not None and abs(W.when(hi) - written) <= W.SLACK:
-            cands = self._offset_out(cands, subject, written)
+        # P62: a row at the value's own time holds its write; a line writing its clock plus an offset did not write it.
+        # P94: at any row, a line writing its clock wrote the value only in a pass at the value less its offset
+        if (written := _time_value(value)) is not None:
+            cands = self._offset_out(cands, subject, written, (W.when(lo), W.when(hi)))
         runs, _, holes = self._ask(key, list(dict.fromkeys(f for c in cands for f in c.log_files)), asking,
                                    owners_of([c.owner for c in cands]), whole=True)
         at = {name: held for name, rs in runs.items() if (held := [r for r in rs if spans(r, (lo, hi))])}
@@ -8623,6 +8627,7 @@ class Rerun:
         (``windows.lifetime``, F3), a try before the rows that :meth:`_scan` reads run by run -- or, where its write is
         the time it runs (``attr_time.NOW``), around the value alone (``windows.near_value``).  Any other stops."""
         fragment = mapdump.fragment()
+        self.__dict__.pop("_rows_unasked", None)  # P94: this question's alone
         # P43: a value set on an object a birth then persists is a birth too (JobGenerator's gshare at 1301)
         found = AT.arms(fragment, subject, readings, born=lambda owner, b: birth_arm(owner, b, subject))
         # P41 (the investigator's u4 NR-T userName cases): a writer whose change is taken back before its object is
@@ -8681,8 +8686,12 @@ class Rerun:
         # value's own time tells its run on one machine, the window on every one
         clocked: list[tuple[AT.Arm, W.Asking]] = []
         off_rows: set[int] = set()
+        #: P94: a placed arm whose write is its clock plus a settled offset, not put out: when its pass ran, if it wrote
+        #: the value, and the window around then
+        pinned: dict[int, tuple[datetime.datetime, W.Asking]] = {}
         for a in unplaced + [a for a in found if not a.unplaced]:
-            off = _written_offset(a)
+            # a copy of what its own pass wrote is read by the map's branch (K-1b, by the branch's identity)
+            off = _written_offset(a.branch if a.branch is not None else a)
             around = W.near_ran(attr, value, off) if off is not None else None
             if off is None or around is None:
                 continue
@@ -8698,10 +8707,43 @@ class Rerun:
                 off_rows.add(id(a))
             elif a.unplaced:
                 clocked.append((a, around))
+            else:
+                pinned[id(a)] = (ran, around)
         self.need(T.Said("every-writer-of-on-a-history-row", {"subject": subject, "value": value, "n_unplaced": len(unplaced), "n_found": len(found)}), not unplaced)
         states = self.data["statuslog"]["states"]
         on_rows = [a for a in found if id(a) not in off_rows]
         rows = AT.row_writers(on_rows, states, AT.recorded_values(fragment))
+        if pinned:
+            # P94: a pass of an arm writing its clock wrote the value only when it ran at the value less the offset: its
+            # statuslog rows at other times (by more than SLACK) are not where it wrote it, and are not asked for it;
+            # one with no row then is asked around then, as an unplaced one is (Q3).  MJ-assigned-stuck's insertNewJob
+            # 3053 (prodDBUpdateTime, a copy of 3050's naive_utcnow) at its birth row, 08:32, for the 13:45:31 of
+            # lockJobsForActivator's stamp
+            kept_rows = []
+            # the rows taken off are still read where their records are at hand, never asked: a log some run of the
+            # key is in at one of them is shown to name its runs by the key (:meth:`_named`)
+            unasked: list[tuple[dict | None, W.Asking | None, list | None]] = []
+            for s, arms in rows:
+                at = W.when(str(s.get("time_extended") or s.get("time")))
+                left = [a for a in arms if id(a) not in pinned or abs(at - pinned[id(a)][0]) <= W.SLACK]
+                if left:
+                    kept_rows.append((s, left))
+                if len(left) < len(arms):
+                    unasked.append((s, W.at_transition(s), AT.readings_of(readings, [a for a in arms if a not in left])))
+            for a in on_rows:
+                if id(a) not in pinned:
+                    continue
+                n_on, n_was = sum(a in arms for _, arms in kept_rows), sum(a in arms for _, arms in rows)
+                if n_on < n_was:
+                    self.say(f"  {a.owner.split('::')[-1]}:{a.line}: its write is its clock, so its pass wrote {value!r} only "
+                             f"at {pinned[id(a)][0]}: asked at {n_on} of its rows within {int(W.SLACK.total_seconds())} s of "
+                             f"then (P94)")
+                    if not n_on:
+                        # taken off every row it was on: asked around then, as an unplaced one is (one on no row before is
+                        # read as it was)
+                        clocked.append((a, pinned[id(a)][1]))
+            rows = kept_rows
+            self.__dict__["_rows_unasked"] = unasked
         self.say(f"the writers' passes can write {len(rows)} of the {len(states)} statuslog row(s): asked newest first, "
                  "each of the logs of the writers that can write it")
         if len(on_rows) > 1:
@@ -9320,24 +9362,36 @@ class Rerun:
                 out.append(c)
         return out
 
-    def _offset_out(self, cands: list[Candidate], subject: str, at: datetime.datetime) -> list[Candidate]:
+    def _offset_out(self, cands: list[Candidate], subject: str, at: datetime.datetime,
+                    window: tuple[datetime.datetime, datetime.datetime] | None = None) -> list[Candidate]:
         """P62 (the investigator's u8 W11): *cands* less each line writing its clock plus a settled offset beyond SLACK
         (``_written_offset``, the map's ``Branch.amount``), for a window at *at* holding the write of the value at
         *at*: a pass then writes *at* plus the offset, not the value -- as P42 reads an unplaced arm.  A candidate left
         with no line is out; each said.  kickChildTasks_JEDI's 5181 writes ``CURRENT_DATE-1`` (child tasks'
-        modificationTime), so its pass at 04:37:31 did not write the task's 04:37:31 (NR-T-53655760-modificationTime)."""
+        modificationTime), so its pass at 04:37:31 did not write the task's 04:37:31 (NR-T-53655760-modificationTime).
+
+        P94 (a clock write pins its pass): for any *window* (lo, hi) -- a statuslog row's, a run's, the life's -- a line
+        writing its clock plus an offset wrote the value *at* only in a pass at *at* less the offset; one whose such
+        time is outside the window by more than SLACK either way did not write it there.  The window at the value's own
+        time is P62's case (the offset itself beyond SLACK), said as before.  NJ-defined-stuck's asked walk of
+        modificationTime 10:03:55 chose activateJob's 43 (``naive_utcnow()``) at its run at 22:00:15 the day before."""
         offsets = {(_bare(j.owner), b.line): off for j in asyncio.run(self._writers_of(subject)) for b in j.branches
                    if (off := _written_offset(b)) is not None}
+        lo, hi = window if window is not None else (at, at)
         out = []
         for c in cands:
             kept = []
             for line in c.lines:
                 off = offsets.get((_bare(c.owner), line))
-                if off is not None and abs(off) > W.SLACK:
+                ran = at - off if off is not None else None
+                if off is None or ran is None or lo - W.SLACK <= ran <= hi + W.SLACK:
+                    kept.append(line)
+                elif lo - W.SLACK <= at <= hi + W.SLACK:
                     self.say(f"  {c.func}:{line} did not write at {at}: its write is its clock plus "
                              f"{int(off.total_seconds())} s, so a pass then writes {at + off}, not the value (P62)")
                 else:
-                    kept.append(line)
+                    self.say(f"  {c.func}:{line} did not write the value at {lo}..{hi}: its write is its clock plus "
+                             f"{int(off.total_seconds())} s, so its pass wrote {at} only at {ran} (P94)")
             if kept:
                 c.lines = kept
                 out.append(c)
@@ -10860,7 +10914,7 @@ class Rerun:
         hops = getattr(self, "data", None) or {}
         return next((h for h in hops.get("hops") or [] if h.get("question") == question), None)
 
-    def _read_on(self, question: dict, hop: dict) -> tuple[dict, T.Said]:
+    def _read_on(self, question: dict, hop: dict, label: str = "read on", part: str = "P79b") -> tuple[dict, T.Said]:
         """P79b (walk w22, the investigator's u28 P79: the hop is read when the case's output says the waited row's own
         END, as its case would): the question an END goes on to (*question*, :meth:`_note_next`'s), walked in this
         process by the same steps, on the rows the harness laid for it (*hop*, the rows file's ``hops`` entry: ``rows``
@@ -10873,6 +10927,7 @@ class Rerun:
         and its sentence: its END lines, or where it stopped."""
         a = self.args
         records = list(hop.get("records") or []) or list(a.records or [])
+        # an asked question (P94: what wrote a column's value) is neither late nor stuck
         sub_args = argparse.Namespace(**{**vars(a), "subject": question["subject"], "observed": question["observed"],
                                           "key": question["key"], "since": question.get("since"),
                                           "late": question["kind"] == "late", "stuck": question["kind"] == "stuck",
@@ -10890,15 +10945,19 @@ class Rerun:
                 read = T.Said("h-read-on-stop", {"stop": stop.said})
         finally:
             A.made[:] = made
-        self.say(f"== {self.hop} read on: {question['kind']} {question['subject']}={question['observed']} of "
-                 f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} (P79b)")
+        self.say(f"== {self.hop} {label}: {question['kind']} {question['subject']}={question['observed']} of "
+                 f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} ({part})")
         # a said text may hold several lines (a judgement's verdicts): each is set in
         for line in "\n".join(sub.lines).split("\n"):
             self.say(f"  | {line}" if line else "  |")
         asked_by = {k: question[k] for k in ("subject", "key", "observed", "since") if k in question}
+        # an ask of another object's walk names its question, for the harness to record into that object's records; one
+        # of this object's (P94's asked question on another column of the row) is this case's own
+        other = (question["subject"].partition(".")[0], str(question["key"])) != (a.subject.partition(".")[0], str(a.key))
         for at, ask, why in sub.unanswered:
             self.unanswered.append((f"{self.hop}>{at}", ask, why))
-            self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", ask.key)] = asked_by
+            if other:
+                self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", ask.key)] = asked_by
         outcome["branches"] = sub.branches or None
         kept = _records_json(outcome)
         if sub.unanswered:
@@ -21518,12 +21577,34 @@ class Rerun:
                 if v.base in UTC_CLOCKS and v.offset_seconds is not None:
                     turn = at - datetime.timedelta(seconds=v.offset_seconds)
                     till = q.end if turn > q.moved else f"{turn}"
+                    wrote = self._what_wrote(node.subject, str(held))
                     out.append(f"{node.text} with {_value_words(v)}: false for the row from {held}, a time written in "
-                               f"the window, until {till}; before it the column is not read")
+                               f"the window, until {till}; before it the column is not read"
+                               + (f" -- what wrote it: {T.text(wrote)}" if wrote else ""))
 
         for reading in trees:
             walk(reading.tree)
         return list(dict.fromkeys(out))
+
+    def _what_wrote(self, subject: str, value: str) -> T.Said | None:
+        """P94 (the investigator's u25a NJ-defined-stuck 7): a column of the row a term reads, written in the window
+        (:meth:`_written_in_window`: modificationTime 10:03:55, the term false from then) -- which write put the value
+        there, asked as the asked mode asks a value ("what wrote JobSpec.modificationTime = 10:03:55"), walked in this
+        process by the same steps on this run's rows and records (:meth:`_read_on`, one level deep): the writers the
+        selection their key comes from or their records put out, and the ones left named with their logs asked
+        (getLibForWaitingRunJob_JEDI's).  Its asks are this case's (the same object).  Once per column and value; kept in
+        result.json's ``asked_writes``.  None one level deep, or where the run asks the column itself."""
+        args = getattr(self, "args", None)
+        if self.depth or args is None or subject == args.subject:
+            return None
+        question = {"kind": "asked", "subject": subject, "observed": value, "key": str(args.key)}
+        read = self.__dict__.setdefault("_hops_read", {})
+        at = json.dumps(question, sort_keys=True)
+        if at not in read:
+            found, read[at] = self._read_on(question, {"rows": copy.deepcopy(self.data)}, "asked", "P94")
+            self.__dict__.setdefault("result", {}).setdefault("asked_writes", []).append({"question": question, "read": found})
+        said: T.Said = read[at]
+        return said
 
     def _amounts_printed(self, owner: str, line: int, asking: W.Asking, q: Missed) -> tuple[dict[str, set[str]], list[str], str]:
         """What the marks of *owner*'s runs of the row over *asking*'s window print for each parameter the map names a

@@ -8928,8 +8928,10 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
                     reading("pandaserver/m.py::changeTaskSplitRulePanda", 31)]),
                 "passed any row": ("JediTaskSpec.ramUnit", "MB", [reading("pandajedi/r.py::extract", 230)]),
             }
+            # a reading the walk cuts to some of its lines is the map's model (Reading.model_copy)
             frozen = ("JediTaskSpec.frozenTime", "2026-10-29 09:00:00", [
-                reading("pandaserver/m.py::changeTaskSplitRulePanda", 33), reading("pandajedi/r.py::extract", 240, 241)])
+                reading("pandaserver/m.py::changeTaskSplitRulePanda", 33),
+                __import__("bamboo.codemap.models", fromlist=["Reading"]).Reading(owner="pandajedi/r.py::extract", lines=[240, 241])])
             got = {}
 
             def tries_of(name, subject, value, readings):
@@ -8953,7 +8955,11 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
             r._no_run_at_hand = lambda *a: None
             n = len(r.lines)
             tries_of("placed, marked, not told", *frozen)
-            got["placed, marked, not told said"] = [x for x in r.lines[n:] if "row(s)" in x]
+            got["placed, marked, not told said"] = [x for x in r.lines[n:] if "row(s)" in x or "(P94)" in x or x.startswith("Q3")]
+            # P94: its pass wrote the value only when it ran at it: of its rows, only one within SLACK of then is asked
+            n = len(r.lines)
+            tries_of("placed clock, a row near", frozen[0], "2026-10-29 08:40:00", frozen[2])
+            got["placed clock, a row near said"] = [x for x in r.lines[n:] if "row(s)" in x or "(P94)" in x or x.startswith("Q3")]
             del r._no_run_at_hand
             got["F3 said"] = [x for x in r.lines if (x.startswith("F3") or "408 is on no" in x) and "lockedTime" not in x
                               and "409" not in x and "Panda:31" not in x]
@@ -9045,16 +9051,31 @@ def test_an_attributes_time_is_its_value_where_every_writer_writes_now_else_the_
     # another write it reaches records 'aborting' alone
     assert got["passed any row"] == got["any row"]
     # one writing the time it runs, whose pass writes history rows and whose runs its key marks, is out where its logs
-    # at hand over the value's time hold no run of it (P42), asked at no row; else at the rows, as before
-    assert got["placed, marked, no run"] == got["any row"]
+    # at hand over the value's time hold no run of it (P42), asked at no row.  P94: else its pass wrote the value only
+    # when it ran at it, so of its rows only those within SLACK of then are asked for it; with none, it is asked around
+    # then on every machine (Q3), as an unplaced one is -- 240 here, not marked, alike; 241 writes no time: every row
+    around = [None, ["2026-10-29 08:50:00", "2026-10-29 09:10:00"], None, "span", "2026-10-29 09:10:00"]
+    assert got["placed, marked, no run"] == [around + [[["extract", [240]]], []]] + got["any row"], got
     assert got["placed, marked, no run said"] == [
         "  changeTaskSplitRulePanda:33: its write is its clock plus 0 s, so it ran at 2026-10-29 09:00:00 if it wrote "
         "'2026-10-29 09:00:00', NO RUN AT HAND (P42)"], got["placed, marked, no run said"]
-    assert got["placed, marked, not told"] == got["any row"]
+    assert got["placed, marked, not told"] == [around + [[["extract", [240]]], []],
+                                               around + [[["changeTaskSplitRulePanda", [33]]], []]] + got["any row"], got
+    only = ("  {}: its write is its clock, so its pass wrote '2026-10-29 {}' only at 2026-10-29 {}: asked at {} of its rows "
+            "within 600 s of then (P94)")
+    rows = ("the writers' passes can write 3 of the 3 statuslog row(s): asked newest first, each of the logs of the writers "
+            "that can write it")
+    q3 = ("Q3: {} asked over frozenTime='2026-10-29 09:00:00', a clock plus 0 s: it ran at 2026-10-29 09:00:00 if it wrote "
+          "the value; from 2026-10-29 08:50:00 to 2026-10-29 09:10:00, 10 min either side, on every machine, for the key (P42)")
     assert got["placed, marked, not told said"] == [
-        "the writers' passes can write 3 of the 3 statuslog row(s): asked newest first, each of the logs of the writers "
-        "that can write it", "  changeTaskSplitRulePanda:33: 3 row(s)", "  extract:240: 3 row(s)",
-        "  extract:241: 3 row(s)"], got["placed, marked, not told said"]
+        only.format("changeTaskSplitRulePanda:33", "09:00:00", "09:00:00", 0), only.format("extract:240", "09:00:00", "09:00:00", 0),
+        rows, "  changeTaskSplitRulePanda:33: 0 row(s)", "  extract:240: 0 row(s)", "  extract:241: 3 row(s)",
+        q3.format("changeTaskSplitRulePanda:33"), q3.format("extract:240")], got["placed, marked, not told said"]
+    # a row within SLACK of when it ran (08:36:33 for 08:40:00): that one row alone for it
+    assert got["placed clock, a row near"] == got["any row"], got
+    assert got["placed clock, a row near said"] == [
+        only.format("changeTaskSplitRulePanda:33", "08:40:00", "08:40:00", 1), only.format("extract:240", "08:40:00", "08:40:00", 1),
+        rows, "  changeTaskSplitRulePanda:33: 1 row(s)", "  extract:240: 1 row(s)", "  extract:241: 3 row(s)"], got
 
 
 def test_h2_stops_on_no_log_for_its_writers_and_not_on_no_run_in_logs_it_never_asked(tmp_path):
@@ -20711,6 +20732,82 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
     assert got["asks shared"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "L2", "why": "the case's own"}}, got
     assert got["walks"] == 2 and got["walks after"] == 2, got
     assert got["none laid"] == "S" and got["deep"] == "S", got
+
+
+def test_p94_a_time_written_in_the_window_is_asked_what_wrote_it_in_the_same_run(tmp_path):
+    """P94 (the investigator's u25a NJ-defined-stuck 7): a term's column written in the window (modificationTime
+    10:03:55) is asked what wrote it -- the asked mode's question on that column and value, the case's key -- walked in
+    the same process on the case's rows (a copy) and records, one level deeper, no hand; its asks are the case's own (no
+    "hop": the same object); what it found is kept in ``asked_writes`` and said.  Once per column and value; none one
+    level deep, nor for the column the case itself asks."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import argparse
+            import json
+            from types import SimpleNamespace as N
+            from bamboo.querier import rerun as RR
+            from bamboo.querier import render as T
+
+            got = {"walked": []}
+            RR.mapdump.require = lambda what: None
+
+            class Door:
+                def __init__(self, files):
+                    self.files = files
+
+            RR.RecordedLogs = Door
+
+            def walk(self, q):
+                got["walked"].append([type(q).__name__, q.subject, q.observed, q.key, self.args.late, self.args.stuck,
+                                      self.args.records, self.depth, self.hand, self.data["rows"]["job"]["modificationTime"]])
+                self.data["rows"]["job"]["modificationTime"] = "changed by the walk"
+                self.start("H2", "which ran")
+                self.unanswered.append(("H2", N(key="k2", canonical=lambda: {"strings": ["k2"]}), "getLib's logs"))
+                raise RR.Stop(T.at("H2", "1 ask(s) of the logs not in the records"), "asks")
+
+            RR.Rerun.walk = walk
+
+            def case(depth=0, subject="JobSpec.jobStatus"):
+                q = RR.Rerun.__new__(RR.Rerun)
+                q.args = argparse.Namespace(subject=subject, observed="defined", key="7", since=None, late=False,
+                                            stuck=True, records=["case-records"], log=None, hand="h.json",
+                                            patterns="outside", decide="positive", rows="rows.json", asks="",
+                                            rows_asks="", out="", result="")
+                q.result, q.hop, q.lines, q.unanswered, q.depth = {}, "L2", [], [], depth
+                q.data = {"rows": {"job": {"modificationTime": "2026-11-15 10:03:55"}}}
+                return q
+
+            q = case()
+            said = q._what_wrote("JobSpec.modificationTime", "2026-11-15 10:03:55")
+            again = q._what_wrote("JobSpec.modificationTime", "2026-11-15 10:03:55")
+            got["said"] = [T.text(said), T.text(again), len(got["walked"]), q.lines[0], q.data["rows"]["job"]["modificationTime"]]
+            got["kept"] = q.result["asked_writes"]
+            got["asks"] = RR._asks_json(q.unanswered, q.__dict__.get("_hop_asks") or {})
+            got["deep"] = case(1)._what_wrote("JobSpec.modificationTime", "2026-11-15 10:03:55")
+            got["own column"] = case(0, "JobSpec.modificationTime")._what_wrote("JobSpec.modificationTime", "x")
+            got["walks after"] = len(got["walked"])
+            print(json.dumps(got, default=str))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    # the asked mode on the column and value, the case's key and records, one level deeper, no hand, the rows a copy
+    assert got["walked"][0] == ["Asked", "JobSpec.modificationTime", "2026-11-15 10:03:55", "7", False, False,
+                                ["case-records"], 1, {}, "2026-11-15 10:03:55"], got
+    said, again, walks, head, row = got["said"]
+    assert said == again == "it stopped: H2: 1 ask(s) of the logs not in the records" and walks == 1, got
+    assert head == "== L2 asked: asked JobSpec.modificationTime=2026-11-15 10:03:55 of 7 (P94)", got
+    # the walk's change to its rows is its copy's: the case's row is as it was
+    assert row == "2026-11-15 10:03:55", got
+    kept = got["kept"]
+    assert [k["question"] for k in kept] == [{"kind": "asked", "subject": "JobSpec.modificationTime",
+                                              "observed": "2026-11-15 10:03:55", "key": "7"}], got
+    assert kept[0]["read"]["kind"] == "stop" and kept[0]["read"]["code"] == "asks" and kept[0]["read"]["asks"] == 1, got
+    # the same object's asks are the case's: no "hop"
+    assert got["asks"] == {"k2": {"ask": {"strings": ["k2"]}, "step": "L2>H2", "why": "getLib's logs"}}, got
+    assert got["deep"] is None and got["own column"] is None and got["walks after"] == 1, got
 
 
 def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path):

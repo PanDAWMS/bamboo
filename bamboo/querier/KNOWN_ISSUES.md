@@ -3303,6 +3303,24 @@ is known all the stay; a value known only at run time keeps the arm.  Measured (
 NJ-assigned-stuck (one of its 4), NT-pending-stuck, NJ-defined-stuck and MJ-defined-stuck lose it, one line each; the
 other 7 keep it.
 
+*Changed (P94, 2026-11-24, the investigator's u25a NJ-defined-stuck 7):* a term read on a time written in the window
+said "before it the column is not read" and left which write put the time there unread (lockJobsForReassign's
+`modificationTime<:modificationTime` on 10:03:55).  Now that write is asked as the asked mode asks a value -- "what
+wrote JobSpec.modificationTime = 10:03:55" for the row's key (`_what_wrote`) -- walked in the same process by the same
+steps on a copy of this run's rows and on its records (`_read_on`, one level deep, no hand), and what it found is said
+after the term ("-- what wrote it: ...") and kept in result.json's `asked_writes`.  On NJ-defined-stuck the asked walk
+puts out lockJobsForFinisher, lockJobsForReassign, finalizePendingJobs and getJobs by the selection their key comes
+from (P42) and archiveJob 1693, updateJob, updateJobStatus 238 and keepJob by their records, and names
+getLibForWaitingRunJob_JEDI (Q3) and updateJobStatus 255 / 283 (F3) with their logs asked.  Its asks are this case's
+(the same object: no `hop` on their lines).  Once per column and value.
+Measured (x48, tree-QP94D against tree-QP79's runs, with the clock pin below): the seven runs reading a time written
+in the window -- NJ-defined-stuck names getLibForWaitingRunJob_JEDI (Q3 around 10:03:55) beside the writers its
+selection or records put out, and stops on K38 (no pass shown) with one ask left (panda-Watcher.log); NJ-assigned-stuck
+and MJ-assigned-stuck stop on K38, MJ-defined-stuck on K37; MT-scouting-stuck ends on rescueUnLockedTasksWithPicked_JEDI
+737; NT-pending-stuck ends on one of 2 (updateTask_JEDI 1443 open, lockTask_JEDI 2755 ended); NJ-transferring-stuck
+stops on 11 asks.  The cases' own outcomes do not move; their asks grow by 1, 12, 1 (NJ-assigned-, NJ-transferring-,
+NJ-defined-stuck).
+
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at
 them": NR-J-7423807701-cloud, 'WORLD' at pending, defined and activated).  L2 leaves out, as "writes only it", a mover
@@ -4643,6 +4661,32 @@ arm.  kickChildTasks_JEDI's `CURRENT_DATE-1` (the child tasks' modificationTime)
 NR-T-53655760-modificationTime's 'done' 04:37:31; it is out, with updateTask_JEDI 1441's `timeNow - 1 h` and the -6 h
 and -1 day writers, and the answer is one of 2 arms the data does not decide (updateTask_JEDI 1443, open;
 prepareTasksToBeFinished_JEDI 3839 at 04:37:30, ended).
+
+*Changed (P94's second part, 2026-11-24, found by P94's first measure):* the other side of P62 -- a window at a
+statuslog row far from the value.  H2's tries asked a placed arm writing its clock at every statuslog row its pass
+can write, so a pass at another time could be chosen for the value: MJ-assigned-stuck's asked walk of
+prodDBUpdateTime 13:45:31 (P94) chose insertNewJob 3053 at its birth row 08:32, its write a copy of 3050's
+`naive_utcnow()` -- the same walk said the birth no candidate (K29) and P58 said the clock -- where lockJobsForActivator
+941 stamps it.  Two causes, one rule (a clock write pins its pass): `_written_offset` read an `attr_time.Arm` by its own
+fields, which hold no copy (K-1b's `_copied_offset` reads the map's branch by its identity), so a copied clock went
+unread in Q3 -- the arm now carries its `branch`, read for it; and a placed arm whose write is its clock plus a settled
+offset is asked only at its statuslog rows within SLACK of when it ran for the value (the value less the offset), or,
+where that takes it off every row it was on, around then on every machine (Q3), as an unplaced one is
+(`_attribute_tries`' `pinned`; one on no row before is read as it was).  The rows taken off are still read from the
+records alone, never asked, for what they show of a log naming the key's runs (`_named`).  The first try of this rule
+moved NR-T-53653480-lockedTime's END to one of 2 (runImpl:947 "may have" at 01:05:15): it also asked again, around the
+value, arms on no row before (twice, beside F3's near window), and it left the rows taken off out of `_named`; both are
+undone, and the END is the one before.  And at the judge, where the tries do not reach (Q2's life of the placed writers,
+F3's runs): P62's offset reading, which took a line out only at a window at the value's own time, now reads every row
+the scan reads (`_row_at`, `_offset_out` with the window) -- a line writing its clock plus an offset wrote the value
+only in a pass at the value less the offset, so at a window whose time is further than SLACK from that it did not
+write it; at the value's own time this is P62's reading, said as before.  NJ-defined-stuck's asked walk of
+modificationTime 10:03:55, its rows far, went on to Q2's life and chose activateJob 43 (`naive_utcnow()`) at its run at
+22:00:15 the day before.  NT-pending-stuck's asked walk of modificationTime 09:32:39 asked 80 statuslog rows from 07:25
+on for such arms.
+Measured (x48, tree-QP94D): the 15 asked-mode runs and NR-J-7423807701-cloud on the rr1 rows keep their outcomes; three
+move lines (NR-T-53639338-modificationTime, NR-T-53653480-lockedTime, NR-T-53655760-modificationTime: the pin's and Q3's
+lines).  P94's asked walks: NT-pending-stuck's 80 asks to none, NJ-assigned-stuck's and NJ-defined-stuck's 3 to 1.
 
 *Changed (P25, the investigator's u4 NR-T-53646395-assessmentTime 1, 2026-11-22):* where H2 leaves an attribute's
 writer no run shows ran, the line before the END names the selection its key came from (the map's KeyFrom of kind
