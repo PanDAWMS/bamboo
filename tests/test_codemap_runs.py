@@ -3628,8 +3628,8 @@ def test_a_message_hole_printing_a_callee_s_rows_item_is_that_item_s_column(tmp_
     callee.  The callee's rows come back as the rows whole, and the caller's loop takes a row and then its first
     item: that item is ``PandaID``, as where the caller ran the statement itself -- through the tuple returned, the
     list the rows are appended to and the statement's two texts, whose first items agree.  A row whole is still no
-    one item, nor is a second item only one of the texts has; the items of a fetched row a callee returns are
-    theirs."""
+    one item; the items of a fetched row a callee returns are theirs.  A second item only one of the texts has is
+    that text's where the call's route runs it alone: ``self.lock(True)`` runs the ``jobStatus`` text (AZ-5b)."""
     fragment = _build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=CALLED_ROWS)
     (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.sent")]
     holes = {(hole.expression, hole.line): hole for st in node.statements for row in st.rows for hole in row.holes}
@@ -3640,14 +3640,15 @@ def test_a_message_hole_printing_a_callee_s_rows_item_is_that_item_s_column(tmp_
     assert holes[("first", _line(CALLED_ROWS, "C3"))].columns == ["JobSpec.PandaID"]
     assert holes[("state", _line(CALLED_ROWS, "C3"))].columns == ["JobSpec.jobStatus"]
     second = holes[("second", _line(CALLED_ROWS, "C4"))]
-    assert (second.columns, [stop.what for stop in second.stops][:1]) == ([], ["texts differ"])
+    assert (second.columns, [stop.what for stop in second.stops if stop.kind == "row_item"]) == (["JobSpec.jobStatus"], [])
 
 
 def test_a_select_item_whose_texts_name_one_attribute_by_several_tables_is_that_attribute(tmp_path: Path) -> None:
     """lockJobsForReassign picks its table by the statuses it is asked for, ``jobsDefined4`` or ``jobsActive4``: the
     first select item is ``jobsdefined4.pandaid`` on one text and ``jobsactive4.pandaid`` on the other, both
     ``JobSpec.PandaID`` -- read so in the function and in its caller.  An item the texts give two attributes, or one
-    no class declares, is none."""
+    no class declares, is none -- in the function, which every run reaches; in the caller, whose route
+    (``self.pick(True)``) runs the ``jobsDefined4`` text alone, it is that text's ``jobStatus`` (AZ-5b)."""
     defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
     fragment = _build(
         tmp_path, [], entities=[*ENTITIES, defined], read_rows=True, spec=SPEC, proxy=PROXY, rows=CALLED_ROWS
@@ -3661,9 +3662,10 @@ def test_a_select_item_whose_texts_name_one_attribute_by_several_tables_is_that_
     }
     for name, marker in (("own", "C6"), ("picked", "C5")):
         assert holes[(name, _line(CALLED_ROWS, marker))].columns == ["JobSpec.PandaID"]
-    for name, marker in (("also", "C6"), ("other", "C5")):
-        hole = holes[(name, _line(CALLED_ROWS, marker))]
-        assert (hole.columns, [stop.what for stop in hole.stops if stop.kind == "row_item"]) == ([], ["texts differ"])
+    also = holes[("also", _line(CALLED_ROWS, "C6"))]
+    assert (also.columns, [stop.what for stop in also.stops if stop.kind == "row_item"]) == ([], ["texts differ"])
+    other = holes[("other", _line(CALLED_ROWS, "C5"))]
+    assert (other.columns, [stop.what for stop in other.stops if stop.kind == "row_item"]) == (["JobSpec.jobStatus"], [])
 
 
 def test_a_message_hole_printing_a_column_s_max_over_a_group_is_that_aggregate_not_the_column(

@@ -7143,3 +7143,372 @@ def test_a_route_s_display_once_changed_or_of_the_same_length_leaves_the_test_op
             "jobsDefined4.prodSourceLabel=managed" in route.restricts,
         )
     assert said == {"flagged": (True, True), "grow": (True, False), "joined": (True, False), "same": (True, False)}
+
+
+_ROUTED_LOCK = """
+class JobModule:
+    def lockJobsForReassign(self, statList, useJEDI=False, getEventService=False):
+        if not useJEDI:
+            sql = "SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 "
+        elif getEventService:
+            sql = "SELECT PandaID,lockedby,eventService,attemptNr,computingSite FROM ATLAS_PANDA.jobsDefined4 "
+        else:
+            sql = "SELECT PandaID,lockedby FROM ATLAS_PANDA.jobsDefined4 "
+        sql += "WHERE jobStatus=:s "
+        self.cur.execute(sql, {":s": statList})
+        resList = self.cur.fetchall()
+        return True, resList
+"""
+
+#: copyArchive 785's shape: the rows back from a route handing ``useJEDI`` and ``getEventService`` true.
+_ROUTED_ARCHIVE = """
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+
+
+class Archive:
+    def __init__(self, proxy: JobModule):
+        self.proxy = proxy
+
+    def main(self):
+        status, res = self.proxy.lockJobsForReassign("activated", True, True)
+        for (pandaID, lockedby, eventService, attemptNr, computingSite) in res:
+            self.note(computingSite)
+
+    def note(self, value):
+        pass
+"""
+
+_ROUTED_ENTITY = """
+def getHS06sec(startTime, corePower):
+    return startTime * corePower
+
+
+class EntityModule:
+    def setHS06sec(self, pandaID, inActive=False):
+        sqlJ = "SELECT jediTaskID,startTime,computingSite "
+        if inActive:
+            sqlJ += "FROM ATLAS_PANDA.jobsActive4 "
+        else:
+            sqlJ += "FROM ATLAS_PANDA.jobsArchived4 "
+        sqlJ += "WHERE PandaID=:PandaID"
+        self.cur.execute(sqlJ, {":PandaID": pandaID})
+        resJ = self.cur.fetchone()
+        jediTaskID, startTime, computingSite = resJ
+        hs06sec = getHS06sec(startTime, 10)
+        return hs06sec
+"""
+
+#: JCM 1497's shape: setHS06sec run with ``inActive`` true, what it made of its rows returned.
+_ROUTED_ARCHIVE_JOB = """
+from pandaserver.taskbuffer.db_proxy_mods.entity_module import EntityModule
+
+
+class Archive:
+    def __init__(self, entity: EntityModule):
+        self.entity = entity
+
+    def main(self, pandaID):
+        hs06sec = self.entity.setHS06sec(pandaID, inActive=True)
+        self.note(hs06sec)
+
+    def note(self, value):
+        pass
+"""
+
+
+
+def _routed_rows(tmp_path, proxy_source: str, caller_source: str, proxy: str = "job_module"):
+    """The rows sources of ``Archive.note``'s ``value``: ``(column, column_unread, through's gives)``."""
+    proxy_rel = f"pandaserver/taskbuffer/db_proxy_mods/{proxy}.py"
+    caller = "pandaserver/daemons/scripts/copyArchive.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy_rel: proxy_source, caller: caller_source})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[caller]) if isinstance(node, ast.FunctionDef) and node.name == "note")
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=[(caller, target, "value")])
+    (found,) = [one for one in parameters if one.parameter == "value"]
+    return [
+        (one.column, one.column_unread, [through.gives for through in one.through])
+        for one in found.sources
+        if one.kind == "rows"
+    ]
+
+
+def test_a_row_item_read_after_a_route_is_chosen_over_that_route_s_select_lists(tmp_path):
+    """copyArchive 785 / 816 (AZ-5): lockJobsForReassign's three select lists differ at item 4, but the route --
+    ``useJEDI`` and ``getEventService`` true -- runs only the one with ``computingSite`` there."""
+    assert _routed_rows(tmp_path, _ROUTED_LOCK, _ROUTED_ARCHIVE) == [("jobsdefined4.computingsite", "", [])]
+
+
+def test_a_value_made_from_a_row_item_and_returned_through_a_route_is_that_route_s_column(tmp_path):
+    """setHS06sec's shape: the item taken and computed inside (getHS06sec), the value returned at JCM 1497's call,
+    ``inActive`` true -- a value made from ``jobsactive4.starttime``, not the archived table's or either."""
+    assert _routed_rows(tmp_path, _ROUTED_ENTITY, _ROUTED_ARCHIVE_JOB, "entity_module") == [
+        ("jobsactive4.starttime", "", ["computed"])
+    ]
+
+
+def test_a_route_leaving_its_statement_no_run_reads_the_item_over_every_run(tmp_path, monkeypatch):
+    """A route whose constants leave the statement no run has no list of its own: where it agrees with the way, the
+    item is read over every run as before -- the texts differ -- not over none, nor over another agreeing route's
+    lists alone.  (The way's own reading drops such a route's rows where it reads the same constants; this is the
+    case where it does not.)"""
+    real = sqlwrite._Filled._routes
+
+    def none_run(self):
+        found = real(self)
+        noted = f"pandaserver/daemons/scripts/copyArchive.py:{_x_line(_ROUTED_ARCHIVE, 'self.note(computingSite)')}"
+        return [(chain, dict.fromkeys(lists, ())) for chain, lists in found] + [
+            (chain + (noted,), lists) for chain, lists in found
+        ]
+
+    monkeypatch.setattr(sqlwrite._Filled, "_routes", none_run)
+    assert _routed_rows(tmp_path, _ROUTED_LOCK, _ROUTED_ARCHIVE) == [("", "texts differ", [])]
+
+
+def test_routes_agreeing_with_a_way_join_their_select_lists(tmp_path, monkeypatch):
+    """Two routes whose chains agree with the way's -- one a part of the other -- each running one of the lists: the
+    item is read over both, never one of them."""
+    real = sqlwrite._Filled._routes
+
+    def two(self):
+        found = real(self)
+        if not found:
+            return found
+        (chain, lists), *_rest = found
+        every = {name: self.items(next(site for site in self.sites if site.name == name)) for name in lists}
+        short = {name: tuple(one for one in held if len(one) == 2) for name, held in every.items()}
+        long = {name: tuple(one for one in held if len(one) == 5) for name, held in every.items()}
+        noted = f"pandaserver/daemons/scripts/copyArchive.py:{_x_line(_ROUTED_ARCHIVE, 'self.note(computingSite)')}"
+        return [(chain, long), (chain + (noted,), short)]
+
+    monkeypatch.setattr(sqlwrite._Filled, "_routes", two)
+    assert _routed_rows(tmp_path, _ROUTED_LOCK, _ROUTED_ARCHIVE) == [("", "texts differ", [])]
+
+
+_ROUTED_MAP = """
+class MiscModule:
+    def getDispatchDatasetsPerUser(self, onlyActive):
+        if onlyActive:
+            sql = "SELECT prodUserName,jediTaskID FROM ATLAS_PANDA.jobsActive4 "
+        else:
+            sql = "SELECT prodUserName,jediTaskID FROM ATLAS_PANDA.jobsArchived4 "
+        self.cur.execute(sql + "WHERE vo=:vo", {":vo": "atlas"})
+        resJ = self.cur.fetchall()
+        userDispMap = {}
+        for prodUserName, jediTaskID in resJ:
+            userDispMap[prodUserName] = jediTaskID
+        return userDispMap
+"""
+
+#: AtlasAnalWatchDog 154's shape: the map of the rows' items a route handing ``onlyActive`` true returns.
+_ROUTED_MAP_CALLER = """
+from pandaserver.taskbuffer.db_proxy_mods.misc_module import MiscModule
+
+
+class Archive:
+    def __init__(self, misc: MiscModule):
+        self.misc = misc
+
+    def main(self):
+        dispUserTasks = self.misc.getDispatchDatasetsPerUser(True)
+        for userName, task in dispUserTasks.items():
+            self.note(task)
+
+    def note(self, value):
+        pass
+"""
+
+
+def test_a_row_item_put_in_a_map_its_function_returns_is_chosen_over_the_route_s_lists(tmp_path):
+    """getDispatchDatasetsPerUser's shape (AtlasAnalWatchDog 154): the items taken in the function and put in the map
+    it returns -- the caller reads them back off the map's puts, not through the call's return alone -- are chosen
+    over the lists the route's ``onlyActive`` true runs: ``jobsactive4``'s."""
+    assert _routed_rows(tmp_path, _ROUTED_MAP, _ROUTED_MAP_CALLER, "misc_module") == [("jobsactive4.jeditaskid", "", [])]
+
+
+def test_a_route_s_select_list_every_run_s_reading_joins_away_is_its_own(tmp_path, monkeypatch):
+    """A route's reading forks less than every run's and may spell a list every run's does not -- lockJobsForReassign
+    on pin s: two tables by two lists at copyArchive 785, three lists over every run.  An item taken after the route is
+    chosen over the route's own lists, those every run's would not name."""
+    from bamboo.codemap.panda import sqltext
+
+    real = sqlwrite._Filled._routes
+    other = (
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsactive4", "pandaid"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsactive4", "lockedby"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsactive4", "eventservice"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsactive4", "attemptnr"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsactive4", "computingsite"),
+    )
+
+    def elsewhere(self):
+        return [(chain, dict.fromkeys(lists, (other,))) for chain, lists in real(self)]
+
+    monkeypatch.setattr(sqlwrite._Filled, "_routes", elsewhere)
+    assert _routed_rows(tmp_path, _ROUTED_LOCK, _ROUTED_ARCHIVE) == [("jobsactive4.computingsite", "", [])]
+
+
+def test_a_route_spelling_a_list_every_run_s_does_not_leaves_an_item_taken_inside_as_it_is(tmp_path, monkeypatch):
+    """setHS06sec's shape, the item taken in the function: where the route it came back by spells a list every
+    run's reading does not, that list's column at the item is not known (the texts are every run's), so the item is
+    read as it was -- the texts differ -- not over the route's other list alone."""
+    from bamboo.codemap.panda import sqltext
+
+    real = sqlwrite._Filled._routes
+    unseen = (
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsdefined4", "jeditaskid"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsdefined4", "starttime"),
+        sqltext.SelectItem(sqltext.ITEM_COLUMN, "jobsdefined4", "computingsite"),
+    )
+
+    def partly(self):
+        found = real(self)
+        return [(chain, {name: (*held, unseen) for name, held in lists.items()}) for chain, lists in found]
+
+    monkeypatch.setattr(sqlwrite._Filled, "_routes", partly)
+    assert _routed_rows(tmp_path, _ROUTED_ENTITY, _ROUTED_ARCHIVE_JOB, "entity_module") == [
+        ("", "texts differ", ["computed"])
+    ]
+
+
+_ROUTED_PRINTS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def state_of(self, inActive):
+        if inActive:
+            sql = "SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s"
+        else:
+            sql = "SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsArchived4 WHERE jobStatus=:s"
+        self.cur.execute(sql, {":s": "running"})
+        res = self.cur.fetchone()
+        pandaID, jobStatus = res
+        return jobStatus
+
+    def show(self):
+        tmp_log = LogWrapper(_logger, "<show>")
+        state = self.state_of(True)
+        tmp_log.debug(f"state {state}")  # R1
+"""
+
+
+def test_a_message_hole_printing_an_item_its_callee_returned_by_a_route_is_that_route_s_column(tmp_path):
+    """A print's hole (the binding a message reads, keycolumns' reading): the item taken in the callee and returned by a
+    route handing ``inActive`` true is ``jobsActive4``'s ``jobStatus`` -- not the texts' two tables'."""
+    from tests.test_codemap_runs import PROXY, SPEC, _build, _line
+
+    fragment = _build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_ROUTED_PRINTS)
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.show")]
+    (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "state"]
+    assert (hole.line, hole.columns, [stop.what for stop in hole.stops if stop.kind == "row_item"]) == (
+        _line(_ROUTED_PRINTS, "R1"),
+        ["JobSpec.jobStatus"],
+        [],
+    )
+
+
+_ROUTED_TABLE_PRINTS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def lock(self, statList, getEventService):
+        if statList[0] == "defined":
+            table = "ATLAS_PANDA.jobsDefined4"
+        else:
+            table = "ATLAS_PANDA.jobsActive4"
+        if getEventService:
+            sql = f"SELECT PandaID,jobStatus FROM {table} WHERE jobStatus=:s"
+        else:
+            sql = f"SELECT PandaID FROM {table} WHERE jobStatus=:s"
+        self.cur.execute(sql, {":s": statList[0]})
+        res = self.cur.fetchall()
+        return True, res
+
+    def show(self):
+        tmp_log = LogWrapper(_logger, "<show>")
+        status, res = self.lock(["activated"], True)
+        for pandaID, state in res:
+            tmp_log.debug(f"state {state}")  # T1
+"""
+
+
+def test_a_message_hole_printing_an_item_the_route_s_tables_both_hold_is_their_attribute(tmp_path):
+    """copyArchive 800 / 832's shape (AZ-5, ``computingSite`` there): the route (``getEventService`` true) runs the
+    lists holding a second item, of either table -- the table picked by the statuses' items, open on the route.  The
+    print's hole is the attribute both tables' column is, ``JobSpec.jobStatus``: the texts it is named from are the
+    route's lists', not every run's, one of which has no second item."""
+    from bamboo.codemap.models import EntityNode
+    from tests.test_codemap_runs import ENTITIES, PROXY, SPEC, _build, _line
+
+    defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
+    fragment = _build(
+        tmp_path, [], entities=[*ENTITIES, defined], read_rows=True, spec=SPEC, proxy=PROXY, rows=_ROUTED_TABLE_PRINTS
+    )
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.show")]
+    (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "state"]
+    assert (hole.line, hole.columns, [stop.what for stop in hole.stops if stop.kind == "row_item"]) == (
+        _line(_ROUTED_TABLE_PRINTS, "T1"),
+        ["JobSpec.jobStatus"],
+        [],
+    )
+
+
+_ROUTED_INSIDE_PRINTS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def state_of(self, statList, archived):
+        if statList[0] == "defined":
+            table = "ATLAS_PANDA.jobsDefined4"
+        elif archived:
+            table = "ATLAS_PANDA.jobsArchived4"
+        else:
+            table = "ATLAS_PANDA.jobsActive4"
+        self.cur.execute(f"SELECT PandaID,jobStatus FROM {table} WHERE jobStatus=:s", {":s": statList[0]})
+        res = self.cur.fetchone()
+        pandaID, jobStatus = res
+        return jobStatus
+
+    def show(self):
+        tmp_log = LogWrapper(_logger, "<show>")
+        state = self.state_of(["activated"], False)
+        tmp_log.debug(f"state {state}")  # I1
+"""
+
+
+def test_an_item_taken_inside_and_returned_by_a_route_over_two_tables_is_their_attribute(tmp_path):
+    """The item taken in the callee, over three tables every run may read -- jobsArchived4 among them, which no class
+    holds here --, comes back by a route (``archived`` false) reading two, jobsDefined4 and jobsActive4: the texts
+    the print's hole is named from are those two's, ``JobSpec.jobStatus``, not every run's three."""
+    from bamboo.codemap.models import EntityNode
+    from tests.test_codemap_runs import ENTITIES, PROXY, SPEC, _build, _line
+
+    defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
+    fragment = _build(
+        tmp_path, [], entities=[*ENTITIES, defined], read_rows=True, spec=SPEC, proxy=PROXY, rows=_ROUTED_INSIDE_PRINTS
+    )
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.show")]
+    (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "state"]
+    assert (hole.line, hole.columns, [stop.what for stop in hole.stops if stop.kind == "row_item"]) == (
+        _line(_ROUTED_INSIDE_PRINTS, "I1"),
+        ["JobSpec.jobStatus"],
+        [],
+    )

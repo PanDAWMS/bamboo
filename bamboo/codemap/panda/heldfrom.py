@@ -1931,7 +1931,7 @@ class _Reader:
         if not held or found is None:
             return way
         filled, site = found
-        lists = filled.items(site)
+        lists = filled.route_items(site, tuple(reversed(way.route)))
         column, attr, unread = self._sqlwrite._column_choice(lists, held, None, site, filled.attr)
         aggregate = self._sqlwrite._column_aggregate(lists, held) if not column else None
         return way._replace(
@@ -1945,6 +1945,32 @@ class _Reader:
             items=(),
             texts=self._text_columns(lists, held, site) if unread == KEY_COLUMN_TEXTS else (),
         )
+
+    def _route_column(self, way: _Way) -> _Way:
+        """*way*, a statement's rows' item whose texts give it different columns (:attr:`_Way.texts`, one per select
+        list of every run), as the runs of the routes it came back by choose it (:meth:`sqlwrite._Filled.route_items`),
+        the item having been taken in the statement's function -- setHS06sec's ``startTime`` handed to getHS06sec and
+        returned at JCM 1497, ``inActive`` true, is ``jobsactive4``'s.  One column where the routes' lists all give
+        it; else the texts of the routes' lists alone, from which a reader names the subject (keycolumns: jobsActive4's
+        and jobsDefined4's ``computingSite``, ``JobSpec.computingSite``).  As it is where a route spells a list every
+        run's do not: the texts, one per list of every run's, say nothing of it."""
+        if way.kind != KEY_ROWS or way.column_unread != KEY_COLUMN_TEXTS or not way.texts:
+            return way
+        found = self._row_sites.get(way.name)
+        if found is None:
+            return way
+        filled, site = found
+        every = filled.items(site)
+        lists = filled.route_items(site, tuple(reversed(way.route)))
+        if len(way.texts) != len(every) or any(items not in every for items in lists):
+            return way
+        columns = {text for items, text in zip(every, way.texts, strict=True) if items in lists}
+        if not columns or "" in columns:
+            return way
+        if len(columns) == 1:
+            (column,) = columns
+            return way._replace(column=column, attr=filled.attr(column) or way.attr, column_unread="", texts=())
+        return way._replace(texts=tuple(text for items, text in zip(every, way.texts, strict=True) if items in lists))
 
     def _field_end(self, way: _Way, depth: int = 0) -> list[_Way]:
         """*way*, an object end whose first step is a field, read through the last change on the way touching the
@@ -2323,7 +2349,10 @@ class _Reader:
         are that item (:meth:`_item_read`); a field of an object is read through the last change touching it
         (:meth:`_field_end`); an element of a literal made empty that a function returns itself is none
         (:func:`_without_empty_elements`)."""
-        ways = [self._item_read(one) for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)]
+        ways = [
+            self._route_column(self._item_read(one))
+            for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)
+        ]
         return _without_empty_elements([field for one in ways for field in self._field_end(one)])
 
     def changed_values(

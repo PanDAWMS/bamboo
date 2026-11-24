@@ -7604,6 +7604,12 @@ def _starts_alike(chain: list[str], way: tuple[str, ...]) -> bool:
     return tuple(chain[:length]) == way[:length]
 
 
+def _call_within(at: str, file: str, start: int, end: int) -> bool:
+    """Whether *at* (``file:line``) is a call in *file* between lines *start* and *end*."""
+    where, _sep, line = at.rpartition(":")
+    return where == file and line.isdigit() and start <= int(line) <= end
+
+
 class _Filled:
     """Which of a function's statements' rows, parameters and fields of ``self`` a value it binds was filled from, as the
     carry reads it (:class:`KeySource`).
@@ -7678,6 +7684,7 @@ class _Filled:
         )
         self._carries: dict[str, Optional[_PathCarry]] = {}
         self._items: dict[str, tuple[tuple[sqltext.SelectItem, ...], ...]] = {}
+        self._route_lists: Optional[list[tuple[tuple[str, ...], dict[str, tuple]]]] = None
 
     def _carry(self, name: str, seeds: dict[str, _Paths]) -> _PathCarry:
         carry = self._carries.get(name)
@@ -7821,6 +7828,50 @@ class _Filled:
         if site.name not in self._items:
             self._items[site.name] = _select_lists(self.func, site)
         return self._items[site.name]
+
+    def route_items(self, site: ReadSiteNode, went: Iterable[str]) -> tuple[tuple[sqltext.SelectItem, ...], ...]:
+        """*site*'s select lists over the runs of the routes into its function a way of its rows came back by: *went*,
+        the calls the way went through in order (:attr:`HeldSource.route`), the first ones inside the function, the
+        next its route (:attr:`CallReading.chain`).  The union of the lists of every route whose chain and *went*
+        agree as far as both go, each read under its constants as :class:`CallReading` reads the route --
+        lockJobsForReassign's rows back at copyArchive 785, ``useJEDI`` and ``getEventService`` true, have the lists
+        holding ``computingSite``, of jobsActive4 and of jobsDefined4.  A route's reading forks less than every run's
+        and may spell a list every run's joins away.  Every run's lists (:meth:`items`) where no route agrees, or one
+        that does leaves no run."""
+        every = self.items(site)
+        start, end = self.func.lineno, self.func.end_lineno or self.func.lineno
+        rest = list(went)
+        while rest and _call_within(rest[0], self.file, start, end):
+            rest.pop(0)
+        if not rest:
+            return every
+        found: list[tuple[sqltext.SelectItem, ...]] = []
+        for chain, lists in self._routes():
+            if list(chain[: len(rest)]) != rest[: len(chain)]:
+                continue
+            held = lists.get(site.name, ())
+            if not held:
+                return every
+            found += [one for one in held if one not in found]
+        return tuple(found) or every
+
+    def _routes(self) -> list[tuple[tuple[str, ...], dict[str, tuple]]]:
+        """Each route into the function (:meth:`Calls.routes`) -- its chain -- with its statements' select lists, by
+        site, read under the constants it hands (:func:`_route_constants`, as :func:`place_routes` reads them)."""
+        if self._route_lists is None:
+            self._route_lists = []
+            calls = self.reading.calls
+            if calls is not None:
+                owned = calls.types.method_class(self.file, self.func)
+                target = Target(self.file, self.func, owned[1] if owned else None)
+                found, _stops = calls.routes(target)
+                tested = _flag_parameters(self.func)
+                for route in found:
+                    constants = _route_constants(calls, target, route.sites, tested)
+                    with sql.at_call(self.func, constants):
+                        lists = {site.name: _select_lists(self.func, site) for site in self.sites}
+                    self._route_lists.append((tuple(route.chain), lists))
+        return self._route_lists
 
     def _item(self, site: ReadSiteNode, item: int) -> _PathCarry:
         key = f"item {item} {site.name}"
