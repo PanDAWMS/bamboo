@@ -6083,6 +6083,522 @@ def test_a_pair_above_the_arm_is_taken_where_the_caller_s_write_of_the_arm_s_val
         assert [one.split(" ", 1)[0].rpartition(":")[2] for one in pair.taken_tests] == [str(_line(SCOUT, "BL_T8"))]
 
 
+#: BJ-7: pin d's prepareTasksToBeFinished_JEDI (task_complex_module 3629-4103) whole beside the scout methods,
+#: ``get_task_utils_module(self).`` read as ``self.``.
+SCOUT_FINISH = SCOUT + r'''
+    def prepareTasksToBeFinished_JEDI(
+        self,
+        vo: str | None,
+        prodSourceLabel: str | None,
+        nTasks: int = 50,
+        simTasks: list[int] | None = None,
+        pid: str = "lock",
+        noBroken: bool = False,
+        site_mapper: "SiteMapper | None" = None,
+    ) -> list[int] | None:
+        comment = " /* JediDBProxy.prepareTasksToBeFinished_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel}")
+        tmpLog.debug("start")
+        # return value for failure
+        failedRet = None
+        # return list of taskids
+        ret_list = []
+        try:
+            # sql to get tasks/datasets
+            if simTasks is None:
+                varMap: dict[str, Any] = {}
+                varMap[":taskstatus1"] = "running"
+                varMap[":taskstatus2"] = "scouting"
+                varMap[":taskstatus3"] = "merging"
+                varMap[":taskstatus4"] = "preprocessing"
+                varMap[":taskstatus5"] = "ready"
+                varMap[":taskstatus6"] = "throttled"
+                varMap[":dsEndStatus1"] = "finished"
+                varMap[":dsEndStatus2"] = "done"
+                varMap[":dsEndStatus3"] = "failed"
+                varMap[":dsEndStatus4"] = "removed"
+                if vo is not None:
+                    varMap[":vo"] = vo
+                if prodSourceLabel is not None:
+                    varMap[":prodSourceLabel"] = prodSourceLabel
+                sql = "SELECT tabT.jediTaskID,tabT.status "
+                sql += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+                sql += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+                sql += "AND tabT.status IN (:taskstatus1,:taskstatus2,:taskstatus3,:taskstatus4,:taskstatus5,:taskstatus6) "
+                if vo is not None:
+                    sql += "AND tabT.vo=:vo "
+                if prodSourceLabel is not None:
+                    sql += "AND prodSourceLabel=:prodSourceLabel "
+                sql += "AND tabT.lockedBy IS NULL AND NOT EXISTS "
+                sql += f"(SELECT 1 FROM {panda_config.schemaJEDI}.JEDI_Datasets tabD "
+                sql += "WHERE tabD.jediTaskID=tabT.jediTaskID AND masterID IS NULL "
+                sql += f"AND type IN ({PROCESS_TYPES_var_str}) "
+                varMap.update(PROCESS_TYPES_var_map)
+                sql += "AND NOT status IN (:dsEndStatus1,:dsEndStatus2,:dsEndStatus3,:dsEndStatus4) AND ("
+                sql += "nFilesToBeUsed>nFilesFinished+nFilesFailed "
+                sql += "OR (nFilesUsed=0 AND nFilesToBeUsed IS NOT NULL AND nFilesToBeUsed>0) "
+                sql += "OR (nFilesToBeUsed IS NOT NULL AND nFilesToBeUsed>nFilesFinished+nFilesFailed)) "
+                sql += f") AND rownum<={nTasks}"
+            else:
+                varMap = {}
+                sql = "SELECT tabT.jediTaskID,tabT.status "
+                sql += f"FROM {panda_config.schemaJEDI}.JEDI_Tasks tabT "
+                taskid_var_names_str, taskid_var_map = get_sql_IN_bind_variables(simTasks, prefix=":jediTaskID")
+                sql += f"WHERE jediTaskID IN ({taskid_var_names_str}) "
+                varMap.update(taskid_var_map)
+            # begin transaction
+            self.conn.begin()
+            self.cur.arraysize = 10000
+            # get tasks
+            tmpLog.debug(sql + comment + str(varMap))
+            self.cur.execute(sql + comment, varMap)
+            resList = self.cur.fetchall()
+            # make list
+            jediTaskIDstatusMap = {}
+            set_scout_data_only = set()
+            for jediTaskID, taskStatus in resList:
+                jediTaskIDstatusMap[jediTaskID] = taskStatus
+            # tasks to force avalanche
+            toAvalancheTasks = set()
+            # get tasks for early avalanche
+            if simTasks is None:
+                minSuccessScouts = 5
+                timeToCheck = naive_utcnow() - datetime.timedelta(minutes=10)
+                varMap = {}
+                varMap[":scouting"] = "scouting"
+                varMap[":running"] = "running"
+                if prodSourceLabel:
+                    varMap[":prodSourceLabel"] = prodSourceLabel
+                else:
+                    varMap[":prodSourceLabel"] = "managed"
+                varMap[":timeLimit"] = timeToCheck
+                if vo is not None:
+                    varMap[":vo"] = vo
+                sqlEA = "SELECT jediTaskID,t_status,walltimeUnit, COUNT(*),SUM(CASE WHEN f_status='finished' THEN 1 ELSE 0 END) FROM "
+                sqlEA += "(SELECT DISTINCT tabT.jediTaskID,tabT.status as t_status,tabT.walltimeUnit,tabF.PandaID,tabF.status as f_status "
+                sqlEA += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA,{0}.JEDI_Datasets tabD,{0}.JEDI_Dataset_Contents tabF ".format(
+                    panda_config.schemaJEDI
+                )
+                sqlEA += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+                sqlEA += "AND tabT.jediTaskID=tabD.jediTaskID "
+                sqlEA += "AND tabD.jediTaskID=tabF.jediTaskID AND tabD.datasetID=tabF.datasetID "
+                sqlEA += "AND (tabT.status=:scouting OR (tabT.status=:running AND tabT.walltimeUnit IS NULL)) "
+                sqlEA += "AND tabT.prodSourceLabel=:prodSourceLabel "
+                sqlEA += "AND (tabT.assessmentTime IS NULL OR tabT.assessmentTime<:timeLimit) "
+                if vo is not None:
+                    sqlEA += "AND tabT.vo=:vo "
+                sqlEA += "AND tabT.lockedBy IS NULL "
+                sqlEA += "AND tabD.masterID IS NULL AND tabD.nFilesToBeUsed>0 "
+                sqlEA += f"AND tabD.type IN ({INPUT_TYPES_var_str}) "
+                varMap.update(INPUT_TYPES_var_map)
+                sqlEA += "AND tabF.PandaID IS NOT NULL "
+                sqlEA += ") "
+                sqlEA += "GROUP BY jediTaskID,t_status,walltimeUnit "
+                # get tasks
+                tmpLog.debug(sqlEA + comment + str(varMap))
+                self.cur.execute(sqlEA + comment, varMap)
+                resList = self.cur.fetchall()
+                # update assessmentTime
+                sqlLK = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET assessmentTime=CURRENT_DATE "
+                sqlLK += "WHERE jediTaskID=:jediTaskID AND (assessmentTime IS NULL OR assessmentTime<:timeLimit) "
+                sqlLK += "AND (status=:scouting OR (status=:running AND walltimeUnit IS NULL)) "
+                # append to list
+                for jediTaskID, taskstatus, walltimeUnit, totJobs, totFinished in resList:
+                    # update assessmentTime to avoid frequent check
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":timeLimit"] = timeToCheck
+                    varMap[":scouting"] = "scouting"
+                    varMap[":running"] = "running"
+                    self.cur.execute(sqlLK + comment, varMap)
+                    nRow = self.cur.rowcount
+                    if nRow and totFinished and jediTaskID not in jediTaskIDstatusMap:
+                        to_trigger = False
+                        if taskstatus == "scouting" and totFinished >= totJobs * minSuccessScouts / 10:
+                            msg_piece = "early avalanche"
+                            to_trigger = True
+                        elif totFinished >= 1 and walltimeUnit is None:
+                            set_scout_data_only.add(jediTaskID)
+                            msg_piece = f"reset in {taskstatus}"
+                            to_trigger = True
+                        if to_trigger:
+                            jediTaskIDstatusMap[jediTaskID] = taskstatus
+                            tmpLog.debug(f"got jediTaskID={jediTaskID} {totFinished}/{totJobs} finished for {msg_piece}")
+
+            # get tasks to force avalanche
+            if simTasks is None:
+                taskstatus = "scouting"
+                varMap = {}
+                varMap[":taskstatus"] = taskstatus
+                varMap[":walltimeUnit"] = "ava"
+                sqlFA = "SELECT jediTaskID "
+                sqlFA += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+                sqlFA += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+                sqlFA += "AND tabT.status=:taskstatus "
+                if prodSourceLabel is not None:
+                    sqlFA += "AND prodSourceLabel=:prodSourceLabel "
+                    varMap[":prodSourceLabel"] = prodSourceLabel
+                if vo is not None:
+                    sqlFA += "AND tabT.vo=:vo "
+                    varMap[":vo"] = vo
+                sqlFA += "AND tabT.walltimeUnit=:walltimeUnit "
+                # get tasks
+                tmpLog.debug(sqlFA + comment + str(varMap))
+                self.cur.execute(sqlFA + comment, varMap)
+                resList = self.cur.fetchall()
+                # append to list
+                for (jediTaskID,) in resList:
+                    if jediTaskID not in jediTaskIDstatusMap:
+                        jediTaskIDstatusMap[jediTaskID] = taskstatus
+                        toAvalancheTasks.add(jediTaskID)
+                        tmpLog.debug(f"got jediTaskID={jediTaskID} to force avalanche")
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            jediTaskIDList = list(jediTaskIDstatusMap.keys())
+            random.shuffle(jediTaskIDList)
+            tmpLog.debug(f"got {len(jediTaskIDList)} tasks")
+            # sql to read task
+            sqlRT = f"SELECT {JediTaskSpec.columnNames()} "
+            sqlRT += f"FROM {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlRT += "WHERE jediTaskID=:jediTaskID AND status=:statusInDB AND lockedBy IS NULL FOR UPDATE NOWAIT "
+            # sql to lock task
+            sqlLK = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET lockedBy=:newLockedBy "
+            sqlLK += "WHERE jediTaskID=:jediTaskID AND status=:status AND lockedBy IS NULL "
+            # sql to read dataset status
+            sqlRD = "SELECT datasetID,status,nFiles,nFilesFinished,nFilesFailed,masterID,state "
+            sqlRD += f"FROM {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlRD += f"WHERE jediTaskID=:jediTaskID AND status=:status AND type IN ({PROCESS_TYPES_var_str}) "
+            # sql to check if there is mutable dataset
+            sqlMTC = f"SELECT COUNT(*) FROM {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlMTC += "WHERE jediTaskID=:jediTaskID AND state=:state AND masterID IS NULL "
+            sqlMTC += f"AND type IN ({INPUT_TYPES_var_str}) "
+            # sql to update input dataset status
+            sqlDIU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets SET status=:status,modificationTime=CURRENT_DATE "
+            sqlDIU += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+            # sql to update output/log dataset status
+            sqlDOU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets SET status=:status,modificationTime=CURRENT_DATE "
+            sqlDOU += "WHERE jediTaskID=:jediTaskID AND type IN (:type1,:type2) "
+            # sql to update status of mutable dataset
+            sqlMUT = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets SET status=:status,modificationTime=CURRENT_DATE "
+            sqlMUT += "WHERE jediTaskID=:jediTaskID AND state=:state "
+            # sql to get nFilesToBeUsed of dataset
+            sqlFUD = "SELECT tabD.datasetID,COUNT(*) FROM {0}.JEDI_Datasets tabD,{0}.JEDI_Dataset_Contents tabC ".format(panda_config.schemaJEDI)
+            sqlFUD += "WHERE tabD.jediTaskID=tabC.jediTaskID AND tabD.datasetID=tabC.datasetID "
+            sqlFUD += f"AND tabD.type IN ({INPUT_TYPES_var_str}) "
+            sqlFUD += "AND tabD.jediTaskID=:jediTaskID AND tabD.masterID IS NULL "
+            sqlFUD += "AND NOT tabC.status IN (:status1,:status2,:status3,:status4) "
+            sqlFUD += "GROUP BY tabD.datasetID "
+            # sql to update nFiles of dataset
+            sqlFUU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets SET nFilesToBeUsed=:nFilesToBeUsed,modificationTime=CURRENT_DATE "
+            sqlFUU += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+            # sql to update task status
+            sqlTU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTU += "SET status=:status,modificationTime=CURRENT_DATE,lockedBy=NULL,lockedTime=NULL,"
+            sqlTU += "errorDialog=:errorDialog,splitRule=:splitRule,stateChangeTime=CURRENT_DATE,oldStatus=:oldStatus "
+            sqlTU += "WHERE jediTaskID=:jediTaskID "
+            # sql to unlock task
+            sqlTUU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTUU += "SET lockedBy=NULL,lockedTime=NULL "
+            sqlTUU += "WHERE jediTaskID=:jediTaskID AND status=:status "
+            # sql to update split rule
+            sqlUSL = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlUSL += "SET splitRule=:splitRule WHERE jediTaskID=:jediTaskID "
+            # sql to reset walltimeUnit
+            sqlRWU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET walltimeUnit=NULL "
+            sqlRWU += "WHERE jediTaskID=:jediTaskID AND status=:status AND walltimeUnit IS NOT NULL "
+            # loop over all tasks
+            iTasks = 1
+            for jediTaskID in jediTaskIDList:
+                taskStatus = jediTaskIDstatusMap[jediTaskID]
+                tmpLog.debug(f"start {iTasks}/{len(jediTaskIDList)} jediTaskID={jediTaskID} status={taskStatus}")
+                iTasks += 1
+                # begin transaction
+                self.conn.begin()
+                # read task
+                toSkip = False
+                errorDialog = None
+                oldStatus = None
+                try:
+                    # read task
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":statusInDB"] = taskStatus
+                    self.cur.execute(sqlRT + comment, varMap)
+                    resRT = self.cur.fetchone()
+                    # locked by another
+                    if resRT is None:
+                        tmpLog.debug(f"skip jediTaskID={jediTaskID} since status has changed")
+                        toSkip = True
+                        if not self._commit():
+                            raise RuntimeError("Commit error")
+                        continue
+                    else:
+                        taskSpec = JediTaskSpec()
+                        taskSpec.pack(resRT)
+                        taskSpec.lockedBy = None
+                        taskSpec.lockedTime = None
+                    # lock
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":newLockedBy"] = pid
+                    varMap[":status"] = taskStatus
+                    self.cur.execute(sqlLK + comment, varMap)
+                    nRow = self.cur.rowcount
+                    if nRow != 1:
+                        tmpLog.debug(f"failed to lock jediTaskID={jediTaskID}")
+                        toSkip = True
+                        if not self._commit():
+                            raise RuntimeError("Commit error")
+                        continue
+                except Exception as e:
+                    if self.is_no_wait_exception(e):
+                        # resource busy and acquire with NOWAIT specified
+                        toSkip = True
+                        tmpLog.debug(f"skip locked jediTaskID={jediTaskID}")
+                        if not self._commit():
+                            raise RuntimeError("Commit error")
+                        continue
+                    else:
+                        # failed with something else
+                        raise
+                # update dataset
+                if not toSkip:
+                    tmpLog.debug(
+                        "jediTaskID={} status={} useScout={} isPostScout={} onlyData={}".format(
+                            jediTaskID, taskSpec.status, taskSpec.useScout(), taskSpec.isPostScout(), jediTaskID in set_scout_data_only
+                        )
+                    )
+                    if (
+                        taskSpec.status == "scouting"
+                        or jediTaskID in set_scout_data_only
+                        or (taskSpec.status == "ready" and taskSpec.useScout() and not taskSpec.isPostScout())
+                    ):
+                        # reset walltimeUnit
+                        if jediTaskID in toAvalancheTasks:
+                            varMap = {}
+                            varMap[":jediTaskID"] = jediTaskID
+                            varMap[":status"] = taskSpec.status
+                            self.cur.execute(sqlRWU + comment, varMap)
+                        # set average job data
+                        if jediTaskID in set_scout_data_only:
+                            use_exhausted = False
+                        else:
+                            use_exhausted = True
+                        try:
+                            scoutSucceeded, mergeScoutSucceeded = self.setScoutJobData_JEDI(taskSpec, False, use_exhausted, site_mapper)  # BJ7_C1
+                        except Exception as e:
+                            if self.is_deadlock_exception(e):
+                                tmpLog.warning(f"skip jediTaskID={jediTaskID} due to deadlock")
+                                self._rollback()
+                                continue
+                            raise
+                        if jediTaskID in set_scout_data_only:
+                            toSkip = True
+                            tmpLog.debug(f"done set only scout data for jediTaskID={jediTaskID} in status={taskSpec.status}")
+                        else:
+                            # get nFiles to be used
+                            varMap = {}
+                            varMap[":jediTaskID"] = jediTaskID
+                            varMap[":status1"] = "pending"
+                            varMap[":status2"] = "lost"
+                            varMap[":status3"] = "missing"
+                            varMap[":status4"] = "staging"
+                            varMap.update(INPUT_TYPES_var_map)
+                            self.cur.execute(sqlFUD + comment, varMap)
+                            resFUD = self.cur.fetchall()
+                            # update nFiles to be used
+                            for datasetID, nReadyFiles in resFUD:
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":nFilesToBeUsed"] = nReadyFiles
+                                tmpLog.debug(f"jediTaskID={jediTaskID} datasetID={datasetID} set nFilesToBeUsed={nReadyFiles}")
+                                self.cur.execute(sqlFUU + comment, varMap)
+                            # new task status
+                            if scoutSucceeded or noBroken or jediTaskID in toAvalancheTasks:
+                                if taskSpec.status == "exhausted":
+                                    # went to exhausted since real cpuTime etc is too large
+                                    newTaskStatus = "exhausted"  # BJ7_B1
+                                    errorDialog = taskSpec.errorDialog
+                                    oldStatus = taskStatus
+                                else:
+                                    newTaskStatus = "scouted"
+                                taskSpec.setPostScout()
+                            else:
+                                newTaskStatus = "tobroken"
+                                if taskSpec.getScoutSuccessRate() is None:
+                                    errorDialog = "no scout jobs succeeded"
+                                else:
+                                    errorDialog = "not enough scout jobs succeeded"
+                    elif taskSpec.status in ["running", "merging", "preprocessing", "ready", "throttled"]:
+                        # get input datasets
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":status"] = "ready"
+                        varMap.update(PROCESS_TYPES_var_map)
+                        self.cur.execute(sqlRD + comment, varMap)
+                        resRD = self.cur.fetchall()
+                        varMapList: list[dict[str, Any]] = []
+                        mutableFlag = False
+                        preprocessedFlag = False
+                        for datasetID, dsStatus, nFiles, nFilesFinished, nFilesFailed, masterID, dsState in resRD:
+                            # parent could be still running
+                            if dsState == "mutable" and masterID is None:
+                                mutableFlag = True
+                                break
+                            # check if there are unprocessed files
+                            if masterID is None and nFiles and nFiles > nFilesFinished + nFilesFailed:
+                                tmpLog.debug(f"skip jediTaskID={jediTaskID} datasetID={datasetID} has unprocessed files")
+                                toSkip = True
+                                break
+                            # set status for input datasets
+                            varMap = {}
+                            varMap[":datasetID"] = datasetID
+                            varMap[":jediTaskID"] = jediTaskID
+                            if masterID is not None:
+                                # secondary dataset, this will be reset in post-processor
+                                varMap[":status"] = "done"
+                            else:
+                                # master dataset
+                                if nFiles == nFilesFinished:
+                                    # all succeeded
+                                    varMap[":status"] = "done"
+                                    preprocessedFlag = True
+                                elif nFilesFinished == 0:
+                                    # all failed
+                                    varMap[":status"] = "failed"
+                                else:
+                                    # partially succeeded
+                                    varMap[":status"] = "finished"
+                            varMapList.append(varMap)
+                        if not toSkip:
+                            # check just in case if there is mutable dataset
+                            if not mutableFlag:
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":state"] = "mutable"
+                                varMap.update(INPUT_TYPES_var_map)
+                                self.cur.execute(sqlMTC + comment, varMap)
+                                resMTC = self.cur.fetchone()
+                                (numMutable,) = resMTC
+                                tmpLog.debug(f"jediTaskID={jediTaskID} has {numMutable} mutable datasets")
+                                if numMutable > 0:
+                                    mutableFlag = True
+                            if mutableFlag:
+                                # go to defined to trigger CF
+                                newTaskStatus = "defined"
+                                # change status of mutable datasets to trigger CF
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":state"] = "mutable"
+                                varMap[":status"] = "toupdate"
+                                self.cur.execute(sqlMUT + comment, varMap)
+                                nRow = self.cur.rowcount
+                                tmpLog.debug(f"jediTaskID={jediTaskID} updated {nRow} mutable datasets")
+                            else:
+                                # update input datasets
+                                for varMap in varMapList:
+                                    self.cur.execute(sqlDIU + comment, varMap)
+                                # update output datasets
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":type1"] = "log"
+                                varMap[":type2"] = "output"
+                                varMap[":status"] = "prepared"
+                                self.cur.execute(sqlDOU + comment, varMap)
+                                # new task status
+                                if taskSpec.status == "preprocessing" and preprocessedFlag:
+                                    # failed preprocess goes to prepared to terminate the task
+                                    newTaskStatus = "registered"
+                                    # update split rule
+                                    taskSpec.setPreProcessed()
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":splitRule"] = taskSpec.splitRule
+                                    self.cur.execute(sqlUSL + comment, varMap)
+                                else:
+                                    newTaskStatus = "prepared"
+                    else:
+                        toSkip = True
+                        tmpLog.debug(f"skip jediTaskID={jediTaskID} due to status={taskSpec.status}")
+                    # update tasks
+                    if not toSkip:
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":status"] = newTaskStatus  # BJ7_F1
+                        varMap[":oldStatus"] = oldStatus
+                        varMap[":errorDialog"] = errorDialog
+                        varMap[":splitRule"] = taskSpec.splitRule
+                        self.cur.execute(sqlTU + comment, varMap)  # BJ7_U1
+                        tmpLog.debug(f"done new status={newTaskStatus} for jediTaskID={jediTaskID}{f' since {errorDialog}' if errorDialog else ''}")
+                        if newTaskStatus == "exhausted":
+                            self.setDeftStatus_JEDI(jediTaskID, newTaskStatus)
+                            self.setSuperStatus_JEDI(jediTaskID, newTaskStatus)
+                        self.record_task_status_change(jediTaskID)  # BJ7_H1
+                        self.push_task_status_message(taskSpec, jediTaskID, newTaskStatus)
+                        get_metrics_module(self).update_task_queued_activated_times(jediTaskID)
+                        get_metrics_module(self).unset_task_activated_time(jediTaskID, newTaskStatus)
+                        ret_list.append(jediTaskID)
+                    else:
+                        # unlock
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":status"] = taskSpec.status
+                        self.cur.execute(sqlTUU + comment, varMap)
+                        nRow = self.cur.rowcount
+                        tmpLog.debug(f"unlock jediTaskID={jediTaskID} in status={taskSpec.status} with {nRow}")
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+            tmpLog.debug("done")
+            return ret_list
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return failedRet
+
+    # get tasks to be assigned
+'''
+
+
+def _scout_variant(old: str, new: str) -> str:
+    """SCOUT_FINISH with *old* (once) read as *new*."""
+    assert SCOUT_FINISH.count(old) == 1
+    return SCOUT_FINISH.replace(old, new)
+
+
+def test_an_arm_set_in_memory_lands_where_a_caller_persists_it_through_a_test_of_its_value(tmp_path: Path) -> None:
+    """BJ-7: setScoutJobData_JEDI's ``taskSpec.status = "exhausted"`` (BL_A8, BL_A9) is persisted by
+    setScoutJobDataToTasks_JEDI's UPDATE with ``varMap[":newStatus"] = taskSpec.status`` and by
+    prepareTasksToBeFinished_JEDI's only through ``if taskSpec.status == "exhausted": newTaskStatus = "exhausted"``
+    -> ``varMap[":status"] = newTaskStatus``: each pair lands at its caller's UPDATE (lands), and the one at
+    prepareTasksToBeFinished_JEDI's record is taken where it landed.  Not where the test is of another literal, nor
+    where the name is bound again before the fill."""
+    arms = [
+        ("scout", "Scout.setScoutJobData_JEDI", "BL_A8", "JediTaskSpec.status"),
+        ("scout", "Scout.setScoutJobData_JEDI", "BL_A9", "JediTaskSpec.status"),
+    ]
+    fragment = _build(tmp_path / "whole", arms, spec=SPEC, proxy=PROXY, scout=SCOUT_FINISH)
+    for marker in ("BL_A8", "BL_A9"):
+        pairs = _branch(fragment, marker).history or []
+        (finish,) = [one for one in pairs if one.call == _line(SCOUT_FINISH, "BJ7_H1")]
+        (to_tasks,) = [one for one in pairs if one.call == _line(SCOUT_FINISH, "BL_H8")]
+        assert (finish.level, finish.lands, finish.taken_if_landed) == (1, [_line(SCOUT_FINISH, "BJ7_U1")], True)
+        assert to_tasks.lands == [_line(SCOUT_FINISH, "BL_L8")]
+
+    for name, scout in (
+        ("other", _scout_variant('if taskSpec.status == "exhausted":\n                                    # went', 'if taskSpec.status == "scouted":\n                                    # went')),
+        ("again", _scout_variant('varMap[":status"] = newTaskStatus  # BJ7_F1', 'newTaskStatus = taskStatus\n                        varMap[":status"] = newTaskStatus  # BJ7_F1')),
+    ):
+        fragment = _build(tmp_path / name, arms, spec=SPEC, proxy=PROXY, scout=scout)
+        for marker in ("BL_A8", "BL_A9"):
+            (finish,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(scout, "BJ7_H1")]
+            assert finish.lands == [], name
+
+
 UNMERGED = r'''
 from typing import Any
 

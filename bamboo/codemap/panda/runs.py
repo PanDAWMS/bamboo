@@ -354,6 +354,8 @@ class _Arm(NamedTuple):
     objects: frozenset[str]
     keys: frozenset[str]
     at: frozenset[int] = frozenset()
+    #: The string literal the arm's statement assigns (``taskSpec.status = "exhausted"``); None for any other value.
+    literal: Optional[str] = None
 
 
 class _Step(NamedTuple):
@@ -1422,6 +1424,9 @@ class _Reader:
                 return
             written = mustprints._written_object(site.statement, junction.subject)
             arm = self._arm(owner, site.func, site.statement, junction.subject)
+            value = site.statement.value if isinstance(site.statement, (ast.Assign, ast.AnnAssign)) else None
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                arm = arm._replace(literal=value.value)
             visit = partial(
                 self._pairs_found, junction.subject, written, arm, pairs, unplaced
             )
@@ -1760,6 +1765,7 @@ class _Reader:
                     taken_if_landed=taken_if_landed,
                     taken_if_changed=taken_if_changed,
                     taken_tests=sorted(set(said)),
+                    lands=sorted({one.lineno for one in landed}),
                     writes_taken=writes_taken,
                     writes_given=sorted({one for _writes, given in writing for one in given}) if writes_taken else [],
                     writes_taken_if_changed=writes_taken_if_changed,
@@ -1772,17 +1778,44 @@ class _Reader:
             )
         return pairs
 
-    def _landed_above(self, func: ast.AST, point: ast.stmt, arm: "_Arm", step: _Step, subject: str) -> list[ast.stmt]:
+    def _landed_above(
+        self,
+        func: ast.AST,
+        point: ast.stmt,
+        arm: "_Arm",
+        step: _Step,
+        subject: str,
+    ) -> list[ast.stmt]:
         """Above level 0, the statements of the caller after *point* -- its call on the way to the arm -- running a
         text with a bind filled by the attribute the arm wrote, read off the object handed down (:meth:`_handed_up`),
         neither bound again nor written between: where the arm's value lands in its row.
         setScoutJobDataToTasks_JEDI's UPDATE at 3605 with ``varMap[":newStatus"] = taskSpec.status``, after
-        setScoutJobData_JEDI's ``taskSpec.status = "exhausted"``."""
+        setScoutJobData_JEDI's ``taskSpec.status = "exhausted"``.
+
+        Or a bind filled by a name an ``if`` testing the attribute against the arm's literal (:attr:`_Arm.literal`)
+        binds to that literal (:func:`_carried`), the attribute neither bound again nor written between *point* and the test, the
+        name not bound again between its binding and the fill: prepareTasksToBeFinished_JEDI's UPDATE at 4075 with
+        ``varMap[":status"] = newTaskStatus`` after ``if taskSpec.status == "exhausted": newTaskStatus = "exhausted"``.
+        The value lands there on the ways through that binding."""
         top, why = self._handed_up(arm, step)
         if why or not top or not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return []
         chain = f"{top}.{subject.rpartition('.')[2]}"
         root = objects.root_name(chain)
+        changes: list[ast.AST] = [
+            *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+            *_chain_assigned(func, chain),
+        ]
+        carried = (
+            {
+                name: bound
+                for name, (test, bound) in _carried(func, chain, arm.literal).items()
+                if self._after(func, point, test)
+                and not [one for one in reaching_from(point, test, changes) if one is not point]
+            }
+            if arm.literal is not None
+            else {}
+        )
         fills = [
             node
             for node in C.own_nodes(func)
@@ -1792,29 +1825,43 @@ class _Reader:
             and isinstance(node.targets[0].value, ast.Name)
             and isinstance(node.targets[0].slice, ast.Constant)
             and isinstance(node.targets[0].slice.value, str)
-            and ast.unparse(node.value) == chain
+            and (ast.unparse(node.value) == chain or (isinstance(node.value, ast.Name) and node.value.id in carried))
         ]
         if not fills:
             return []
-        changes: list[ast.AST] = [
-            *(one.site for one in pathcond.bindings(func, root) if not one.nested),
-            *_chain_assigned(func, chain),
-        ]
+        attribute = subject.rpartition(".")[2].lower()
         found: list[ast.stmt] = []
         for run in sql.executions(func):
             statement = mustprints._statement_at(func, run.call.lineno)
             if statement is None or not run.varmap or not self._after(func, point, statement):
                 continue
+            # Only a bind the statement writes the attribute's column with (``SET status=:status``): one its WHERE
+            # tests (prepareTasksToBeFinished_JEDI's unlock, ``... AND status=:status``) lands nothing.
+            try:
+                written = {
+                    value.text
+                    for write in sqltext.writes(run.reading)
+                    for column, value in write.columns.items()
+                    if value.kind == "bind" and column.lower() == attribute
+                }
+            except Exception:  # noqa: BLE001 -- a text not read writes nothing the reading can name
+                written = set()
             for fill in fills:
                 target = fill.targets[0]
                 assert isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
                 assert isinstance(target.slice, ast.Constant)
-                if target.value.id != run.varmap:
+                if target.value.id != run.varmap or str(target.slice.value) not in written:
                     continue
                 binds = sql.bound_values(func, run.varmap, str(target.slice.value), run.window, across=True, at=run)
-                if any(bind.value is fill.value for bind in binds) and not [
-                    one for one in reaching_from(point, fill, changes) if one is not point
-                ]:
+                if not any(bind.value is fill.value for bind in binds):
+                    continue
+                if isinstance(fill.value, ast.Name) and fill.value.id in carried:
+                    name, bound = fill.value.id, carried[fill.value.id]
+                    others = [one.site for one in pathcond.bindings(func, name) if not one.nested and one.site is not bound]
+                    lands = not [one for one in reaching_from(bound, fill, others) if one is not bound]
+                else:
+                    lands = not [one for one in reaching_from(point, fill, changes) if one is not point]
+                if lands:
                     found.append(statement)
                     break
         return found
@@ -3773,6 +3820,42 @@ def _unversioned(path: str) -> str:
     ``impl@166.taskSpec``; a call's result (``<result@12:4>``) as it is."""
     head = objects._root(path)
     return path if head.startswith("<") else objects.root_name(path) + path[len(head) :]
+
+
+def _carried(func: ast.AST, chain: str, literal: str) -> dict[str, tuple[ast.If, ast.stmt]]:
+    """``{name: (if, binding)}`` for each name a statement of the body of an ``if`` of *func* testing ``<chain> ==
+    <literal>`` (either side) binds to that literal: the name holds the attribute's value where it is bound --
+    prepareTasksToBeFinished_JEDI's ``if taskSpec.status == "exhausted": newTaskStatus = "exhausted"``.  A name bound
+    so under two such tests is none: which one a fill reads is not one binding."""
+    found: dict[str, tuple[ast.If, ast.stmt]] = {}
+    twice: set[str] = set()
+    for node in C.own_nodes(func):
+        if not (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and len(node.test.ops) == 1
+            and isinstance(node.test.ops[0], ast.Eq)
+        ):
+            continue
+        sides = (node.test.left, node.test.comparators[0])
+        if not any(
+            ast.unparse(one) == chain and isinstance(other, ast.Constant) and other.value == literal
+            for one, other in (sides, sides[::-1])
+        ):
+            continue
+        for statement in node.body:
+            if (
+                isinstance(statement, ast.Assign)
+                and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name)
+                and isinstance(statement.value, ast.Constant)
+                and statement.value.value == literal
+            ):
+                name = statement.targets[0].id
+                if name in found:
+                    twice.add(name)
+                found[name] = (node, statement)
+    return {name: held for name, held in found.items() if name not in twice}
 
 
 def _chain_assigned(func: ast.AST, chain: str) -> list[ast.stmt]:

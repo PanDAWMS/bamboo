@@ -745,8 +745,9 @@ def test_a_numbered_in_list_written_out_by_hand_is_read_as_the_helper_s(tmp_path
 
 
 def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
-    """The join's range is the loop's list or a container the loop fills once per pass; a value that is not the
-    element (a row's ``[0]``) or a placeholder used alone is not an IN list."""
+    """The join's range is the loop's list or a container the loop fills once per pass; a placeholder used alone is
+    not an IN list.  A loop unpacking each row (``for (r,) in rows``) fills the list with the name it unpacks: the
+    values are that fill's value, read where the loop binds it -- not the rows, whose elements are tuples."""
     from bamboo.codemap.panda import sql as sql_mod
 
     tree = ast.parse(
@@ -768,7 +769,10 @@ def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
     attach_parents(tree)
     found = sql_mod._numbered_lists(tree.body[0])
 
-    assert {name: (held.bind, ast.unparse(held.values)) for name, held in found.items()} == {"a": (":x__in", "xs")}
+    assert [(held.names, held.bind, ast.unparse(held.values)) for held in found] == [
+        ("a", ":x__in", "xs"),
+        ("b", ":r__in", "int(r)"),
+    ]
 
 
 def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
@@ -779,7 +783,7 @@ def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
     def read(body: str) -> list[str]:
         tree = ast.parse("def f(xs, ys):\n    m = {}\n" + body)
         attach_parents(tree)
-        return sorted(sql_mod._numbered_lists(tree.body[0]))
+        return sorted(held.names for held in sql_mod._numbered_lists(tree.body[0]))
 
     fill = "    for t in xs:\n        m[f':t{i}'] = t\n        i += 1\n        seen.add(t)\n"
     join = "    a = ','.join(f':t{i}' for i in range(len(seen)))\n"
@@ -789,6 +793,154 @@ def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
     assert read("    i = 1\n    seen = set()\n" + fill + join) == []
     first = "    for t in xs:\n        i += 1\n        m[f':t{i}'] = t\n        seen.add(t)\n"
     assert read("    i = 0\n    seen = set()\n" + first + join) == []
+
+
+#: BJ-6 (a): entity_module.py 431-541 (pin s), EntityModule.reassignShare whole.
+_REASSIGN = r'''
+class EntityModule:
+    def reassignShare(self, jedi_task_ids: list[int], gshare: str, reassign_running: bool) -> tuple[int, str | None]:
+        """
+        Will reassign all tasks and their jobs that have not yet completed to specified share
+        @param jedi_task_ids: task ids
+        @param gshare: dest share
+        @param reassign_running: whether to reassign running jobs
+        """
+
+        comment = " /* DBProxy.reassignShare */"
+        tmp_log = self.create_tagged_logger(comment)
+        tmp_log.debug(f"Start reassigning {jedi_task_ids} to gshare={gshare} and reassign_running={reassign_running}")
+
+        try:
+            if not self.is_valid_share(gshare):
+                error_msg = f"Share {gshare} is not a leave share "
+                tmp_log.debug(error_msg)
+                ret_val = 1, error_msg
+                tmp_log.debug(error_msg)
+                return ret_val
+
+            # begin transaction
+            self.conn.begin()
+
+            # update in shards of 100 task ids
+            for shard in create_shards(jedi_task_ids, 100):
+                # Prepare the bindings
+                var_map: dict[str, Any] = {}
+                shard_taskid_set = set()
+                i = 0
+                for _task_id in shard:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # BJ6_F1
+                    i += 1
+                    shard_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(shard_taskid_set)))
+
+                # select only tasks without lock
+                sql_tasks_not_locked = f"""
+                       SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks
+                       WHERE jediTaskID IN ({jtid_bindings}) AND lockedBy IS NULL
+                       """
+
+                self.cur.execute(sql_tasks_not_locked + comment, var_map)  # BJ6_S
+                res = self.cur.fetchall()
+
+                # Update the bindings and prepare var map
+                var_map = {":gshare": gshare}
+                good_taskid_set = set()
+                i = 0
+                for (_task_id,) in res:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # BJ6_F2
+                    i += 1
+                    good_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(good_taskid_set)))
+                locked_taskid_set = shard_taskid_set - good_taskid_set
+                if locked_taskid_set:
+                    tmp_log.debug(f"skip locked tasks: {','.join([str(i) for i in locked_taskid_set])}")
+
+                # Skip if there are no tasks to update
+                if not jtid_bindings:
+                    continue
+
+                # update the task
+                sql_task = f"""
+                       UPDATE ATLAS_PANDA.jedi_tasks set gshare=:gshare
+                       WHERE jeditaskid IN ({jtid_bindings})
+                       """
+
+                self.cur.execute(sql_task + comment, var_map)  # BJ6_T
+                tmp_log.debug(f"""set tasks {",".join([str(i) for i in good_taskid_set])} to gshare={gshare}""")
+
+                var_map[":pending"] = "pending"
+                var_map[":defined"] = "defined"
+                var_map[":assigned"] = "assigned"
+                var_map[":waiting"] = "waiting"
+                var_map[":activated"] = "activated"
+                jobstatus = ":pending, :defined, :assigned, :waiting, :activated"
+
+                # add running status in case these jobs also need to be reassigned
+                if reassign_running:
+                    jobstatus = f"{jobstatus}, :running, :starting"
+                    var_map[":running"] = "running"
+                    var_map[":starting"] = "starting"
+
+                # update the jobs
+                sql_jobs = """
+                       UPDATE ATLAS_PANDA.{0} set gshare=:gshare
+                       WHERE jeditaskid IN ({1})
+                       AND jobstatus IN ({2})
+                       """
+
+                for table in ["jobsactive4", "jobsdefined4"]:
+                    self.cur.execute(  # BJ6_J
+                        sql_jobs.format(table, jtid_bindings, jobstatus) + comment,
+                        var_map,
+                    )
+
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+
+            tmp_log.debug("done")
+            return 0, None
+
+        except Exception:
+            # roll back
+            self._rollback()
+            # dump error
+            self.dump_error_message(tmp_log)
+            return -1, None
+'''
+
+
+def test_a_name_joined_twice_is_two_in_lists_and_a_row_loop_s_list_holds_the_rows_column():
+    """reassignShare joins ``jtid_bindings`` twice: over the parameter's shard for its SELECT (473), and over the
+    rows that SELECT returned -- ``for (_task_id,) in res:``, ``var_map[f":jtid{i}"] = jedi_task_id`` -- for the
+    task UPDATE (500) and the jobs UPDATE run once per table of ``["jobsactive4", "jobsdefined4"]`` (524).  Each
+    statement reads ``jeditaskid IN (:jtid__in)``, filled by its own list: the shard at 473, the row's value at the
+    others."""
+    from bamboo.codemap.panda import sql as sql_mod
+    from bamboo.codemap.panda import sqltext
+
+    tree = ast.parse(_REASSIGN)
+    attach_parents(tree)
+    func = tree.body[0].body[0]
+    line = {marker: next(n for n, held in enumerate(_REASSIGN.splitlines(), 1) if held.rstrip().endswith(f"# {marker}")) for marker in ("BJ6_F1", "BJ6_S", "BJ6_F2", "BJ6_T", "BJ6_J")}
+    read: dict[tuple[int, str], list[tuple[str, int]]] = {}
+    for run in sql_mod.executions(func):
+        for term in sqltext.terms(run.reading).terms:
+            if term.column.lower() != "jeditaskid":
+                continue
+            assert term.binds == (":jtid__in",), (run.call.lineno, term)
+            binds = sql_mod.bound_values(func, run.varmap or "", ":jtid__in", run.window, across=True, at=run)
+            read[(run.call.lineno, term.table.lower())] = sorted({(ast.unparse(one.value), one.site.lineno) for one in binds})
+
+    shard, row = [("shard", line["BJ6_F1"])], [("jedi_task_id", line["BJ6_F2"])]
+    assert read == {
+        (line["BJ6_S"], "jedi_tasks"): shard,
+        (line["BJ6_T"], "jedi_tasks"): row,
+        (line["BJ6_J"], "jobsactive4"): row,
+        (line["BJ6_J"], "jobsdefined4"): row,
+    }
 
 
 

@@ -886,6 +886,20 @@ class HistoryPair(BaseModel):
             "both are False or *taken* is."
         ),
     )
+    lands: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of *caller*'s statements where the arm's value lands in its row, the ones *taken_if_landed* "
+            "reads from: at level 0 the statements of the arm's function writing its row with its value after it (an SQL "
+            "arm's execute where the arm is its text or a bind, an object arm's saves) -- none where the arm's own "
+            "statement runs the write (insertNewJob's execute at 3200) or none writes the object (an attribute set "
+            "in memory); above it the runs after *point* whose bind the "
+            "attribute fills, off the object handed down (``varMap[':newStatus'] = taskSpec.status``), or a name an "
+            "``if`` testing the attribute against the arm's literal binds to it (prepareTasksToBeFinished_JEDI 4075 "
+            "after ``if taskSpec.status == 'exhausted': newTaskStatus = 'exhausted'``) -- the statements persisting an "
+            "arm set in memory (setScoutJobData_JEDI 1426).  The columns they write beside are their KeyFroms'."
+        ),
+    )
     writes_taken: bool = Field(
         default=False,
         description=(

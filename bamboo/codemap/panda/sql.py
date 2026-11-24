@@ -322,32 +322,48 @@ def _own_lists(scope: ast.AST) -> dict[str, InList]:
         prefix = prefix if isinstance(prefix, str) and prefix else ":in"
         names, values_map = (one.id for one in node.targets[0].elts)  # type: ignore[attr-defined]
         found[names] = InList(names, values_map, node.value.args[0], f"{prefix}{sqltext.IN_LIST_SUFFIX}", node)
+    every = list(found.values())
     if not isinstance(scope, ast.Module):
-        for names, held in _numbered_lists(scope).items():
-            found.setdefault(names, held)
+        for held in _numbered_lists(scope):
+            found.setdefault(held.names, held)
+            every.append(held)
     scope._in_lists = found  # type: ignore[attr-defined]
+    scope._in_lists_all = every  # type: ignore[attr-defined]
     return found
 
 
-def _numbered_lists(func: ast.AST) -> dict[str, InList]:
-    """The ``IN`` lists *func* writes out by hand, read as the helper's: a loop binding each element of a list under a
-    numbered placeholder and a text joining those placeholders --
+def all_in_lists(func: ast.AST) -> list[InList]:
+    """Every ``IN`` list *func* builds itself, each by its own site: a name joined twice is two lists --
+    reassignShare's ``jtid_bindings``, over the parameter's shard and again over the rows its SELECT returned, each
+    filled into a ``var_map`` of its own.  :func:`in_lists` keeps one list a name (the first), for the readers that
+    know a list only by its name."""
+    _own_lists(func)
+    every: list[InList] = getattr(func, "_in_lists_all", [])
+    return every
+
+
+def _numbered_lists(func: ast.AST) -> list[InList]:
+    """The ``IN`` lists *func* writes out by hand, read as the helper's, in line order: a loop binding each element of
+    a list under a numbered placeholder and a text joining those placeholders --
 
         for i, command_id in enumerate(command_ids):
             var_map[f":command_id{i}"] = command_id
         command_id_bindings = ",".join(f":command_id{i}" for i in range(len(command_ids)))
 
     (worker_module's getCommands), or with a counter ``i += 1`` over ``for _task_id in shard`` and the element bound
-    converted (reassignShare's ``jedi_task_id = int(_task_id)``).  The values are the loop's list.  The join's range
-    is ``len`` of that list, or of a container the same loop fills once per pass with the value it binds -- shorter
-    where it drops duplicates (reassignShare's ``shard_taskid_set``): the IN holds some of the list's elements then,
-    never a placeholder the loop did not bind: the container made empty before the loop and filled nowhere else, the
-    counter started at 0 before it and added to after the bind.  The loop read is the last one before the join, by
-    line, among *func*'s own (not a nested function's).  Any other loop or join is not read: a value that is not the
-    element (a row's ``[0]``), a placeholder used alone (a ``CASE WHEN gshare=:leave{i}``)."""
+    converted (reassignShare's ``jedi_task_id = int(_task_id)``).  The values are the loop's list.  A loop unpacking
+    each row of a list of rows, ``for (_task_id,) in res:`` (reassignShare's second list, over its SELECT's rows), binds
+    one of the names it unpacks: the values are then the fill's own value, read where the loop binds it -- each
+    element is that value, a row's column.  The join's range is ``len`` of the loop's list, or of a container the same
+    loop fills once per pass with the value it binds -- shorter where it drops duplicates (reassignShare's
+    ``shard_taskid_set``): the IN holds some of the list's elements then, never a placeholder the loop did not bind:
+    the container made empty before the loop and filled nowhere else, the counter started at 0 before it and added to
+    after the bind.  The loop read is the last one before the join, by line, among *func*'s own (not a nested
+    function's).  A name joined twice is two lists, one a join.  Any other loop or join is not read: a value that is
+    not an element (a subscript of a row), a placeholder used alone (a ``CASE WHEN gshare=:leave{i}``)."""
     from bamboo.codemap.calls import own_nodes
 
-    found: dict[str, InList] = {}
+    found: list[InList] = []
     nodes = list(own_nodes(func))
     loops = [node for node in nodes if isinstance(node, ast.For)]
     for node in nodes:
@@ -364,10 +380,16 @@ def _numbered_lists(func: ast.AST) -> dict[str, InList]:
         filled = _numbered_fill(loop, prefix, nodes)
         if filled is None or not _within(loop, length, filled[2], nodes):
             continue
-        values_map, site, _bound = filled
-        values = loop.iter.args[0] if _enumerated(loop) else loop.iter  # type: ignore[attr-defined]
-        found[names] = InList(names, values_map, values, f"{prefix}{sqltext.IN_LIST_SUFFIX}", site, call)
-    return found
+        values_map, site, bound = filled
+        values = (
+            bound
+            if isinstance(loop.target, ast.Tuple) and not _enumerated(loop)
+            else loop.iter.args[0]  # type: ignore[attr-defined]
+            if _enumerated(loop)
+            else loop.iter
+        )
+        found.append(InList(names, values_map, values, f"{prefix}{sqltext.IN_LIST_SUFFIX}", site, call))
+    return sorted(found, key=lambda one: (one.site.lineno, one.site.col_offset))
 
 
 def _binds_numbered(loop: ast.For, prefix: str) -> bool:
@@ -452,15 +474,29 @@ def _enumerated(loop: ast.For) -> bool:
 
 
 def _numbered_fill(loop: ast.For, prefix: str, nodes: list[ast.AST]) -> Optional[tuple[str, ast.stmt, ast.expr]]:
-    """``(map, site, value)`` where *loop* binds each element of its list -- the element, or it converted, or a name
-    the loop binds to that -- as ``map[f"{prefix}{i}"] = value`` once per pass, ``i`` its enumerate's position or a
-    counter set to 0 before the loop (by line, among *nodes*) and added 1 to once per pass after the bind; else
-    ``None``."""
+    """``(map, site, value)`` where *loop* binds each element of its list -- the element (a name it binds, or one of
+    the names it unpacks a row into), or it converted, or a name the loop binds to that -- as ``map[f"{prefix}{i}"] =
+    value`` once per pass, ``i`` its enumerate's position or a counter set to 0 before the loop (by line, among
+    *nodes*) and added 1 to once per pass after the bind; else ``None``."""
     counted: Optional[ast.stmt] = None
+    elements: frozenset[str]
     if _enumerated(loop):
         counter, element = (cast(ast.Name, one).id for one in cast(ast.Tuple, loop.target).elts)
-    elif isinstance(loop.target, ast.Name) and isinstance(loop.iter, (ast.Name, ast.Attribute)):
-        element = loop.target.id
+        elements = frozenset({element})
+    elif isinstance(loop.iter, (ast.Name, ast.Attribute)) and (
+        isinstance(loop.target, ast.Name)
+        or (
+            isinstance(loop.target, ast.Tuple)
+            and loop.target.elts
+            and all(isinstance(one, ast.Name) for one in loop.target.elts)
+        )
+    ):
+        # A row unpacked (``for (_task_id,) in res``): each name it binds is an element of that row.
+        elements = frozenset(
+            [loop.target.id]
+            if isinstance(loop.target, ast.Name)
+            else [cast(ast.Name, one).id for one in cast(ast.Tuple, loop.target).elts]
+        )
         added = [
             one
             for one in loop.body
@@ -504,8 +540,8 @@ def _numbered_fill(loop: ast.For, prefix: str, nodes: list[ast.AST]) -> Optional
         if counted is not None and loop.body.index(counted) < loop.body.index(one):
             return None
         value = one.value
-        given = named.get(value.id) if isinstance(value, ast.Name) and value.id != element else value
-        if given is not None and _is_element(given, element):
+        given = named.get(value.id) if isinstance(value, ast.Name) and value.id not in elements else value
+        if given is not None and any(_is_element(given, element) for element in elements):
             return one.targets[0].value.id, one, value
     return None
 
@@ -3109,14 +3145,16 @@ def scan_binds(
             excluded += 1
 
     lists = {one.values_map: one for one in in_lists(func).values()}
+    # Each list by its own site: two lists filled into maps of one name (reassignShare's two ``var_map``) are two.
+    sited = {id(one.site): one for one in all_in_lists(func)}
     # Only these fill a bind: an IN list's site is an assignment, and every other node falls through to the end.
     for node in of_kinds(func, _BIND_KINDS):
         if _AT_CALL and ruled_out(node):
             continue
-        if varmap in lists and node is lists[varmap].site:
+        if id(node) in sited and sited[id(node)].values_map == varmap:
             # ``var_names_str, var_map = get_sql_IN_bind_variables(panda_ids, prefix=":PandaID")``, the
             # statement run with ``var_map`` itself: the list's values, under its one placeholder.
-            held = lists[varmap]
+            held = sited[id(node)]
             assigned = True
             spelled_keys.add(held.bind)
             if held.bind == key:
@@ -3826,8 +3864,8 @@ def _conventions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
     return {
         "in_list_helper": IN_LIST_HELPER,
         "globals": {name: sqleval.lit(one.bind, one.site) for name, one in lists.items()},
-        # A list written out by hand: its join is its placeholder (:func:`_numbered_lists`).
-        "joins": {id(one.join): one.bind for one in lists.values() if one.join is not None},
+        # A list written out by hand: its join is its placeholder (:func:`_numbered_lists`), each join its own.
+        "joins": {id(one.join): one.bind for one in all_in_lists(func) if one.join is not None},
         # ``execute(sqlU + comment)``: the tag the call appends is not the statement (:func:`_call_site_fill`).
         "tracing_tag": True,
     }
