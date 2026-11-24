@@ -281,6 +281,44 @@ async def test_a_statements_answer_lays_out_as_the_tasks_fetch_lays_out_its_jobs
         assert sections[name] == fetched[name], name
 
 
+async def test_a_statement_asking_the_jobs_not_final_at_a_time_reads_them_by_the_endpoint_from_then():
+    ask = {
+        **_statement(
+            ["jobsDefined4", "jobsActive4"],
+            {"jediTaskID": [TID, TID], "onlyActive": [True, True]},
+        ),
+        "not_final_before": "2026-09-28 07:21:55,714",
+    }
+    line = _line(ask)
+    p = RA.plan(line, TABLES, SITES, "endpoint")
+    assert (p.why, p.histories, p.rows_role) == ("", "JobSpec", "job_rows")
+    since = {"task_id": TID, "since": "2026-09-28 07:21:55"}
+    assert [(c.part, c.request) for c in p.calls] == [(FE.TASK_JOB_ROWS, since)]
+    # by db_read, or with no not_final_before, the statement's own tables, as before
+    assert [c.part for c in _plan(ask).calls] == ["db_read", "db_read"]
+    plain = {k: v for k, v in ask.items() if k != "not_final_before"}
+    assert [c.part for c in RA.plan(_line(plain), TABLES, SITES, "endpoint").calls] == [
+        "db_read",
+        "db_read",
+    ]
+    panda = _task_panda()
+    got = await RA.answer(line, p, panda.parts(), TABLES)
+    assert [c[0] for c in panda.calls] == ["job_rows", "job_history"]
+    assert panda.calls[0][1] == since
+    # laid out as the task's fetch through the endpoint lays out its jobs: the sections S5 reads
+    fetched = RB.build(
+        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="endpoint"),
+        SPELLINGS,
+        TABLES,
+    )
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
+    assert left_out == []
+    for name in ("job_rows", "job_statuslog", "counts"):
+        assert sections[name] == fetched[name], name
+
+
 async def test_the_key_jobs_files_answer_lays_out_as_the_jobs_fetch_lays_them_out():
     fetched = RB.build(
         await FE.fetch(JOB_Q, TABLES, _job_panda().parts()), SPELLINGS, TABLES

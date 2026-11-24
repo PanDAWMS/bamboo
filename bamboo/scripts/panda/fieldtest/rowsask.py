@@ -33,6 +33,12 @@ writes the round's answers to ``rows-r<n>.json`` there, ``n`` one past the direc
   by the relation's ``PandaID`` (getWorkersForJob's, :data:`~bamboo.scripts.panda.fieldtest.fetch.JOB_WORKER_KEY`)
   is read by job/get_worker_rows instead, once per job the call was handed: the same two tables, every
   ``Harvester_Workers`` column (P80; no history follows, PanDA keeps none of a worker's status).
+  A statement selecting a task's jobs by ``JobSpec.jediTaskID`` whose ask names ``not_final_before`` (the
+  querier's P115: every job of the task not final at that time) is read, by the endpoints, through
+  task/get_job_rows from that second, every page in PandaID order: the jobs the call's tables could hand
+  over have since moved to jobsArchived4 or the archive, which the endpoint reads from ``since``.  A job not
+  final then was written final after it, and a write sets ``modificationTime``, the column the endpoint's
+  window is on: so the answer holds every such job, and others (a superset, which the querier takes).
 - ``sql`` -- an answer L3 lacks (``{"name", "sql", "binds", "question"}``), a window over the history no call
   reads: listed for a hand, whose answer goes in the records directory as ``hand-r<n>.json``
   (:func:`~bamboo.scripts.panda.fieldtest.rows.hand_answers`).
@@ -69,6 +75,7 @@ from bamboo.scripts.panda.fieldtest.fetch import (
     NO_CREATION,
     TASK_DATASET_ROWS,
     TASK_DATASET_TABLE,
+    TASK_JOB_ROWS,
     Parts,
     Record,
     Tables,
@@ -96,7 +103,12 @@ CALLS = {
     "task": lambda parts, request: parts.task(request["task_id"]),
     TASK_DATASET_ROWS: lambda parts, request: parts.dataset_rows(request["task_id"]),
     JOB_WORKER_ROWS: lambda parts, request: parts.job_workers(request["job_id"]),
+    TASK_JOB_ROWS: lambda parts, request: parts.job_rows(
+        request["task_id"], since=request.get("since")
+    ),
 }
+#: the column a statement selects a task's jobs by, which task/get_job_rows reads them by
+TASK_JOB_KEY = "JobSpec.jediTaskID"
 #: the row in the answer of a part reading a row by its key (fetch.KEY_REQUEST), from its request; None where none
 KEY_ANSWER = {
     "jobs": lambda response, request: job_of(response, request["job_ids"][0])[0],
@@ -148,7 +160,7 @@ def plan(line: dict, tables: Tables, sites: Sites, via: str = DEFAULT_VIA) -> Pl
     if kind == "collection":
         return _collection(ask, tables, via)
     if kind == "statement":
-        return _statement(ask, tables, sites)
+        return _statement(ask, tables, sites, via)
     if kind == "sql":
         return _sql(ask)
     if kind == "row":
@@ -260,7 +272,7 @@ def _read(
     )
 
 
-def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
+def _statement(ask: dict, tables: Tables, sites: Sites, via: str = DEFAULT_VIA) -> Plan:
     got = [sites.at.get(s) for s in ask.get("site") or []]
     if not got or None in got:
         missing = [
@@ -297,8 +309,24 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
                 ask, why=f"no argument of {ask.get('method')} gives a value of {k}"
             )
         where.append([attr, "in", values])
-    read = list(ask["tables"])
     columns, counted, rows_role, counts_role = COLUMNS[cls]
+    if (
+        ask.get("not_final_before")
+        and via == "endpoint"
+        and [k.lower() for k in keys] == [TASK_JOB_KEY.lower()]
+    ):
+        before = datetime.datetime.strptime(ask["not_final_before"], PASS_TIME)
+        since_ = f"{before.replace(microsecond=0):%Y-%m-%d %H:%M:%S}"
+        return Plan(
+            ask,
+            [
+                Call(TASK_JOB_ROWS, rows_role, {"task_id": int(t), "since": since_})
+                for t in where[0][2]
+            ],
+            histories=cls,
+            rows_role=rows_role,
+        )
+    read = list(ask["tables"])
     live = [t for t in read if t in tables.live.get(cls, ())]
     arch = [t for t in read if t not in live]
     calls = []
@@ -404,18 +432,29 @@ async def answer(line: dict, p: Plan, parts: Parts, tables: Tables) -> dict:
     ]
     if p.histories:
         role, key = p.rows_role, tables.key[p.histories]
-        found = [
-            r
-            for (r_role, _), a in zip(batch, got, strict=True)
-            if r_role == role
-            for _, r in rows_of(a) or []
-        ] + [
-            r
-            for c, response in called
-            if c.role == role
-            and c.part in KEY_ANSWER
-            and (r := KEY_ANSWER[c.part](response, c.request)) is not None
-        ]
+        found = (
+            [
+                r
+                for (r_role, _), a in zip(batch, got, strict=True)
+                if r_role == role
+                for _, r in rows_of(a) or []
+            ]
+            + [
+                r
+                for c, response in called
+                if c.role == role
+                and c.part in KEY_ANSWER
+                and (r := KEY_ANSWER[c.part](response, c.request)) is not None
+            ]
+            + [
+                r
+                for c, response in called
+                if c.role == role
+                and c.part == TASK_JOB_ROWS
+                and response.get("success")
+                for r in response.get("rows") or []
+            ]
+        )
         if ids := sorted({int(value_of(r, key)) for r in found}):
             created = made(tables.created[p.histories], found)
             await HISTORY[p.histories](ids, created, rec, parts)
