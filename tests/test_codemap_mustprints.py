@@ -1285,7 +1285,7 @@ class EntityModule:
                        """
 
                 self.cur.execute(sql_task + comment, var_map)  # MI_T
-                tmp_log.debug(f"""set tasks {",".join([str(i) for i in good_taskid_set])} to gshare={gshare}""")
+                tmp_log.debug(f"""set tasks {",".join([str(i) for i in good_taskid_set])} to gshare={gshare}""")  # MI_D
 
                 var_map[":pending"] = "pending"
                 var_map[":defined"] = "defined"
@@ -1388,11 +1388,11 @@ def test_a_printed_list_whose_elements_fill_the_statement_s_in_list_names_its_ro
     job's task is always in it).  Its task and jobs UPDATEs' ``jeditaskid IN`` are filled from the rows of its
     SELECT, whose ``jediTaskID IN`` is filled from the parameter's shards: the list the print holds, nothing between
     changing it -- ``create_shards`` reads it -- names the rows, part ``element``.  Without the corpus's calls that
-    is not shown.  The arm's line fills both UPDATEs, as the build keeps them: the jobs UPDATE's term reads for the
-    task's gshare too, the same list."""
-    for subject, column in (
-        ("JediTaskSpec.gshare", "JediTaskSpec.jediTaskID"),
-        ("JobSpec.gshare", "JobSpec.jediTaskID"),
+    is not shown.  The arm's line fills both UPDATEs: each subject reads its own statement's term and run, so the
+    jobs' gshare has the print of the tasks set before the jobs UPDATE too."""
+    for subject, column, printed in (
+        ("JediTaskSpec.gshare", "JediTaskSpec.jediTaskID", ["MI_P"]),
+        ("JobSpec.gshare", "JobSpec.jediTaskID", ["MI_P", "MI_D"]),
     ):
         for with_calls, row, why in ((True, MUST_ROW_WRITTEN, ""), (False, "", mustprints.WHY_KEY_UNSHOWN)):
             fragment = _build(
@@ -1405,7 +1405,7 @@ def test_a_printed_list_whose_elements_fill_the_statement_s_in_list_names_its_ro
                 with_calls=with_calls,
             )
             branch = _branch(fragment, "MI_A")
-            assert branch.must_prints == [_line(REASSIGN, "MI_P")], branch.must_hole
+            assert branch.must_prints == [_line(REASSIGN, marker) for marker in printed], branch.must_hole
             assert [(n.line, n.expression, n.column, n.row, n.why, n.part) for n in branch.must_names or []] == [
                 (_line(REASSIGN, "MI_P"), "jedi_task_ids", column, row, why, MUST_PART_ELEMENT)
             ], (subject, with_calls)
@@ -1578,3 +1578,112 @@ def test_an_in_list_s_key_is_the_list_its_elements_are_taken_from_unchanged_sinc
     after = _branch(fragment, "AA").after_prints
     assert after is not None and [one.line for one in after] == [_line(IN_LISTS, "AD")]
     assert after[0].names == []
+
+
+#: MW: pin s' MiscStandaloneModule.changeTaskPriorityPanda (misc_standalone_module.py), whole, with the logger it
+#: makes (base_module.py BaseModule.create_tagged_logger, whole): one bind map fills the JEDI task's UPDATE, the jobs'
+#: and DEFT's T_TASK's.
+PRIORITY = r'''
+from typing import Any
+
+
+class BaseModule:
+    # create logger with tag
+    def create_tagged_logger(self, comment: str, tag: str | None = None) -> LogWrapper:
+        """
+        Create logger from function comment and tag
+
+        param comment: comment of the function
+        param tag: tag to add to the method name
+        return: logger
+        """
+        method_name = comment.split(" ")[-2].split(".")[-1]
+        if tag is None:
+            tag = naive_utcnow().strftime("%Y-%m-%d/%H:%M:%S.%f")
+        method_name += f" < {tag} >"
+        tmp_log = LogWrapper(self._log_stream, method_name)
+        return tmp_log
+
+
+class MiscStandaloneModule(BaseModule):
+    def changeTaskPriorityPanda(self, jediTaskID: int, newPriority: int) -> int | None:
+        comment = " /* DBProxy.changeTaskPriorityPanda */"
+        tmp_log = self.create_tagged_logger(comment, f"<jediTaskID={jediTaskID}>")  # CP_L
+        tmp_log.debug(f"newPrio={newPriority}")
+        try:
+            # sql to update JEDI task table
+            sqlT = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+            # sql to update DEFT task table
+            schemaDEFT = panda_config.schemaDEFT
+            sqlD = f"UPDATE {schemaDEFT}.T_TASK SET current_priority=:newPriority,timestamp=CURRENT_DATE WHERE taskid=:jediTaskID "
+            # update job priorities
+            sqlJ = "UPDATE ATLAS_PANDA.{0} SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+            # start transaction
+            self.conn.begin()
+            # select
+            self.cur.arraysize = 10
+            varMap: dict[str, Any] = {}
+            varMap[":jediTaskID"] = jediTaskID  # CP_K
+            varMap[":newPriority"] = newPriority  # CP_A
+            # update JEDI
+            self.cur.execute(sqlT + comment, varMap)  # CP_T
+            nRow: int = self.cur.rowcount
+            if nRow == 1:
+                # update jobs
+                for tableName in ["jobsActive4", "jobsDefined4"]:
+                    self.cur.execute(sqlJ.format(tableName) + comment, varMap)  # CP_J
+            # update DEFT
+            self.cur.execute(sqlD + comment, varMap)  # CP_D
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            tmp_log.debug(f"done with {nRow}")
+            return nRow
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmp_log)
+            return None
+'''
+
+
+def _priority_terms() -> tuple[KeyFrom, ...]:
+    """The three UPDATEs' row terms as pin s' build keeps them: each filled at CP_K from the parameter, each writing
+    its subject at the arm CP_A."""
+    owner = f"{FILE}::changeTaskPriorityPanda"
+
+    def term(ran: str, table: str, text: str, subject: str) -> KeyFrom:
+        return KeyFrom(
+            owner=owner,
+            file=FILE,
+            statement=_line(PRIORITY, ran),
+            table=table,
+            term=text,
+            writes={subject: [_line(PRIORITY, "CP_A")]},
+            sources=[KeySource(kind="parameter", line=_line(PRIORITY, "CP_K"), name="jediTaskID", paths=["()"])],
+        )
+
+    return (
+        term("CP_T", "JEDI_Tasks", "jediTaskID=:jediTaskID", "JediTaskSpec.currentPriority"),
+        term("CP_J", "jobsActive4", "jediTaskID=:jediTaskID", "JobSpec.currentPriority"),
+        term("CP_D", "T_TASK", "taskid=:jediTaskID", "T_TASK.current_priority"),
+    )
+
+
+def test_an_sql_arm_reads_the_terms_of_the_statements_writing_its_subject(tmp_path: Path) -> None:
+    """changeTaskPriorityPanda's arm fills one bind map for three UPDATEs.  The jobs' currentPriority is named by the
+    jobs UPDATE's ``jediTaskID`` term alone: DEFT's ``taskid=:jediTaskID`` names a T_TASK row, and JobSpec's own
+    ``taskID`` attribute is no column that statement keys."""
+    fragment = _build(
+        tmp_path,
+        PRIORITY,
+        ("changeTaskPriorityPanda", "CP_A"),
+        subject="JobSpec.currentPriority",
+        key_froms=_priority_terms(),
+        declared={**DECLARED, "JobSpec": {"PandaID", "jediTaskID", "taskID", "currentPriority"}},
+    )
+    branch = _branch(fragment, "CP_A")
+    assert sorted({(n.expression, n.column, n.row, n.part) for n in branch.must_names or []}) == [
+        ("jediTaskID", "JobSpec.jediTaskID", MUST_ROW_WRITTEN, MUST_PART_MARK)
+    ], branch.must_hole

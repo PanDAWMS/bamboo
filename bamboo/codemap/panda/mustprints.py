@@ -267,14 +267,16 @@ def _attach(
             identity.setdefault(table.rows_of, set()).update(
                 attr.partition(".")[2] for attr in table.identity_attrs
             )
-    writing: dict[tuple[str, int], list[KeyFrom]] = {}
+    writing: dict[tuple[str, int, str], list[KeyFrom]] = {}
     for record in key_froms:
         # A statement's own terms: not a read's, nor an object's flush through a method, whose terms are the method's.
         if record.reads or record.object:
             continue
-        for lines_written in record.writes.values():
+        # By the subject too: an arm's line may fill statements writing other subjects (reassignShare 477 fills the
+        # tasks UPDATE and the jobs UPDATE), whose terms name other rows and whose runs are not its write.
+        for subject_written, lines_written in record.writes.items():
             for line_written in lines_written:
-                writing.setdefault((record.owner, line_written), []).append(record)
+                writing.setdefault((record.owner, line_written, subject_written), []).append(record)
     # A read's own terms, by its statement: an IN list filled from a read's rows takes the read's list (:func:`_listed`).
     reads_at: dict[tuple[str, int], list[KeyFrom]] = {}
     for record in key_froms:
@@ -339,7 +341,7 @@ def _attach(
                     *(
                         _on_the_way(
                             site,
-                            writing.get((junction.owner, site.line), ()),
+                            writing.get((junction.owner, site.line, junction.subject), ()),
                             statements[id(site.func)],
                         )
                         if sql
@@ -418,7 +420,7 @@ def _attach(
                 )
             else:
                 names = []
-                terms = writing.get((junction.owner, site.line))
+                terms = writing.get((junction.owner, site.line, junction.subject))
                 if not terms:
                     branch.must_hole = NAMES_NOT_ATTRIBUTE
                     break
