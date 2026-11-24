@@ -7395,3 +7395,96 @@ def test_a_call_s_history_writes_are_read_for_the_object_the_arm_s_row_is_held_b
         assert text != UNMERGED
         pair = unmerged_pair(text, tmp_path / where)
         assert (pair.row, pair.writes_taken_if_changed) == (HISTORY_ROW_SAME, landed)
+
+
+
+#: BL's N: an arm whose own function records another job's history, and whose caller records the arm's job.
+OTHER_ROW = """\
+from pkg.spec import JobSpec
+
+
+class DBProxy:
+    def note_change(self, panda_id, status):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": panda_id, ":jobStatus": status})
+
+    def mark(self, job: JobSpec, other: JobSpec):
+        job.jobStatus = "closed"  # N_ARM
+        self.note_change(other.PandaID, other.jobStatus)  # N_H0
+
+    def outer(self, job: JobSpec, other: JobSpec):
+        self.mark(job, other)  # N_UP
+        self.note_change(job.PandaID, job.jobStatus)  # N_H1
+
+    def marked(self, job: JobSpec):
+        job.jobStatus = "closed"  # N_ARM2
+        self.note_change(job.PandaID, job.jobStatus)  # N_H2
+
+    def outer2(self, job: JobSpec):
+        self.marked(job)  # N_UP2
+        self.note_change(job.PandaID, job.jobStatus)  # N_H3
+
+    def mark3(self, job: JobSpec, other: JobSpec):
+        job.jobStatus = "closed"  # N_ARM3
+        self.note_change(other.PandaID, other.jobStatus)  # N_H4
+
+    def middle(self, job: JobSpec, other: JobSpec):
+        self.mark3(job, other)  # N_UP3
+        self.note_change(other.PandaID, other.jobStatus)  # N_H5
+
+    def top(self, job: JobSpec, other: JobSpec):
+        self.middle(job, other)  # N_UP4
+        self.note_change(job.PandaID, job.jobStatus)  # N_H6
+
+    def mark4(self, job: JobSpec, other: JobSpec):
+        job.jobStatus = "closed"  # N_ARM4
+
+    def twice(self, job: JobSpec, other: JobSpec, flag):
+        if flag:
+            self.mark4(job, other)  # N_UP5
+            self.note_change(other.PandaID, other.jobStatus)  # N_H7
+        else:
+            self.mark4(job, other)  # N_UP6
+
+    def top4(self, job: JobSpec, other: JobSpec, flag):
+        self.twice(job, other, flag)  # N_UP7
+        self.note_change(other.PandaID, other.jobStatus)  # N_H8
+"""
+
+
+def test_a_way_up_goes_past_a_level_whose_pairs_record_other_rows(tmp_path: Path) -> None:
+    """mark's own pair records another job's row: the way up goes on to outer, whose pair records the arm's job, and
+    both are said.  marked's own pair records its job: the way stops there, outer2's pair is not read.  A level
+    passed above the arm's own keeps none of its pairs: mark3's way passes middle's other-row pair to top's.  A way
+    that has passed no level with pairs keeps its first as before, though one that has passed one reached the
+    function first: mark4's way by twice's else reaches top4 after the way by its if, which passed N_H7."""
+    fragment = _build(
+        tmp_path,
+        [
+            ("proxy", "DBProxy.mark", "N_ARM", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.marked", "N_ARM2", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.mark3", "N_ARM3", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.mark4", "N_ARM4", "JobSpec.jobStatus"),
+        ],
+        spec=SPEC,
+        proxy=OTHER_ROW,
+    )
+    said = [(pair.level, pair.call, pair.row.split(":")[0]) for pair in _branch(fragment, "N_ARM").history or []]
+    assert said == [
+        (0, _line(OTHER_ROW, "N_H0"), said[0][2]),
+        (1, _line(OTHER_ROW, "N_H1"), "same"),
+    ]
+    assert said[0][2] not in ("same", "can")
+    assert [(pair.level, pair.call) for pair in _branch(fragment, "N_ARM2").history or []] == [
+        (0, _line(OTHER_ROW, "N_H2"))
+    ]
+    assert [(pair.level, pair.call) for pair in _branch(fragment, "N_ARM3").history or []] == [
+        (0, _line(OTHER_ROW, "N_H4")),
+        (2, _line(OTHER_ROW, "N_H6")),
+    ]
+    said4 = [(pair.level, pair.call, pair.row.split(":")[0]) for pair in _branch(fragment, "N_ARM4").history or []]
+    assert [(level, call) for level, call, _row in said4] == [
+        (1, _line(OTHER_ROW, "N_H7")),
+        (2, _line(OTHER_ROW, "N_H8")),
+    ]
+    assert not {row for _level, _call, row in said4} & {"same", "can"}

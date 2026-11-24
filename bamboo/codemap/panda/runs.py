@@ -44,8 +44,10 @@ function printing only through its module's logger has none
 **Up from the arm.**  Level 0 is the arm's own function, the point its
 statement; level n+1 is each caller of a level-n function, the point each line
 it calls it from.  Callers are read off the reach record, plain calls only,
-classes ignored.  A way up stops at the first level with a pair, at a function
-nothing calls (the top of its pass: an entry, or a thread's ``run``), at depth
+classes ignored.  A way up stops at the first level with a pair that may record
+the arm's row (``same`` / ``can``) -- one whose pairs all record other rows is
+passed, its pairs kept only on a way that has passed no such level, as before
+(:data:`PASS_ON`) --, at a function nothing calls (the top of its pass: an entry, or a thread's ``run``), at depth
 :data:`MAX_DEPTH`, or once :data:`MAX_FUNCTIONS` functions are seen for the
 arm; the last two are said (:attr:`Branch.history_hole`).
 
@@ -248,6 +250,9 @@ BUILDERS: dict[str, callfacts.Mark] = {
 
 MAX_DEPTH = 6
 MAX_FUNCTIONS = 400
+#: What :meth:`_Reader.walk_up`'s visit returns for a function whose pairs all record other rows: go on up, the way
+#: having passed a level with pairs (:attr:`_Step.passed`).
+PASS_ON = "pass on"
 #: The states each follow of a message hole's value reads (:func:`objects.follow`), below a mark's: a follow's
 #: time grows faster than its states (``toBeThrottledBase``'s ``cloud_name``: 6.6 s at 1000, 190 s at 5000), and
 #: on pin m 500 lost no column 5000 names that the printed value holds, where 250 lost two.
@@ -370,6 +375,8 @@ class _Step(NamedTuple):
     way: tuple[tuple[str, ast.stmt], ...]
     #: the call into each function of *way* but this one, from the next one out; None where none is placed
     into: tuple[Optional[C.CallSite], ...]
+    #: the way has passed a level with pairs (:data:`PASS_ON`)
+    passed: bool = False
 
 
 class _Bound(NamedTuple):
@@ -1459,10 +1466,13 @@ class _Reader:
         owner: str,
         func: ast.AST,
         statement: ast.stmt,
-        visit: Callable[[_Step], bool],
+        visit: Callable[[_Step], Union[bool, str]],
     ) -> tuple[list[str], bool]:
         """Walk up from the arm at *statement* of *owner*'s *func*, a level at a time (the module docstring's
-        **Up from the arm**): *visit* each function reached, and go on up from one only where it returns False.
+        **Up from the arm**): *visit* each function reached, and go on up from one only where it returns False, or
+        :data:`PASS_ON`: the way has passed a level with pairs, and its steps above say so (:attr:`_Step.passed`).
+        The functions the ways that have passed one reach are seen apart from the others', so that the ways that
+        have passed none walk as if none went on: a caller one of them reaches first is still reached by the others.
 
         Returns the caps the walk met (:data:`HISTORY_DEPTH`, :data:`HISTORY_WIDE`), in the order met, and whether
         what the calls on a way hand ruled a way out.
@@ -1470,6 +1480,7 @@ class _Reader:
         holes: list[str] = []
         ruled = False
         seen = {owner}
+        seen_passed: set[str] = set()
         # Each entry carries its way: the functions from the arm's out to this one, each with its statement on the
         # way, and the call into each but this one (None where the call record places none).
         frontier: deque[_Step] = deque(
@@ -1477,23 +1488,26 @@ class _Reader:
         )
         while frontier:
             step = frontier.popleft()
-            here, _func, _point, level, way, into = step
-            if visit(step):
+            here, _func, _point, level, way, into, passed = step
+            said = visit(step)
+            if said is True:
                 continue
+            passed = passed or said == PASS_ON
+            met = seen_passed if passed else seen
             if level >= MAX_DEPTH:
                 if HISTORY_DEPTH not in holes:
                     holes.append(HISTORY_DEPTH)
                 continue
             for caller, lines in self.callers.get(here, {}).items():
-                if caller in seen:
+                if caller in seen or caller in met:
                     continue
-                if len(seen) >= MAX_FUNCTIONS:
+                if len(met) >= MAX_FUNCTIONS:
                     if HISTORY_WIDE not in holes:
                         holes.append(HISTORY_WIDE)
                     continue
                 held = self.funcs.get(caller)
                 if held is None:
-                    seen.add(caller)
+                    met.add(caller)
                     continue
                 steps: list[tuple[ast.stmt, Optional[C.CallSite]]] = []
                 out = False
@@ -1518,7 +1532,7 @@ class _Reader:
                 if out and not steps:
                     # A way the calls rule out is not this arm's pass; another way may still reach the caller.
                     continue
-                seen.add(caller)
+                met.add(caller)
                 for up, kept in steps:
                     frontier.append(
                         _Step(
@@ -1528,6 +1542,7 @@ class _Reader:
                             level + 1,
                             (*way, (caller, up)),
                             (*into, kept),
+                            passed,
                         )
                     )
         return holes, ruled
@@ -1540,13 +1555,20 @@ class _Reader:
         pairs: dict[tuple[int, str, int, int], HistoryPair],
         unplaced: list[str],
         step: _Step,
-    ) -> bool:
-        """:meth:`walk_up`'s visit for the history pairs: the pairs at *step* into *pairs*, ``True`` where it has
-        one; else the calls there the record could not place into *unplaced*."""
+    ) -> Union[bool, str]:
+        """:meth:`walk_up`'s visit for the history pairs: the pairs at *step* into *pairs*, ``True`` where one of them
+        may record the arm's row (:data:`HISTORY_ROW_SAME`, :data:`HISTORY_ROW_CAN`).  A level whose pairs all record
+        other rows is passed (:data:`PASS_ON`) and the way goes on up, so that no such pair on a way to its top says
+        the pass records none; its pairs are kept only on a way that has passed no level with pairs, as before, and a
+        level above keeps only pairs at a level recording the arm's row.
+        Where no pair records the arm's row, the calls there the record could not place go into *unplaced*."""
         found = self._pairs_at(
             step.owner, step.func, step.point, step.level, subject, written, arm, step
         )
-        if found:
+        recording = any(pair.row in (HISTORY_ROW_SAME, HISTORY_ROW_CAN) for pair in found)
+        # A way that has passed no level with pairs keeps them, whatever rows they record, as before; a way that has
+        # keeps none -- they are other rows' -- and goes on only to find one recording the arm's.
+        if found and (recording or not step.passed):
             # Above level 0 the pass reaches the call only where no function below leaves by a raise after its point.
             below = all(
                 owner in self.funcs and not _raises_after(self.funcs[owner][1], statement)
@@ -1567,11 +1589,12 @@ class _Reader:
                     held.taken_tests = sorted(set(held.taken_tests) | set(pair.taken_tests))
                 if held.taken or not (held.taken_if_landed or held.taken_if_changed):
                     held.taken_tests = []
+        if recording:
             return True
         for call in self._unplaced_at(step.owner, step.func, step.point):
             if call not in unplaced:
                 unplaced.append(call)
-        return False
+        return PASS_ON if found else False
 
     def _pairs_at(
         self,
