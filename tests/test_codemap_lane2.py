@@ -6115,3 +6115,128 @@ def test_a_runner_calling_a_storer_without_handing_it_the_mapping_does_not_run_i
         f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}"
     ]
     assert saves._run_by(fragment, f"{rel}::insertNewJob") == (f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}",)
+
+
+def _br_fragment():
+    """A fragment whose ways hold one put's value three times -- two parameters' ways, and an ``after`` change of the
+    same put -- with a put nested inside it (the value's own store), and a second value at the same site."""
+    from bamboo.codemap.models import (
+        CHANGE_METHOD,
+        CHANGE_STORE,
+        KEY_CONSTANT,
+        KEY_PARAMETER,
+        AfterChange,
+        HeldChange,
+        HeldSource,
+        KeyStop,
+        MapFragment,
+        ParameterFrom,
+    )
+
+    inner = HeldChange(at="pkg/spec.py:40", kind=CHANGE_STORE, key=".errorDialog", value=[HeldSource(kind=KEY_CONSTANT, name="'failed'")])
+    put = [HeldSource(kind=KEY_PARAMETER, name="spec", changes=[inner])]
+    other = [HeldSource(kind=KEY_CONSTANT, name="None")]
+
+    def change(value, stops=()):
+        return HeldChange(at="pkg/proxy.py:12", kind=CHANGE_METHOD, key="*", what="append", value=value, value_stops=list(stops))
+
+    ways = [
+        HeldSource(kind=KEY_PARAMETER, name="specs", changes=[change(put)]),
+        HeldSource(
+            kind=KEY_PARAMETER,
+            name="specs",
+            changes=[change(put, [KeyStop(kind="uncarried", name="JobSpec")]), change(other)],
+            after=[AfterChange(at="pkg/proxy.py:12", kind=CHANGE_METHOD, key="*", what="append", value=put, name="specs")],
+        ),
+    ]
+    return MapFragment(
+        map_id=MAP_ID,
+        derived_from=VERSION,
+        parameter_froms=[
+            ParameterFrom(owner="pkg/proxy.py::flush", line=10, parameter="specs", sources=ways[:1]),
+            ParameterFrom(owner="pkg/proxy.py::flush_all", line=20, parameter="specs", sources=ways[1:]),
+        ],
+    )
+
+
+def test_a_dump_holds_each_put_s_value_once_and_reads_back_as_built():
+    """BR-1: the dump writes each put's value once, under its site and a hash of its content, and each change names
+    it; read through MapFragment, every change has its value again -- one object for the changes naming one put --
+    and the fragment writes the dump it was built as, byte for byte.  A change's stops stay its own."""
+    import json
+
+    from bamboo.codemap import store
+    from bamboo.codemap.models import MapFragment
+
+    built = _br_fragment()
+    plain = built.model_dump_json()
+    factored = store.factored_json(built)
+    raw = json.loads(factored)
+
+    assert sorted(one.rsplit(" ", 1)[0] for one in raw["puts"]) == [
+        "pkg/proxy.py:12 method * append",
+        "pkg/proxy.py:12 method * append",
+        "pkg/spec.py:40 store .errorDialog ",
+    ]
+    assert len(factored) < len(plain)
+    for read in (MapFragment.model_validate_json(factored), MapFragment.model_validate(json.loads(factored))):
+        assert read.model_dump_json() == plain
+        first, second = (one.sources for one in read.parameter_froms)
+        assert first[0].changes[0].value is second[0].changes[0].value is second[0].after[0].value
+        assert [one.kind for one in second[0].changes[0].value_stops] == ["uncarried"] and not first[0].changes[0].value_stops
+        assert "value_ref" not in read.model_dump_json() and "puts" not in read.model_dump()
+    assert store.resolve_puts(json.loads(factored)) == json.loads(plain)
+
+
+def test_a_put_s_id_holds_while_its_value_does():
+    """A put's id is its site and its value's content: a second value put at the same site does not move the first
+    one's id, so two builds' dumps name an unchanged value alike."""
+    import json
+
+    from bamboo.codemap import store
+    from bamboo.codemap.models import KEY_CONSTANT, HeldSource
+
+    built = _br_fragment()
+    before = set(json.loads(store.factored_json(built))["puts"])
+    built.parameter_froms[0].sources[0].changes.append(
+        built.parameter_froms[1].sources[0].changes[1].model_copy(update={"value": [HeldSource(kind=KEY_CONSTANT, name="0")]})
+    )
+    after = set(json.loads(store.factored_json(built))["puts"])
+
+    assert before < after and len(after - before) == 1
+
+
+def test_a_dump_naming_its_values_is_no_fragment_to_a_reader_without_its_puts():
+    """A dump whose changes name their values is ``{"dump_format": 2, "fragment": ..., "puts": ...}``: a reader of
+    fragments without the puts' reading -- code from before it, a pinned copy, a reader of the JSON -- fails on it
+    (no ``map_id``, no ``junctions``) rather than reading every value empty.  Its records read alone, without the
+    puts, say so; a put the puts do not hold is said as well, by its id."""
+    import json
+
+    import pytest
+    from pydantic import BaseModel, ValidationError
+
+    from bamboo.codemap import store
+    from bamboo.codemap.models import MapFragment, ParameterFrom
+
+    class Before(BaseModel):
+        map_id: str
+        derived_from: str
+
+    raw = json.loads(store.factored_json(_br_fragment()))
+
+    assert sorted(raw) == ["dump_format", "fragment", "puts"]
+    assert not any(name in raw for name, field in MapFragment.model_fields.items() if field.is_required())
+    with pytest.raises(ValidationError):
+        Before.model_validate(raw)
+    with pytest.raises(KeyError):
+        raw["junctions"]
+    with pytest.raises(ValueError, match="no puts are read with it"):
+        ParameterFrom.model_validate(raw["fragment"]["parameter_froms"][0])
+    lost = json.loads(store.factored_json(_br_fragment()))
+    lost["puts"].pop(next(iter(lost["puts"])))
+    with pytest.raises(ValueError, match="the dump's puts hold no value"):
+        MapFragment.model_validate(lost)
+    with pytest.raises(ValueError, match="the dump's puts hold no value"):
+        store.resolve_puts(json.loads(json.dumps(lost)))
+    assert store.resolve_puts(_br_fragment().model_dump(mode="json")) == json.loads(_br_fragment().model_dump_json())

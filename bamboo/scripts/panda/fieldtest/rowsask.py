@@ -54,6 +54,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from bamboo.codemap import store
 from bamboo.scripts.panda.fieldtest.fetch import (
     CLOCK_SLACK,
     DEFAULT_VIA,
@@ -419,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         "default) or db_read (the async daemon, for a server without them)",
     )
     a = ap.parse_args(argv)
-    dump = json.loads(a.dump.read_text())
+    dump = store.resolve_puts(json.loads(a.dump.read_text()))
     tables, sites = Tables.of(dump), Sites(dump)
     lines = [json.loads(x) for x in a.asks.read_text().splitlines() if x.strip()]
     plans = [plan(line, tables, sites, a.via) for line in lines]

@@ -29,7 +29,7 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import gates
+from bamboo.codemap import gates, store
 from bamboo.codemap.factory import available_map_ids, get_code_map_plugin
 from bamboo.codemap.models import SCOPE_OF_STOPS, MapFragment
 from bamboo.codemap.panda import sql, sqltext
@@ -674,8 +674,10 @@ def write_dump(fragment: MapFragment, path: Path) -> None:
     The whole fragment, not a summary of it: a baseline is only worth having
     if the comparison it feeds is the same one two live builds would get, and
     a field left out here reads afterwards as a difference the round made.
+    Each put's value is written once (:func:`~bamboo.codemap.store.factored_json`);
+    read back, the fragment is the one built.
     """
-    path.write_text(fragment.model_dump_json())
+    path.write_text(store.factored_json(fragment))
 
 
 #: Why reading a statement's terms stopped -- see :func:`sqltext.terms`.

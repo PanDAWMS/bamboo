@@ -39,12 +39,21 @@ anchor records where the evidence was found; the signature says what it *is*.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    computed_field,
+    model_serializer,
+    model_validator,
+)
 
 from bamboo.models.graph_element import BaseNode, NodeType
 
@@ -5012,6 +5021,47 @@ class HeldSource(KeySource):
 VALUE_TEXT_CUT = 120
 
 
+#: While a dump is written: each put value by its id (:meth:`HeldChange._factored`).  None otherwise.
+_PUTS_OUT: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar("_PUTS_OUT", default=None)
+#: While a dump is read: its puts as written, and those read so far, by id (:meth:`HeldChange._put_back`).
+_PUTS_IN: contextvars.ContextVar[Optional[tuple[dict[str, Any], dict[str, Any]]]] = contextvars.ContextVar(
+    "_PUTS_IN", default=None
+)
+
+#: The form of a dump whose records name their put values (:func:`bamboo.codemap.store.factored_json`):
+#: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``.  Not a fragment's top level, so a reader
+#: without the puts' reading fails on it (no ``map_id``, no ``junctions``) rather than reading every value empty.
+DUMP_FORMAT_PUTS = 2
+
+
+def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    """``(records, puts)`` of a dump as JSON reads it: a :data:`DUMP_FORMAT_PUTS` dump's two parts, or a dump of
+    the records alone and None."""
+    if "dump_format" not in raw:
+        return raw, None
+    if raw["dump_format"] != DUMP_FORMAT_PUTS:
+        raise ValueError(f"a map dump of form {raw['dump_format']!r}: this code reads {DUMP_FORMAT_PUTS} and the records alone")
+    return raw["fragment"], raw["puts"]
+
+
+def put_id(at: str, kind: str, key: str, what: str, value: Any) -> str:
+    """The id of a put's value in a dump's puts: its site, and a hash of the value as written (sha256 of its
+    canonical JSON, 12 hex digits) -- the same in two builds wherever the value is."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"{at} {kind} {key} {what} {hashlib.sha256(text.encode()).hexdigest()[:12]}"
+
+
+def _held_sources() -> TypeAdapter:
+    """The adapter reading a put's value: a list of :class:`HeldSource`, made once the classes are complete."""
+    global _HELD_SOURCES
+    if _HELD_SOURCES is None:
+        _HELD_SOURCES = TypeAdapter(list[HeldSource])
+    return _HELD_SOURCES
+
+
+_HELD_SOURCES: Optional[TypeAdapter] = None
+
+
 class HeldChange(BaseModel):
     """One place the object a :class:`HeldSource`'s way holds may be changed in place before the read
     (:func:`bamboo.codemap.panda.changes.object_changes`): ``taskParamMap["transPath"] = ...`` at
@@ -5057,6 +5107,49 @@ class HeldChange(BaseModel):
             f"where the change puts no value.  Cut at {VALUE_TEXT_CUT} characters, ``...`` ending it."
         ),
     )
+    value_ref: str = Field(
+        default="",
+        exclude=True,
+        description=(
+            "In a dump only: the id of *value* in the dump's puts (:func:`bamboo.codemap.store.factored_json`), "
+            "*value* written empty.  Reading the dump puts the value back and clears this; never dumped from a model."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _factored(self, handler: Any) -> Any:
+        """While a dump is written (:data:`_PUTS_OUT` set), *value* goes to the dump's puts once, under an id of its
+        put site and its content (:func:`put_id`), and the change names it: the copies of one put's value on every
+        way holding its container are one entry."""
+        dumped = handler(self)
+        out = _PUTS_OUT.get()
+        if out is None or not dumped.get("value"):
+            return dumped
+        ref = put_id(self.at, self.kind, self.key, self.what, dumped["value"])
+        out.setdefault(ref, dumped["value"])
+        return {**dumped, "value": [], "value_ref": ref}
+
+    @model_validator(mode="after")
+    def _put_back(self) -> "HeldChange":
+        """A change read from a dump that names its value (*value_ref*) takes the entry's value, read once and
+        shared by every change naming it (:data:`_PUTS_IN`, set while a :class:`MapFragment` is read)."""
+        if not self.value_ref:
+            return self
+        held = _PUTS_IN.get()
+        if held is None:
+            raise ValueError(
+                f"{self.at}: a dump's change names its value ({self.value_ref}) and no puts are read with it -- read "
+                "the dump through MapFragment, or bamboo.codemap.store.resolve_puts first"
+            )
+        raw, read = held
+        value = read.get(self.value_ref)
+        if value is None:
+            if self.value_ref not in raw:
+                raise ValueError(f"{self.at}: the dump's puts hold no value {self.value_ref}")
+            value = read[self.value_ref] = _held_sources().validate_python(raw[self.value_ref])
+        self.value = value
+        self.value_ref = ""
+        return self
 
 
 class AfterChange(HeldChange):
@@ -6571,7 +6664,26 @@ class MapFragment(BaseModel):
     The plugin contract is shaped around this rather than around how the
     extraction is done, so a recognizer implemented with a different tool
     still composes -- fragments merge on the semantic signature.
+
+    A dump holds each put's value once, in its ``puts`` (:func:`bamboo.codemap.store.factored_json`); read, every
+    change has its value again, one object shared by the changes naming it, and the fragment is as built.
     """
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _puts_read(cls, data: Any, handler: Any) -> Any:
+        """Read a :data:`DUMP_FORMAT_PUTS` dump's records with its puts, for each :class:`HeldChange` naming one
+        (:data:`_PUTS_IN`); a fragment's own top level as it is."""
+        if not isinstance(data, dict):
+            return handler(data)
+        records, puts = dump_parts(data)
+        if puts is None:
+            return handler(records)
+        token = _PUTS_IN.set((puts, {}))
+        try:
+            return handler(records)
+        finally:
+            _PUTS_IN.reset(token)
 
     map_id: str
     derived_from: str
