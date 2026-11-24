@@ -253,28 +253,50 @@ UNSET = object()
 
 class Displayed(list):
     """What :meth:`Calls.route_constant` answers for a list, tuple or set display a route hands: as many items as it
-    spells, none of them read.
+    spells, none of them read, and its *kind* (``list``, ``tuple`` or ``set``).
 
     Not ``None``, and true exactly when it spells an item -- what a test on a flag parameter asks of
     ``simTasks=[tmpTaskItem]`` (TaskBroker 259) under ``if simTasks is not None``.  An item read as a value is
-    unknown (:func:`~bamboo.codemap.panda.sqleval.from_py` reads one so).  Equal to no string, number or ``None``;
-    against a container its items would decide, so it raises the ``TypeError``
-    :func:`~bamboo.codemap.pathcond.decided` reads as undecided.  Spelled as a list of as many ``...``: a
-    route's constants are kept as their reprs, a record, not words.
+    unknown (:func:`~bamboo.codemap.panda.sqleval.from_py` reads one so).  Equal to no string, number or ``None``.
+    Against a container it decides what lengths decide, never what its items would; the evaluator reads every
+    display as a list, so the other's kind is not known.  A list or tuple display is unequal to a container of
+    another length (``lockJobsForReassign``'s ``if labels != []:`` on ``copyArchive`` 718's ``["managed",
+    "test"]``), to a dict and to a set display; a set display -- one item at least, as many as it spells at most --
+    to an empty container and to a dict.  It holds nothing where it spells no item.  What its items decide raises
+    the ``TypeError`` :func:`~bamboo.codemap.pathcond.decided` reads as undecided.  Spelled as a list of as many
+    ``...``, whatever its kind: a route's constants are kept as their reprs, a record, not words.
     """
 
-    def __init__(self, items: int) -> None:
+    #: Read by :func:`~bamboo.codemap.panda.sqleval.from_py`: its length is known though its items are not.
+    spelled = True
+
+    def __init__(self, items: int, kind: type = list) -> None:
         super().__init__(object() for _ in range(items))
+        self.kind = kind
 
     def __eq__(self, other: object) -> bool:
         if self is other:
             return True
-        if isinstance(other, (list, tuple, set, frozenset, dict)):
-            raise TypeError("a display's items are not read")
-        return False
+        container = _container_shape(other)
+        if container is None:
+            return False
+        theirs, held = container
+        if theirs is dict:
+            return False
+        if self.kind is set:
+            if not held:
+                return False
+        elif theirs is set or held != len(self):
+            return False
+        raise TypeError("a display's items are not read")
 
     def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
+
+    def __contains__(self, item: object) -> bool:
+        if not self:
+            return False
+        raise TypeError("a display's items are not read")
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -2767,7 +2789,23 @@ def _parameter_names(func: ast.AST) -> set[str]:
 def _displayed(node: Optional[ast.AST]) -> Optional[Displayed]:
     """*node* as :class:`Displayed` where it is a list, tuple or set display that spells each item; else ``None``."""
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not any(isinstance(one, ast.Starred) for one in node.elts):
-        return Displayed(len(node.elts))
+        return Displayed(len(node.elts), _DISPLAY_KINDS[type(node)])
+    return None
+
+
+#: The kind of container each display makes.
+_DISPLAY_KINDS: dict[type, type] = {ast.List: list, ast.Tuple: tuple, ast.Set: set}
+
+
+def _container_shape(value: object) -> Optional[tuple[type, int]]:
+    """``(kind, length)`` of *value* where it is a container, its kind as equality reads it -- a
+    :class:`Displayed`'s own, ``list``, ``tuple``, ``set`` (a ``frozenset`` too) or ``dict``; ``None`` for anything
+    else."""
+    if isinstance(value, Displayed):
+        return value.kind, len(value)
+    for kind, types in ((list, list), (tuple, tuple), (set, (set, frozenset)), (dict, dict)):
+        if isinstance(value, types):
+            return kind, len(cast(Sequence, value))
     return None
 
 

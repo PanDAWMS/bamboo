@@ -6983,3 +6983,163 @@ def test_an_insert_handed_its_object_through_a_spread_is_new_where_the_key_reach
         "not of its class",
         f"{caller}:{_x_line(_BULK_CLEARED, '# SET ID')}",
     )
+
+
+def test_a_display_a_route_hands_decides_what_its_length_decides():
+    """A route's display (calls.Displayed) against a container: its length decides, its items never -- and the
+    evaluator reads every display as a list, so the other's kind is not known.  ``labels != []`` on copyArchive
+    718's ``["managed", "test"]`` is true; ``[]`` against ``[]`` is left open (``()`` reads as ``[]`` too); a set
+    display is never empty; containment in a display spelling an item is left open, in an empty one false."""
+    from bamboo.codemap import pathcond
+    from bamboo.codemap.calls import _displayed
+
+    def decided(test: str, handed: str) -> object:
+        got = pathcond.decided(ast.parse(test, mode="eval").body, {"labels": _displayed(ast.parse(handed, mode="eval").body)})
+        return "open" if got is pathcond.UNDECIDED else got
+
+    assert [
+        decided(test, handed)
+        for test, handed in (
+            ("labels != []", "['managed', 'test']"),
+            ("labels != []", "('managed',)"),
+            ("[] != labels", "['managed']"),
+            ("labels != []", "[]"),
+            ("labels == ['a']", "['managed', 'test']"),
+            ("labels == ['a', 'b']", "['managed', 'test']"),
+            ("labels == []", "{'a'}"),
+            ("labels == {'x', 'y', 'z'}", "{'a', 'b'}"),
+            ("'test' in labels", "['managed', 'test']"),
+            ("'test' in labels", "[]"),
+            ("'test' not in labels", "[]"),
+        )
+    ] == [True, True, True, "open", False, "open", False, "open", "open", False, True]
+
+
+_LABELLED_LOCK = (
+    "def lock(cur, statList, labels, clouds):\n"
+    "    varMap = {}\n"
+    "    stat_names, stat_map = get_sql_IN_bind_variables(statList, prefix=':stat')\n"
+    "    sql = f'SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 WHERE jobStatus IN ({stat_names}) '\n"
+    "    varMap.update(stat_map)\n"
+    "    if labels != []:\n"
+    "        label_names, label_map = get_sql_IN_bind_variables(labels, prefix=':label')\n"
+    "        sql += f'AND prodSourceLabel IN ({label_names}) '\n"
+    "        varMap.update(label_map)\n"
+    "    if clouds != []:\n"
+    "        cloud_names, cloud_map = get_sql_IN_bind_variables(clouds, prefix=':cloud')\n"
+    "        sql += f'AND cloud IN ({cloud_names}) '\n"
+    "        varMap.update(cloud_map)\n"
+    "    cur.execute(sql, varMap)\n"
+)
+
+
+def test_a_route_handing_a_list_of_labels_restricts_the_rows_to_them(tmp_path):
+    """lockJobsForReassign's shape (pin s JSM 776-847): ``prodSourceLabel IN (labels)`` is built under ``if labels !=
+    []``.  copyArchive 718 hands ``["managed", "test"]`` and 765 ``["managed"]``: on each route the term is built on
+    every run, so the route's rows hold one of its labels -- a user job's is refused there (AZ-4).  The cloud term,
+    under ``clouds != []`` with ``[]`` handed, is left open and asks no value."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution
+    from tests.test_codemap_calls import PACKAGE, _tree
+
+    main = (
+        "from pkg.db import lock\n\n"
+        "def run(cur):\n"
+        "    lock(cur, ['defined'], ['managed', 'test'], [])\n"
+        "    lock(cur, ['activated'], ['managed'], [])\n"
+    )
+    roots = _tree(tmp_path, db=_LABELLED_LOCK, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", _LABELLED_LOCK), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    (statement,) = side.statements.values()
+    by_chain = {tuple(one.chain): one for one in statement.call_readings}
+    both, managed = by_chain[("pkg/main.py:4",)], by_chain[("pkg/main.py:5",)]
+    assert both.restricts == [
+        "jobsDefined4.jobStatus=defined",
+        "jobsDefined4.prodSourceLabel=managed",
+        "jobsDefined4.prodSourceLabel=test",
+    ]
+    assert managed.restricts == ["jobsDefined4.jobStatus=activated", "jobsDefined4.prodSourceLabel=managed"]
+    for one in (both, managed):
+        assert [tree.entry for tree in one.condition_trees] == [
+            "jobStatus IN (:stat__in@5)",
+            f"prodSourceLabel IN (:label__in@{_x_line(_LABELLED_LOCK, 'varMap.update(label_map)')})",
+        ]
+
+
+_SPELLED_COUNTER = (
+    "def flagged(cur, labels):\n"
+    "    sql = \"SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 WHERE jobStatus='defined' \"\n"
+    "    if labels != []:\n"
+    "        sql += \"AND prodSourceLabel='managed' \"\n"
+    "    cur.execute(sql, {})\n"
+    "\n"
+    "def grow(cur, labels, extra):\n"
+    "    out = labels\n"
+    "    for one in extra:\n"
+    "        out.append(one)\n"
+    "    sql = \"SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 WHERE jobStatus='defined' \"\n"
+    "    if labels is not None and out == ['w', 'x', 'y', 'z']:\n"
+    "        sql += \"AND prodSourceLabel='managed' \"\n"
+    "    cur.execute(sql, {})\n"
+    "\n"
+    "def joined(cur, labels):\n"
+    "    both = labels + ['user']\n"
+    "    sql = \"SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 WHERE jobStatus='defined' \"\n"
+    "    if labels is not None and both == ['x', 'y', 'z']:\n"
+    "        sql += \"AND prodSourceLabel='managed' \"\n"
+    "    cur.execute(sql, {})\n"
+    "\n"
+    "def same(cur, labels):\n"
+    "    sql = \"SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 WHERE jobStatus='defined' \"\n"
+    "    if labels == ['x', 'y']:\n"
+    "        sql += \"AND prodSourceLabel='managed' \"\n"
+    "    cur.execute(sql, {})\n"
+)
+
+
+def test_a_route_s_display_once_changed_or_of_the_same_length_leaves_the_test_open(tmp_path):
+    """Only a display as the route hands it has a known length, whether or not it reaches the text: ``labels !=
+    []`` on ``["managed"]`` decides the term in where the name only decides a test.  A display appended to in a loop
+    -- one item for its passes, which may be two --, a display joined to another list, and a display against a
+    list of its own length (its items decide) leave the test open: the term is built on some runs, not restricting
+    the rows."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution
+    from tests.test_codemap_calls import PACKAGE, _tree
+
+    main = (
+        "from pkg.db import flagged, grow, joined, same\n\n"
+        "def run(cur, extra):\n"
+        "    flagged(cur, ['managed'])\n"
+        "    grow(cur, ['managed', 'test'], extra)\n"
+        "    joined(cur, ['managed'])\n"
+        "    same(cur, ['managed', 'test'])\n"
+    )
+    roots = _tree(tmp_path, db=_SPELLED_COUNTER, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", _SPELLED_COUNTER), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    said = {}
+    for (owner, _line), statement in side.statements.items():
+        (route,) = statement.call_readings
+        said[owner.rpartition("::")[2]] = (
+            route.as_statement or "jobsDefined4.prodSourceLabel=managed" in route.selects,
+            "jobsDefined4.prodSourceLabel=managed" in route.restricts,
+        )
+    assert said == {"flagged": (True, True), "grow": (True, False), "joined": (True, False), "same": (True, False)}

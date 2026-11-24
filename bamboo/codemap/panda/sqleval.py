@@ -359,24 +359,30 @@ class Cat:
 
 
 class Lst:
-    __slots__ = ("items", "dims", "_h")
+    """A list; *spelled* where it is a display a route hands (:class:`bamboo.codemap.calls.Displayed`, read by
+    :func:`from_py`): as many items as it holds, though none is read -- a list any operation makes, a loop's appends
+    among them (one item for the passes), is not."""
+
+    __slots__ = ("items", "dims", "_h", "spelled")
     items: tuple
     dims: frozenset
     _h: Optional[int]
+    spelled: bool
 
-    def __init__(self, items: tuple):
+    def __init__(self, items: tuple, spelled: bool = False):
         self.items = items
         self.dims = _dims_of(items)
         self._h = None
+        self.spelled = spelled
 
     def __hash__(self) -> int:
         h = self._h
         if h is None:
-            h = self._h = hash(("L", self.items))
+            h = self._h = hash(("L", self.items, self.spelled))
         return h
 
     def __eq__(self, other) -> bool:
-        return self is other or (type(other) is Lst and other.items == self.items)
+        return self is other or (type(other) is Lst and other.items == self.items and other.spelled == self.spelled)
 
     def __repr__(self) -> str:
         return f"Lst({list(self.items)!r})"
@@ -798,12 +804,13 @@ def to_py(value):
 
 def plain(value):
     """*value* with no origins: what a name that never flows into a text holds (two paths whose values differ only in
-    where a piece was written are one path, as in the oracle)."""
+    where a piece was written are one path, as in the oracle).  A route's display stays one (:attr:`Lst.spelled`):
+    its length is not where a piece was written."""
     t = type(value)
     if t is Str:
         return value.s
     if t is Lst:
-        return Lst(tuple(plain(x) for x in value.items))
+        return Lst(tuple(plain(x) for x in value.items), spelled=value.spelled)
     if t is Tup:
         return Tup(tuple(plain(x) for x in value.items))
     if t is Dct:
@@ -819,7 +826,7 @@ def from_py(value, origin=None):
     if isinstance(value, str):
         return lit(value, origin) if value else EMPTY
     if isinstance(value, list):
-        return Lst(tuple(from_py(item, origin) for item in value))
+        return Lst(tuple(from_py(item, origin) for item in value), spelled=getattr(value, "spelled", False))
     if isinstance(value, tuple):
         return Tup(tuple(from_py(item, origin) for item in value))
     if isinstance(value, dict):
@@ -5653,6 +5660,11 @@ def _compare_one(op: ast.cmpop, left, right):
         else:
             return UNK
         return found if isinstance(op, ast.In) else not found
+    if isinstance(op, (ast.Eq, ast.NotEq)) and None not in (lengths := (_exact_length(left), _exact_length(right))):
+        if lengths[0] != lengths[1]:
+            # Lists of other lengths are unequal whatever their items: ``if labels != []:`` on a route handing
+            # ``["managed", "test"]`` (lockJobsForReassign).
+            return isinstance(op, ast.NotEq)
     if isinstance(op, (ast.Eq, ast.NotEq)) and (
         (_empty_text(left) and _holds_a_letter(right, {}))
         or (_empty_text(right) and _holds_a_letter(left, {}))
@@ -5681,6 +5693,16 @@ def _compare_one(op: ast.cmpop, left, right):
     except TypeError:
         return UNK
     return UNK
+
+
+def _exact_length(value) -> Optional[int]:
+    """How many items *value* holds where that is known: a list or tuple known whole, or a route's display
+    (:attr:`Lst.spelled`); ``None`` for anything else -- a list a loop appended to holds one item for its passes."""
+    if type(value) is Lst and value.spelled:
+        return len(value.items)
+    if type(value) in (Lst, Tup) and known(value):
+        return len(value.items)
+    return None
 
 
 _FLIP = {
