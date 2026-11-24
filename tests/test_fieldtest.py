@@ -913,6 +913,78 @@ def test_a_case_with_answers_runs_on_the_rows_file_built_from_them(
     assert "Left out: statuslog" in json.loads(built.read_text())["about"]
 
 
+def test_a_rows_file_built_from_answers_lays_the_hop_cases_whose_parent_is_the_case(
+    tmp_path, monkeypatch
+):
+    home = _home(tmp_path)
+    _querier_tree(_pair(tmp_path, home))
+    _write(home.root / "pairs", "current.json", {"abc-f2": "P"})
+
+    def build_rows(answers, pair, out, records=None):
+        held = sorted(f.name for f in records.glob("*")) if records else []
+        out.write_text(
+            json.dumps({"about": f"from {answers.name}", "records_dir": held})
+        )
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    path = _case(tmp_path)
+    case = json.loads(path.read_text())
+    del case["inputs"]["rows"]
+    case["inputs"]["answers"] = str(_write(tmp_path, "answers.json", "{}"))
+    path.write_text(json.dumps(case))
+    hop_dir = home.root / "cases" / "h"
+    hop_dir.mkdir(parents=True)
+    parent = {k: case["question"][k] for k in ("subject", "key", "observed")}
+
+    def hop(name, pin, parent):
+        records = tmp_path / f"records-{name}"
+        records.mkdir()
+        (records / "records-r1.jsonl").write_text("{}\n")
+        answers = _write(tmp_path, f"{name}.answers.json", "{}")
+        question = {
+            "kind": "late",
+            "subject": "JobSpec.jobStatus",
+            "observed": "running",
+            "key": name,
+        }
+        _write(
+            hop_dir,
+            f"{name}.json",
+            {
+                "name": name,
+                "question": question,
+                "parent": parent,
+                "inputs": {
+                    "logs": [],
+                    "answers": str(answers),
+                    "records": str(records),
+                },
+                "modes": {},
+                "pin": pin,
+            },
+        )
+        return question, records, answers
+
+    q1, rec1, ans1 = hop("HJ-1", "abc-f2", parent)
+    hop("HJ-2", "other", parent)  # on another pin: not laid, said
+    hop("HJ-3", "abc-f2", parent | {"key": "6"})  # another case's hop
+
+    rec = F.run_case(home, path, tmp_path / "batch")
+    rows = json.loads((tmp_path / "batch" / "C1" / "rows.json").read_text())
+    assert [h["case"] for h in rows["hops"]] == ["HJ-1"]
+    (h1,) = rows["hops"]
+    assert h1["question"] == q1 and h1["records"] == [str(rec1)]
+    # the hop's rows are built as the case's are, from its answers and its records directory
+    assert h1["rows"] == {
+        "about": f"from {ans1.name}",
+        "records_dir": ["records-r1.jsonl"],
+    }
+    assert "Laid over it: hops ['HJ-1']" in rows["about"]
+    assert "Hops not laid, on another pin: HJ-2 (pin other)" in rows["about"]
+    assert {str(ans1), str(rec1 / "records-r1.jsonl")} <= set(rec["inputs_sha256"])
+
+
 def test_a_case_needs_rows_or_answers(tmp_path):
     path = _case(tmp_path)
     case = json.loads(path.read_text())

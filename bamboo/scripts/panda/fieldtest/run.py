@@ -32,6 +32,15 @@ listed for a hand; a hand's answers in the records directory
 (``hand-r<n>.json``) are laid into the rows file's ``answers``
 (:func:`rows.hand_answers`).
 
+**Hops.**  A rows file built from answers also lays, as ``hops``, every hop
+case of the home's ``cases/h`` whose ``parent`` is the case's question (subject,
+key, observed): its question, its rows built the same way from its own answers
+and records directory, and that directory (:func:`lay_hops`; the querier's P79b
+walks an END's next question in the same run where they are laid).  A hop on
+another pin is not laid, and the rows file's ``about`` says so.  The hops'
+answers and record files go into the run's ``inputs_sha256``, and each round's
+``hop_records`` names the record files with their sha256.
+
 **A stay.**  A ``late`` question may name the stay it asks about: ``since``,
 the time_extended of the statuslog row that begins it (the case set's SQL
 answer, 2026-10-31).  A querier whose run tree takes ``--since``
@@ -106,6 +115,9 @@ RECORDS_GLOB = "records-r*.jsonl"
 ROWS_GLOB = "rows-r*.json"
 #: a hand's answers to the sql asks there (:func:`rows.hand_answers`)
 HAND_GLOB = "hand-r*.json"
+#: the hop cases a case's rows lay (:func:`lay_hops`), under the home: each names, as ``parent``, the question whose
+#: END named it (checks/case_set_h_make.py, P79b)
+HOP_CASES = Path("cases") / "h"
 
 #: the code that builds a dump and reads it: a dump goes with a run tree whose commit holds this code as the
 #: dump's own commit does
@@ -357,6 +369,65 @@ def build_rows(
     return out
 
 
+def hops_of(home: Home, case: dict) -> list[dict]:
+    """The hop cases under *home* whose ``parent`` is *case*'s question (subject, key, observed), by file name."""
+    q = case["question"]
+    own = (q.get("subject"), str(q.get("key")), q.get("observed"))
+    found = []
+    for p in sorted((home.root / HOP_CASES).glob("*.json")):
+        hop = json.loads(p.read_text())
+        parent = hop.get("parent") or {}
+        if hop.get("name") != case["name"] and own == (
+            parent.get("subject"),
+            str(parent.get("key")),
+            parent.get("observed"),
+        ):
+            found.append(hop)
+    return found
+
+
+def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[dict]:
+    """Lay *hops* into *rows_file* as ``hops``: each one's question, its rows (built as the case's are, from its
+    answers and its records directory's rows answers, beside *rows_file*; or its own rows file) and its records
+    directory, as the querier is handed one by ``--records``.  A hop on another pin than *case*'s is not laid, and
+    the ``about`` says so.  Returns the hops laid."""
+    if not hops:
+        return []
+    built = json.loads(rows_file.read_text())
+    laid, other = [], []
+    for hop in hops:
+        if hop["pin"] != case["pin"]:
+            other.append(f"{hop['name']} (pin {hop['pin']})")
+            continue
+        i = hop["inputs"]
+        records = i.get("records")
+        if "answers" in i:
+            hop_rows = build_rows(
+                Path(i["answers"]),
+                pair,
+                rows_file.with_name(f"hop-{hop['name']}.rows.json"),
+                Path(records) if records else None,
+            )
+        else:
+            hop_rows = Path(i["rows"])
+        laid.append(
+            {
+                "case": hop["name"],
+                "question": hop["question"],
+                "rows": json.loads(hop_rows.read_text()),
+                "records": [records] if records else [],
+                "inputs": [i["answers"] if "answers" in i else i["rows"]],
+            }
+        )
+    built["hops"] = [{k: v for k, v in h.items() if k != "inputs"} for h in laid]
+    if laid:
+        built["about"] += f"  Laid over it: hops {[h['case'] for h in laid]}."
+    if other:
+        built["about"] += "  Hops not laid, on another pin: " + "; ".join(other) + "."
+    rows_file.write_text(json.dumps(built, indent=1) + "\n")
+    return laid
+
+
 def takes(pair: dict, flag: str) -> bool:
     """Whether the pair's querier takes *flag*: its rerun.py names it (``--rows-asks``, querier-ra; ``--since``,
     querier-late)."""
@@ -520,6 +591,11 @@ def handed_of(case: dict) -> dict:
         and [
             {"path": _real(str(f)), "sha256": sha256(f)}
             for f in sorted(Path(records).glob(RECORDS_GLOB))
+        ],
+        "hop_records": [
+            {"path": _real(str(f)), "sha256": sha256(f)}
+            for d in i.get("hop_records") or []
+            for f in sorted(Path(d).glob(RECORDS_GLOB))
         ],
     }
 
@@ -685,14 +761,24 @@ def run_case(
     where = batch / case["name"]
     where.mkdir(parents=True, exist_ok=True)
     built = None
+    hops: list[dict] = []
+    laid: list[dict] = []
     if "rows" not in case["inputs"]:
+        hops = hops_of(home, case)
         built = build_rows(
             Path(case["inputs"]["answers"]),
             pair,
             where / "rows.json",
             Path(records) if records else None,
         )
-        case = case | {"inputs": case["inputs"] | {"rows": str(built)}}
+        laid = lay_hops(built, hops, case, pair)
+        case = case | {
+            "inputs": case["inputs"]
+            | {
+                "rows": str(built),
+                "hop_records": [d for h in laid for d in h["records"]],
+            }
+        }
     env = {k: pair[k] for k in ("PANDA_PIN", "BAMBOO_TREE", "MAP_DUMP")}
     env |= {"PYTHONPATH": pair["BAMBOO_TREE"], "PYTHONDONTWRITEBYTECODE": "1"}
     env |= NO_GRAPH
@@ -743,7 +829,14 @@ def run_case(
                 where / f"r{n + 1}" / "rows.json",
                 Path(records),
             )
-            case = case | {"inputs": case["inputs"] | {"rows": str(built)}}
+            laid = lay_hops(built, hops, case, pair)
+            case = case | {
+                "inputs": case["inputs"]
+                | {
+                    "rows": str(built),
+                    "hop_records": [d for h in laid for d in h["records"]],
+                }
+            }
     last = done[-1]
     run = {
         "case": str(path),
@@ -761,6 +854,12 @@ def run_case(
                 case["inputs"]["rows"],
                 *case["inputs"]["logs"],
                 *([case["inputs"]["answers"]] if built else []),
+                *(p for h in laid for p in h["inputs"]),
+                *(
+                    str(f)
+                    for d in case["inputs"].get("hop_records") or []
+                    for f in sorted(Path(d).glob(RECORDS_GLOB))
+                ),
             ]
         },
         "rounds": done,
