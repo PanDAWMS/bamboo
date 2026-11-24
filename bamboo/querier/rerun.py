@@ -11179,17 +11179,15 @@ class Rerun:
                     self.say(f"H: {term.where}'s {term.polarity} term held from the stay's start: the last {cls} row by {said_via} "
                              f"reached {value} at {at:%Y-%m-%d %H:%M:%S} ({key}), before {since}")
                     continue
-                stay = HOP.longest_stay(history.get(key, []), start, at)
                 born = made.get(key)
                 delta = (moved - at).total_seconds()
                 premises.append(T.Said("h-a-later-write-not-read", {"delta": f"{delta:.1f}"}))
-                said_next = (T.Said("h-next-late", {"status": hist.subject, "cls": cls, "key": key, "held": stay[0], "since": stay[1],
-                                                    "until": stay[2], "site": _stay_site_said(history.get(key, []), stay[1]),
-                                                    "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
-                                                    if born is not None and born > start else ""})
-                             if stay else T.Said("h-next-none", {"cls": cls, "key": key}))
-                if stay:
-                    self._note_next(hist.subject, key, history.get(key, []), stay[1], said_next)
+                # P79a: the waited row whose own stay overlapped the wait longest (a scout job's running, not the merge
+                # job made at the end), its stay its own; the last named too where it is another
+                waited_next = self._waited_row(cls, [k for _, k, _, _ in reading.reached], history, start, at, key, made,
+                                               {k: t for t, k, _, _ in reading.reached})
+                said_next = (waited_next if isinstance(waited_next, T.Said)
+                             else T.Said("h-next-none", {"cls": cls, "key": key}))
                 self.end(T.Said("h-ran-after-other-rows-moved-on", {
                     "mover": func, "delta": f"{delta:.1f}", "where": term.where, "polarity": term.polarity,
                     "inner": ", ".join(inner_cls), "at": f"{at:%Y-%m-%d %H:%M:%S.%f}"[:23],
@@ -17973,6 +17971,36 @@ class Rerun:
                          "aside": _aside_said(q.aside)}))
         return None
 
+    def _waited_row(self, cls: str, keys: list[str], history: dict, start: datetime.datetime, at: datetime.datetime,
+                    last: str, made: dict, ends: dict | None = None) -> T.Said | str:
+        """P79a (walk w22, the investigator's u28 P79): where a stay waited on rows of *cls* (*keys*), the question goes
+        on to the one whose own stay overlapped the wait (*start* .. *at*) longest -- a task's finishing on its running
+        jobs, its scouting on its scout jobs' running rather than the merge job made at the end -- said with its own
+        since and until from its history (not cut to the wait), its site, and a line on the rows waited on (how many,
+        and the values their longest overlapping stays held); the row that reached a final state last (*last*) is named
+        too where it is another.  A row's wait ends where it reached what the stay waited for (*ends*: a job's final
+        state), so a stay after it is no wait.  Kept in result.json's ``next`` (:meth:`_note_next`).  "" where no
+        row's history overlaps the wait."""
+        found = {k: o for k in keys if (o := HOP.longest_overlap(
+            history.get(k, []), start, min(at, (ends or {}).get(k, at)))) is not None}
+        if not found:
+            return ""
+        key = max(found, key=lambda k: (found[k][0], k == last, -len(k), [-ord(c) for c in k]))
+        _, held, since, until = found[key]
+        hist = PT.history_of_class(cls)
+        status = hist.subject if hist is not None else f"{cls}.status"
+        born = made.get(key)
+        born_at = W.when(str(born).replace("T", " ")) if born is not None and not isinstance(born, datetime.datetime) else born
+        held_by = Counter(o[1] for o in found.values())
+        said = T.Said("h-next-waited", {
+            "status": status, "cls": cls, "key": key, "held": held, "since": since, "until": until,
+            "site": _stay_site_said(history.get(key, []), since),
+            "made": T.Said("h-made-at", {"at": f"{born_at:%Y-%m-%d %H:%M:%S}"}) if born_at is not None and born_at > start else "",
+            "n": len(keys), "values": [f"{n} {v}" for v, n in sorted(held_by.items(), key=lambda x: (-x[1], x[0]))],
+            "last": T.Said("h-next-waited-last", {"key": last}) if last and last != key else ""})
+        self._note_next(status, key, history.get(key, []), since, said)
+        return said
+
     def _last_waited_next(self, waited: list[str], finals: dict, created: dict, history: dict, last: str) -> T.Said | str:
         """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job that emptied the list
         -- of the jobs it waited on, the one reaching a final state at *last* (the lowest PandaID where two did) -- and
@@ -17980,22 +18008,14 @@ class Rerun:
         *last*, said as H's END says the last row to move (``h-next-late``) and kept in result.json's ``next``
         (:meth:`_note_next`).  "" where that job's history holds no row in the span."""
         pid = min((p for p in waited if finals.get(p) == last), key=lambda p: (len(p), p))
-        states = HOP.states_of(history.get(pid))
         at = W.when(last)
         began = HOP.current_stay(self.data.get("statuslog", {}).get("states", []), at)
         start = W.when(began[1]) if began else datetime.datetime.min
-        stay = HOP.longest_stay(states, start, at)
-        if stay is None:
-            return ""
-        hist = PT.history_of_class("JobSpec")
-        status = hist.subject if hist is not None else "JobSpec.jobStatus"
-        born = W.when(str(created[pid]).replace("T", " ")) if created.get(pid) else None
-        said = T.Said("h-next-late", {"status": status, "cls": "JobSpec", "key": pid, "held": stay[0], "since": stay[1],
-                                      "until": stay[2], "site": _stay_site_said(states, stay[1]),
-                                      "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
-                                      if born is not None and born > start else ""})
-        self._note_next(status, pid, states, stay[1], said)
-        return said
+        # P79a: the job whose own stay overlapped the wait longest, not the last alone, its stay not cut to the wait
+        states = {p: HOP.states_of(history.get(p)) for p in waited}
+        made = {p: W.when(str(created[p]).replace("T", " ")) for p in waited if created.get(p)}
+        ends = {p: W.when(str(finals[p])) for p in waited if finals.get(p)}
+        return self._waited_row("JobSpec", list(waited), states, start, at, pid, made, ends)
 
     # ------------------------------------------------------------ Late: the value moved on, late
     def late(self, q: Late):

@@ -20396,9 +20396,10 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     assert ends[0].startswith("sel moved it on 35.0 s after sel@10's NOT EXISTS term on JediDatasetSpec began to hold at "
                               "2026-01-01 04:00:00.000: the last of the row's 2 JobSpec row(s) by JediTaskSpec.jediTaskID -> "
                               "JobSpec.jediTaskID to reach one of failed, finished was 2, failed at 2026-01-01 04:00:00.000 on h1"), got
-    # made after the stay began (00:00:30): said; its longest stay up to its move, activated, is where the question goes
+    # made after the stay began (00:00:30): said; of the rows waited on, its activated overlaps the wait longest (P79a)
     assert ("next: why JobSpec 2 (made at 2026-01-01 00:02:00, after the stay began) held activated from "
-            "2026-01-01 00:05:00.000 to 2026-01-01 03:00:00.000, the longest of its JobSpec.jobStatus stays") in ends[0], got
+            "2026-01-01 00:05:00.000 to 2026-01-01 03:00:00.000, its own stay overlapping the wait longest of the 2 "
+            "JobSpec row(s) waited on (1 activated, 1 running, by their longest such stays)") in ends[0], got
     assert "written by propagate, which archive (failed, finished) reach as they record JobSpec.jobStatus" in ends[0], got
     # P79's next case: the harness's late question, since the row that began the stay to the microsecond, the stay's
     # end and its site beside, and where it came from
@@ -20603,10 +20604,11 @@ def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_a
 
 
 def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path):
-    """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job of those it waited on
-    that reached a final state last (the lowest PandaID of two), to its longest jobStatus stay from the start of the
-    task's stay to then, with its site and its birth where inside the stay, as H's END does; kept in result.json's
-    next.  Nothing where that job's history holds no row in the span."""
+    """P79 (the investigator's u4 NT-finishing-late 4) and P79a (walk w22): S5's legitimate wait goes on to the job of
+    those it waited on whose own stay overlapped the wait longest, said from its own history (not cut to the task's
+    stay), with its site, its birth where inside the stay, and a line on the jobs waited on; the job that reached a
+    final state last is named too where it is another (a merge job made at the end); kept in result.json's next.
+    Nothing where no job's history overlaps the wait."""
     out = _ok(
         _run(
             tmp_path,
@@ -20619,9 +20621,14 @@ def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path)
             history = {"10": h(("activated", "2026-01-01 00:05:00", "S1"), ("running", "2026-01-01 01:00:00", "S1"),
                                ("finished", "2026-01-01 08:00:00", "S1")),
                        "9": h(("running", "2026-01-01 00:30:00", "S2"), ("finished", "2026-01-01 08:00:00", "S2")),
-                       "8": h(("running", "2026-01-01 00:30:00", "S2"), ("failed", "2026-01-01 03:00:00", "S2"))}
-            finals = {"10": "2026-01-01 08:00:00", "9": "2026-01-01 08:00:00", "8": "2026-01-01 03:00:00"}
-            created = {"10": "2026-01-01T00:01:00", "9": "2026-01-01T00:20:00", "8": "2026-01-01T00:20:00"}
+                       "8": h(("running", "2026-01-01 00:30:00", "S2"), ("failed", "2026-01-01 03:00:00", "S2")),
+                       # running from before the task's stay; a merge job made late, the last to end
+                       "12": h(("running", "2026-01-01 00:05:00", "S3"), ("finished", "2026-01-01 07:00:00", "S3")),
+                       "11": h(("running", "2026-01-01 07:30:00", "S4"), ("finished", "2026-01-01 08:00:00", "S4"))}
+            finals = {"10": "2026-01-01 08:00:00", "9": "2026-01-01 08:00:00", "8": "2026-01-01 03:00:00",
+                      "12": "2026-01-01 07:00:00", "11": "2026-01-01 08:00:00"}
+            created = {"10": "2026-01-01T00:01:00", "9": "2026-01-01T00:20:00", "8": "2026-01-01T00:20:00",
+                       "12": "2026-01-01T00:01:00", "11": "2026-01-01T07:00:00"}
 
             def rerun():
                 q = RR.Rerun.__new__(RR.Rerun)
@@ -20639,6 +20646,9 @@ def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path)
             said = q._last_waited_next(["8", "10"], finals, created, history, "2026-01-01 08:00:00")
             got["made before"] = T.text(said)
             q = rerun()
+            got["longest, not last"] = T.text(q._last_waited_next(["11", "12"], finals, created, history,
+                                                                  "2026-01-01 08:00:00"))
+            q = rerun()
             got["no history"] = [q._last_waited_next(["8", "9"], finals, created, {}, "2026-01-01 08:00:00"), q.result]
             print(json.dumps(got))
             """,
@@ -20647,13 +20657,20 @@ def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path)
     got = json.loads(out.splitlines()[-1])
     said, nxt = got["last"]
     assert said == ("why JobSpec 9 (made at 2026-01-01 00:20:00, after the stay began) held running from 2026-01-01 "
-                    "00:30:00.000 to 2026-01-01 08:00:00.000 at S2, the longest of its JobSpec.jobStatus stays in that span"), got
+                    "00:30:00.000 to 2026-01-01 08:00:00.000 at S2, its own stay overlapping the wait longest of the 3 "
+                    "JobSpec row(s) waited on (3 running, by their longest such stays)"), got
     assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
                                             "since": "2026-01-01 00:30:00.000000"}], got
     assert nxt[0]["until"] == "2026-01-01 08:00:00.000000" and nxt[0]["site"] == "S2", got
-    # made before the stay: no birth said; its activated before the stay's start is cut off
+    # made before the stay: no birth said; its running overlaps the wait longer than its activated
     assert got["made before"] == ("why JobSpec 10 held running from 2026-01-01 01:00:00.000 to 2026-01-01 08:00:00.000 at "
-                                  "S1, the longest of its JobSpec.jobStatus stays in that span"), got
+                                  "S1, its own stay overlapping the wait longest of the 2 JobSpec row(s) waited on (2 "
+                                  "running, by their longest such stays)"), got
+    # the stay is its own, from before the task's (00:05, not 00:10); the merge job that ended last is named too
+    assert got["longest, not last"] == (
+        "why JobSpec 12 held running from 2026-01-01 00:05:00.000 to 2026-01-01 07:00:00.000 at S3, its own stay "
+        "overlapping the wait longest of the 2 JobSpec row(s) waited on (2 running, by their longest such stays); the "
+        "last of them to reach a final state was 11"), got
     assert got["no history"] == ["", {}], got
 
 

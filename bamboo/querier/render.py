@@ -446,8 +446,7 @@ TEMPLATES: dict[str, str] = {
     "message-push-last-before": " (the last at {at} on {machine}, before the stay began at {start})",
     "message-pushes-asked": "the key's pushes before the writes {receiver} reaches (P21)",
     "a-legitimate-wait-emptied-next": ("a legitimate wait: {q_name} emptied at {last} and the value moved at {moved_time} -- "
-                                       "next: {next}, the last of the jobs waited on to reach a final state; each other "
-                                       "job waited on is a question of its own (not followed){aside}"),
+                                       "next: {next}; each other job waited on is a question of its own (not followed){aside}"),
     "a-log-of-to-hand": "a log of {func} to hand ({files})",
     "a-log-to-look-for-a-run": "a log to look for a run of a writer of {subject} in ({funcs}: the map names none; KNOWN_ISSUES.md K25)",
     "a-make-call-whose-function-printed-the": "a make call whose function printed the object's name, in a run holding one of the job's rows and naming the job",
@@ -718,6 +717,10 @@ TEMPLATES: dict[str, str] = {
     "h-next-late": "why {cls} {key}{made} held {held} from {since} to {until}{site}, the longest of its {status} stays in that span",
     "h-stay-site": " at {site}",
     "h-made-at": " (made at {at}, after the stay began)",
+    # P79a: the waited row whose own stay overlapped the wait longest, with the rows waited on
+    "h-next-waited": ("why {cls} {key}{made} held {held} from {since} to {until}{site}, its own stay overlapping the wait "
+                      "longest of the {n} {cls} row(s) waited on ({values:join=, }, by their longest such stays){last}"),
+    "h-next-waited-last": "; the last of them to reach a final state was {key}",
     "h-next-stuck": "why {cls} {key} has not left {value} since {since}, its {status}",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     "h-rows-it-waits-on": "{where}'s {polarity} term on {inner} did not hold up to {until}, the window's end: {n} of the row's {total} {cls} row(s) by {via} not in one of {values:join=, } then ({open:join=, }): it waits on them -- next: {next}; premises: {premises:join=; } (KNOWN_ISSUES.md K77)",

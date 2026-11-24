@@ -1149,6 +1149,20 @@ the list: of the jobs it waited on, the one reaching a final state last (the low
 jobStatus stay from the start of the task's stay to then (its rows file `job_statuslog`), with the site and its birth
 where inside the stay, said as `h-next-late` and kept in `next`.  The other jobs waited on stay questions of their own.
 `hop.longest_stay` gave a ValueError on an empty history (a zip of no rows with one None); it returns None now.
+*Changed (P79a, 2026-11-24, walk w22 on the investigator's u28 P79):* the next question went to the job that reached a
+final state last, its stay cut to the task's (MT-finishing-late's running "from 23:48:12.584", the task's start, where
+the job ran from 22:55:16), and in two cases to another job than the hand's (NT-scouting-late's merge job made at the
+end, not the scout jobs whose running filled the wait).  Now, by S5's legitimate wait and by H's last row moved alike
+(`Rerun._waited_row`, `hop.longest_overlap`), it goes to the waited row whose own stay overlapped the wait longest, said
+from its own history (not cut), with its site and its birth where inside the wait, a line on the rows waited on (how
+many, and the values their longest such stays held), and the row that reached the end last named too where it is
+another.  A row's wait ends where it reached what the stay waited for (a job's final state; H's closing value), so a
+stay after it counts for nothing.  Not read here: the hop's own reading (the job's mover, outside where every way in
+is a pilot's request -- the map holds that -- and its passes, which needs the job's records): P79b.  Measured:
+(x48, against the same files without it) five ENDs' next move and nothing else: MT-finishing-late's job
+from 22:55:16 (was the task's 23:48:12), NT-finishing-late's from 13:08:19 (was 14:12:19), NT-aborting-late's from
+07:36:24 (was 07:47:10), the same jobs, with the line on the rows waited on; NT-scouting-late's goes to a scout job's
+running (11-13 21:10 to 11-14 17:44) and names the merge job as the last; NT-running-late adds the line.
 *Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
 against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
 and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,

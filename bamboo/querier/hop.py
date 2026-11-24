@@ -328,6 +328,34 @@ def next_question(history: list[dict], since: str) -> tuple[str, str, str | None
             f"{_when(later):%Y-%m-%d %H:%M:%S.%f}" if later is not None else None)
 
 
+def longest_overlap(history: list[dict], start: datetime.datetime,
+                    at: datetime.datetime) -> tuple[float, str, str, str] | None:
+    """P79a (walk w22): of a row's stays -- a value held without a break, its own rows merged -- the one overlapping
+    [*start*, *at*] longest, ``(seconds of overlap, value, its own since, its own until)``: the stay as the row's history
+    has it, not cut to the span (a job running since 22:55:16 for a task's stay from 23:48:12 is said from 22:55:16).
+    The last row's stay runs to *at*.  None where no stay overlaps the span."""
+    rows = sorted(history, key=_when)
+    if not rows:
+        return None
+    merged: list[list] = []
+    for r, nxt in zip(rows, [*rows[1:], None], strict=True):
+        a, b = _when(r), (_when(nxt) if nxt is not None else max(at, _when(r)))
+        v = str(r.get("status"))
+        if merged and merged[-1][0] == v and merged[-1][2] == a:
+            merged[-1][2] = b
+        else:
+            merged.append([v, a, b])
+    best = None
+    for v, a, b in merged:
+        ov = (min(b, at) - max(a, start)).total_seconds()
+        if ov > 0 and (best is None or ov > best[0]):
+            best = (ov, v, a, b)
+    if best is None:
+        return None
+    ov, v, a, b = best
+    return ov, v, f"{a:%Y-%m-%d %H:%M:%S.%f}"[:23], f"{b:%Y-%m-%d %H:%M:%S.%f}"[:23]
+
+
 def longest_stay(history: list[dict], start: datetime.datetime, at: datetime.datetime) -> tuple[str, str, str] | None:
     """The next question's (H-d): of the values a row held from *start* (or its first row, if later) to *at*, the one
     it held longest without a break, ``(value, since, until)``; None where it held none in that span.  The row's delay
