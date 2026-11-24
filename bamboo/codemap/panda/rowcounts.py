@@ -31,7 +31,6 @@ from typing import Optional
 from bamboo.codemap import calls as C
 from bamboo.codemap import pathcond
 from bamboo.codemap.models import ROWS_NONE, ROWS_NOT_ONE, ROWS_ONE, ROWS_SOME
-from bamboo.codemap.panda import sqleval
 from bamboo.codemap.reaching import reaching, reaching_from
 
 #: The calls that run a statement on a cursor.
@@ -189,11 +188,7 @@ def is_count_test(node: ast.If, func: ast.AST) -> bool:
 
 def tests_of(func: ast.AST, call: ast.AST) -> list[tuple[ast.If, Optional[str], Optional[str]]]:
     """``(if, body, else)`` for each ``if`` of *func* testing the row count of the run *call* makes, with what its
-    body and its ``else`` say of the rows (:func:`arms`), in line order.  None for a statement stored to run later
-    (:class:`sqleval.DeferredCall`): it has no row count where it is stored -- ``cur.rowcount`` after the store is
-    the previous run's."""
-    if isinstance(call, sqleval.DeferredCall):
-        return []
+    body and its ``else`` say of the rows (:func:`arms`), in line order."""
     _runs, tests = _tests(func)
     mine = pathcond.site_of(call)
     found = [(node, body, other) for node, body, other, run in tests.values() if run is not None and run is mine]

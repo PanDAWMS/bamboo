@@ -3228,7 +3228,11 @@ def _printed_by(func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution
     holding a ``/* ... */`` comment -- then text, then the executed map as
     its last piece, and nothing between the print and the ``execute``
     rebinds or changes either.  A print of another statement or another
-    map is not this statement's, however alike it reads.
+    map is not this statement's, however alike it reads; nor is one no way
+    runs with the ``execute`` on one turn of each loop holding both
+    (:func:`flow.together`): ``insertNewJob``'s 3560, under ``if
+    no_late_bulk_exec:``, prints the run at 3561 and not the same statement
+    stored at 3563 under the ``elif``.
     """
     if not run.call.args or not run.varmap:
         return []
@@ -3273,6 +3277,8 @@ def _printed_by(func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution
                     break
                 lead = str(value) + lead
             printed = cast(ast.stmt, _statement_of(node))
+            if not flow.together(printed, execute, once=flow.turn_loops(printed, execute)):
+                break
             low, high = sorted((printed.lineno, execute.lineno))
             names = {one.id for _kind, value in executed for one in walk(cast(ast.AST, value)) if isinstance(one, ast.Name)}
             if _changed_between(func, names | {run.varmap}, low, high):
@@ -5722,13 +5728,6 @@ def _own_calls(func: ast.AST) -> list[ast.Call]:
     return [node for node in own_nodes(func) if isinstance(node, ast.Call)]
 
 
-def _own_runs(func: ast.AST) -> list[ast.Call]:
-    """:func:`_own_calls`, and the calls *func*'s statements stored to run later are read as run by
-    (:func:`sqleval.deferred_calls`): where a statement's rows land in a run's binds, a stored statement is a run --
-    updateInputStatusJedi's ``extracted_sqls["jedi_input"]["vars"].append(varMap)``."""
-    return [*_own_calls(func), *(call for call, _spelled in sqleval.deferred_calls(func))]
-
-
 def _same(paths: _Paths) -> _Paths:
     return paths
 
@@ -7133,7 +7132,7 @@ class _Crossings:
             return
         self._entered.add(key)
         carry = self.reading.summary(target, given).carry or self.reading.carry(target, given)
-        for call in _own_runs(target.func):
+        for call in _own_calls(target.func):
             if self.reading.record.is_database(target.file, call) and carry.handed_any(call):
                 self.landings.append(
                     _Landing(target.file, target.func, call, tuple(self._way), _bind_holdings(carry, call))

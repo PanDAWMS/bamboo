@@ -14,6 +14,10 @@ A function that runs statements with none of these around them leaves the transa
 The statements are read as written, in Oracle's spelling: ``WrappedCursor`` rewrites ``FOR UPDATE NOWAIT`` to ``FOR
 UPDATE SKIP LOCKED`` only for a PostgreSQL backend.  A statement run in two texts at one call (``sqlTU`` or ``sqlTO``
 at 4729) is one row where both say the same.
+
+A statement stored to run later (:attr:`sql.Execution.deferred`) takes no lock and runs in no transaction where it is
+stored: ``insertNewJob``'s ``UPDATE`` of ``T_TASK`` stored at 3563 runs in the transaction of
+``bulk_insert_new_jobs``' ``executemany`` at 3732, which runs it.
 """
 
 from __future__ import annotations
@@ -76,6 +80,8 @@ def _function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[Function
     ends = [*commits, *rollbacks]
     runs: dict[tuple, LockedRun] = {}
     for execution in sql.executions(func):
+        if execution.deferred:
+            continue
         verb, tables, lock, seconds = lock_of(execution.reading)
         statement = _statement_of(execution.call)
         if statement is None:

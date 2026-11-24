@@ -200,9 +200,9 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "runs",
         "loops",
     ),
-    # ``calls``, ``database``, ``runs_stored``, ``holes``, ``history`` and the
-    # object records hold lines, as ``statements`` does above: between two
-    # builds of one tree they do not move.
+    # ``calls``, ``database``, ``runs_stored``, ``stored_run_by``, ``holes``,
+    # ``history`` and the object records hold lines, as ``statements`` does
+    # above: between two builds of one tree they do not move.
     NodeType.REACH.value: (
         "named_as",
         "cls",
@@ -211,6 +211,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "calls",
         "database",
         "runs_stored",
+        "stored_run_by",
         "holes",
         "settled",
         "history",

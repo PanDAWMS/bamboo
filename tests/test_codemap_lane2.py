@@ -4915,6 +4915,32 @@ def test_a_statement_stored_by_setdefault_runs_at_each_append_of_its_map():
     ]
 
 
+_X_TWO_STORES = """\
+class JobModule:
+    def record_status(self, pandaID, jobStatus, archived=False, extracted_sqls=None):
+        varMap = {":PandaID": pandaID, ":jobStatus": jobStatus}
+        if archived:
+            sqlA = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+            extracted_sqls.setdefault("state", {"sql": sqlA, "vars": []})
+        else:
+            sqlL = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+            extracted_sqls.setdefault("state", {"sql": sqlL, "vars": []})
+        extracted_sqls["state"]["vars"].append(varMap)  # APPEND
+"""
+
+
+def test_an_append_runs_each_statement_stored_at_its_key():
+    """Two arms each store their own statement at ``extracted_sqls["state"]``, and one append after both adds the map:
+    whichever arm ran, the append runs its statement -- one run of each, at the append, and no other."""
+    _func, runs = _x_runs(_X_TWO_STORES, "record_status")
+    appended = _x_line(_X_TWO_STORES, "# APPEND")
+
+    assert sorted(runs) == [
+        (appended, "extracted_sqls['state']", "varMap", True, "INSERT INTO ATLAS_PANDA.jobsArchived4"),
+        (appended, "extracted_sqls['state']", "varMap", True, "INSERT INTO ATLAS_PANDA.jobs_StatusLog"),
+    ]
+
+
 def test_a_stored_statement_has_no_row_count_where_it_is_stored():
     """``cur.rowcount`` after a store is the previous run's: no ``if`` tests the stored statement's count."""
     from bamboo.codemap.panda import rowcounts
@@ -4927,6 +4953,52 @@ def test_a_stored_statement_has_no_row_count_where_it_is_stored():
     assert [node.lineno for node, _body, _other in rowcounts.tests_of(func, run)] == [
         _x_line(_X_STORES, "if self.cur.rowcount != 1:")
     ]
+
+
+def test_a_stored_statement_runs_in_no_transaction_where_it_is_stored():
+    """insertNewJob (pin s, pasted whole) begins its transaction under ``if no_late_bulk_exec:``; under the ``elif``
+    it stores its statements for bulk_insert_new_jobs to run in its own.  The ``UPDATE`` of T_TASK run at 3561 waits
+    for the task's row in insertNewJob's transaction; the same statement stored at 3563 takes no lock there, and no
+    store is one of the transaction's runs."""
+    from bamboo.codemap.panda import transactions
+    from tests.test_codemap import _module
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    found = {one.owner: one for one in transactions.read([_module(_X_BULK, rel)])}
+    runs = {run.line: run for run in found[f"{rel}::JobComplexModule.insertNewJob"].runs}
+    stores = [
+        _x_line(_X_BULK, text)
+        for text in (
+            'extracted_sqls["job"] = {',
+            'extracted_sqls["event"] = {',
+            'extracted_sqls["file"] = {',
+            'extracted_sqls["dynamic"] = {',
+            'extracted_sqls["t_task"] = {',
+            'extracted_sqls["meta"] = {',
+            'extracted_sqls["jobparams"] = {',
+        )
+    ]
+    t_task = _x_line(_X_BULK, "self.cur.execute(sqlTtask + comment, varMap)")
+
+    assert (runs[t_task].verb, runs[t_task].tables, runs[t_task].lock) == ("update", ["T_TASK"], "wait")
+    assert [line for line in stores if line in runs] == []
+
+
+def test_a_print_in_the_other_arm_is_not_the_print_of_a_run():
+    """insertNewJob (pin s, pasted whole) prints ``sqlTtask + comment + str(varMap)`` at 3560 and runs it at 3561
+    under ``if no_late_bulk_exec:``; under the ``elif`` it stores the same text and map at 3563.  The print is the
+    run's, not the store's: no way runs both."""
+    func, _runs = _x_runs(_X_BULK, "insertNewJob")
+    printed = _x_line(_X_BULK, "tmp_log.debug(sqlTtask + comment + str(varMap))")
+    run = _x_line(_X_BULK, "self.cur.execute(sqlTtask + comment, varMap)")
+    stored = _x_line(_X_BULK, 'extracted_sqls["t_task"] = {')
+    said = {
+        one.call.lineno: [(by.line, by.where) for by in sqlwrite._printed_by(func, one)]
+        for one in sql.executions(func)
+        if one.call.lineno in (run, stored)
+    }
+
+    assert said == {run: [(printed, "before")], stored: []}
 
 
 def test_a_stored_statement_s_key_record_says_where_it_is_stored(tmp_path):
@@ -5786,5 +5858,108 @@ def test_a_save_of_a_stored_statement_names_where_it_is_stored_and_the_run_that_
     found, _opened = saves.row_saves(fragment, "JobSpec.jobStatus", owner, _x_line(_X_BULK, 'job.jobStatus = "defined"'))
     assert [(one.statement, one.deferred, one.run_by) for one in found] == [
         (run, "", ()),
-        (stored, "extracted_sqls['job']", (f"{rel}:{bulk} JobComplexModule.bulk_insert_new_jobs",)),
+        (stored, "extracted_sqls['job']", (f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}",)),
     ]
+
+
+#: :data:`_X_BULK` with pin s' base: ``JobComplexModule(BaseModule)``, whose ``record_job_status_change`` is
+#: :data:`_X_STATUS`'s.
+_X_BULK_BASED = _X_BULK.replace(
+    "from typing import Any\n\n\nclass JobComplexModule:\n",
+    "from typing import Any\n\nfrom pandaserver.taskbuffer.db_proxy_mods.base_module import BaseModule\n\n\n"
+    "class JobComplexModule(BaseModule):\n",
+)
+
+#: A runner of stored statements beside bulk_insert_new_jobs' form: ``flush_meta`` runs what ``stash_meta`` stores in
+#: the mapping it hands it, and calls ``insertNewJob`` handing it none.
+_X_FLUSHER = """\
+from pandaserver.taskbuffer.db_proxy_mods.job_complex_module import JobComplexModule
+
+
+class MetaFlusher(JobComplexModule):
+    def stash_meta(self, job, extracted_sqls=None):
+        sqlMeta = "INSERT INTO ATLAS_PANDA.metaTable (PandaID,metaData) VALUES (:PandaID,:metaData)"
+        if extracted_sqls is not None:
+            extracted_sqls["meta"] = {"sql": sqlMeta, "vars": [{":PandaID": job.PandaID, ":metaData": job.metadata}]}
+
+    def flush_meta(self, jobs):
+        extracted = {}
+        for job in jobs:
+            got = {}
+            self.stash_meta(job, extracted_sqls=got)
+            self.insertNewJob(job, None, None)
+            for key in ["meta"]:
+                if key in got:
+                    extracted.setdefault(key, {"sqls": [], "vars": {}})
+                    if got[key]["sql"] not in extracted[key]["sqls"]:
+                        extracted[key]["sqls"].append(got[key]["sql"])
+                        extracted[key]["vars"][got[key]["sql"]] = []
+                    extracted[key]["vars"][got[key]["sql"]] += got[key]["vars"]
+        for key in ["meta"]:
+            if key not in extracted:
+                continue
+            for sql in extracted[key]["sqls"]:
+                self.cur.executemany(sql, extracted[key]["vars"][sql])  # FLUSH META
+"""
+
+
+def _x_stored_rows(tmp_path, more=None):
+    """The reach record of :data:`_X_BULK_BASED`, :data:`_X_STATUS` (and *more* modules), read with the objects'
+    reading: ``(fragment, rows by owner)``."""
+    from bamboo.codemap import reach
+    from bamboo.codemap.models import MapFragment
+    from bamboo.codemap.panda import objects as panda_objects
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+
+    sources = {
+        "pandaserver/taskbuffer/Specs.py": _X_SPECS,
+        "pandaserver/taskbuffer/db_proxy_mods/base_module.py": _X_STATUS,
+        "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": _X_BULK_BASED,
+        **(more or {}),
+    }
+    modules, calls, _record = _keyed_corpus(tmp_path, sources)
+    with sql.across_calls(calls):
+        fragment = MapFragment(
+            map_id=MAP_ID, derived_from=VERSION, reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves())
+        )
+        panda_objects.attach(fragment, modules, calls)
+    return fragment, {row.owner: row for row in fragment.reach_graph}
+
+
+def test_a_storer_handed_the_mapping_by_a_storer_names_the_runner_that_runs_its_store(tmp_path):
+    """bulk_insert_new_jobs hands each insertNewJob ``tmp_extracted_sqls``, which insertNewJob hands on to
+    record_job_status_change (pin s, the three pasted whole): the ``executemany`` at 3732 runs what both store, and
+    each names it on its row (:attr:`ReachNode.stored_run_by`) -- record_job_status_change two calls away -- as a save
+    of its store reads it (:attr:`saves.RowSave.run_by`)."""
+    from bamboo.codemap import saves
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    base = "pandaserver/taskbuffer/db_proxy_mods/base_module.py"
+    fragment, rows = _x_stored_rows(tmp_path)
+    bulk = _x_line(_X_BULK_BASED, 'self.cur.executemany(sql, extracted_sqls[target_key]["vars"][sql])')
+    runner = f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}"
+
+    assert rows[f"{rel}::JobComplexModule.bulk_insert_new_jobs"].runs_stored == [bulk]
+    assert rows[f"{rel}::JobComplexModule.insertNewJob"].stored_run_by == [runner]
+    assert rows[f"{base}::BaseModule.record_job_status_change"].stored_run_by == [runner]
+    assert saves._run_by(fragment, f"{base}::record_job_status_change") == (runner,)
+
+
+def test_a_runner_calling_a_storer_without_handing_it_the_mapping_does_not_run_its_store(tmp_path):
+    """flush_meta runs what stash_meta stores in the mapping it hands it, and calls insertNewJob handing none: it runs
+    stash_meta's store, not insertNewJob's, though it reaches insertNewJob by a call.  insertNewJob's runner is
+    bulk_insert_new_jobs' alone."""
+    from bamboo.codemap import saves
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    flusher = "pandaserver/taskbuffer/db_proxy_mods/meta_flusher.py"
+    fragment, rows = _x_stored_rows(tmp_path, {flusher: _X_FLUSHER})
+    flushed = _x_line(_X_FLUSHER, "# FLUSH META")
+    bulk = _x_line(_X_BULK_BASED, 'self.cur.executemany(sql, extracted_sqls[target_key]["vars"][sql])')
+
+    assert rows[f"{flusher}::MetaFlusher.flush_meta"].runs_stored == [flushed]
+    assert rows[f"{flusher}::MetaFlusher.stash_meta"].stored_run_by == [f"{flusher}::MetaFlusher.flush_meta:{flushed}"]
+    assert rows[f"{rel}::JobComplexModule.insertNewJob"].stored_run_by == [
+        f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}"
+    ]
+    assert saves._run_by(fragment, f"{rel}::insertNewJob") == (f"{rel}::JobComplexModule.bulk_insert_new_jobs:{bulk}",)

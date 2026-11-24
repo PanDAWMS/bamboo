@@ -1336,10 +1336,13 @@ class DeferredCall(ast.Call):
     """The call a stored statement is read as run by (:attr:`Execution.deferred`): ``execute(S, V)`` for each map a
     store holds or later appends, ``executemany(S, Vs)`` for a list of them named, at the store's -- or the
     append's -- place, its parent the statement that stores; *args* are the store's own nodes.  Not in the tree: no
-    walk of the function meets it.  *mapping* and *key* say where: ``extracted_sqls`` and ``"job"``."""
+    walk of the function meets it.  *mapping* and *key* say where: ``extracted_sqls`` and ``"job"``.  *texts* are the
+    statements it runs: the store's own, or at an append each the function stores at that mapping and key (*args*
+    holds the first)."""
 
     mapping: str = ""
     key: object = None
+    texts: tuple[ast.expr, ...] = ()
 
 
 def deferred_calls(func: ast.AST) -> list[tuple[DeferredCall, str]]:
@@ -1348,21 +1351,22 @@ def deferred_calls(func: ast.AST) -> list[tuple[DeferredCall, str]]:
 
     The corpus's one form: a mapping's item ``{"sql": S, "vars": V}`` -- stored by ``M[K] = {...}``, or by
     ``M.setdefault(K, {..., "vars": []})`` with ``M[K]["vars"].append(E)`` for each map (``recordStatusChange``'s
-    ``state_change``).  A list display of maps is one run per map; a name, an ``executemany`` of the list it holds.
-    Kept on *func*, so every reading meets the same nodes.
+    ``state_change``).  A list display of maps is one run per map; a name, an ``executemany`` of the list it holds;
+    an append, a run of each statement the function stores at that mapping and key, whichever store ran.  Kept on
+    *func*, so every reading meets the same nodes.
     """
     held = getattr(func, "_deferred_calls", None)
     if held is not None:
         return list(held)
     found: list[tuple[DeferredCall, str]] = []
-    stored: dict[tuple[str, object], ast.expr] = {}
+    stored: dict[tuple[str, object], list[ast.expr]] = {}
     appends: list[tuple[str, object, ast.Call]] = []
     statements = statement_map(func)
     for node in sorted(_own_nodes(func), key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
         item = _stored_item(node)
         if item is not None:
             mapping, key, text, maps, at = item
-            stored[(mapping, key)] = text
+            stored.setdefault((mapping, key), []).append(text)
             spelled = f"{mapping}[{key!r}]"
             if isinstance(maps, ast.List):
                 found.extend(
@@ -1375,11 +1379,11 @@ def deferred_calls(func: ast.AST) -> list[tuple[DeferredCall, str]]:
         if appended is not None:
             appends.append(appended)
     for mapping, key, call in appends:
-        held_text = stored.get((mapping, key))
-        if held_text is not None:
-            found.append(
-                (_deferred(call, "execute", held_text, call.args[0], statements, mapping, key), f"{mapping}[{key!r}]")
-            )
+        texts = stored.get((mapping, key))
+        if texts:
+            made = _deferred(call, "execute", texts[0], call.args[0], statements, mapping, key)
+            made.texts = tuple(texts)
+            found.append((made, f"{mapping}[{key!r}]"))
     try:
         func._deferred_calls = found  # type: ignore[attr-defined]
     except AttributeError:
@@ -1462,8 +1466,13 @@ def _deferred(
     call.func.lineno = call.func.end_lineno = call.lineno  # type: ignore[attr-defined]
     call.func.col_offset = call.func.end_col_offset = call.col_offset  # type: ignore[attr-defined]
     call.parent = statements.get(id(place), place)  # type: ignore[attr-defined]
-    call.mapping, call.key = mapping, key
+    call.mapping, call.key, call.texts = mapping, key, (text,)
     return call
+
+
+def _texts(call: ast.Call) -> tuple[ast.expr, ...]:
+    """The statements *call* runs as written: a runner call's first argument, a :class:`DeferredCall`'s *texts*."""
+    return call.texts if isinstance(call, DeferredCall) else (call.args[0],)
 
 
 def runner_calls(func: ast.AST) -> list[ast.Call]:
@@ -1540,7 +1549,8 @@ def _built_names(func: ast.AST) -> frozenset:
     found: set = {
         n.id
         for call in statement_calls(func)
-        for n in walk(call.args[0])
+        for text in _texts(call)
+        for n in walk(text)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
     }
     writes: list = []
@@ -2222,9 +2232,11 @@ class Ref:
             ]
             # A stored statement's call is in no tree: the reading meets its text, a node of the storing statement.
             self._deferred = [call for call in self.runners if isinstance(call, DeferredCall)]
-            self._targets = {id(call) for call in self.runners} | {id(call.args[0]) for call in self._deferred}
+            self._targets = {id(call) for call in self.runners} | {
+                id(text) for call in self._deferred for text in call.texts
+            }
             self._last_target = max((call.lineno for call in self.runners), default=0)
-            seeds = [call.args[0] for call in self.runners]
+            seeds = [text for call in self.runners for text in _texts(call)]
         self._loop_names: dict[int | tuple, frozenset] = {}
         self._contains: dict[int, bool] = {}
         self._loads: dict = {}
@@ -3124,22 +3136,23 @@ class Ref:
             and here.func.attr in _RUNNERS
             and here.args
         ]
+        runs = [(call, call.args[0]) for call in calls]
         if self._deferred:
             met = {id(here) for here in _expression_nodes(node)}
-            calls += [call for call in self._deferred if id(call.args[0]) in met]
-        for call in calls:
+            runs += [(call, text) for call in self._deferred for text in call.texts if id(text) in met]
+        for call, text in runs:
             line = call.lineno
             if self.line is not None and line != self.line:
                 continue
             self.reached.add(line)
             held = self.values.setdefault(line, {})
             named = self.names_at.setdefault(line, {})
-            inside = [name for name in _names(call.args[0]) if name in self.text_names]
-            statement, tag = self.stated(call)
+            inside = [name for name in _names(text) if name in self.text_names]
+            statement, tag = self.stated(call, text)
             self._for_text = True
             try:
                 for env in envs:
-                    run = call.args[0]
+                    run = text
                     if tag is not None and all(
                         _no_sql(one) for one in self.ev(tag, env)
                     ):
@@ -3157,8 +3170,9 @@ class Ref:
             if self.widened:
                 self.widened_lines.add(line)
 
-    def stated(self, call: ast.Call) -> tuple[ast.expr, Optional[ast.expr]]:
-        """What a runner's first argument runs, and the tracing tag it ends in.
+    def stated(self, call: ast.Call, text: Optional[ast.expr] = None) -> tuple[ast.expr, Optional[ast.expr]]:
+        """What a runner's first argument runs -- or *text*, one of a :class:`DeferredCall`'s -- and the tracing tag
+        it ends in.
 
         With ``conventions["tracing_tag"]``, as the map's readers take it:
         ``execute(sql + comment)`` runs ``sql`` tagged ``comment``, and so does
@@ -3167,10 +3181,10 @@ class Ref:
         -- a reader of ``SET a=:a`` reads `` /* DBProxy.x */`` after it as part
         of the value.  Otherwise the whole argument, and no tag.
         """
-        expression = call.args[0]
+        expression = call.args[0] if text is None else text
         if not self.conventions.get("tracing_tag"):
             return expression, None
-        held = self._stated.get(id(call))
+        held = self._stated.get(id(expression))
         if held is None:
             held = (expression, None)
             if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
@@ -3193,7 +3207,7 @@ class Ref:
                     )
                     self._stmt[id(statement)] = cast(ast.AST, self._stmt.get(id(expression)))
                     held = (statement, cast(ast.FormattedValue, expression.values[last]).value)
-            self._stated[id(call)] = held
+            self._stated[id(expression)] = held
         return held
 
     def contains_target(self, node: ast.AST) -> bool:

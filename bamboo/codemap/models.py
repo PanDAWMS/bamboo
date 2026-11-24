@@ -10293,6 +10293,16 @@ class ReachNode(BaseNode):
             "``insertNewJob``'s ``extracted_sqls`` -- not 3679, which runs a statement of its own.  Empty elsewhere."
         ),
     )
+    stored_run_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The runner calls that run what this function stores to run later, as ``<owner>:<line>`` of their rows' "
+            "*runs_stored*: where the statement such a call runs reaches this function's put "
+            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`).  ``insertNewJob``'s and "
+            "``record_job_status_change``'s (handed ``extracted_sqls`` by ``insertNewJob``) name "
+            "``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty elsewhere."
+        ),
+    )
     holes: list[ReachHole] = Field(default_factory=list)
     settled: dict[str, int] = Field(
         default_factory=dict,

@@ -276,6 +276,10 @@ def _run_deferred(
     statements' writes are read at the puts (:meth:`_Reader.writes`), so the
     call is the database (:data:`RUNS_DEFERRED`), and what it is handed is
     not followed into it: its function is read again so (:meth:`_Values._call`).
+    Each function whose put the call's statement reaches -- ``insertNewJob``,
+    and ``record_job_status_change``, which ``insertNewJob`` hands
+    ``extracted_sqls`` -- names the call on its row
+    (:attr:`ReachNode.stored_run_by`).
     """
     deferred: dict[str, list[str]] = {}
     for owner, func in functions.items():
@@ -296,20 +300,27 @@ def _run_deferred(
         if not lines:
             continue
         versions = _Versions(func, _local_names(func))
-        running = [
-            call
-            for call in C.own_nodes(func)
-            if isinstance(call, ast.Call)
-            and call.lineno in lines
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr in runners
-            and call.args
-            and _drawn(func, call.args[0])
-            and any(
-                _puts_reached(follow(rows, owner, start), deferred)
+        running: list[ast.Call] = []
+        for call in C.own_nodes(func):
+            if not (
+                isinstance(call, ast.Call)
+                and call.lineno in lines
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr in runners
+                and call.args
+                and _drawn(func, call.args[0])
+            ):
+                continue
+            storers = {
+                at
                 for start in versions.paths(call.args[0])
-            )
-        ]
+                for at in _puts_reached(follow(rows, owner, start), deferred)
+            }
+            if not storers:
+                continue
+            running.append(call)
+            for at in storers:
+                rows[at].stored_run_by = sorted({*rows[at].stored_run_by, f"{owner}:{call.lineno}"})
         if not running:
             continue
         shut = {call.lineno for call in running}
@@ -366,15 +377,16 @@ def _stores_of(target: ast.expr, name: str) -> int:
     )
 
 
-def _puts_reached(reached: ObjectReach, deferred: dict[str, list[str]]) -> bool:
-    """Whether *reached* holds the object, in a function of *deferred*, where that function puts a deferred
-    statement's text -- ``extracted_sqls[]['sql']`` at ``extracted_sqls['job']['sql']``."""
-    return any(
-        _under(text_at, held) == ""
+def _puts_reached(reached: ObjectReach, deferred: dict[str, list[str]]) -> set[str]:
+    """The functions of *deferred* where *reached* holds the object where the function puts a deferred statement's
+    text -- ``extracted_sqls[]['sql']`` at ``extracted_sqls['job']['sql']``."""
+    return {
+        at
         for at, paths in reached.held.items()
         for text_at in deferred.get(at, ())
         for held in paths
-    )
+        if _under(text_at, held) == ""
+    }
 
 
 class _Reader:

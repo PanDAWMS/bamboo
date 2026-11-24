@@ -25,7 +25,8 @@ the value to the row.  A reader of rewrites reads each as a replacement, so the 
 **A stored statement.**  A write its function stores with its binds to run later -- ``insertNewJob``'s
 ``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` at 3202 -- is a save at the put
 (:attr:`RowSave.deferred`), and names the runner calls that run it (:attr:`RowSave.run_by`):
-``bulk_insert_new_jobs``' ``executemany`` at 3732, read from the reach record.
+``bulk_insert_new_jobs``' ``executemany`` at 3732, read off the storing function's reach row
+(:attr:`~bamboo.codemap.models.ReachNode.stored_run_by`).
 
 **Read, not stored.**  Both records are in the dump already; joining them at build time would store each hop's writes
 once per arm.  Which of several saves a run takes (``Setupper.update_jobs`` by the job's status) is not read: the
@@ -76,10 +77,9 @@ class RowSave:
     #: Where the write's function stores the statement to run later, the mapping and key as spelled
     #: (:attr:`KeyFrom.deferred`): ``extracted_sqls['job']``; empty for a statement run at *statement*.
     deferred: str = ""
-    #: A stored statement's: each runner call that runs what its callees stored (:attr:`ReachNode.runs_stored`) and
-    #: whose function reaches *owner* through its calls, as ``file:line owner`` --
-    #: ``.../job_complex_module.py:3732 JobComplexModule.bulk_insert_new_jobs``.  Empty, the save made all the same,
-    #: where none is found.
+    #: A stored statement's: the runner calls whose statement reaches *owner*'s put (:attr:`ReachNode.stored_run_by`
+    #: of *owner*'s row) -- ``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty, the
+    #: save made all the same, where none is read.
     run_by: tuple[str, ...] = ()
 
 
@@ -99,36 +99,18 @@ class SaveOpen:
 _INDEX: dict[int, tuple[Any, dict, dict]] = {}
 _RUNNERS: dict[int, tuple[Any, dict[str, tuple[str, ...]]]] = {}
 
-#: How many calls :func:`_run_by` follows from a function running stored statements to the one storing them.
-_RUN_BY_HOPS = 6
-
 
 def _run_by(fragment: Any, owner: str) -> tuple[str, ...]:
-    """The runner calls that run what *owner* (a KeyFrom's spelling) stores (:attr:`RowSave.run_by`): each line of a
-    reach row's *runs_stored* whose function reaches *owner* through its calls, up to :data:`_RUN_BY_HOPS` of them."""
+    """The runner calls that run what *owner* (a KeyFrom's spelling) stores (:attr:`RowSave.run_by`): the
+    :attr:`~bamboo.codemap.models.ReachNode.stored_run_by` of its reach row, found by the row's
+    :attr:`~bamboo.codemap.models.ReachNode.named_as`, the other records' spelling of the function."""
     held = _RUNNERS.get(id(fragment))
     if held is None or held[0] is not fragment:
-        rows = {row.owner: row for row in getattr(fragment, "reach_graph", None) or []}
-        reached: dict[str, list[str]] = {}
-        for row in rows.values():
-            if not getattr(row, "runs_stored", None):
-                continue
-            file = row.owner.partition("::")[0]
-            name = row.owner.partition("::")[2]
-            spelled = [f"{file}:{line} {name}" for line in row.runs_stored]
-            seen = {row.owner}
-            todo = [(row.owner, 0)]
-            while todo:
-                at, hops = todo.pop()
-                for call in rows[at].calls if at in rows else ():
-                    if call.to in seen or hops >= _RUN_BY_HOPS:
-                        continue
-                    seen.add(call.to)
-                    # By the other records' spelling of the function (:attr:`ReachNode.named_as`), a KeyFrom's.
-                    named = getattr(rows.get(call.to), "named_as", "") or call.to
-                    reached.setdefault(named, []).extend(spelled)
-                    todo.append((call.to, hops + 1))
-        held = (fragment, {key: tuple(sorted(set(value))) for key, value in reached.items()})
+        rows = getattr(fragment, "reach_graph", None) or []
+        held = (
+            fragment,
+            {row.named_as or row.owner: tuple(row.stored_run_by) for row in rows if row.stored_run_by},
+        )
         _RUNNERS.clear()
         _RUNNERS[id(fragment)] = held
     return held[1].get(owner, ())
