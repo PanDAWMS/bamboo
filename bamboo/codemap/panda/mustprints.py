@@ -71,8 +71,10 @@ from bamboo.codemap.models import (
     EXIT_LINE,
     KEY_CONSTANT,
     KEY_PARAMETER,
+    KEY_ROWS,
     LOG_FILES_FOLLOWED,
     MUST_PART_BIND,
+    MUST_PART_ELEMENT,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
     WRITE_OBJECT,
@@ -162,6 +164,8 @@ class _Key(NamedTuple):
     #: What the arm's function handed a call to pick the rows the object is filled from, and the statement of the
     #: call, where it holds the key's value (:class:`RowKeyTie`): ``self.pandaID`` at ``Watcher.run``'s 51.
     tied: Optional[tuple[str, Optional[ast.stmt]]] = None
+    #: The expression is a list whose elements fill an ``IN`` list of the statement, taken at *at* (:func:`_listed`).
+    element: bool = False
 
 
 def attach(
@@ -271,6 +275,11 @@ def _attach(
         for lines_written in record.writes.values():
             for line_written in lines_written:
                 writing.setdefault((record.owner, line_written), []).append(record)
+    # A read's own terms, by its statement: an IN list filled from a read's rows takes the read's list (:func:`_listed`).
+    reads_at: dict[tuple[str, int], list[KeyFrom]] = {}
+    for record in key_froms:
+        if record.reads and not record.object:
+            reads_at.setdefault((record.owner, record.statement), []).append(record)
     located: list[tuple[JunctionNode, Branch, list[_Site]]] = []
     by_function: dict[int, tuple[ast.AST, str, dict[int, ast.stmt]]] = {}
     for junction in junctions:
@@ -413,7 +422,7 @@ def _attach(
                 if not terms:
                     branch.must_hole = NAMES_NOT_ATTRIBUTE
                     break
-                keys = _statement_keys(site, terms, junction.subject, declarations)
+                keys = _statement_keys(site, terms, junction.subject, declarations, reads_at)
                 if not keys:
                     branch.must_hole = NAMES_NO_KEY
                     break
@@ -433,7 +442,8 @@ def _attach(
                 _after_prints(
                     site,
                     written,
-                    keys,
+                    # An IN list's key is not read after the write: what the list holds there is not followed.
+                    [key for key in keys if not key.element],
                     run_by,
                     statements[id(site.func)],
                     holes,
@@ -1002,6 +1012,8 @@ def _tie_statement(site: _Site, tie: RowKeyTie) -> Optional[ast.stmt]:
 
 
 _TERM = re.compile(r"^\s*(\w+)\s*=\s*(:\w+)\s*$")
+#: An ``IN`` list the corpus's helper spells as one placeholder: ``jeditaskid IN (:jtid__in)``.
+_IN_TERM = re.compile(r"^\s*(\w+)\s+IN\s*\(\s*(:\w+)\s*\)\s*$", re.IGNORECASE)
 
 
 def _statement_keys(
@@ -1009,6 +1021,7 @@ def _statement_keys(
     held: list[KeyFrom],
     subject: str,
     declarations: dict[str, set[str]],
+    reads: Optional[dict[tuple[str, int], list[KeyFrom]]] = None,
 ) -> list[_Key]:
     """The terms naming the rows of the statement an SQL arm fills a bind of, each with the value its bind is
     filled with: ``taskID=:jediTaskID`` and ``varMap[":jediTaskID"] = taskSpec.jediTaskID``.
@@ -1016,20 +1029,35 @@ def _statement_keys(
     A term is one where every place the bind is filled (:attr:`KeySource.line`) fills it with the same expression
     -- a store into the bind map or its literal's entry -- and its column is one of the subject's class, or of its
     table where the subject is a table's (``async_results.status``).  Its value counts where the statement runs.
+
+    An ``IN`` list's term (:attr:`KeyFrom.each_element`) is the list whose elements fill it, where they are taken
+    (:func:`_listed`; *reads*: the read terms of the statements of the corpus, by owner and statement): the written
+    row's column is one of them (:attr:`_Key.element`).
     """
     cls = subject.rpartition(".")[0]
     columns = {column.lower(): column for column in declarations.get(cls, ())}
     keys: list[_Key] = []
     for record in held:
         term = _TERM.match(record.term)
-        column = columns.get(term.group(1).lower()) if term else None
+        listed = (
+            _IN_TERM.match(record.term)
+            if term is None and record.each_element
+            else None
+        )
+        matched = term or listed
+        column = columns.get(matched.group(1).lower()) if matched else None
         if (
-            term
+            matched
             and not columns
             and record.table.rpartition(".")[2].lower() == cls.lower()
         ):
-            column = term.group(1)
+            column = matched.group(1)
         ran = _statement_at(site.func, record.statement)
+        if listed is not None and column is not None and ran is not None:
+            elements = _listed(site, record, reads or {})
+            if elements is not None:
+                keys.append(_Key(f"{cls}.{column}", elements[0], elements[1], element=True))
+            continue
         if term is None or column is None or ran is None or not record.sources:
             continue
         filled: list[ast.stmt] = []
@@ -1063,6 +1091,94 @@ def _statement_keys(
                     )
                 )
     return keys
+
+
+def _listed(
+    site: _Site,
+    record: KeyFrom,
+    reads: dict[tuple[str, int], list[KeyFrom]],
+    seen: frozenset[int] = frozenset(),
+) -> Optional[tuple[ast.Name, ast.stmt]]:
+    """The list whose elements fill *record*'s ``IN`` list, and the statement of *site*'s function they are taken
+    at, read from the term's one source by its kind and lines -- not its paths, which part of the list each element
+    is having been read by the term's reader:
+
+    - a parameter: its name, taken where the source fills the bind (``ackCommands``' ``command_ids``);
+    - rows handed on into a list (:attr:`KeySource.through_hand_ons`): the list the hand-on appends to
+      (``command_ids.append(entry[0])``), taken where the source fills the bind;
+    - the rows of a read of the same function whose own ``IN`` list is on the source's column: that read's list,
+      read the same way -- ``reassignShare``'s UPDATE ``jeditaskid IN`` is filled from the rows of its SELECT
+      ``jediTaskID IN``, whose list is the parameter ``jedi_task_ids``, taken at 462 (under ``for shard in
+      create_shards(jedi_task_ids, 100)``).
+
+    None for anything else, and for a read met again on the way (*seen*: the statements read so far)."""
+    if len(record.sources) != 1 or record.statement in seen:
+        return None
+    (source,) = record.sources
+    take = _statement_at(site.func, source.line) if source.line is not None else None
+    if take is None:
+        return None
+    if source.kind == KEY_PARAMETER:
+        return (ast.Name(id=source.name, ctx=ast.Load()), take) if source.name.isidentifier() else None
+    if source.kind != KEY_ROWS:
+        return None
+    if source.through_hand_ons:
+        lists = {
+            _appended_to(_statement_at(site.func, line)) for line in source.through_hand_ons
+        }
+        only = lists.pop() if len(lists) == 1 else ""
+        return (ast.Name(id=only, ctx=ast.Load()), take) if only else None
+    # The read is the same function's by the records' own spelling of it (``file::reassignShare``), which a site's
+    # nested name (``file::EntityModule.reassignShare``) need not be.
+    if source.site_owner != record.owner or source.site_line is None:
+        return None
+    found: dict[tuple[str, int], tuple[ast.Name, ast.stmt]] = {}
+    for one in reads.get((record.owner, source.site_line), ()):
+        if not one.each_element or _in_column(one) != source.column.lower():
+            continue
+        inner = _listed(site, one, reads, seen | {record.statement})
+        if inner is None:
+            return None
+        found[(inner[0].id, id(inner[1]))] = inner
+    return found.popitem()[1] if len(found) == 1 else None
+
+
+def _in_column(record: KeyFrom) -> str:
+    """``table.column`` of *record*'s ``IN`` list, in lower case as :attr:`KeySource.column` spells a column; empty
+    for another term."""
+    listed = _IN_TERM.match(record.term)
+    if listed is None:
+        return ""
+    return f"{record.table.rpartition('.')[2]}.{listed.group(1)}".lower()
+
+
+def _appended_to(statement: Optional[ast.stmt]) -> str:
+    """The name of the list *statement* appends to: ``command_ids`` of ``command_ids.append(entry[0])``."""
+    if (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute)
+        and statement.value.func.attr == "append"
+        and isinstance(statement.value.func.value, ast.Name)
+    ):
+        return statement.value.func.value.id
+    return ""
+
+
+def _list_holds(site: _Site, key: _Key, printed: ast.stmt) -> bool:
+    """Whether the list an ``IN`` list's key names (:attr:`_Key.element`), printed at *printed*, is the list whose
+    elements are taken where the key counts: on every path from the print to there the name is not bound again
+    (:func:`_holds`), nor the list changed in place (:func:`changes.object_changes`: ``create_shards(jedi_task_ids,
+    100)`` reads its input and changes nothing).  Not shown without the corpus's calls."""
+    if _ACROSS is None or not isinstance(key.expression, ast.Name):
+        return False
+    calls, files = _ACROSS
+    file = files.get(id(site.func))
+    return (
+        file is not None
+        and _holds(site.func, key.at, printed, key.expression)
+        and not changes.object_changes(calls, file, site.func, key.expression.id, printed, key.at)
+    )
 
 
 def _map_filled(statement: ast.stmt) -> str:
@@ -1141,6 +1257,21 @@ def _key_names(
         for key in keys:
             spelled = ast.unparse(key.expression)
             for expression in dict.fromkeys(holes.get((site.owner, line), ())):
+                if key.element:
+                    # A list filling an IN list: the hole printing it whole, where it is the list taken.
+                    if expression == spelled:
+                        held = _list_holds(site, key, printed)
+                        names.append(
+                            MustName(
+                                line=line,
+                                expression=expression,
+                                column=key.column,
+                                row=MUST_ROW_WRITTEN if held else "",
+                                why="" if held else WHY_KEY_UNSHOWN,
+                                part=MUST_PART_ELEMENT,
+                            )
+                        )
+                    continue
                 if by_attribute and expression == spelled:
                     continue
                 if key.map and _printed_map(expression) == key.map:
@@ -1195,7 +1326,7 @@ def _key_names(
                             why=WHY_KEY_UNSHOWN,
                         )
                     )
-            if made is None:
+            if made is None or key.element:
                 continue
             for expression in dict.fromkeys(marks.get((site.owner, line), ())):
                 if not all(any(ast.unparse(node) == expression for node in walk(one.call)) for one in made):

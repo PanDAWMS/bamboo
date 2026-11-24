@@ -11,6 +11,7 @@ from bamboo.codemap.models import (
     LOG_FILES_FOLLOWED,
     LOG_FILES_OF_MODULE,
     MUST_PART_BIND,
+    MUST_PART_ELEMENT,
     MUST_PART_MARK,
     MUST_PART_MESSAGE,
     MUST_ROW_WRITTEN,
@@ -27,6 +28,7 @@ from bamboo.codemap.models import (
 )
 from bamboo.codemap.panda import mustprints
 from bamboo.codemap.panda.plugin import _merge_junctions
+from bamboo.codemap.panda.recognizers import sqlwrite
 
 PACKAGE = "pkg"
 FILE = f"{PACKAGE}/m"
@@ -60,10 +62,12 @@ def _build(
     others: tuple[str, ...] = (),
     key_froms: tuple[KeyFrom, ...] = (),
     declared: dict[str, set[str]] = DECLARED,
+    with_calls: bool = False,
 ) -> MapFragment:
     """Read *text* as the build does and attach must prints to one junction per (owner, marker) of *arms*.
 
-    *others* are the markers of the writes the first arm's branch also stands for.
+    *others* are the markers of the writes the first arm's branch also stands for.  *with_calls*: with the corpus's
+    calls, as the build reads them.
     """
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
@@ -118,7 +122,11 @@ def _build(
     module = SourceModule(
         package=PACKAGE, rel_path=FILE, tree=ast.parse(text), source=text, blob_sha="0"
     )
-    mustprints.attach(junctions, nodes, [module], declared, key_froms, TABLES)
+    calls = None
+    if with_calls:
+        pathcond.attach_parents(module.tree)
+        calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    mustprints.attach(junctions, nodes, [module], declared, key_froms, TABLES, calls)
     return MapFragment(
         map_id="m", derived_from="v", junctions=junctions, function_prints=nodes
     )
@@ -1171,3 +1179,402 @@ def test_a_chain_is_asked_by_its_spelling_and_handed_a_copy() -> None:
     finally:
         for kept in mustprints._KEPT:
             kept.clear()
+
+
+#: MI: pin s' CoreUtils.create_shards (CoreUtils.py 645-667) and EntityModule.reassignShare (entity_module.py
+#: 431-541), whole; the markers are the lines pin s' records name.
+REASSIGN = r'''
+from typing import Any, Generator, TypeVar
+
+_ShardElement = TypeVar("_ShardElement")
+
+
+def create_shards(input_list: list[_ShardElement], size: int) -> Generator[list[_ShardElement], None, None]:
+    """
+    Partitions input into shards of a given size for bulk operations.
+    @author: Miguel Branco in DQ2 Site Services code
+
+    Args:
+        input_list (list): list to be partitioned
+        size (int): size of the shards
+
+    Returns:
+        list: list of shards
+
+    """
+    shard, i = [], 0
+    for element in input_list:
+        shard.append(element)
+        i += 1
+        if i == size:
+            yield shard
+            shard, i = [], 0
+
+    if i > 0:
+        yield shard
+
+
+class EntityModule:
+    def reassignShare(self, jedi_task_ids: list[int], gshare: str, reassign_running: bool) -> tuple[int, str | None]:
+        """
+        Will reassign all tasks and their jobs that have not yet completed to specified share
+        @param jedi_task_ids: task ids
+        @param gshare: dest share
+        @param reassign_running: whether to reassign running jobs
+        """
+
+        comment = " /* DBProxy.reassignShare */"
+        tmp_log = self.create_tagged_logger(comment)
+        tmp_log.debug(f"Start reassigning {jedi_task_ids} to gshare={gshare} and reassign_running={reassign_running}")  # MI_P
+
+        try:
+            if not self.is_valid_share(gshare):
+                error_msg = f"Share {gshare} is not a leave share "
+                tmp_log.debug(error_msg)
+                ret_val = 1, error_msg
+                tmp_log.debug(error_msg)
+                return ret_val
+
+            # begin transaction
+            self.conn.begin()
+
+            # update in shards of 100 task ids
+            for shard in create_shards(jedi_task_ids, 100):
+                # Prepare the bindings
+                var_map: dict[str, Any] = {}
+                shard_taskid_set = set()
+                i = 0
+                for _task_id in shard:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # MI_F1
+                    i += 1
+                    shard_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(shard_taskid_set)))
+
+                # select only tasks without lock
+                sql_tasks_not_locked = f"""
+                       SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks
+                       WHERE jediTaskID IN ({jtid_bindings}) AND lockedBy IS NULL
+                       """
+
+                self.cur.execute(sql_tasks_not_locked + comment, var_map)  # MI_S
+                res = self.cur.fetchall()
+
+                # Update the bindings and prepare var map
+                var_map = {":gshare": gshare}  # MI_A
+                good_taskid_set = set()
+                i = 0
+                for (_task_id,) in res:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # MI_F2
+                    i += 1
+                    good_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(good_taskid_set)))
+                locked_taskid_set = shard_taskid_set - good_taskid_set
+                if locked_taskid_set:
+                    tmp_log.debug(f"skip locked tasks: {','.join([str(i) for i in locked_taskid_set])}")
+
+                # Skip if there are no tasks to update
+                if not jtid_bindings:
+                    continue
+
+                # update the task
+                sql_task = f"""
+                       UPDATE ATLAS_PANDA.jedi_tasks set gshare=:gshare
+                       WHERE jeditaskid IN ({jtid_bindings})
+                       """
+
+                self.cur.execute(sql_task + comment, var_map)  # MI_T
+                tmp_log.debug(f"""set tasks {",".join([str(i) for i in good_taskid_set])} to gshare={gshare}""")
+
+                var_map[":pending"] = "pending"
+                var_map[":defined"] = "defined"
+                var_map[":assigned"] = "assigned"
+                var_map[":waiting"] = "waiting"
+                var_map[":activated"] = "activated"
+                jobstatus = ":pending, :defined, :assigned, :waiting, :activated"
+
+                # add running status in case these jobs also need to be reassigned
+                if reassign_running:
+                    jobstatus = f"{jobstatus}, :running, :starting"
+                    var_map[":running"] = "running"
+                    var_map[":starting"] = "starting"
+
+                # update the jobs
+                sql_jobs = """
+                       UPDATE ATLAS_PANDA.{0} set gshare=:gshare
+                       WHERE jeditaskid IN ({1})
+                       AND jobstatus IN ({2})
+                       """
+
+                for table in ["jobsactive4", "jobsdefined4"]:
+                    self.cur.execute(  # MI_J
+                        sql_jobs.format(table, jtid_bindings, jobstatus) + comment,
+                        var_map,
+                    )
+
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+
+            tmp_log.debug("done")
+            return 0, None
+
+        except Exception:
+            # roll back
+            self._rollback()
+            # dump error
+            self.dump_error_message(tmp_log)
+            return -1, None
+'''
+#: As the build spells it: the module does not repeat the name, so the class is not spelled (calls.spells); the
+#: prints' owner spells it.
+MI_OWNER = "reassignShare"
+MI_DECLARED = {
+    **DECLARED,
+    "JediTaskSpec": {"jediTaskID", "gshare"},
+    "JobSpec": {"PandaID", "jediTaskID", "gshare"},
+}
+
+
+def _reassign_terms() -> tuple[KeyFrom, KeyFrom, KeyFrom]:
+    """reassignShare's IN lists as pin s' build records them (x57s): its SELECT's over the parameter's shards, and
+    the task and jobs UPDATEs' over the SELECT's rows."""
+    owner = f"{FILE}::{MI_OWNER}"
+    selected = _line(REASSIGN, "MI_S")
+    read = KeyFrom(
+        owner=owner,
+        file=FILE,
+        statement=selected,
+        table="JEDI_Tasks",
+        term="jediTaskID IN (:jtid__in)",
+        each_element=True,
+        reads=True,
+        sources=[KeySource(kind="parameter", line=_line(REASSIGN, "MI_F1"), name="jedi_task_ids", paths=["[*]"])],
+    )
+
+    def update(attr: str, table: str, ran: str, same: bool) -> KeyFrom:
+        return KeyFrom(
+            owner=owner,
+            file=FILE,
+            statement=_line(REASSIGN, ran),
+            table=table,
+            term="jeditaskid IN (:jtid__in)",
+            each_element=True,
+            writes={attr: [_line(REASSIGN, "MI_A")]},
+            sources=[
+                KeySource(
+                    kind="rows",
+                    line=_line(REASSIGN, "MI_F2"),
+                    name=f"panda:{owner}@{selected}",
+                    paths=["()"],
+                    column="jedi_tasks.jeditaskid",
+                    same_rows=same,
+                    site_line=selected,
+                    site_owner=owner,
+                )
+            ],
+        )
+
+    return (
+        read,
+        update("JediTaskSpec.gshare", "jedi_tasks", "MI_T", True),
+        update("JobSpec.gshare", "jobsactive4", "MI_J", False),
+    )
+
+
+def test_a_printed_list_whose_elements_fill_the_statement_s_in_list_names_its_rows(tmp_path: Path) -> None:
+    """reassignShare prints ``jedi_task_ids`` first (walk w18: on every route before the jobs UPDATE, and a written
+    job's task is always in it).  Its task and jobs UPDATEs' ``jeditaskid IN`` are filled from the rows of its
+    SELECT, whose ``jediTaskID IN`` is filled from the parameter's shards: the list the print holds, nothing between
+    changing it -- ``create_shards`` reads it -- names the rows, part ``element``.  Without the corpus's calls that
+    is not shown.  The arm's line fills both UPDATEs, as the build keeps them: the jobs UPDATE's term reads for the
+    task's gshare too, the same list."""
+    for subject, column in (
+        ("JediTaskSpec.gshare", "JediTaskSpec.jediTaskID"),
+        ("JobSpec.gshare", "JobSpec.jediTaskID"),
+    ):
+        for with_calls, row, why in ((True, MUST_ROW_WRITTEN, ""), (False, "", mustprints.WHY_KEY_UNSHOWN)):
+            fragment = _build(
+                tmp_path,
+                REASSIGN,
+                (MI_OWNER, "MI_A"),
+                subject=subject,
+                key_froms=_reassign_terms(),
+                declared=MI_DECLARED,
+                with_calls=with_calls,
+            )
+            branch = _branch(fragment, "MI_A")
+            assert branch.must_prints == [_line(REASSIGN, "MI_P")], branch.must_hole
+            assert [(n.line, n.expression, n.column, n.row, n.why, n.part) for n in branch.must_names or []] == [
+                (_line(REASSIGN, "MI_P"), "jedi_task_ids", column, row, why, MUST_PART_ELEMENT)
+            ], (subject, with_calls)
+
+
+IN_LISTS = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def ack(self, command_ids):
+    tmp_log = LogWrapper(_logger, "<ack>")
+    tmp_log.debug(f"ack {command_ids}")  # AP
+    var_map = {":acknowledged": "acknowledged"}  # AA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # AF
+    self.cur.execute(SQL, var_map)  # AX
+    tmp_log.debug(f"acked {command_ids}")  # AD
+
+
+def get(self, harvester_id):
+    tmp_log = LogWrapper(_logger, "<get>")
+    self.cur.execute(SQL, {":harvester_id": harvester_id})  # GS
+    entries = self.cur.fetchall()
+    command_ids = []
+    for entry in entries:
+        command_ids.append(entry[0])  # GH
+    tmp_log.debug(f"command_ids {command_ids}")  # GP
+    var_map = {":retrieved": "retrieved"}  # GA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # GF
+    self.cur.execute(SQL, var_map)  # GX
+
+
+def grown(self, command_ids, extra):
+    tmp_log = LogWrapper(_logger, "<grown>")
+    tmp_log.debug(f"ack {command_ids}")  # NP
+    command_ids.append(extra)
+    var_map = {":acknowledged": "acknowledged"}  # NA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # NF
+    self.cur.execute(SQL, var_map)  # NX
+
+
+def rebound(self, command_ids, others):
+    tmp_log = LogWrapper(_logger, "<rebound>")
+    tmp_log.debug(f"ack {command_ids}")  # RP
+    command_ids = others
+    var_map = {":acknowledged": "acknowledged"}  # RA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # RF
+    self.cur.execute(SQL, var_map)  # RX
+
+
+def other(self, names):
+    tmp_log = LogWrapper(_logger, "<other>")
+    tmp_log.debug(f"names {names}")  # OP
+    var_map = {}
+    for i, name in enumerate(names):
+        var_map[f":n{i}"] = name  # OF1
+    self.cur.execute(SQL, var_map)  # OS
+    res = self.cur.fetchall()
+    var_map = {":acknowledged": "acknowledged"}  # OA
+    for i, (command_id,) in enumerate(res):
+        var_map[f":command_id{i}"] = command_id  # OF2
+    self.cur.execute(SQL, var_map)  # OX
+
+
+def again(self, command_ids):
+    tmp_log = LogWrapper(_logger, "<again>")
+    tmp_log.debug(f"ids {command_ids}")  # QP
+    self.cur.execute(SQL, {})  # QS
+    res = self.cur.fetchall()
+    var_map = {":acknowledged": "acknowledged"}  # QA
+    for i, (command_id,) in enumerate(res):
+        var_map[f":command_id{i}"] = command_id  # QF
+    self.cur.execute(SQL, var_map)  # QX
+
+
+def marked(self, command_ids):
+    tmp_log = LogWrapper(_logger, f"<ids={command_ids}>")
+    tmp_log.debug("ack")  # MP
+    var_map = {":acknowledged": "acknowledged"}  # MA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # MF
+    self.cur.execute(SQL, var_map)  # MX
+"""
+
+
+def _in_term(owner: str, ran: str, arm: str, source: KeySource, term: str = "command_id IN (:command_id__in)") -> KeyFrom:
+    """An IN list of HARVESTER_COMMANDS run by *owner* at *ran*: a write of the status at *arm*, or, with no arm, a
+    read."""
+    return KeyFrom(
+        owner=f"{FILE}::{owner}",
+        file=FILE,
+        statement=_line(IN_LISTS, ran),
+        table="HARVESTER_COMMANDS",
+        term=term,
+        each_element=True,
+        reads=not arm,
+        writes={"HARVESTER_COMMANDS.status": [_line(IN_LISTS, arm)]} if arm else {},
+        sources=[source],
+    )
+
+
+def test_an_in_list_s_key_is_the_list_its_elements_are_taken_from_unchanged_since_the_print(tmp_path: Path) -> None:
+    """ackCommands' and getCommands' shapes: a printed parameter whose elements fill the IN list, and a printed list
+    the rows' ids are appended to, name the rows (part ``element``).  Appended to or bound again between the print
+    and the fill, the list is said with why.  A read whose IN list is on another column, or is filled from its own
+    rows, gives the rows no list: no key.  A mark holding the list, and a print after the run, are not read for
+    it."""
+
+    def parameter(owner: str, filled: str, name: str = "command_ids") -> KeySource:
+        return KeySource(kind="parameter", line=_line(IN_LISTS, filled), name=name, paths=["()"])
+
+    def rows(owner: str, filled: str, read: str, **more) -> KeySource:
+        return KeySource(
+            kind="rows",
+            line=_line(IN_LISTS, filled),
+            name=f"panda:{FILE}::{owner}@{_line(IN_LISTS, read)}",
+            paths=["[*]"],
+            site_line=_line(IN_LISTS, read),
+            site_owner=f"{FILE}::{owner}",
+            **more,
+        )
+
+    key_froms = (
+        _in_term("ack", "AX", "AA", parameter("ack", "AF")),
+        _in_term("get", "GX", "GA", rows("get", "GF", "GS", column_unread="no item", through_hand_ons=[_line(IN_LISTS, "GH")])),
+        _in_term("grown", "NX", "NA", parameter("grown", "NF")),
+        _in_term("rebound", "RX", "RA", parameter("rebound", "RF")),
+        _in_term("other", "OS", "", parameter("other", "OF1", "names"), term="name IN (:n__in)"),
+        _in_term("other", "OX", "OA", rows("other", "OF2", "OS", column="harvester_commands.command_id")),
+        # A read whose own rows fill its IN list: met again on the way.
+        _in_term("again", "QS", "", rows("again", "QF", "QS", column="harvester_commands.command_id")),
+        _in_term("again", "QX", "QA", rows("again", "QF", "QS", column="harvester_commands.command_id")),
+        _in_term("marked", "MX", "MA", parameter("marked", "MF")),
+    )
+    fragment = _build(
+        tmp_path,
+        IN_LISTS,
+        ("ack", "AA"),
+        ("get", "GA"),
+        ("grown", "NA"),
+        ("rebound", "RA"),
+        ("other", "OA"),
+        ("again", "QA"),
+        ("marked", "MA"),
+        subject="HARVESTER_COMMANDS.status",
+        key_froms=key_froms,
+        with_calls=True,
+    )
+    column = "HARVESTER_COMMANDS.command_id"
+    said = {
+        marker: [(n.line, n.expression, n.column, n.row, n.why, n.part) for n in branch.must_names]
+        for marker in ("AA", "GA", "NA", "RA", "MA")
+        for branch in [_branch(fragment, marker)]
+        if branch.must_names is not None
+    }
+    unshown = ("", mustprints.WHY_KEY_UNSHOWN, MUST_PART_ELEMENT)
+    assert said == {
+        "AA": [(_line(IN_LISTS, "AP"), "command_ids", column, MUST_ROW_WRITTEN, "", MUST_PART_ELEMENT)],
+        "GA": [(_line(IN_LISTS, "GP"), "command_ids", column, MUST_ROW_WRITTEN, "", MUST_PART_ELEMENT)],
+        "NA": [(_line(IN_LISTS, "NP"), "command_ids", column, *unshown)],
+        "RA": [(_line(IN_LISTS, "RP"), "command_ids", column, *unshown)],
+        "MA": [],
+    }
+    assert _branch(fragment, "OA").must_hole == _branch(fragment, "QA").must_hole == mustprints.NAMES_NO_KEY
+    after = _branch(fragment, "AA").after_prints
+    assert after is not None and [one.line for one in after] == [_line(IN_LISTS, "AD")]
+    assert after[0].names == []

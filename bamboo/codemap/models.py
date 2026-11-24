@@ -423,10 +423,12 @@ class PreconditionBind(BaseModel):
 
 #: :attr:`MustName.row` for a hole holding a column of the row the arm writes.
 MUST_ROW_WRITTEN = "written"
-#: :attr:`MustName.part`: a hole of the message, of the logger's mark, or an entry of a printed bind map.
+#: :attr:`MustName.part`: a hole of the message, of the logger's mark, an entry of a printed bind map, or a list
+#: the message prints whose elements fill an ``IN`` list.
 MUST_PART_MESSAGE = "message"
 MUST_PART_MARK = "mark"
 MUST_PART_BIND = "bind"
+MUST_PART_ELEMENT = "element"
 
 
 class MustName(BaseModel):
@@ -465,7 +467,10 @@ class MustName(BaseModel):
             f":attr:`PrintRow.capture`); {MUST_PART_MARK!r}, a hole of the logger's mark, taken where the logger is "
             f"made (:attr:`PrintRow.prefix_capture`) -- ``create_tagged_logger(comment, f\"PandaID={{tmp_id}}\")``; "
             f"{MUST_PART_BIND!r}, the entry *bind* of a printed map: the bind map the statement runs with, or "
-            "another map the print's record reads (:attr:`SkeletonHole.entries`)."
+            f"another map the print's record reads (:attr:`SkeletonHole.entries`); {MUST_PART_ELEMENT!r}, a hole of "
+            "the message printing a list whose elements fill the statement's ``IN`` list -- the written row's column "
+            "is one of them, among others it may not write: ``Start reassigning {jedi_task_ids}`` before "
+            "``UPDATE ... WHERE jeditaskid IN (...)``."
         ),
     )
     bind: str = Field(
