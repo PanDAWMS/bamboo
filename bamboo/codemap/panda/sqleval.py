@@ -1332,6 +1332,140 @@ def _expression_nodes(node: ast.AST):
         stack.extend(ast.iter_child_nodes(here))
 
 
+class DeferredCall(ast.Call):
+    """The call a stored statement is read as run by (:attr:`Execution.deferred`): ``execute(S, V)`` for each map a
+    store holds or later appends, ``executemany(S, Vs)`` for a list of them named, at the store's -- or the
+    append's -- place, its parent the statement that stores; *args* are the store's own nodes.  Not in the tree: no
+    walk of the function meets it.  *mapping* and *key* say where: ``extracted_sqls`` and ``"job"``."""
+
+    mapping: str = ""
+    key: object = None
+
+
+def deferred_calls(func: ast.AST) -> list[tuple[DeferredCall, str]]:
+    """Each statement *func* stores with its binds to be run later, as the call it is read as run by, and the
+    mapping and key as spelled (:attr:`Execution.deferred`).
+
+    The corpus's one form: a mapping's item ``{"sql": S, "vars": V}`` -- stored by ``M[K] = {...}``, or by
+    ``M.setdefault(K, {..., "vars": []})`` with ``M[K]["vars"].append(E)`` for each map (``recordStatusChange``'s
+    ``state_change``).  A list display of maps is one run per map; a name, an ``executemany`` of the list it holds.
+    Kept on *func*, so every reading meets the same nodes.
+    """
+    held = getattr(func, "_deferred_calls", None)
+    if held is not None:
+        return list(held)
+    found: list[tuple[DeferredCall, str]] = []
+    stored: dict[tuple[str, object], ast.expr] = {}
+    appends: list[tuple[str, object, ast.Call]] = []
+    statements = statement_map(func)
+    for node in sorted(_own_nodes(func), key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
+        item = _stored_item(node)
+        if item is not None:
+            mapping, key, text, maps, at = item
+            stored[(mapping, key)] = text
+            spelled = f"{mapping}[{key!r}]"
+            if isinstance(maps, ast.List):
+                found.extend(
+                    (_deferred(at, "execute", text, one, statements, mapping, key), spelled) for one in maps.elts
+                )
+            elif isinstance(maps, ast.Name):
+                found.append((_deferred(at, "executemany", text, maps, statements, mapping, key), spelled))
+            continue
+        appended = _appended_map(node)
+        if appended is not None:
+            appends.append(appended)
+    for mapping, key, call in appends:
+        held_text = stored.get((mapping, key))
+        if held_text is not None:
+            found.append(
+                (_deferred(call, "execute", held_text, call.args[0], statements, mapping, key), f"{mapping}[{key!r}]")
+            )
+    try:
+        func._deferred_calls = found  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+    return list(found)
+
+
+def _stored_item(node: ast.AST) -> Optional[tuple[str, object, ast.expr, ast.expr, ast.AST]]:
+    """``(mapping, key, statement, maps, place)`` where *node* stores a ``{"sql": ..., "vars": ...}`` item."""
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and isinstance(target.slice, ast.Constant)
+        ):
+            parts = _sql_and_vars(node.value)
+            if parts is not None:
+                return target.value.id, target.slice.value, parts[0], parts[1], node.value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "setdefault"
+        and isinstance(node.func.value, ast.Name)
+        and len(node.args) == 2
+        and isinstance(node.args[0], ast.Constant)
+    ):
+        parts = _sql_and_vars(node.args[1])
+        if parts is not None:
+            return node.func.value.id, node.args[0].value, parts[0], parts[1], node.args[1]
+    return None
+
+
+def _sql_and_vars(node: ast.AST) -> Optional[tuple[ast.expr, ast.expr]]:
+    if not isinstance(node, ast.Dict) or len(node.keys) != 2:
+        return None
+    parts = {key.value: value for key, value in zip(node.keys, node.values, strict=True) if isinstance(key, ast.Constant)}
+    if set(parts) != {"sql", "vars"}:
+        return None
+    return parts["sql"], parts["vars"]
+
+
+def _appended_map(node: ast.AST) -> Optional[tuple[str, object, ast.Call]]:
+    """``(mapping, key, call)`` where *node* is ``M[K]["vars"].append(E)``."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and len(node.args) == 1
+        and isinstance(vars_item := node.func.value, ast.Subscript)
+        and isinstance(vars_item.slice, ast.Constant)
+        and vars_item.slice.value == "vars"
+        and isinstance(entry := vars_item.value, ast.Subscript)
+        and isinstance(entry.value, ast.Name)
+        and isinstance(entry.slice, ast.Constant)
+    ):
+        return None
+    return entry.value.id, entry.slice.value, node
+
+
+def _deferred(
+    place: ast.AST,
+    runner: str,
+    text: ast.expr,
+    binds: ast.expr,
+    statements: dict[int, ast.AST],
+    mapping: str,
+    key: object,
+) -> DeferredCall:
+    """A :class:`DeferredCall` ``<stored>.runner(text, binds)`` at *place*, its parent the statement holding it, the
+    statement stored in *mapping* at *key*."""
+    call = DeferredCall(
+        func=ast.Attribute(value=ast.Name(id="<stored>", ctx=ast.Load()), attr=runner, ctx=ast.Load()),
+        args=[text, binds],
+        keywords=[],
+    )
+    ast.copy_location(call, place)
+    call.end_lineno = getattr(place, "end_lineno", call.lineno)
+    call.end_col_offset = getattr(place, "end_col_offset", call.col_offset)
+    call.func.lineno = call.func.end_lineno = call.lineno  # type: ignore[attr-defined]
+    call.func.col_offset = call.func.end_col_offset = call.col_offset  # type: ignore[attr-defined]
+    call.parent = statements.get(id(place), place)  # type: ignore[attr-defined]
+    call.mapping, call.key = mapping, key
+    return call
+
+
 def runner_calls(func: ast.AST) -> list[ast.Call]:
     return [
         node
@@ -1341,6 +1475,12 @@ def runner_calls(func: ast.AST) -> list[ast.Call]:
         and node.func.attr in _RUNNERS
         and node.args
     ]
+
+
+def statement_calls(func: ast.AST) -> list[ast.Call]:
+    """The calls a reading records statement texts at: the runner calls of *func*, and the calls its statements
+    stored to run later are read as run by (:func:`deferred_calls`)."""
+    return [*runner_calls(func), *(call for call, _spelled in deferred_calls(func))]
 
 
 #: How a piece of statement text reads, and a log line does not: a verb in capitals anywhere; a statement that
@@ -1399,7 +1539,7 @@ def _built_names(func: ast.AST) -> frozenset:
     ``sql_exe = (sql_jt + comment) % table``, ``for sql, var_map in [(sql_defined, {}), ...]``."""
     found: set = {
         n.id
-        for call in runner_calls(func)
+        for call in statement_calls(func)
         for n in walk(call.args[0])
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
     }
@@ -2054,6 +2194,7 @@ class Ref:
             "joined_all": 0,
             "work": 0,
         }
+        self._deferred: list = []
         if mode == "return":
             returns = [n for n in _own_nodes(func) if isinstance(n, ast.Return)]
             self.runners: list = []
@@ -2076,10 +2217,12 @@ class Ref:
         else:
             self.runners = [
                 call
-                for call in runner_calls(func)
+                for call in statement_calls(func)
                 if line is None or call.lineno == line
             ]
-            self._targets = {id(call) for call in self.runners}
+            # A stored statement's call is in no tree: the reading meets its text, a node of the storing statement.
+            self._deferred = [call for call in self.runners if isinstance(call, DeferredCall)]
+            self._targets = {id(call) for call in self.runners} | {id(call.args[0]) for call in self._deferred}
             self._last_target = max((call.lineno for call in self.runners), default=0)
             seeds = [call.args[0] for call in self.runners]
         self._loop_names: dict[int | tuple, frozenset] = {}
@@ -2981,6 +3124,9 @@ class Ref:
             and here.func.attr in _RUNNERS
             and here.args
         ]
+        if self._deferred:
+            met = {id(here) for here in _expression_nodes(node)}
+            calls += [call for call in self._deferred if id(call.args[0]) in met]
         for call in calls:
             line = call.lineno
             if self.line is not None and line != self.line:
@@ -6286,7 +6432,7 @@ class Reading:
         lines = (
             [line]
             if line is not None
-            else sorted({call.lineno for call in runner_calls(func)})
+            else sorted({call.lineno for call in statement_calls(func)})
         )
         whole = (
             Ref(

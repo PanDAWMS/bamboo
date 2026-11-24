@@ -5225,6 +5225,14 @@ class KeyFrom(BaseModel):
             "line its fields reach the use on (the call, the statement, the return), else the first assignment's."
         ),
     )
+    deferred: str = Field(
+        default="",
+        description=(
+            "Where the statement is stored with its binds to be run later, the mapping and key as spelled "
+            "(``extracted_sqls['job']``; :attr:`bamboo.codemap.panda.sql.Execution.deferred`): it runs where the "
+            "caller handed the mapping runs what it holds, not at *statement*; empty for a statement run there."
+        ),
+    )
     table: str = Field(
         default="", description="The table written, or read (*reads*); empty for an object no write persists."
     )
@@ -10276,6 +10284,14 @@ class ReachNode(BaseNode):
     database: list[int] = Field(
         default_factory=list,
         description="The lines of the calls that are the database: a statement the map reads at that call, or the driver.",
+    )
+    runs_stored: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *database*, the lines of the runner calls that run what the function's callees stored to run later "
+            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`): bulk_insert_new_jobs' 3732, which runs each "
+            "``insertNewJob``'s ``extracted_sqls`` -- not 3679, which runs a statement of its own.  Empty elsewhere."
+        ),
     )
     holes: list[ReachHole] = Field(default_factory=list)
     settled: dict[str, int] = Field(

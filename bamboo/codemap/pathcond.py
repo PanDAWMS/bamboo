@@ -3605,7 +3605,7 @@ def passed_on_every_way(
     passed) --, at one of *stops* (as :func:`flag_values` stops), at a ``return`` or ``raise`` the walk goes nowhere
     from, or at the function's end; *start* reached again goes on as from *start*.  A statement raises only where the
     walk's graph says so: a ``raise``, and each statement of a ``try`` body into its handlers -- a walk where any call
-    may raise out of the function would pass nothing on every way.  None where no way is over."""
+    may raise out of the function would pass nothing on every way.  Empty where no way is over."""
     _tests, taken, nodes = _flag_walk(func, start, values, known, (*stops, *ends), tracked, built)
     over = {id(one) for one in (*ends, *stops) if id(one) in nodes and id(one) != id(start)}
     end = id(_FLAG_END)

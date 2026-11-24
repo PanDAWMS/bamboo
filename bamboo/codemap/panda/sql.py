@@ -1017,6 +1017,15 @@ class Execution(NamedTuple):
     one file and the build's say the same.
     """
 
+    deferred: str = ""
+    """Where the statement and its binds are stored to be run later, the mapping and key as spelled; empty for a run.
+
+    ``insertNewJob`` under ``bulk_insert_new_jobs`` runs nothing: it stores ``extracted_sqls["job"] = {"sql": sql1 +
+    comment, "vars": [job.valuesMap(useSeq=False)]}``, and its caller runs every stored statement with
+    ``executemany`` (3732).  The store is read as a run of that text with that map (:func:`sqleval.deferred_calls`), its
+    call a :class:`sqleval.DeferredCall` standing where the store is: what it writes, and the row it names, are a run's.
+    """
+
     @property
     def run_at(self) -> tuple[ast.Call, ...]:
         """The calls to read this run's binds at -- :attr:`calls`, or its own."""
@@ -4122,10 +4131,13 @@ def _executions_read(
     found: list[Execution] = []
     skips: list[Skip] = []
     names = runners()
-    for node in _own_walk(func):
+    stored = sqleval.deferred_calls(func)
+    deferred = {id(call): spelled for call, spelled in stored}
+    candidates = [*_own_walk(func), *(call for call, _spelled in stored)]
+    for node in candidates:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        if node.func.attr not in names:
+        if node.func.attr not in names and id(node) not in deferred:
             continue
         forwarded = node.func.attr not in _CURSOR
         if _AT_CALL and ruled_out(node):
@@ -4177,6 +4189,7 @@ def _executions_read(
                     pieces=run.pieces,
                     holes=run.holes,
                     unread_columns=_column_stops(read_as, line, unresolved),
+                    deferred=deferred.get(id(node), ""),
                 )
             )
     # A stop is on the statement, so a table no column of which one build reads
@@ -4207,10 +4220,12 @@ def _executions_read(
     ]
     together: dict[tuple, dict[ast.Call, None]] = {}
     for execution in found:
-        together.setdefault((execution.variable, execution.sql, execution.varmap, execution.window), {})[execution.call] = None
+        together.setdefault(
+            (execution.variable, execution.sql, execution.varmap, execution.window, execution.deferred), {}
+        )[execution.call] = None
     return (
         [
-            run._replace(calls=tuple(together[(run.variable, run.sql, run.varmap, run.window)]))
+            run._replace(calls=tuple(together[(run.variable, run.sql, run.varmap, run.window, run.deferred)]))
             for run in found
         ],
         skips,

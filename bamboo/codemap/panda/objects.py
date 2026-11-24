@@ -84,18 +84,19 @@ reset of its changed attributes (``resetChangedAttr``, ``resetChangedList``)
 is read with them, not as an assignment, and :func:`order.attach` reads the
 order of each function's lines and what its resets clear.
 
-A statement a function defers -- puts into a container it was handed,
-``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` or
-``extracted_sqls.setdefault(key, {"sql": ..., "vars": []})``, on one side
-of an ``if`` whose other side runs the same text itself (``ast.dump``
-equal) -- is that run made at the put as well: the run's writes take the
-put's line (:func:`_deferred_runs`).  Its values are the run's; the put's
-own are not compared (the corpus's ten hand the same).  A runner call
-whose statement is not read and is an element of a container, no text the
-function builds (:func:`_drawn`), is the database where
-:func:`bamboo.codemap.objects.follow` carries its statement to where a
-callee defers one: ``bulk_insert_new_jobs`` runs, after all its jobs, what
-each ``insertNewJob`` put (:data:`RUNS_DEFERRED`).  The
+A statement a function stores with its binds to run later -- puts into a
+container, ``extracted_sqls["job"] = {"sql": sql1 + comment, "vars":
+[...]}`` or ``extracted_sqls.setdefault(key, {"sql": ..., "vars": []})``
+with each map appended -- is a run of its own at the put, or at each
+append (:attr:`sql.Execution.deferred`): its writes are read at that line
+with the maps it stores, as a run's at its calls, and where they are a
+write another run of the function makes too, they are that write, at both
+lines.  A runner call whose statement is not read and is an element of a
+container, no text the function builds (:func:`_drawn`), is the database
+where :func:`bamboo.codemap.objects.follow` carries its statement to where
+a callee stores one in a container it was handed (:func:`_puts`):
+``bulk_insert_new_jobs`` runs, after all its jobs, what each
+``insertNewJob`` put (:data:`RUNS_DEFERRED`).  The
 statement runs there, later than the put: after the writes the function
 makes after the put.  Read once every function's records are -- follow
 needs them --, so the readers before :func:`attach` (the crossings, the key
@@ -126,7 +127,7 @@ from bamboo.codemap.models import (
     WrittenValue,
 )
 from bamboo.codemap.objects import RETURN, ObjectReach, _under, follow, table_classes
-from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqltext
+from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqleval, sqltext
 from bamboo.codemap.panda.recognizers import progress
 
 
@@ -233,87 +234,22 @@ def attach(
 RUNS_DEFERRED = "runner_runs_callees_sql"
 
 
-class _Deferred(NamedTuple):
-    """A statement a function puts into a container it was handed in place of running it (:func:`_deferred_runs`):
-    the put's line, the line of the function's own run of the same text, and where in the container the text is
-    put -- ``extracted_sqls['job']['sql']``."""
-
-    put: int
-    run: int
-    text_at: str
-
-
-def _deferred_runs(func: ast.AST) -> list[_Deferred]:
-    """The statements *func* defers: a dict literal put into a container one of its parameters names and it never
-    binds again -- ``P[k] = {...}``, ``P.setdefault(k, {...})`` -- holding, at a literal key, the statement a runner
-    call on the other side of an ``if`` holding the put runs (``ast.dump`` equal)."""
-    runners = sql.runners()
+def _puts(func: ast.AST) -> list[str]:
+    """Where *func* stores a statement's text in a container it was handed -- one of its parameters, never bound
+    again --: ``extracted_sqls['job']['sql']`` for ``extracted_sqls["job"] = {"sql": ...}``, its stored runs'
+    (:func:`sqleval.deferred_calls`).  A container the function made is run by itself, if at all: no caller's."""
     handed = frozenset(
         name
         for name in _local_names(func)
         if is_parameter(func, name) and not C._rebinds(func, name)
     )
-    found: set[_Deferred] = set()
-    for node in C.own_nodes(func):
-        if not isinstance(node, ast.If):
-            continue
-        for side, other in ((node.body, node.orelse), (node.orelse, node.body)):
-            runs = [
-                one
-                for one in _side_nodes(other)
-                if isinstance(one, ast.Call)
-                and isinstance(one.func, ast.Attribute)
-                and one.func.attr in runners
-                and one.args
-            ]
-            for one in _side_nodes(side) if runs else ():
-                for text_at, text in _put_texts(one, handed):
-                    found.update(
-                        _Deferred(one.lineno, run.lineno, text_at)  # type: ignore[attr-defined]
-                        for run in runs
-                        if ast.dump(run.args[0]) == ast.dump(text)
-                    )
-    return sorted(found)
-
-
-def _side_nodes(statements: list[ast.stmt]):
-    """Every node of one side of an ``if``; a nested function or class runs elsewhere."""
-    for statement in statements:
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        yield statement
-        yield from C.own_nodes(statement)
-
-
-def _put_texts(node: ast.AST, handed: frozenset[str]) -> list[tuple[str, ast.expr]]:
-    """Each value of a dict literal *node* puts into a container one of *handed* names, with where it is put:
-    ``("P['k']['sql']", <sql1 + comment>)`` of ``P["k"] = {"sql": sql1 + comment}`` or ``P.setdefault("k",
-    {"sql": ...})``; none for any other node."""
-    base: Optional[str] = None
-    literal: Optional[ast.expr] = None
-    if (
-        isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Subscript)
-    ):
-        base, literal = _path(node.targets[0], handed, store=True), node.value
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "setdefault"
-        and len(node.args) == 2
-    ):
-        held = _path(node.func.value, handed)
-        if held is not None:
-            base = held + _subscript(node.args[0], store=True)
-        literal = node.args[1]
-    if base is None or not isinstance(literal, ast.Dict):
-        return []
-    return [
-        (base + _key(key), value)
-        for key, value in zip(literal.keys, literal.values, strict=True)
-        if key is not None
-    ]
+    return sorted(
+        {
+            call.mapping + (_named(call.key) if isinstance(call.key, str) else "[]") + _named("sql")
+            for call, _spelled in sqleval.deferred_calls(func)
+            if call.mapping in handed
+        }
+    )
 
 
 def _run_deferred(
@@ -329,7 +265,7 @@ def _run_deferred(
     A call plugin's leaves left a hole because its statement is not read
     (:data:`reach.HOLE_STATEMENT_NOT_READ`), and whose statement is an
     element of a container, no text the function builds (:func:`_drawn`),
-    runs what its callees defer (:func:`_deferred_runs`) where follow
+    runs what its callees store (:func:`_puts`) where follow
     carries its statement -- both
     ways, as it carries any object -- to where one of them puts a deferred
     statement's text: ``bulk_insert_new_jobs``'s ``executemany(sql, ...)``
@@ -343,7 +279,7 @@ def _run_deferred(
     """
     deferred: dict[str, list[str]] = {}
     for owner, func in functions.items():
-        held = sorted({one.text_at for one in _deferred_runs(func)})
+        held = _puts(func)
         if held:
             deferred[owner] = held
     if not deferred:
@@ -385,6 +321,7 @@ def _run_deferred(
             )
         ]
         row.database = sorted({*row.database, *shut})
+        row.runs_stored = sorted({*row.runs_stored, *shut})
         row.settled[RUNS_DEFERRED] = row.settled.get(RUNS_DEFERRED, 0) + len(running)
         row.assigns, row.bindings, row.call_bindings, resets[owner] = reader.read(
             files[owner], func, row
@@ -510,9 +447,12 @@ class _Reader:
         over one query's tasks and again in a loop over another's, and the
         write named both loops' tasks as the row of each.
 
-        A statement the function defers (:func:`_deferred_runs`) is its own
-        run of the same text made at the put as well: that run's writes take
-        the put's line.
+        A statement the function stores to run later (:attr:`sql.Execution.deferred`) is a run at the
+        put, or at each append, its writes read there with the maps it stores.  Equal writes are one, at both
+        lines, as one run's calls' are: insertNewJob's ``execute(sql1 + comment, varMap)`` at 3200 and its store
+        of the same text and map at 3202, on the two sides of ``if no_late_bulk_exec:``, make one write of the
+        job at [3200, 3202] -- a dedup of equal writes, not a pairing of the two; a stored write equal to none
+        is a write of its own.
         """
         names = _local_names(func)
         versions = _Versions(func, names)
@@ -521,6 +461,7 @@ class _Reader:
             runs = sql.executions(func)  # type: ignore[arg-type]
         except Exception:  # noqa: BLE001 -- the reach row has the hole
             return found
+        stored: list[DbWrite] = []
         for run in runs:
             alike: dict[str, DbWrite] = {}
             for call in run.run_at:
@@ -532,16 +473,20 @@ class _Reader:
                         alike[same].lines = sorted({*alike[same].lines, *one.lines})
                     else:
                         alike[same] = one
-            found.extend(alike.values())
+            (stored if run.deferred else found).extend(alike.values())
         # One statement read in several variants of its text says the same write more than once.
         unique: dict[str, DbWrite] = {}
         for one in found:
             unique.setdefault(one.model_dump_json(), one)
-        deferred = _deferred_runs(func) if unique else []
-        for one in unique.values():
-            puts = {put.put for put in deferred if put.run in one.lines}
-            if puts:
-                one.lines = sorted({*one.lines, *puts})
+        # A stored run's write that another run of the function makes too is that write, at the put's line as well.
+        by_values = {one.model_dump_json(exclude={"lines"}): one for one in unique.values()}
+        for one in stored:
+            held = by_values.get(one.model_dump_json(exclude={"lines"}))
+            if held is not None:
+                held.lines = sorted({*held.lines, *one.lines})
+            else:
+                unique.setdefault(one.model_dump_json(), one)
+                by_values[one.model_dump_json(exclude={"lines"})] = one
         return list(unique.values())
 
     def _run_writes(

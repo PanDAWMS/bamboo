@@ -22,6 +22,11 @@ stopped.
 **Not a rewrite.**  :attr:`Branch.rewrites` are the writes that may replace the arm's value after it; a save carries
 the value to the row.  A reader of rewrites reads each as a replacement, so the saves are not among them.
 
+**A stored statement.**  A write its function stores with its binds to run later -- ``insertNewJob``'s
+``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` at 3202 -- is a save at the put
+(:attr:`RowSave.deferred`), and names the runner calls that run it (:attr:`RowSave.run_by`):
+``bulk_insert_new_jobs``' ``executemany`` at 3732, read from the reach record.
+
 **Read, not stored.**  Both records are in the dump already; joining them at build time would store each hop's writes
 once per arm.  Which of several saves a run takes (``Setupper.update_jobs`` by the job's status) is not read: the
 reader chooses by the run's records.
@@ -68,6 +73,14 @@ class RowSave:
     #: A hop's: the constants *via* hands rule the write itself out (:attr:`KeptWrite.ruled_out`):
     #: ``insertNewJob``'s write under ``if no_late_bulk_exec:`` on ``bulk_insert_new_jobs``' way.
     ruled_out: bool = False
+    #: Where the write's function stores the statement to run later, the mapping and key as spelled
+    #: (:attr:`KeyFrom.deferred`): ``extracted_sqls['job']``; empty for a statement run at *statement*.
+    deferred: str = ""
+    #: A stored statement's: each runner call that runs what its callees stored (:attr:`ReachNode.runs_stored`) and
+    #: whose function reaches *owner* through its calls, as ``file:line owner`` --
+    #: ``.../job_complex_module.py:3732 JobComplexModule.bulk_insert_new_jobs``.  Empty, the save made all the same,
+    #: where none is found.
+    run_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -84,6 +97,41 @@ class SaveOpen:
 
 
 _INDEX: dict[int, tuple[Any, dict, dict]] = {}
+_RUNNERS: dict[int, tuple[Any, dict[str, tuple[str, ...]]]] = {}
+
+#: How many calls :func:`_run_by` follows from a function running stored statements to the one storing them.
+_RUN_BY_HOPS = 6
+
+
+def _run_by(fragment: Any, owner: str) -> tuple[str, ...]:
+    """The runner calls that run what *owner* (a KeyFrom's spelling) stores (:attr:`RowSave.run_by`): each line of a
+    reach row's *runs_stored* whose function reaches *owner* through its calls, up to :data:`_RUN_BY_HOPS` of them."""
+    held = _RUNNERS.get(id(fragment))
+    if held is None or held[0] is not fragment:
+        rows = {row.owner: row for row in getattr(fragment, "reach_graph", None) or []}
+        reached: dict[str, list[str]] = {}
+        for row in rows.values():
+            if not getattr(row, "runs_stored", None):
+                continue
+            file = row.owner.partition("::")[0]
+            name = row.owner.partition("::")[2]
+            spelled = [f"{file}:{line} {name}" for line in row.runs_stored]
+            seen = {row.owner}
+            todo = [(row.owner, 0)]
+            while todo:
+                at, hops = todo.pop()
+                for call in rows[at].calls if at in rows else ():
+                    if call.to in seen or hops >= _RUN_BY_HOPS:
+                        continue
+                    seen.add(call.to)
+                    # By the other records' spelling of the function (:attr:`ReachNode.named_as`), a KeyFrom's.
+                    named = getattr(rows.get(call.to), "named_as", "") or call.to
+                    reached.setdefault(named, []).extend(spelled)
+                    todo.append((call.to, hops + 1))
+        held = (fragment, {key: tuple(sorted(set(value))) for key, value in reached.items()})
+        _RUNNERS.clear()
+        _RUNNERS[id(fragment)] = held
+    return held[1].get(owner, ())
 
 
 def _index(fragment: Any) -> tuple[dict, dict]:
@@ -107,6 +155,7 @@ def _index(fragment: Any) -> tuple[dict, dict]:
 
 
 def _save(
+    fragment: Any,
     kind: str,
     owner: str,
     statement: int,
@@ -120,6 +169,7 @@ def _save(
     """A save of *records*, one statement's: a record of a bind map (no object) takes the value it lists in *writes*
     as it is."""
     takes = {record.takes if record.object else TAKES_ALL for record in records}
+    deferred = next((record.deferred for record in records if record.deferred), "")
     return RowSave(
         kind=kind,
         owner=owner,
@@ -133,6 +183,8 @@ def _save(
         object=next((record.object for record in records if record.object), ""),
         ruled_out_at=ruled_out_at,
         ruled_out=ruled_out,
+        deferred=deferred,
+        run_by=_run_by(fragment, owner) if deferred else (),
     )
 
 
@@ -149,7 +201,7 @@ def row_saves(fragment: Any, subject: str, owner: str, line: int) -> tuple[list[
         if record.table:
             own.setdefault(record.statement, []).append(record)
     for statement, written in own.items():
-        saves[(SAVE_OWN, owner, statement)] = _save(SAVE_OWN, owner, statement, written, field)
+        saves[(SAVE_OWN, owner, statement)] = _save(fragment, SAVE_OWN, owner, statement, written, field)
     for record in records:
         if record.table:
             continue
@@ -170,6 +222,7 @@ def row_saves(fragment: Any, subject: str, owner: str, line: int) -> tuple[list[
                 named = True
                 via = tuple(hop.via)
                 saves[(SAVE_HOP, hop.owner, write.statement, via)] = _save(
+                    fragment,
                     SAVE_HOP,
                     hop.owner,
                     write.statement,

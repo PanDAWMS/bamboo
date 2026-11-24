@@ -458,10 +458,10 @@ def statement_stops(
     """
     owner = f"{rel_path}::{def_name(func)}"
     found: list[ReadingStop] = []
-    seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]]]] = set()
+    seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
     skipped: list[sql.Skip] = []
     for run in sql.executions(func, skipped):
-        key = (run.variable, run.sql, run.varmap, run.window)
+        key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
         if key in seen:
             continue
         seen.add(key)
@@ -527,6 +527,7 @@ def _key_froms(
                 keyed=mapping,
                 unread=KEY_NO_MAP,
                 each_element=bind.endswith(sqltext.IN_LIST_SUFFIX),
+                deferred=run.deferred,
             )
             record._binds = (func, rel_path, [])
             key_froms.append(record)
@@ -894,7 +895,13 @@ def _insert_from(
     record = keyed.get(name)
     if record is None:
         record = keyed[name] = KeyFrom(
-            owner=owner, file=rel_path, statement=run.call.lineno, table=table, term=term, object=obj
+            owner=owner,
+            file=rel_path,
+            statement=run.call.lineno,
+            table=table,
+            term=term,
+            object=obj,
+            deferred=run.deferred,
         )
         record._binds = (func, rel_path, [])
         record._insert = insert
@@ -1498,12 +1505,12 @@ def extract(
             # A method that runs one statement from two places yields the same
             # run twice.  Counting both would inflate the coverage denominator
             # with duplicates and make the slice look worse than it reads.
-            seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]]]] = set()
+            seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
             owner = f"{module.rel_path}::{def_name(func)}"
             skipped: list[sql.Skip] = []
             writing: Optional[_Writing] = None
             for run in sql.executions(func, skipped):
-                key = (run.variable, run.sql, run.varmap, run.window)
+                key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -5715,6 +5722,13 @@ def _own_calls(func: ast.AST) -> list[ast.Call]:
     return [node for node in own_nodes(func) if isinstance(node, ast.Call)]
 
 
+def _own_runs(func: ast.AST) -> list[ast.Call]:
+    """:func:`_own_calls`, and the calls *func*'s statements stored to run later are read as run by
+    (:func:`sqleval.deferred_calls`): where a statement's rows land in a run's binds, a stored statement is a run --
+    updateInputStatusJedi's ``extracted_sqls["jedi_input"]["vars"].append(varMap)``."""
+    return [*_own_calls(func), *(call for call, _spelled in sqleval.deferred_calls(func))]
+
+
 def _same(paths: _Paths) -> _Paths:
     return paths
 
@@ -7119,7 +7133,7 @@ class _Crossings:
             return
         self._entered.add(key)
         carry = self.reading.summary(target, given).carry or self.reading.carry(target, given)
-        for call in _own_calls(target.func):
+        for call in _own_runs(target.func):
             if self.reading.record.is_database(target.file, call) and carry.handed_any(call):
                 self.landings.append(
                     _Landing(target.file, target.func, call, tuple(self._way), _bind_holdings(carry, call))
