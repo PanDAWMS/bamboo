@@ -438,6 +438,26 @@ def _stop(stop: str, name: str = "", what: str = "", at: str = "") -> _Way:
     return _Way(_STOP, name=name, stop=stop, what=what, at=at)
 
 
+#: A name no function binds or tests: :meth:`_Reader._own_test_kept` asks whether a read runs at all with it.
+_NO_NAME = "<no name>"
+
+
+def _own_constant(way: _Way) -> Optional[tuple[Any]]:
+    """The constant *way* ends at, taken as the value itself -- no step, no path, nothing made of it on the way but a
+    copy or the same value as another type -- in a one-tuple; ``None`` for any other way."""
+    if (
+        way.kind != KEY_CONSTANT
+        or way.steps
+        or way.paths
+        or any(one.gives not in _SAME_VALUE for one in way.through)
+    ):
+        return None
+    try:
+        return (ast.literal_eval(way.name),)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
 def _own_level(change: _Change) -> _Change:
     """*change*, with the ways of the value it stores carrying no changes of their own: a record of a record,
     repeated at every level wherever the value is put -- but a container made empty, whose puts are all it holds
@@ -1698,6 +1718,9 @@ class _Reader:
         #: The ways of a call's return a caller's test of its status rules out where they are read
         #: (:meth:`_status_kept`), each (call, read, return) once, and the ones a constant status still reaches.
         self.status_ruled: dict[str, set] = collections.defaultdict(set)
+        #: The constant ways of a name a test of the name itself rules out where it is read (:meth:`_own_test_kept`),
+        #: each (read, constant's place) once, the ones it still reaches, and the reads no way reaches.
+        self.own_ruled: dict[str, set] = collections.defaultdict(set)
         self.constants = Constants(calls)
         self._statuses_at: dict[int, dict[str, Any]] = {}
         self._known_in: dict[int, dict[str, Any]] = {}
@@ -2706,13 +2729,15 @@ class _Reader:
         if any(one.kind == pathcond.BIND_WALRUS and not one.nested for one in pathcond.bindings(func, expr.id)):
             walrus = _walrus_before(expr.id, point, last)
             if walrus is not None:
-                return self._site_ways(expr, point, walrus, file, func, last, selves=selves)
+                return self._own_test_kept(
+                    expr.id, point, file, func, self._site_ways(expr, point, walrus, file, func, last, selves=selves)
+                )
         found: list[_Way] = []
         sites = pathcond.held_at(func, expr.id, point).sites  # type: ignore[arg-type]
         for site in sites:
             ways = self._site_ways(expr, point, site, file, func, last, selves=selves)
             found += _chosen(ways, file, site) if len(sites) > 1 else ways
-        return found
+        return self._own_test_kept(expr.id, point, file, func, found)
 
     def _closure(self, expr: ast.Name, file: str, outer: ast.AST) -> list[_Way]:
         """The ways of a name *expr*'s function reads from *outer*, the enclosing function holding it
@@ -2745,6 +2770,49 @@ class _Reader:
             expr, site, self._bound(expr, point, site, file, func, selves=selves), file, func, last, selves=selves
         )
         return self._status_kept(expr.id, point, site, file, func, ways, selves=selves)
+
+    def _own_test_kept(self, name: str, point: ast.AST, file: str, func: ast.AST, ways: list[_Way]) -> list[_Way]:
+        """*ways* of *name* read at *point* -- every binding's reaching it --, but each ending at a constant -- the value itself: no step taken, nothing
+        made of it on the way but a copy or the same value as another type -- that a test of *name* rules out there:
+        AtlasBrokerUtils 729's ``workflow_spec``, read under ``if workflow_spec is not None:``, does not hold
+        get_workflow's ``return None``.  The tests as :func:`pathcond.ruled_out_on` reads them (an ``if`` holding
+        *point*, an ``if`` before it that leaves, no binding of *name* between), the constants they read put by their
+        texts (:meth:`_known`) -- :meth:`_status_kept`'s reading, of the read value itself.
+
+        A read no run reaches with those constants -- under ``if DRY_RUN:`` where the module binds ``DRY_RUN = False``
+        -- is no test of *name*'s: its ways stay.  A read every way of which, over all its bindings, the tests rule out
+        runs on no way a binding reaches it by: a stop ``ruled_out`` says so, with the tests' lines, rather than no
+        way.  Each counted (:attr:`own_ruled`)."""
+        if not any(_own_constant(one) for one in ways):
+            return ways
+        known = self._known(file, func)
+        at = f"{file}:{getattr(point, 'lineno', 0)}"
+        if pathcond.ruled_out_on(point, func, ast.Name(id=_NO_NAME, ctx=ast.Load()), None, known):
+            self.own_ruled["a read no way reaches"].add(at)
+            return ways
+        probe = ast.Name(id=name, ctx=ast.Load())
+        kept: list[_Way] = []
+        for way in ways:
+            value = _own_constant(way)
+            if value is None:
+                kept.append(way)
+                continue
+            mark = (at, name, way.name, way.line, way.route)
+            if pathcond.ruled_out_on(point, func, probe, value[0], known):
+                self.own_ruled["left out"].add(mark)
+                continue
+            self.own_ruled["a constant the read may hold"].add(mark)
+            kept.append(way)
+        if ways and not kept:
+            tests = sorted(
+                {
+                    guard.at.lineno
+                    for guard in pathcond.guards(point, func)
+                    if any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(guard.test))
+                }
+            )
+            return [_stop("ruled_out", name, what=", ".join(map(str, tests)) or "its tests", at=at)]
+        return kept
 
     def _with_changes(
         self, expr: ast.Name, site: ast.AST, ways: list[_Way], file: str, func: ast.AST, last: Optional[ast.stmt],

@@ -3057,3 +3057,800 @@ def test_may_raise_reads_a_match_s_subject_alone_and_no_explicit_raise_or_try_st
     assert not exitkeeps.may_raise(raised)
     assert not exitkeeps.may_raise(star)
     assert exitkeeps.may_raise(picked)
+
+
+#: DataCarousel 1044-1139 (pin s): _get_active_source_rses and _get_source_type_of_dataset, pasted whole.
+_OWN_DC = r'''
+class DataCarouselInterface(object):
+    def _get_active_source_rses(self) -> set[str] | None:
+        """
+        Get the set of active source RSEs according to DC config
+
+        Returns:
+            set[str] | None : set of source RSEs if successful; None if failed with exception
+        """
+        tmp_log = LogWrapper(logger, "_get_active_source_tapes")
+        try:
+            active_source_tapes = self._get_active_source_tapes()
+            if active_source_tapes is None:
+                # a config that cannot be read means no tape is active, which is what the
+                # per-RSE test below reached anyway, one logged traceback at a time
+                active_source_tapes = set()
+            active_source_rses_set = set()
+            for rse, rse_config in self.dc_config_map.source_rses_config.items():
+                try:
+                    # both physical tape and RSE are active
+                    if rse_config.tape in active_source_tapes and rse_config.active is not False:
+                        active_source_rses_set.add(rse)
+                except Exception:
+                    # errors with the rse
+                    tmp_log.error(f"got error with {rse} ; {traceback.format_exc()}")
+                    continue
+        except Exception:
+            # other unexpected errors
+            tmp_log.error(f"got error ; {traceback.format_exc()}")
+            return None
+        else:
+            return active_source_rses_set
+
+    def _get_source_type_of_dataset(
+        self, dataset: str, active_source_rses_set: set[str] | None = None
+    ) -> tuple[(str | None), set[str], (dict[str, Any] | None), bool, list[str]]:
+        """
+        Get source type and permanent (tape or datadisk) RSEs of a dataset
+
+        Args:
+            dataset (str): dataset name
+            active_source_rses_set (set | None): active source RSE set to reuse. If None, will get a new one in the method
+
+        Returns:
+            str | None : source type of the dataset, "datadisk" if replica on any datadisk, "tape" if replica only on tapes, None if not found
+            set : set of permanent RSEs, empty if none was found
+            dict | None : staging rule as returned by DDM if existing, otherwise None
+            bool : whether to pin the dataset
+            list : list of suggested destination RSEs; currently only datadisks with full replicas to pin
+        """
+        tmp_log = LogWrapper(logger, f"_get_source_type_of_dataset dataset={dataset}")
+        try:
+            # initialize
+            source_type = None
+            rse_set = set()
+            to_pin = False
+            suggested_destination_rses_set = set()
+            # get active source rses
+            if active_source_rses_set is None:
+                active_source_rses_set = self._get_active_source_rses()
+            # get filtered replicas and staging rule of the dataset
+            filtered_replicas_map, staging_rule, all_disk_repli_ruleless, orig_replicas_map = self._get_filtered_replicas(dataset)
+            # algorithm
+            if filtered_replicas_map["datadisk"]:
+                # replicas already on datadisk and with rule
+                source_type = "datadisk"
+                # source datadisk RSEs from DDM
+                rse_set = {replica for replica in filtered_replicas_map["datadisk"]}
+            elif filtered_replicas_map["tape"]:
+                # replicas on tape and without rule to pin it on datadisk
+                source_type = "tape"
+                # source tape RSEs from DDM
+                rse_set = {replica for replica in filtered_replicas_map["tape"]}
+                # filter out inactive source tape RSEs according to DC config
+                if active_source_rses_set is not None:
+                    rse_set &= active_source_rses_set
+                # condiser unfound if no active source tape
+                if not rse_set:
+                    source_type = None
+                    tmp_log.warning("all its source tapes are inactive")
+                # dataset pinning
+                if all_disk_repli_ruleless:
+                    # replica on disks but without rule to pin on datadisk; to pin the dataset to datadisk
+                    to_pin = True
+                    suggested_destination_rses_set |= set(orig_replicas_map["datadisk"])
+            else:
+                # no replica found on tape nor on datadisk (can be on transient disk); skip
+                pass
+            # return
+            tmp_log.debug(
+                f"source_type={source_type} rse_set={rse_set} staging_rule={staging_rule} to_pin={to_pin} "
+                f"suggested_destination_rses_set={suggested_destination_rses_set}"
+            )
+            return (source_type, rse_set, staging_rule, to_pin, list(suggested_destination_rses_set))
+        except Exception as e:
+            # other unexpected errors
+            raise e
+'''[1:]
+
+#: request_shape.py 260-325 (pin s): parse_query, pasted whole.
+_OWN_QUERY = r'''
+def parse_query(raw: Any, position: int) -> Query:
+    """
+    Check the shape of a query, without the database.
+
+    Args:
+        raw(Any): the query as the request gives it
+        position(int): its position in the request, which an "in" from an earlier query refers below
+
+    Returns:
+        Query: the query, names in lower case
+
+    Raises:
+        QueryRejected: when the query is not well formed
+    """
+    if not isinstance(raw, dict):
+        raise QueryRejected("bad_shape", "a query must be an object")
+    unknown = sorted(set(raw) - set(_QUERY_FIELDS))
+    if unknown:
+        raise QueryRejected("bad_shape", f"a query has no field {', '.join(map(str, unknown))}")
+    # tables
+    table_names = _list(raw.get("tables"), "tables")
+    if not table_names:
+        raise QueryRejected("bad_shape", "tables names no table")
+    tables: list[AllowedTable] = []
+    for name in table_names:
+        table = get_allowed_table(name) if isinstance(name, str) else None
+        if table is None:
+            raise QueryRejected("unknown_table", f"{name!r} is not a table a request may read", table=name)
+        tables.append(table)
+    _unique([table.name for table in tables], "tables")
+    # conditions
+    raw_where = _list(raw.get("where", []), "where")
+    if len(raw_where) > MAX_CONDITIONS:
+        raise QueryRejected("bad_shape", f"a query has at most {MAX_CONDITIONS} conditions")
+    where = tuple(_parse_condition(item, position) for item in raw_where)
+    # what to return
+    columns = None
+    if "columns" in raw:
+        columns = tuple(_name(item, "a column") for item in _list(raw["columns"], "columns"))
+        if not columns:
+            raise QueryRejected("bad_shape", "columns names no column")
+        _unique(columns, "columns")
+    group_by = tuple(_parse_group_key(item) for item in _list(raw.get("group_by", []), "group_by"))
+    aggregates = tuple(_parse_aggregate(item) for item in _list(raw.get("aggregates", []), "aggregates"))
+    _unique([key.name for key in group_by] + [aggregate.name for aggregate in aggregates], "group_by and aggregates")
+    if columns is not None and (group_by or aggregates):
+        raise QueryRejected("bad_shape", "a query with group_by or aggregates returns those, so it takes no columns")
+    order_by = tuple(_parse_order_key(item) for item in _list(raw.get("order_by", []), "order_by"))
+    _unique([key.name for key in order_by], "order_by")
+    returned: Sequence[str] | None = columns
+    if group_by or aggregates:
+        returned = [key.name for key in group_by] + [aggregate.name for aggregate in aggregates]
+    if returned is not None:
+        for key in order_by:
+            if key.name not in returned:
+                raise QueryRejected("bad_shape", f"order_by names {key.name}, which the query does not return")
+    else:
+        for key in order_by:
+            _name(key.name, "an order_by entry of a query returning columns")
+    # rows
+    limit = raw.get("limit", MAX_ROWS)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_ROWS:
+        raise QueryRejected("bad_shape", f"limit must be from 1 to {MAX_ROWS}, got {limit!r}")
+    return Query(tuple(tables), where, columns, group_by, aggregates, order_by, limit)
+'''[1:]
+
+#: AtlasTaskSetupper.py 31-352 (pin s): doSetup, pasted whole.
+_OWN_SETUP = r'''
+class AtlasTaskSetupper(TaskSetupperBase):
+    def doSetup(self, taskSpec: JediTaskSpec, datasetToRegister: list[int | Null], pandaJobs: list[JobSpec]) -> Interaction.StatusCode:
+        # make logger
+        tmpLog = MsgWrapper(logger, f"< jediTaskID={taskSpec.jediTaskID} >")
+        tmpLog.info(f"start label={taskSpec.prodSourceLabel} taskType={taskSpec.taskType}")
+
+        # returns
+        retFatal = self.SC_FATAL
+        retOK = self.SC_SUCCEEDED
+
+        try:
+            # get DDM I/F
+            ddmIF = self.ddmIF.getInterface(taskSpec.vo)
+            if ddmIF is None:
+                # nothing below can run without one, and the AttributeError this replaces
+                # reached the same return through the except at the bottom
+                tmpLog.error(f"no DDM interface for vo={taskSpec.vo}")
+                return retFatal
+            # register datasets
+            if datasetToRegister != [] or taskSpec.prodSourceLabel in ["user"]:
+                # prod vs anal
+                userSetup = False
+                if taskSpec.prodSourceLabel in ["user"]:
+                    userSetup = True
+                    # collect datasetID to register datasets/containers just in case
+                    for tmpPandaJob in pandaJobs:
+                        if not tmpPandaJob.produceUnMerge():
+                            for tmpFileSpec in tmpPandaJob.Files:
+                                if tmpFileSpec.type in ["output", "log"]:
+                                    if tmpFileSpec.datasetID not in datasetToRegister:
+                                        datasetToRegister.append(tmpFileSpec.datasetID)
+                tmpLog.info(f"datasetToRegister={str(datasetToRegister)}")
+                # get site mapper
+                siteMapper = self.taskBufferIF.get_site_mapper()
+
+                # loop over all datasets
+                avDatasetList = []
+                cnDatasetMap = {}
+                for datasetID in datasetToRegister:
+                    # get output and log datasets
+                    tmpLog.info(f"getting datasetSpec with datasetID={datasetID}")
+                    tmpStat, datasetSpec = self.taskBufferIF.getDatasetWithID_JEDI(taskSpec.jediTaskID, datasetID)
+                    if not tmpStat:
+                        tmpLog.error("failed to get output and log datasets")
+                        return retFatal
+                    if datasetSpec.isPseudo():
+                        tmpLog.info("skip pseudo dataset")
+                        continue
+                    # DDM backend
+                    ddmBackEnd = taskSpec.getDdmBackEnd()
+                    tmpLog.info(f"checking {datasetSpec.datasetName}")
+                    # secondary nucleus
+                    nucleusSpec = siteMapper.getNucleus(taskSpec.nucleus)
+                    secNucleusSpecBase = None
+                    if nucleusSpec and not taskSpec.is_intermediate_task():
+                        secondaryNucleus = nucleusSpec.get_secondary_nucleus()
+                        if secondaryNucleus:
+                            secNucleusSpecBase = siteMapper.getNucleus(secondaryNucleus)
+                    siteInNucleus = None
+                    if nucleusSpec:
+                        # never None: SiteMapper adds a site to every nucleus it builds
+                        nucleusSiteName = nucleusSpec.getOnePandaSite()
+                        if nucleusSiteName is not None:
+                            siteInNucleus = siteMapper.getSite(nucleusSiteName)
+                    # check if dataset and container are available in DDM
+                    for targetName in [datasetSpec.datasetName, datasetSpec.containerName]:
+                        if targetName is None:
+                            continue
+                        if targetName not in avDatasetList:
+                            # set lifetime
+                            if targetName.startswith("panda"):
+                                if datasetSpec.type == "trn_log" and taskSpec.prodSourceLabel == "managed":
+                                    lifetime = 365
+                                else:
+                                    lifetime = 14
+                            else:
+                                lifetime = None
+                            # check dataset/container in DDM
+                            tmpList = ddmIF.listDatasets(targetName)
+                            if tmpList == []:
+                                # get location
+                                location = None
+                                locForRule = None
+                                if targetName == datasetSpec.datasetName:
+                                    # dataset
+                                    if datasetSpec.site in ["", None]:
+                                        if DataServiceUtils.getDistributedDestination(datasetSpec.storageToken) is not None:
+                                            locForRule = datasetSpec.destination
+                                        elif DataServiceUtils.getDestinationSE(datasetSpec.storageToken) is not None:
+                                            location = DataServiceUtils.getDestinationSE(datasetSpec.storageToken)
+                                    else:
+                                        tmpLog.info(f"site={datasetSpec.site} token={datasetSpec.storageToken}")
+                                        location = siteMapper.getDdmEndpoint(
+                                            datasetSpec.site,
+                                            datasetSpec.storageToken,
+                                            taskSpec.prodSourceLabel,
+                                            JobUtils.translate_tasktype_to_jobtype(taskSpec.taskType),
+                                        )
+                                if locForRule is None:
+                                    locForRule = location
+                                # set metadata
+                                metaData: dict[str, Any] | None
+                                if taskSpec.prodSourceLabel in ["managed", "test"] and targetName == datasetSpec.datasetName:
+                                    metaData = {}
+                                    metaData["task_id"] = taskSpec.jediTaskID
+                                    if taskSpec.campaign not in [None, ""]:
+                                        metaData["campaign"] = taskSpec.campaign
+                                    if datasetSpec.getTransient() is not None:
+                                        metaData["transient"] = datasetSpec.getTransient()
+                                else:
+                                    metaData = None
+                                # use secondary nucleus only for production output
+                                if (
+                                    secNucleusSpecBase
+                                    and taskSpec.prodSourceLabel in ["managed", "test"]
+                                    and targetName == datasetSpec.datasetName
+                                    and datasetSpec.type == "output"
+                                ):
+                                    secNucleusSpec = secNucleusSpecBase
+                                else:
+                                    secNucleusSpec = None
+                                # register dataset/container
+                                tmpLog.info(f"registering {targetName} with location={location} backend={ddmBackEnd} lifetime={lifetime} meta={str(metaData)}")
+                                tmpStat = ddmIF.registerNewDataset(targetName, backEnd=ddmBackEnd, location=location, lifetime=lifetime, metaData=metaData)
+                                if not tmpStat:
+                                    tmpLog.error(f"failed to register {targetName}")
+                                    return retFatal
+                                # procedures for user
+                                if userSetup or DataServiceUtils.getDistributedDestination(datasetSpec.storageToken) is not None or secNucleusSpec:
+                                    # register location
+                                    tmpToRegister = False
+                                    if taskSpec.workingGroup:
+                                        userName: str | None = taskSpec.workingGroup
+                                    else:
+                                        userName = taskSpec.userName
+                                    if userSetup and targetName == datasetSpec.datasetName and datasetSpec.site not in ["", None]:
+                                        grouping = None
+                                        tmpToRegister = True
+                                    elif DataServiceUtils.getDistributedDestination(datasetSpec.storageToken) is not None:
+                                        userName = None
+                                        grouping = "NONE"
+                                        tmpToRegister = True
+                                    elif secNucleusSpec:
+                                        # never None: SiteMapper adds a site to every nucleus it builds
+                                        secNucleusSiteName = secNucleusSpec.getOnePandaSite()
+                                        if secNucleusSiteName is None:
+                                            tmpLog.error(f"secondary nucleus={secNucleusSpec.name} has no site")
+                                            return retFatal
+                                        userName = None
+                                        grouping = None
+                                        tmpToRegister = True
+                                        locForRule = siteMapper.getDdmEndpoint(
+                                            secNucleusSiteName,
+                                            datasetSpec.storageToken,
+                                            taskSpec.prodSourceLabel,
+                                            JobUtils.translate_tasktype_to_jobtype(taskSpec.taskType),
+                                        )
+
+                                    if tmpToRegister:
+                                        activity = DataServiceUtils.getActivityForOut(taskSpec.prodSourceLabel)
+                                        tmpLog.info(
+                                            "registering location={} lifetime={} days activity={} grouping={} owner={}".format(
+                                                locForRule, lifetime, activity, grouping, userName
+                                            )
+                                        )
+                                        tmpStat = ddmIF.registerDatasetLocation(
+                                            targetName, locForRule, owner=userName, lifetime=lifetime, backEnd=ddmBackEnd, activity=activity, grouping=grouping
+                                        )
+                                        if not tmpStat:
+                                            tmpLog.error(f"failed to register location {locForRule} for {targetName}")
+                                            return retFatal
+                                        # double copy
+                                        if userSetup and datasetSpec.type == "output":
+                                            if datasetSpec.destination != datasetSpec.site:
+                                                tmpLog.info(f"skip making double copy as destination={datasetSpec.destination} is not site={datasetSpec.site}")
+                                            else:
+                                                second_copy = True
+                                                try:
+                                                    if taskSpec.site:
+                                                        panda_site = siteMapper.getSite(taskSpec.site)
+                                                        if panda_site.catchall and "skip_2nd_copy" in panda_site.catchall:
+                                                            tmpLog.info(f"skip making double copy as specified in {panda_site} catchall")
+                                                            second_copy = False
+                                                except Exception:
+                                                    second_copy = True
+
+                                                if second_copy:
+                                                    locForDouble = f"(type=SCRATCHDISK)\\notforextracopy=True\\{locForRule}"
+                                                    tmpMsg = "registering double copy "
+                                                    tmpMsg += f'location="{locForDouble}" lifetime={lifetime}days activity={activity} for dataset={targetName}'
+                                                    tmpLog.info(tmpMsg)
+                                                    tmpStat = ddmIF.registerDatasetLocation(
+                                                        targetName,
+                                                        locForDouble,
+                                                        copies=1,
+                                                        owner=None,
+                                                        lifetime=lifetime,
+                                                        activity=activity,
+                                                        grouping="NONE",
+                                                        weight="freespace",
+                                                        ignore_availability=False,
+                                                    )
+                                                    if not tmpStat:
+                                                        tmpLog.error(f"failed to register double copy location {locForDouble} for {targetName}")
+                                                        return retFatal
+                                    # container-level rules for user
+                                    if userSetup and datasetSpec.type == "output" and targetName == datasetSpec.containerName:
+                                        # rule to keep the outputs where they are produced
+                                        container_location = "type=SCRATCHDISK"
+                                        tmpLog.info(f"registering container-level rule for {targetName}")
+                                        tmpStat = ddmIF.registerDatasetLocation(
+                                            targetName,
+                                            container_location,
+                                            owner=userName,
+                                            lifetime=self.user_container_lifetime,
+                                            backEnd=ddmBackEnd,
+                                            activity=activity,
+                                            grouping="DATASET",
+                                        )
+                                        if not tmpStat:
+                                            tmpLog.error(f"failed to register location {container_location} for container {targetName}")
+                                            return retFatal
+                                        # rule with 2 copies and no grouping
+                                        container_location = "(type=SCRATCHDISK)\\notforextracopy=True"
+                                        tmpLog.info(f"registering container-level 2nd copy rule for {targetName}")
+                                        tmpStat = ddmIF.registerDatasetLocation(
+                                            targetName,
+                                            container_location,
+                                            copies=1,
+                                            owner=None,
+                                            lifetime=self.user_container_lifetime,
+                                            activity=activity,
+                                            grouping="NONE",
+                                            weight="freespace",
+                                            ignore_availability=False,
+                                        )
+                                        if not tmpStat:
+                                            tmpLog.error(f"failed to register 2nd copy location {container_location} for container {targetName}")
+                                            return retFatal
+                                avDatasetList.append(targetName)
+                            elif taskSpec.toMoveDatasets() and DataServiceUtils.getDistributedDestination(datasetSpec.storageToken) is None:
+                                # the nucleus picked at brokerage can have dropped out of SiteMapper since
+                                if siteInNucleus is None:
+                                    tmpLog.error(f"cannot move {targetName} since nucleus={taskSpec.nucleus} is unknown")
+                                    return retFatal
+                                # get location
+                                location = siteMapper.getDdmEndpoint(
+                                    siteInNucleus.sitename,
+                                    datasetSpec.storageToken,
+                                    taskSpec.prodSourceLabel,
+                                    JobUtils.translate_tasktype_to_jobtype(taskSpec.taskType),
+                                )
+                                # move replication rule
+                                tmpLog.info(f"{targetName} already registered, but will be moved to {location}")
+                                tmpStat = ddmIF.move_replication_rules(datasetSpec.datasetName, location)
+                                if not tmpStat:
+                                    tmpLog.error("failed to move replication rule")
+                                    return retFatal
+                            else:
+                                tmpLog.info(f"{targetName} already registered")
+                    # check if dataset is in the container
+                    if datasetSpec.containerName is not None and datasetSpec.containerName != datasetSpec.datasetName:
+                        # get list of constituent datasets in the container
+                        if datasetSpec.containerName not in cnDatasetMap:
+                            cnDatasetMap[datasetSpec.containerName] = ddmIF.listDatasetsInContainer(datasetSpec.containerName)
+                        # add dataset
+                        if datasetSpec.datasetName not in cnDatasetMap[datasetSpec.containerName]:
+                            tmpLog.info(f"adding {datasetSpec.datasetName} to {datasetSpec.containerName}")
+                            tmpStat = ddmIF.addDatasetsToContainer(datasetSpec.containerName, [datasetSpec.datasetName], backEnd=ddmBackEnd)
+                            if not tmpStat:
+                                tmpLog.error(f"failed to add {datasetSpec.datasetName} to {datasetSpec.containerName}")
+                                return retFatal
+                            cnDatasetMap[datasetSpec.containerName].append(datasetSpec.datasetName)
+                        else:
+                            tmpLog.info(f"{datasetSpec.datasetName} already in {datasetSpec.containerName}")
+                    # update dataset
+                    datasetSpec.status = "registered"
+                    self.taskBufferIF.updateDataset_JEDI(datasetSpec, {"jediTaskID": taskSpec.jediTaskID, "datasetID": datasetID})
+            # register ES datasets
+            if taskSpec.registerEsFiles():
+                targetName = EventServiceUtils.getEsDatasetName(taskSpec.jediTaskID)
+                location = None
+                metaData = {}
+                metaData["task_id"] = taskSpec.jediTaskID
+                metaData["hidden"] = True
+                tmpLog.info(f"registering ES dataset {targetName} with location={location} meta={str(metaData)}")
+                tmpStat = ddmIF.registerNewDataset(targetName, location=location, metaData=metaData, resurrect=True)
+                if not tmpStat:
+                    tmpLog.error(f"failed to register ES dataset {targetName}")
+                    return retFatal
+                # register rule
+                location = "type=DATADISK"
+                activity = DataServiceUtils.getActivityForOut(taskSpec.prodSourceLabel)
+                grouping = "NONE"
+                tmpLog.info(f"registering location={location} activity={activity} grouping={grouping}")
+                tmpStat = ddmIF.registerDatasetLocation(targetName, location, activity=activity, grouping=grouping)
+                if not tmpStat:
+                    tmpLog.error(f"failed to register location {location} with {activity} for {targetName}")
+                    return retFatal
+            # open datasets
+            if taskSpec.prodSourceLabel in ["managed", "test"]:
+                # get the list of output/log datasets
+                outDatasetList = []
+                for tmpPandaJob in pandaJobs:
+                    for tmpFileSpec in tmpPandaJob.Files:
+                        if tmpFileSpec.type in ["output", "log"]:
+                            if tmpFileSpec.destinationDBlock not in outDatasetList:
+                                outDatasetList.append(tmpFileSpec.destinationDBlock)
+                # open datasets
+                for outDataset in outDatasetList:
+                    tmpLog.info(f"open {outDataset}")
+                    ddmIF.openDataset(outDataset)
+                    # unset lifetime
+                    ddmIF.setDatasetMetadata(outDataset, "lifetime", None)
+            # return
+            tmpLog.info("done")
+            return retOK
+        except Exception as e:
+            tmpLog.error(f"doSetup failed with {str(e)}")
+            tb = traceback.format_exc()
+            taskSpec.setErrDiag(tmpLog.uploadLog(taskSpec.jediTaskID))
+            tmpLog.error(tb)
+            return retFatal
+'''[1:]
+
+#: AtlasQueueFillerWatchDog.py 619-763 (pin s): undo_preassign, pasted whole, below the module's ``DRY_RUN = False``.
+_OWN_UNDO = r'''
+DRY_RUN = False
+
+
+class AtlasQueueFillerWatchDog(WatchDogBase):
+    def undo_preassign(self) -> None:
+        tmp_log = MsgWrapper(logger, "undo_preassign")
+        # refresh
+        self.refresh()
+        # busy sites
+        busy_sites_dict = self.get_busy_sites()
+        # loop to undo preassigning
+        for prod_source_label in self.prodSourceLabelList:
+            # parameter from GDP config
+            max_preassigned_tasks = self.taskBufferIF.getConfigValue("queue_filler", f"MAX_PREASSIGNED_TASKS_{prod_source_label}", "jedi", self.vo)
+            if max_preassigned_tasks is None:
+                max_preassigned_tasks = 3
+            min_files_ready = self.taskBufferIF.getConfigValue("queue_filler", f"MIN_FILES_READY_{prod_source_label}", "jedi", self.vo)
+            if min_files_ready is None:
+                min_files_ready = 50
+            min_files_remaining = self.taskBufferIF.getConfigValue("queue_filler", f"MIN_FILES_REMAINING_{prod_source_label}", "jedi", self.vo)
+            if min_files_remaining is None:
+                min_files_remaining = 100
+            # clean up outdated blacklist
+            blacklist_duration_hours = 12
+            blacklisted_tasks_map_orig = self._get_from_bt_cache()
+            blacklisted_tasks_map = copy.deepcopy(blacklisted_tasks_map_orig)
+            now_time = naive_utcnow()
+            min_allowed_time = now_time - datetime.timedelta(hours=blacklist_duration_hours)
+            min_allowed_ts = int(min_allowed_time.timestamp())
+            for ts_str in blacklisted_tasks_map_orig:
+                ts = int(ts_str)
+                if ts < min_allowed_ts:
+                    del blacklisted_tasks_map[ts_str]
+            self._update_to_bt_cache(blacklisted_tasks_map)
+            n_bt_old = sum([len(bt_list) for bt_list in blacklisted_tasks_map_orig.values()])
+            n_bt = sum([len(bt_list) for bt_list in blacklisted_tasks_map.values()])
+            tmp_log.debug(f"done cleanup blacklist; before {n_bt_old} , now {n_bt} tasks in blacklist")
+            # get a copy of preassigned_tasks_map from cache
+            preassigned_tasks_map_orig = self._get_from_pt_cache()
+            preassigned_tasks_map = copy.deepcopy(preassigned_tasks_map_orig)
+            # clean up task_orig_attr_map in cache
+            task_orig_attr_map_orig = self._get_from_attr_cache()
+            task_orig_attr_map = copy.deepcopy(task_orig_attr_map_orig)
+            all_preassigned_taskids = set()
+            for taskid_list in preassigned_tasks_map_orig.values():
+                all_preassigned_taskids |= set(taskid_list)
+            for taskid_str in task_orig_attr_map_orig:
+                taskid = int(taskid_str)
+                if taskid not in all_preassigned_taskids:
+                    del task_orig_attr_map[taskid_str]
+            self._update_to_attr_cache(task_orig_attr_map)
+            # loop on preassigned tasks in cache
+            for key_name in preassigned_tasks_map_orig:
+                # parse key name = site + resource_type
+                site, resource_type = key_name.split("|")
+                # preassigned tasks in cache
+                preassigned_tasks_cached = preassigned_tasks_map.get(key_name, [])
+                # force_undo=True for all tasks in busy sites, and force_undo=False for tasks not in status to generate jobs
+                force_undo = False
+                if site in busy_sites_dict or len(preassigned_tasks_cached) > max_preassigned_tasks:
+                    force_undo = True
+                reason_str = (
+                    "site busy or offline or with too many preassigned tasks" if force_undo else "task paused/terminated or without enough files to process"
+                )
+                # parameters for undo, kinda ugly
+                params_map = {
+                    ":min_files_ready": min_files_ready,
+                    ":min_files_remaining": min_files_remaining,
+                }
+                # undo preassign
+                had_undo = False
+                updated_tasks = []
+                if DRY_RUN:
+                    if force_undo:
+                        updated_tasks = list(preassigned_tasks_cached)
+                        n_tasks = len(updated_tasks)
+                    else:
+                        preassigned_tasks_list = []
+                        preassigned_tasks_params_map = {}
+                        for j, taskid in enumerate(preassigned_tasks_cached):
+                            pt_param = f":pt_{j + 1}"
+                            preassigned_tasks_list.append(pt_param)
+                            preassigned_tasks_params_map[pt_param] = taskid
+                        if not preassigned_tasks_list:
+                            continue
+                        preassigned_tasks_params_str = ",".join(preassigned_tasks_list)
+                        dry_sql_query = (
+                            "SELECT t.jediTaskID "
+                            "FROM {jedi_schema}.JEDI_Tasks t "
+                            "WHERE t.jediTaskID IN ({preassigned_tasks_params_str}) "
+                            "AND t.site IS NOT NULL "
+                            "AND NOT ( "
+                            "t.status IN ('ready','running') "
+                            "AND EXISTS ( "
+                            "SELECT d.datasetID FROM {jedi_schema}.JEDI_Datasets d "
+                            "WHERE t.jediTaskID=d.jediTaskID AND d.type='input' "
+                            "AND d.nFilesToBeUsed-d.nFilesUsed>=:min_files_ready AND d.nFiles-d.nFilesUsed>=:min_files_remaining "
+                            ") "
+                            ") "
+                        ).format(jedi_schema=jedi_config.db.schemaJEDI, preassigned_tasks_params_str=preassigned_tasks_params_str)
+                        res = self.taskBufferIF.querySQL(dry_sql_query, preassigned_tasks_params_map)
+                        n_tasks = 0 if res is None else len(res)
+                        if n_tasks > 0:
+                            updated_tasks = [x[0] for x in res]
+                    # tmp_log.debug('[dry run] {} {} force={}'.format(key_name, str(updated_tasks), force_undo))
+                    had_undo = True
+                    if n_tasks > 0:
+                        tmp_log.debug(f"[dry run] {key_name:<64} {n_tasks:>3} preassigned tasks would be undone ({reason_str}) ")
+                else:
+                    updated_tasks = self.taskBufferIF.undoPreassignedTasks_JEDI(
+                        preassigned_tasks_cached, task_orig_attr_map=task_orig_attr_map, params_map=params_map, force=force_undo
+                    )
+                    if updated_tasks is None:
+                        # dbproxy method failed
+                        tmp_log.error(f"{key_name:<64} failed to undo preassigned tasks (force={force_undo})")
+                    else:
+                        had_undo = True
+                        n_tasks = len(updated_tasks)
+                        if n_tasks > 0:
+                            tmp_log.info(f"{key_name:<64} {str(n_tasks):>3} preassigned tasks undone ({reason_str}) : {updated_tasks} ")
+                            # Kibana log
+                            for taskid in updated_tasks:
+                                tmp_log.debug(
+                                    f"#ATM #KV jediTaskID={taskid} action=undo_preassign site={site} rtype={resource_type} un-preassigned since {reason_str}"
+                                )
+                # update preassigned_tasks_map into cache
+                if had_undo:
+                    if force_undo:
+                        del preassigned_tasks_map[key_name]
+                    else:
+                        tmp_tasks_set = set(preassigned_tasks_cached) - set(updated_tasks)
+                        if not tmp_tasks_set:
+                            del preassigned_tasks_map[key_name]
+                        else:
+                            preassigned_tasks_map[key_name] = list(tmp_tasks_set)
+                    self._update_to_pt_cache(preassigned_tasks_map)
+                # update blacklisted_tasks_map into cache
+                if had_undo and not force_undo:
+                    blacklisted_tasks_map_orig = self._get_from_bt_cache()
+                    blacklisted_tasks_map = copy.deepcopy(blacklisted_tasks_map_orig)
+                    now_time = naive_utcnow()
+                    now_rounded_ts = int(now_time.replace(minute=0, second=0, microsecond=0).timestamp())
+                    ts_str = str(now_rounded_ts)
+                    if ts_str in blacklisted_tasks_map_orig:
+                        tmp_bt_list = blacklisted_tasks_map[ts_str]
+                        blacklisted_tasks_map[ts_str] = list(set(tmp_bt_list) | set(updated_tasks))
+                    else:
+                        blacklisted_tasks_map[ts_str] = list(updated_tasks)
+                    self._update_to_bt_cache(blacklisted_tasks_map)
+'''[1:]
+
+
+def _own_read(tmp_path, rel, source, function, text, name):
+    """The ways the reader gives *name*, read on the first line of *function* in *source* holding *text*: each
+    ``(kind, name, line)``, stops ``(stop, what, at)``; and the lines of *source* by text, for the asserts."""
+    from bamboo.codemap import pathcond
+
+    reader, calls, trees, stack = _packed_reader(tmp_path, {rel: source})
+    try:
+        tree = trees[rel]
+        attach_parents(tree)
+        func = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
+        )
+        lines = source.splitlines()
+        line = next(
+            number
+            for number, one in enumerate(lines, 1)
+            if text in one and func.lineno <= number <= (func.end_lineno or number)
+        )
+        node = next(
+            one
+            for one in ast.walk(func)
+            if isinstance(one, ast.Name) and one.id == name and one.lineno == line and isinstance(one.ctx, ast.Load)
+        )
+        statement = next(one for one in [node, *pathcond.ancestors(node)] if isinstance(one, ast.stmt))
+        ways = reader.read(node, statement, rel, func)
+    finally:
+        for one in reversed(stack):
+            one.__exit__(None, None, None)
+    return [
+        (one.stop, one.what, one.at) if one.kind == "stop" else (one.kind, one.name, one.line) for one in ways
+    ], lines
+
+
+def _line_of(lines, text, start=1):
+    return next(number for number, one in enumerate(lines, 1) if number >= start and text in one)
+
+
+def test_a_none_return_a_name_s_own_test_rules_out_is_left_out(tmp_path):
+    """DataCarousel 1117 (pin s, pasted whole): ``rse_set &= active_source_rses_set`` under ``if
+    active_source_rses_set is not None:`` does not hold _get_active_source_rses's ``return None``, its handler's; the
+    set it makes and returns stays."""
+    ways, lines = _own_read(
+        tmp_path, "pandaserver/taskbuffer/DataCarousel.py", _OWN_DC, "_get_source_type_of_dataset",
+        "rse_set &= active_source_rses_set", "active_source_rses_set",
+    )
+    returned_none = _line_of(lines, "return None", _line_of(lines, "def _get_active_source_rses"))
+
+    assert ("constant", "None", returned_none) not in ways
+    assert ("call", "set", _line_of(lines, "active_source_rses_set = set()")) in ways
+
+
+def test_a_test_on_one_arm_leaves_the_other_arm_s_constant(tmp_path):
+    """request_shape.py's parse_query (pin s, pasted whole): ``columns = None``, then ``if "columns" in raw:`` binds a
+    tuple and, on that arm alone, raises where it is empty.  ``returned = columns`` still holds the None: the test is
+    the arm's own binding's.  Read under ``if returned is not None:``, the None is left out."""
+    rel = "pandaserver/asyncprocess/db_read/request_shape.py"
+    held, lines = _own_read(
+        tmp_path, rel, _OWN_QUERY, "parse_query", "returned: Sequence[str] | None = columns", "columns"
+    )
+    ruled, _lines = _own_read(
+        tmp_path / "second", rel, _OWN_QUERY, "parse_query", "if key.name not in returned:", "returned"
+    )
+    none = ("constant", "None", _line_of(lines, "columns = None"))
+
+    made = ("call", "_name", _line_of(lines, 'columns = tuple(_name(item, "a column")'))
+    assert none in held and made in held
+    assert none not in ruled and made in ruled
+
+
+def test_merged_constants_are_said_at_the_one_the_tests_leave(tmp_path):
+    """AtlasTaskSetupper.doSetup (pin s, pasted whole): ``secNucleusSpec = secNucleusSpecBase`` under ``if
+    secNucleusSpecBase and ...`` does not hold ``secNucleusSpecBase = None``; at ``elif secNucleusSpec:`` the None
+    left is the ``else``'s ``secNucleusSpec = None`` alone -- the record's merged None said at that line, not at the
+    base's."""
+    ways, lines = _own_read(
+        tmp_path, "pandajedi/jedisetup/AtlasTaskSetupper.py", _OWN_SETUP, "doSetup", "elif secNucleusSpec:",
+        "secNucleusSpec",
+    )
+
+    assert {line for kind, name, line in ways if kind == "constant" and name == "None"} == {
+        _line_of(lines, "secNucleusSpec = None")
+    }
+
+
+def test_a_read_no_run_reaches_keeps_its_constants(tmp_path):
+    """AtlasQueueFillerWatchDog.undo_preassign (pin s, pasted whole): ``if force_undo:`` sits under ``if DRY_RUN:``,
+    and the module binds ``DRY_RUN = False``.  No run reaches the read, which no test of force_undo's says: both its
+    constants stay."""
+    ways, lines = _own_read(
+        tmp_path, "pandajedi/jedidog/AtlasQueueFillerWatchDog.py", _OWN_UNDO, "undo_preassign", "if force_undo:",
+        "force_undo",
+    )
+
+    assert ("constant", "False", _line_of(lines, "force_undo = False")) in ways
+    assert ("constant", "True", _line_of(lines, "force_undo = True")) in ways
+
+
+def test_a_read_its_own_tests_leave_no_value_is_a_stop(tmp_path):
+    """Every way of a read its own tests rule out: a stop ``ruled_out`` with the tests' lines, not no way."""
+    import textwrap
+
+    rel = "pandaserver/taskbuffer/never.py"
+    source = textwrap.dedent(
+        """\
+        def use(value):
+            return value
+
+
+        def main():
+            spec = None
+            if spec is not None:
+                use(spec)
+        """
+    )
+    ways, lines = _own_read(tmp_path, rel, source, "main", "use(spec)", "spec")
+
+    assert ways == [("ruled_out", str(_line_of(lines, "if spec is not None:")), f"{rel}:{_line_of(lines, 'use(spec)')}")]
+
+
+def test_a_binding_whose_constant_the_test_rules_out_is_no_stop_where_another_binding_reaches(tmp_path):
+    """setupper_atlas_plugin 171's shape: ``i_bunch = 0`` and the loop's ``i_bunch += 1`` reach ``if i_bunch != 0:``.
+    The first binding's 0 is left out; the read is not one its tests leave no value -- the other binding's way
+    stays, and no stop is said."""
+    import textwrap
+
+    rel = "pandaserver/dataservice/bunches.py"
+    source = textwrap.dedent(
+        """\
+        def use(value):
+            return value
+
+
+        def main(jobs):
+            i_bunch = 0
+            for job in jobs:
+                i_bunch += 1
+            if i_bunch != 0:
+                use(i_bunch)
+        """
+    )
+    ways, lines = _own_read(tmp_path, rel, source, "main", "use(i_bunch)", "i_bunch")
+
+    assert ways
+    assert not [one for one in ways if one[0] == "ruled_out"]

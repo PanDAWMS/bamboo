@@ -8615,6 +8615,7 @@ KEY_STOPS: dict[str, str] = {
     "computed": "{name} may be set at {at} by a name computed there: {what}",
     "method": "{name} is a method or property the class defines at {at}",
     "uncarried": "what changed {name} in place before it was stored, at {what}, is not carried with it",
+    "ruled_out": "{name}'s own tests at {what} rule out every value it is given where it is read at {at}",
 }
 
 

@@ -515,16 +515,13 @@ def _written(fragment: MapFragment, marker: str) -> WriteFrom:
 
 def test_a_way_the_constants_a_call_hands_rule_out_in_its_callee_is_not_one_of_the_call_s(tmp_path: Path) -> None:
     """``Watcher.run`` leaves ``use_json`` its default ``False``: the way through ``res.to_dict()`` under ``if
-    use_json:`` is not one of its job's -- its ways are the packed ``JobSpec`` and the ``None``s.  ``Dumper.run``
-    hands ``use_json=True``: the job it puts under ``else`` is ruled out there -- the packed ``JobSpec`` and the
-    ``None`` ``peekJob`` returns --, and the ``to_dict()`` way and the ``None`` put when nothing is found are its."""
+    use_json:`` is not one of its job's -- its way is the packed ``JobSpec``, the ``None``s left out by its own ``if
+    job is None: return`` before the arm.  ``Dumper.run`` hands ``use_json=True``: the job it puts under ``else`` is
+    ruled out there -- the packed ``JobSpec`` and the ``None`` ``peekJob`` returns --, and the ``to_dict()`` way and
+    the ``None`` put when nothing is found are its."""
     fragment = _built(tmp_path)
     watcher = _written(fragment, "W_ARM")
-    assert sorted((one.kind, one.name) for one in watcher.sources) == [
-        (KEY_CONSTANT, "None"),
-        (KEY_CONSTANT, "None"),
-        (KEY_OBJECT, "JobSpec"),
-    ]
+    assert sorted((one.kind, one.name) for one in watcher.sources) == [(KEY_OBJECT, "JobSpec")]
     assert watcher.stops == []
     dumper = _written(fragment, "D_ARM")
     assert sorted((one.kind, one.name, one.line) for one in dumper.sources) == [
