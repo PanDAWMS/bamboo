@@ -130,6 +130,13 @@ class Timeline:
     #: by a print of that column (*witnessed* of its timeline): ``(at, "func:line", what showed it)`` each
     #: (getTaskWithID_JEDI:1847's lockedBy at 14:56:41.571, by its 1818's lockedTime)
     tied: tuple[tuple[datetime.datetime, str, Any], ...] = ()
+    #: P1: the arms writing the value whose row precondition does not take the status the row held before the stay
+    #: (*prior*), with the values it asks: ("func:line", ("pending",)) -- they could not have begun it
+    begun_off_prior: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    prior: str = ""
+    #: P81: writes their callers' own later writes of the column cannot undo while the row holds the stay's value:
+    #: ``(at, "func:line", callers "file:line", their arms, the values they take, the status, the stay's value)``
+    stood: tuple[tuple[datetime.datetime, str, tuple[str, ...], tuple[str, ...], tuple[str, ...], str, str], ...] = ()
 
     def read(self) -> bool:
         """Whether the records or the row read anything of the column: a write, an arm shown not to, the row's value."""

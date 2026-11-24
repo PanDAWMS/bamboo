@@ -1328,6 +1328,26 @@ another value: eventService's 6, 2 and 4) held that value from the birth.  An ar
 row's own, leaves it not known.  A column read on the way to another's reading is not known (`_held_off`), so no
 reading waits on itself.
 
+*Changed (P1's first part, 2026-11-23, walks w17 / w19, the investigator's u4 NT-exhausted-late 5):* M3(a)-1 took
+every arm writing the stay's value as one that may have begun it, and P3 named those no print showed then as having
+not begun it, a premise.  An arm whose row precondition asks the status in values without the one the row's history
+holds just before the stay's row (`Rerun._prior_status`) could not have moved that row in: left out
+(`stay_value.before`'s *prior*, `Before.off_prior`), said "not begun by ..., whose row preconditions take another
+status than scouting, the row's before the stay (P1)" -- reactivatePendingTasks_JEDI's 4715 (pending) and
+kickExhaustedTasks_JEDI's 1980 (exhausted).  Not yet read (the map's BJ-7 / BJ-8): setScoutJobData_JEDI's 1426 sets the
+status on the object, which prepareTasksToBeFinished_JEDI's 4075 persists with 3839's clock (so the stay's start value
+is 3839's either way), and doPreCheck's 294 runs only on rows getTasksToBeFinished_JEDI's select takes, never a
+scouting one.  Its first measure showed `stay_value.asked_values` reading a term against a bind as that value
+(throttleTask_JEDI's 2969 `status=:currentStatus` as ":currentStatus"); a bind term now says no values -- the arm is
+neither left out here nor put out by stay_value's "its row precondition asks ...".  Where a route is known the map's
+`row_precondition_binds` gives the bind's value (S3 reads it so); reading it here is not done.  Measured:
+(x44, tree-QP81 vs a05047c's runs) the stay-begun lists lose finalizePendingJobs:4490 (failed) in
+NJ-holding-late, restartTasksForContentsUpdate_JEDI 1917 / 1864 in NT-defined-late, setCloudToTasks_JEDI:4275 in
+NT-ready-late and getTasksToBeFinished_JEDI:1673 in NT-running-late, each said "not begun by ... (P1)"; the bind fix
+lets getTasksToExecCommand_JEDI 4483 (4479 on pin d) and release_task_on_hold 3075 (3069) into the timelines, read or
+named as open (NT-tobroken-late's END premise gains 4483; MT-aborting-late asks 4479's print once more); no END's
+reading moves.
+
 *Changed (P21, 2026-11-22, the investigator's u2 NT-pending-late 3; the map's `message_edges`):* a column of the
 question's row that the records show written in the stay is said with its writing passes' sender where a message's
 receiver reaches the writers (`Rerun._message_pushes`).  A pass is one machine's writes, each within a minute of the
@@ -1359,6 +1379,23 @@ hands a constant (an elided list `[...]` is a list with elements); a select's pa
 decides them.  Measured (qx105s vs m44s, the 57's s runs on x44s): lockJobsForReassign@847 goes from refused on a call
 (2 or 3 of 4 routes) to refused, every call refusing it, in NJ-defined-late (and its r run), NJ-defined-stuck and
 NJ-assigned-stuck; no END moves.
+
+*Changed (P81's querier part, 2026-11-24, walk w20 on the investigator's u1 NT-toabort-late 10):* the lockedTime
+timeline read lockTask_JEDI:2755's write at 00:36:12.670 (ran, aipanda087) and no later write, but did not say why the
+pass that wrote it left it: JobGeneratorThread.runImpl, which calls lockTask_JEDI at 920 (and 763 / 794 / 824 / 862),
+writes lockedTime again at 942 (None, the last input) / 947 (now), which updateTask_JEDI persists at 949 under `status
+IN (pending, preprocessing, ready, running, scouting, topreprocess)`, and the row was toabort: 0 rows.  A write the
+records show ran in the stay now says it stood as far as its callers go (`Rerun._stood_by_callers`, `Timeline.stood`) where every
+place its junction's `called_from` names first lies in a function whose own arms of the column all ask the stay's
+status in values without the stay's value -- none of them lands while the row holds it.  Not said where a call is cut
+(`…`), a caller's arm takes the value or asks by a bind, the write was only reached, or it was before the stay
+(the row held another value then: NT-scouted-late's lock at 14:30:29.994, the stay from 14:34:02, said so in the first
+measure and taken out).  Why that pass made no jobs
+(goForward false: the brokerage's gshare throttle, the hand's step 10) is not read: it needs the broker's mark key
+(the map) and the passes' records.  Measured: NT-toabort-late's lockedTime line says "the write at 00:36:12.670 by lockTask_JEDI:2755 stood as far as its
+callers go: they (JobGenerator.py:763, 794, 824, 862, 920, 1855) write the column again only by runImpl:942,
+runImpl:947, whose row preconditions take status in [pending, preprocessing, ready, running, scouting, topreprocess],
+not toabort (P81)"; no other run of the 57 and qo1's says it.
 
 ### K79. A write a print reached is read as run where the statuslog shows its statement's status, and as none of the row's where its key's selection takes other states
 

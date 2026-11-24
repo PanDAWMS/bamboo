@@ -1578,13 +1578,20 @@ def _timeline_said(subject: str, tl: TL.Timeline) -> T.Said:
                                         for at, arm, machine, guards in tl.not_run]}) if tl.not_run else "",
                                     "absent": T.Said("timeline-absent", {"arms": list(tl.absent)}) if tl.absent else "",
                                     "opens": T.Said("timeline-opens", {"arms": [o.arm for o in tl.opens]}) if tl.opens else "",
-                                    "begun": [*([T.Said("timeline-begun-by", {"arms": list(tl.begun_by)})] if tl.begun_by else []),
+                                    "begun": [*([T.Said("timeline-begun-off-prior", {
+                                                  "arms": [f"{n} ({', '.join(v)})" for n, v in tl.begun_off_prior],
+                                                  "prior": tl.prior})] if tl.begun_off_prior and tl.prior else []),
+                                              *([T.Said("timeline-begun-by", {"arms": list(tl.begun_by)})] if tl.begun_by else []),
                                               *([T.Said("timeline-begun-unread", {"arms": list(tl.begun_assumed)})]
                                                 if tl.begun_assumed else []),
                                               *([T.Said("timeline-begun-runtime", {"arms": list(tl.begun_runtime)})]
                                                 if tl.begun_runtime else []),
                                               *([T.Said("timeline-begun-runtime-premise", {"n": len(tl.runtime_unread)})]
-                                                if tl.runtime_unread else [])]})
+                                                if tl.runtime_unread else [])],
+                                    "stood": [T.Said("timeline-stood", {
+                                        "at": f"{at:%H:%M:%S.%f}"[:12], "arm": arm, "callers": list(callers),
+                                        "rewrites": list(rewrites), "status": status, "takes": list(takes),
+                                        "observed": observed}) for at, arm, callers, rewrites, takes, status, observed in tl.stood]})
 
 
 def _held_before_said(subject: str, observed: str, found: SV.Before, start: str) -> T.Said:
@@ -19696,6 +19703,90 @@ class Rerun:
                 return False, None
         return True, value
 
+    def _stood_by_callers(self, subject: str, q: Missed, writes: list) -> list[tuple[datetime.datetime, str, tuple[str, ...],
+                                                                          tuple[str, ...], tuple[str, ...], str, str]]:
+        """P81 (walk w20, the investigator's u1 NT-toabort-late 10): a write the records show ran (``RAN``) whose
+        function's callers (its junction's ``called_from``, the call each entry names first) write the column again in
+        their own pass only by arms whose row precondition takes the asked status in values without the stay's: none
+        of those lands on the row while it holds the stay's value, so the write stood as far as its callers go --
+        lockTask_JEDI:2755's lockedTime at 00:36:12.670, called from JobGeneratorThread.runImpl (920 and four more),
+        whose 942 / 947 (persisted by updateTask_JEDI at 949) ask status IN (pending, ..., topreprocess), the row toabort.
+        ``(at, arm, callers "file:line", their arms, the values they take, the status, the stay's value)``; a caller
+        holding no arm of the column
+        writes it no more there.  None where a call is not placed (``…`` cut), or a caller's arm takes the value."""
+        attr = q.subject.partition(".")[2]
+        juncs = self._subject_writers(subject)
+        by_name = {SV._name(j.owner, b.line): j for j in juncs for b in j.branches}
+        spans: dict[str, list[tuple[int, int]]] = {}
+
+        def span_of(owner: str) -> list[tuple[int, int]]:
+            if owner not in spans:
+                rel, _, qual = _bare(owner).partition("::")
+                try:
+                    defs = R.functions(rel, qual.rpartition(".")[2])
+                except (LookupError, ValueError, OSError, SyntaxError):
+                    defs = []
+                spans[owner] = [(d.lineno, cast(int, d.end_lineno)) for d in defs]
+            return spans[owner]
+
+        out = []
+        seen: set[str] = set()
+        began = q.began if getattr(q, "began", None) is not None else q.since
+        for w in writes:
+            # a write before the stay: the row held another value then, which the callers' rewrites may take
+            # (NT-scouted-late's lock at 14:30:29.994, the stay from 14:34:02)
+            if w.how != TL.RAN or w.at < began:
+                continue
+            for arm in w.arms:
+                j = by_name.get(arm)
+                if j is None or arm in seen:
+                    continue
+                entries = list(j.called_from or [])
+                if not entries or any(e.startswith("…") for e in entries):
+                    continue
+                places = sorted({(m[0], int(m[1])) for e in entries
+                                 if (m := next(iter(re.findall(r"([\w./-]+\.py):(\d+)", e)), None))})
+                if not places:
+                    continue
+                rewrites: set[str] = set()
+                takes: set[str] = set()
+                fine = True
+                for f, n in places:
+                    for jj in juncs:
+                        if jj.owner == j.owner or _bare(jj.owner).partition("::")[0] != f:
+                            continue
+                        if not any(lo <= n <= hi for lo, hi in span_of(jj.owner)):
+                            continue
+                        for b in jj.branches:
+                            asked = SV.asked_values(list(getattr(b, "row_precondition", None) or []), attr)
+                            if asked is None or q.observed in asked:
+                                fine = False
+                                break
+                            rewrites.add(SV._name(jj.owner, b.line))
+                            takes |= asked
+                        if not fine:
+                            break
+                    if not fine:
+                        break
+                if fine and rewrites:
+                    seen.add(arm)
+                    out.append((w.at, arm, tuple(f"{Path(f).name}:{n}" for f, n in places), tuple(sorted(rewrites)),
+                                tuple(sorted(takes)), attr, q.observed))
+        return out
+
+    def _prior_status(self, q: Missed) -> str | None:
+        """P1: the status the row's history holds just before the row that began the stay (the last state before it in
+        time, its own value another than the stay's); None where the history holds none before it."""
+        states = list(self.data.get("statuslog", {}).get("states", [])) if isinstance(getattr(self, "data", None), dict) else []
+        began = [s for s in states if s.get("status") == q.observed
+                 and _when(s.get("time_extended") or s["time"]) <= q.since]
+        if not began:
+            return None
+        start = _when(began[-1].get("time_extended") or began[-1]["time"])
+        earlier = sorted((s for s in states if _when(s.get("time_extended") or s["time"]) < start
+                          and s.get("status") != q.observed), key=lambda s: _when(s.get("time_extended") or s["time"]))
+        return str(earlier[-1]["status"]) if earlier else None
+
     def _before(self, subject: str, q: Missed, nulls: bool = False) -> tuple[SV.Before, str] | None:
         """M3(a)-1 (``stay_value``): what the map says of *subject*, a column of the asked row the rows file holds only
         after the move (late's ``after``), all the stay at the observed value, with the time of the statuslog row
@@ -19722,6 +19813,7 @@ class Rerun:
         # A-3: the row's history holds a state before the stay's, so it was there before the stay began
         existed = any(_when(s.get("time_extended") or s["time"]) < _when(start)
                       for s in self.data.get("statuslog", {}).get("states", []))
+        prior = self._prior_status(q)
         fragment = mapdump.fragment()
         sites = {(r.owner, r.anchor.line_start): r for r in getattr(fragment, "read_sites", None) or []}
         row_tables = {t.name.lower() for t in getattr(fragment, "tables", None) or [] if t.rows_of == cls}
@@ -19731,7 +19823,8 @@ class Rerun:
                           lambda owner, b: born(b, birth_marks(owner, subject)), nulls=nulls, existed=existed,
                           status_born=lambda owner, b: born(b, birth_marks(owner, q.subject)),
                           offset_of=lambda b: o.total_seconds() if (o := _written_offset(b)) is not None else None,
-                          together=self._together_lines, held=lambda other: self._held_off(other, subject, q))
+                          together=self._together_lines, held=lambda other: self._held_off(other, subject, q),
+                          prior=prior)
         if found is None:
             cache[key] = None
             return None
@@ -19917,7 +20010,9 @@ class Rerun:
                          tuple(sorted({(x[0], x[1], x[2]): x for x in not_run}.values(), key=lambda x: (x[0], x[1]))),
                          tuple(began_rt),
                          tuple(r for r in _runtime_apart(before) if r not in began_rt) if begun_by else (),
-                         row_value, tuple(confirmed), tuple(x[:7] for x in witnessed), tuple(quiet), tuple(tied))
+                         row_value, tuple(confirmed), tuple(x[:7] for x in witnessed), tuple(quiet), tuple(tied),
+                         begun_off_prior=tuple(before.off_prior), prior=self._prior_status(q) or "",
+                         stood=tuple(self._stood_by_callers(subject, q, writes)))
         cache[ckey] = tl
 
         def said(lo: datetime.datetime, hi: datetime.datetime) -> str | None:

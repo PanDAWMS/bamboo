@@ -17074,7 +17074,9 @@ def test_stay_value_reads_a_time_column_held_all_the_stay(tmp_path):
                                        [], lambda k: True, lambda o, line: None, set(), lambda o, b: False)
             got["lacking"] = run(column[1:], kfs)
             got["asked"] = [sorted(SV.asked_values(["jobStatus IN (assigned, defined)"], "jobStatus")),
-                            SV.asked_values(["prodSourceLabel=managed"], "jobStatus")]
+                            SV.asked_values(["prodSourceLabel=managed"], "jobStatus"),
+                            # a bind's value is known only at run time: no values
+                            SV.asked_values(["jobStatus=:currentStatus"], "jobStatus")]
             # E-3: a statement writing the status from a run-time value writes the column at a heartbeat, the status
             # unchanged; an arm one of whose statements writes no status writes it there alike
             beat = [*column, N(owner="m.py::updateJobStatus", subject=C, branches=[br(238, "runtime(CURRENT_DATE)")]),
@@ -17085,6 +17087,13 @@ def test_stay_value_reads_a_time_column_held_all_the_stay(tmp_path):
             b = SV.before(status, beat, S, "sent", C, beat_kfs, lambda k: True, lambda o, line: reads.get((o, line)),
                           {"jobsactive4", "jobsdefined4"}, lambda o, b: False)
             got["beat"] = [list(b.left), list(b.runtime_starts), [list(x) for x in b.out]]
+            # P1: an arm writing the value whose row precondition takes another status than the row's before the stay
+            # could not have begun it; with no prior it is a lacking one as before
+            other = [*status, N(owner="m.py::reactivate", subject=S, branches=[br(77, "sent", pre=["jobStatus=pending"])])]
+            for name, prior in (("prior", "activated"), ("no prior", None), ("taken", "pending")):
+                b = SV.before(other, column, S, "sent", C, kfs, lambda k: True, lambda o, line: reads.get((o, line)),
+                              {"jobsactive4", "jobsdefined4"}, lambda o, b: False, prior=prior)
+                got[name] = [list(b.starts), list(b.lacking), [[n, list(v)] for n, v in b.off_prior]]
             print(json.dumps(got))
             """,
         )
@@ -17110,13 +17119,16 @@ def test_stay_value_reads_a_time_column_held_all_the_stay(tmp_path):
     assert got["no time"] is None, got
     # the value's arm without the column's time in its pass: not known, said
     assert got["lacking"][0] is False and got["lacking"][1] == [] and got["lacking"][2] == ["getJobs:2455"], got
-    assert got["asked"] == [["assigned", "defined"], None], got
+    assert got["asked"] == [["assigned", "defined"], None, None], got
     # E-3: the heartbeat's column arm and the arm with a statement writing no status may write it while the value
     # holds; E-2: the run-time arm's pass writes the column at 238, tied by its statement's one arm of it
     beat_left, beat_rt, beat_out = got["beat"]
     assert "updateJobStatus:238" in beat_left and "getJobs:2600" in beat_left, got
     assert beat_rt == ["updateJobStatus:242 with 238"], got
     assert ["getJobs:2452", "its statement at 2498 writes jobStatus too, to ['sent']"] in beat_out, got
+    assert got["prior"] == [["getJobs:2455 with 2452"], [], [["reactivate:77", ["pending"]]]], got
+    assert got["no prior"] == [["getJobs:2455 with 2452"], ["reactivate:77"], []], got
+    assert got["taken"] == [["getJobs:2455 with 2452"], ["reactivate:77"], []], got
 
 
 def test_timeline_bounds_say_where_a_time_term_surely_held(tmp_path):
@@ -18149,6 +18161,55 @@ def test_a_term_added_under_a_parameter_test_refuses_on_each_route_passing_it(tm
                                       "jsm.py:820, which this call's constants pass"]], got
 
 
+def test_a_write_stands_where_its_callers_rewrite_refuses_the_row(tmp_path):
+    """P81 (walk w20, u1 NT-toabort-late 10): lockTask_JEDI:2755's lockedTime at 00:36:12.670, called from
+    JobGeneratorThread.runImpl at 920, whose own later writes of the column (942 None, 947 now, persisted by
+    updateTask_JEDI) ask status IN (pending, ..., scouting), the row toabort: the lock stood as far as its callers go.
+    Not where a caller's arm takes the stay's value, nor where the map cut the calls (``…``), nor for a write only
+    reached, nor for one before the stay (NT-scouted-late's lock at 14:30:29.994, the stay from 14:34:02)."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import datetime as D, json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+            from bamboo.querier import timeline as TL
+
+            JG = "pandajedi/jediorder/JobGenerator.py"
+            pre = ["status IN (pending,running,scouting)"]
+            lock = N(owner="pandaserver/t.py::lockTask_JEDI", branches=[N(line=2755, row_precondition=[])],
+                     called_from=[f"{JG}:920 -> pandajedi/jedicore/JediTaskBuffer.py:731"])
+            jg = N(owner=f"{JG}::JobGeneratorThread.runImpl",
+                   branches=[N(line=942, row_precondition=pre), N(line=947, row_precondition=pre)])
+            RR.R.functions = lambda rel, name: [N(lineno=579, end_lineno=966)] if rel == JG else []
+            at = D.datetime(2026, 11, 14, 0, 36, 12, 670000)
+            ran = [TL.Write(at, at, at, TL.RAN, ("lockTask_JEDI:2755",), "lockTask_JEDI:2751", "aipanda087")]
+            q = N(subject="JediTaskSpec.status", observed="toabort")
+            since = D.datetime(2026, 11, 14, 0, 35, 51)
+
+            def stood(juncs, writes, observed="toabort", began=since):
+                me = N(_subject_writers=lambda subject: juncs)
+                got = RR.Rerun._stood_by_callers(me, "JediTaskSpec.lockedTime",
+                                                 N(subject=q.subject, observed=observed, began=began, since=began), writes)
+                return [[str(x[0]), x[1], list(x[2]), list(x[3]), list(x[4]), x[5], x[6]] for x in got]
+
+            got = {"stood": stood([lock, jg], ran), "takes": stood([lock, jg], ran, observed="running"),
+                   "reached": stood([lock, jg], [TL.Write(at, at, at, TL.REACHED, ("lockTask_JEDI:2755",), "x", "m")]),
+                   "cut": stood([N(owner=lock.owner, branches=lock.branches, called_from=["… 3 more"]), jg], ran),
+                   # a write before the stay: the row held another value, which the rewrites may take
+                   "before": stood([lock, jg], ran, began=D.datetime(2026, 11, 14, 0, 40))}
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got["stood"] == [["2026-11-14 00:36:12.670000", "lockTask_JEDI:2755", ["JobGenerator.py:920"],
+                             ["JobGeneratorThread.runImpl:942", "JobGeneratorThread.runImpl:947"],
+                             ["pending", "running", "scouting"], "status", "toabort"]], got
+    assert got["takes"] == [] and got["reached"] == [] and got["cut"] == [] and got["before"] == [], got
+
+
 def test_a_branch_starts_from_what_the_fork_rested_on(tmp_path):
     """P105's measure: a premise one branch of a fork takes on (NT-aborting-late's branch 1, its passes read as left by
     211) is not what the next branch's END rests on (branch 2's getTasksToExecCommand_JEDI END): each branch starts
@@ -18223,8 +18284,10 @@ def test_a_write_s_value_is_read_off_its_statement_s_printed_bind_map(tmp_path):
             at = D.datetime(2026, 11, 15, 6, 46, 49, 944000)
             from bamboo.querier import stay_value as SV
             before = SV.Before(False, (), ("feed:742",), (), ("upd:1441", "upd:1443"), ())
-            writers = [N(owner="t.py::upd", branches=[N(line=1441, outcome="runtime(timeNow - datetime.timedelta(hours=1))"),
-                                                       N(line=1443, outcome="runtime(naive_utcnow())")])]
+            # a junction as the map gives it: its callers too (P81 reads them)
+            writers = [N(owner="t.py::upd", called_from=[],
+                         branches=[N(line=1441, outcome="runtime(timeNow - datetime.timedelta(hours=1))"),
+                                   N(line=1443, outcome="runtime(naive_utcnow())")])]
             r = RR.Rerun.__new__(RR.Rerun)
             r.args, r.result = N(key="1"), {}
             r._before = lambda subject, q, nulls=False: (before, "2026-11-15 06:00:00")

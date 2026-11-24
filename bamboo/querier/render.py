@@ -1114,7 +1114,9 @@ TEMPLATES: dict[str, str] = {
     "for-a-turn-s-prints": "for {func}'s prints {prints} in the turn of its print at {line}, by its hole {hole}",
     # P50: every pass's exit read off the test holding it, on what the pass printed before it
     "left-by-an-exit-on-the-values-read": "every pass ({n}) of {fn_name} left by {exits:join=, }, its test {tests:join=; } on the values it printed before it, and each exit keeps a pass from the arms {arms:join=, } (the map's ExitKeeps): no arm was come to; why those values were what they were is not read here",
-    "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}",
+    "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}{stood:join=}",
+    # P81: a write its callers' own later writes of the column cannot undo, the row holding the stay's value
+    "timeline-stood": "; the write at {at} by {arm} stood as far as its callers go: they ({callers:join=, }) write the column again only by {rewrites:join=, }, whose row preconditions take {status} in [{takes:join=, }], not {observed} (P81)",
     # K-2 (a): a reached write read as run, its statement's status value the statuslog shows then
     "timeline-confirmed": "; read as run, the statuslog showing their statement's own status value then: {writes:join=; }",
     "timeline-confirmed-write": "{at} by {arm} ({by} writes {value} {statement}; the statuslog's row at {then})",
@@ -1127,6 +1129,7 @@ TEMPLATES: dict[str, str] = {
     "timeline-quiet": "; {arms:join=, } did not write it from {since} to {until}: their statements write {column} too, which a print shows held its value then",
     # K-2 (b): a reached write whose key's selection takes other states than the row's then
     "its-selection-takes-other-states": "its key's selection {site} takes {takes:join=, } only, the statuslog holding {state} then",
+    "timeline-begun-off-prior": "; not begun by {arms:join=, }, whose row preconditions take another status than {prior}, the row's before the stay (P1)",
     "timeline-begun-by": "; the stay begun by {arms:join=, } (the other arms writing the value shown not to then, judgement 3)",
     "timeline-begun-unread": "; {arms:join=, }, which may have begun the stay, print nothing naming the row as it began, while another arm that may have does",
     "timeline-begun-runtime": "; {arms:join=, }, writing the status from a value known only at run time, printed the row as the stay began: read as having written the value seen (a premise)",
