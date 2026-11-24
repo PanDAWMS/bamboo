@@ -503,6 +503,10 @@ TEMPLATES: dict[str, str] = {
     # P108: a keeping exit with the test it sits under (the map's BG)
     "an-exit-where-holds": "{exit} (where {line}'s `{test}` holds)",
     "an-exit-where-false": "{exit} (where {line}'s `{test}` is false)",
+    # P105: every pass read as left by the one exit the map leaves in the turn, read, not shown
+    "passes-read-as-left-by": ("{func}'s passes read as left by {exit}, the one exit the map's ExitKeeps leave in their "
+                               "turn (no print shows the way), so where {tests:join=, } held (P105){premise}"),
+    "passes-left-by-premise": "; premise: no pass {ways:join=; or }",
     # P106: an END over a caller's passes read only in part is a stop
     "an-end-over-passes-read": "{what} -- but {unread:join=; } (P106)",
     "passes-left-unread": ("that reads only the {read} pass(es) of {caller} printing the key from {start} to {end}; its other "
@@ -730,6 +734,7 @@ TEMPLATES: dict[str, str] = {
     "p96-asked": "{head}; the prints of its columns ({prints:join=, }) on its linked rows are asked over the stay by their runs' marks holding {key}: {n} ask(s) of the logs not in the records, kept (P96)",
     "p96-false-at-every-pass": "{where}'s {polarity} term on {inner} was false at each of the {n} pass(es) of the prints of its columns in the stay ({first} .. {last}): the {cls} row(s) {rows:join=; } met its inner terms there, so {mover} could not take the row by it -- next: why those rows stayed so (their columns' writers); premises: {premises:join=; } (KNOWN_ISSUES.md K77, P96)",
     "p96-a-hole-holds-the-row-s-column": "a hole of {prints:join=, } holds the column of its run's own row as the pass read it (the map says neither read nor written, nor which row: AQ's rest)",
+    "p96-a-hole-holds-the-row-s-column-bh": "a hole of {prints:join=, } holds the column of its run's own row as a statement of the pass read it (the map's HoleRow: own, read; holes of another row's, or of an object's field as held, not read)",
     "p96-rows-file-columns-unchanged": "the columns no print names ({columns:join=, }) are the rows file's, read as unchanged in the stay",
     "p96-nothing-between-the-passes": "between the passes nothing is read",
     "h-rows-stand-for-the-term-s": "the {inner} rows the term counts are the row's; its {cls} rows by {via} stand for them (which of them hold those rows is not read)",

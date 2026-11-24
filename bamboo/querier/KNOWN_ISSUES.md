@@ -1348,6 +1348,18 @@ by function name, so a name shared with another file's function counts.  It is a
 statement compares, so the line appears beside writes no message drove: MT-scouting-late's hourly lockedTime writes by
 getTaskWithID_JEDI are an example.  It says reach and pushes, not that a message drove the writes.
 
+*Changed (Q2, 2026-11-23, the investigator's walk w18 on u25a NJ-defined-stuck 7):* a route of calls was read refusing
+the row only by its own record (its pairs, restricts and condition trees).  lockJobsForReassign@847 adds
+`prodSourceLabel IN (:label__in)` only under 818's `labels != []` (the map's `added_under`), and the route records carry
+the labels each copyArchive call hands only elided (`[...]`), so the term was in no route's record: "2 of 4 route(s)
+refuse it", by status alone.  A term a statement adds under a test of its own parameters now refuses the row on each
+route whose constants pass that test (`Rerun._added_on_route`), the term's values gathered over every build -- the row's
+label is in none of them, so in no call's list.  A test is read only where every name it reads is a parameter the route
+hands a constant (an elided list `[...]` is a list with elements); a select's pairs only where every place adding them
+decides them.  Measured (qx105s vs m44s, the 57's s runs on x44s): lockJobsForReassign@847 goes from refused on a call
+(2 or 3 of 4 routes) to refused, every call refusing it, in NJ-defined-late (and its r run), NJ-defined-stuck and
+NJ-assigned-stuck; no END moves.
+
 ### K79. A write a print reached is read as run where the statuslog shows its statement's status, and as none of the row's where its key's selection takes other states
 
 A timeline (Q1) reads a write of a lock or time column as `reached` where a print shows the pass reached it but not its
@@ -2041,6 +2053,25 @@ replacing write's, and for a callee's test the method and how its names map to t
 entry, when a reader holds a name's value at a line rather than for the whole pass.  S3 to read enclosing_guards and
 to say its stop as the need it is (promised to the map, 2026-10-31); a loop's terminator, when S2 reads a key's
 iteration rather than the call.
+
+*Changed (P105, 2026-11-23, the investigator's u26a NT-aborting-late / MT-aborting-late 1; the map's BG, a4a508c):*
+where every pass ran none of the arms and none showed the way it left, S3 settled nothing by the exit ("settled by the
+exit taken: {}") and stopped with none shown against arm 197.  TaskCommandoThread.runImpl's passes may have left by 121
+or 211 (207 on pin d), and the map's ExitKeeps put 121 off the loop at 123 a pass is one turn of.  Where that leaves one
+exit (`Rerun._one_way_left`), every pass is read as left by it, through the map's tests of the ifs holding it
+(`ExitKeeps.tests`; one in an `else` negated): 211 sits in 149's else, so `pandaIDs == []` was false, and S4 / S5 read
+pandaIDs from getPandaIDsWithTask_JEDI's call and the printed `len(pandaIDs)`.  It is read, not shown (the harness on
+the notice), so the line and every END after it say the premises: the turn's other ways out the map lists that the
+passes do not rule out (`_other_ways_out`): a `FallOff` of the turn's loop -- past 136, the loop at 136 run out where
+148's test was false in its last turn -- ruled out on a pass whose rows lack one of its prints or whose printed values
+make one of its tests false (351's way, in 131's else, against 129's printed command; its prints spell as 133's and
+239's, so rows alone do not), and an uncaught exit (112, 113).  The hand rules the fall-off out by 145's absence (the
+place setting tmpStat to failed, after its print, did not run: P52's reader), which is not read here.  A fork's
+branches now each start from the fork's `rests`: P105's premise taken on in branch 1 was said by branch 2's END too.
+Measured (x44, against tree-QX44): no run of the 57 reaches it.  qo1's NT-aborting-late (x44s) goes from STOP S3 to
+END "a legitimate wait: pandaIDs emptied at 09:09:35 and the value moved at 09:14:14 -- next: why the last job waited
+on held running", resting on the premise (the hand's u26a steps 2-4); MT-aborting-late (x44d) from STOP S3 to STOP S5,
+getPandaIDsWithTask_JEDI's rows per pass not in the rows file (asks 3 -> 4).
 
 ### K41. P reads the arm's own function's rows, by what a call is handed, and a positive says the arm ran
 
@@ -2915,6 +2946,16 @@ map's rows, read MT-ready-stuck's term true by 1145's None): MT-ready-stuck's br
 of the 5 passes, the master input row at nFilesToBeUsed=10, nFilesUsed=0, status=ready (walk w17's hand, step 6) --
 where its callers' U2 stopped at K55; MT-scouting-late reads 12 passes, not read at the first (late: said); the other
 three hold no pass on their linked rows; no ask is added and no END moves.
+
+*Changed (P96 on the map's BH, ad9141c, 2026-11-23):* the premise above is now the map's.  `SkeletonHole.rows` says,
+per source, whether a hole's value is the run's own row's or another's, and whether as a statement read it or as an
+object holds it (`HoleRow`).  On a dump that reads it, `_column_prints` takes only a hole every source of which is the
+run's own row's column as read (`_own_row_as_read`): not 1145 / 1216 `masterStatus` (another row's, `datasetID <-
+JediDatasetSpec.masterID`), nor 1212 `datasetSpec.status` (the object's field as held, what the pass then writes).  The
+premise says so ("the map's HoleRow: own, read"); a dump before BH is read as before.  Measured (x44, against
+tree-QX44): the line names 819 / 1131 / 1146 / 1263 only in NT-running-late, NT-scouting-late, MT-scouting-late and
+MT-scouting-stuck; MT-ready-stuck's stop and qo1's NT-ready-stuck's keep their reading (false at every pass, the master
+input row at 10 / 0 / ready) with the map's premise; no END moves.
 
 *Changed (P104, 2026-11-23, the investigator's u26a MJ-running-stuck 1):* a stuck value's mover whose every pass left by
 an arm writing the subject (updateJobStatus:242, running -> running, the pilot's half-hourly reports) went up to its

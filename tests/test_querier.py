@@ -18024,18 +18024,29 @@ def test_an_exit_s_keeps_are_read_over_the_turn_a_pass_is_or_left_by_and_its_cal
             def T(loop, arms=(), calls=()):
                 return N(loop=loop, arms=list(arms), prints=[], calls=list(calls))
 
-            def X(owner, exit, arms=(), calls=(), turns=()):
-                return N(owner=owner, exit=exit, arms=list(arms), prints=[], calls=list(calls), turns=list(turns))
+            def X(owner, exit, arms=(), calls=(), turns=(), tests=()):
+                return N(owner=owner, exit=exit, arms=list(arms), prints=[], calls=list(calls), turns=list(turns),
+                         tests=list(tests))
 
             tc, aj, br = "t.py::runImpl", "a.py::activateJob", "b.py::runImpl"
-            eks = [X(tc, "return@121", [155, 181, 197]), X(tc, "break@211", [], turns=[T(129), T(123, [181, 197])]),
+            under = [N(line=149, test="pandaIDs == []", orelse=True, loop=123),
+                     N(line=210, test="iLoop > 0", orelse=False, loop=129)]
+            eks = [X(tc, "return@121", [155, 181, 197]),
+                   X(tc, "break@211", [], turns=[T(129), T(123, [181, 197])], tests=under), X(tc, "uncaught@113"),
                    X(aj, "return@151", [72], turns=[T(31)]), X(aj, "continue@158", [], turns=[T(31)]),
                    X(br, "return@265", [], [633]), X(br, "return@543", [], [])]
             loops = [N(owner=tc, line=125, loops=[123]), N(owner=aj, line=40, loops=[31])]
             arms = lambda *lines: [RR.Arm(n, ["x"], []) for n in lines]
             fn = lambda owner: N(owner=owner, rows=[1], node=N(lineno=1))
             got = {}
-            for name, frag, entry in (("new", N(exit_keeps=eks, print_loops=loops), {tc: 125, aj: 27, br: 200}),
+            def F(loop, after, before, tests=()):
+                return N(owner=tc, loop=loop, after=after, before=list(before),
+                         tests=[N(line=ln, test=t, orelse=e) for ln, t, e in tests])
+
+            kill = (131, "commandStr in ['kill', 'finish']", False)
+            offs = [F(123, 136, [129, 133], [kill]), F(123, 211, [129, 133]), F(123, 207, [129, 133, 153]),
+                    F(136, 148, []), F(123, 351, [129, 133, 239], [(131, "commandStr in ['kill', 'finish']", True)])]
+            for name, frag, entry in (("new", N(exit_keeps=eks, print_loops=loops, fall_offs=offs), {tc: 125, aj: 27, br: 200}),
                                       ("old", N(exit_keeps=[X(o, e, a) for o, e, a in ((aj, "return@151", [72]), (aj, "continue@158", []))]), {})):
                 RR.mapdump.fragment = lambda frag=frag: frag
                 RR._EK[:], RR._PL[:] = [None, {}], [None, {}]
@@ -18043,6 +18054,22 @@ def test_an_exit_s_keeps_are_read_over_the_turn_a_pass_is_or_left_by_and_its_cal
                 got[name] = [RR.Rerun._keeps_said(fn(tc), [121, 211], arms(181, 197)),
                              RR.Rerun._keeps_said(fn(aj), [151, 158], arms(72)),
                              RR.Rerun._keeps_said(fn(br), [265, 543], arms(633))]
+                # P105: the one exit left a way out of the turn, with the tests holding it
+                got[name + "-one"] = [RR.Rerun._one_way_left(fn(tc), [121, 211]),
+                                      RR.Rerun._one_way_left(fn(aj), [151, 158]),
+                                      RR.Rerun._one_way_left(fn(br), [265, 543])]
+                # its premises: the turn's other ways out the passes' rows do not rule out
+                # 351's prints spell as 133's and 239's: its way is ruled out by the command 129 printed, not by rows
+                env = RR.E.Env()
+                env.put("commandStr", "kill", "print at 129")
+                others = RR.Rerun._other_ways_out(fn(tc), 211, [{129, 133, 225, 239}], [env])
+                got[name + "-others"] = others
+                got[name + "-noenv"] = RR.Rerun._other_ways_out(fn(tc), 211, [{129, 133, 225, 239}])
+                # a pass whose rows are not read one call at a time rules nothing out but by its values
+                got[name + "-unread"] = RR.Rerun._other_ways_out(fn(tc), 211, [{129, 133, 225, 239}, set()], [env, env])
+                got[name + "-said"] = RR.T.text(RR.T.Said("passes-read-as-left-by", {
+                    "func": "runImpl", "exit": 211, "tests": ["`not (pandaIDs == [])`", "`iLoop > 0`"],
+                    "premise": RR.T.Said("passes-left-by-premise", {"ways": others}) if others else ""}))
             print(json.dumps(got))
             """,
         )
@@ -18059,6 +18086,91 @@ def test_an_exit_s_keeps_are_read_over_the_turn_a_pass_is_or_left_by_and_its_cal
                   "may have left by it before them)", ""], br
     assert got["old"][1] == ["(the map's ExitKeeps: [158] keep a run from none of the arms; 151 keeps a run from "
                              "[72]: a pass may have left by it before them)", ""], got["old"]
+    # P105: TaskCommando's pass left by 211, in 149's else and under 210; activateJob's two exits both in its turn's
+    # loop, and b.py's pass in no loop, leave none; a dump with no loops reads none
+    assert got["new-one"] == [[211, ["not (pandaIDs == [])", "iLoop > 0"]], None, None], got["new-one"]
+    assert got["old-one"] == [None, None, None], got["old-one"]
+    # the turn run past 136 (prints 129 and 133, both printed) and a raise are not ruled out; past 207 needs 153, past
+    # 211 is 211's own way on, and the inner loop's fall-off is not the turn's
+    past136 = ("ran the turn on past 136 (the map's FallOff there, whose prints [129, 133] 1 pass(es) printed, its tests "
+               "false on none of their values)")
+    raised = "raised out of it (the map's uncaught exits at [113])"
+    assert got["new-others"] == [past136, raised], got["new-others"]
+    assert got["new-noenv"] == [past136, "ran the turn on past 351 (the map's FallOff there, whose prints [129, 133, "
+                                "239] 1 pass(es) printed, its tests false on none of their values)", raised], got["new-noenv"]
+    assert got["new-unread"] == [
+        "ran the turn on past 136 (the map's FallOff there, whose prints [129, 133] 1 pass(es) printed and 1 pass(es) "
+        "whose rows are not read one call at a time may have, its tests false on none of their values)",
+        "ran the turn on past 207 (the map's FallOff there, whose prints [129, 133, 153] 1 pass(es) whose rows are not "
+        "read one call at a time may have, its tests false on none of their values)", raised], got["new-unread"]
+    assert got["new-said"] == (
+        "runImpl's passes read as left by 211, the one exit the map's ExitKeeps leave in their turn (no print shows "
+        f"the way), so where `not (pandaIDs == [])`, `iLoop > 0` held (P105); premise: no pass {past136}; or "
+        f"{raised}"), got["new-said"]
+    assert got["old-others"] == [], got["old-others"]
+
+
+def test_a_term_added_under_a_parameter_test_refuses_on_each_route_passing_it(tmp_path):
+    """Q2 (walk w18, P94): lockJobsForReassign@847 adds ``prodSourceLabel IN (:label__in)`` only under 818's
+    ``labels != []``; copyArchive's calls each hand a list of labels, elided ``[..., ...]``, so on each the term holds,
+    and the row's label, in none of the values gathered over every build, is refused there.  A call handing ``[]``,
+    or none, is not; nor a test reading a name the call hands no constant."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            test = {"kind": "if", "test": "labels != []", "at": "jsm.py:818",
+                    "reads": [{"name": "labels", "parameter": "f.labels"}]}
+            other = {"kind": "if", "test": "flag and labels != []", "at": "jsm.py:900",
+                     "reads": [{"name": "flag"}, {"name": "labels"}]}
+            place = {"tests": [test], "decides": True, "fragment": "jsm.py:820", "term": "x"}
+            st = N(added_under=[{"field": "selects", "term": f"JobSpec.prodSourceLabel={v}", "places": [place],
+                                 "unplaced": ""} for v in ("A", "B")]
+                   + [{"field": "conditions", "term": "c IN (:c)", "places": [dict(place, tests=[other])], "unplaced": ""}],
+                   condition_trees=[N(entry="c IN (:c)", tree=None)])
+            me = N(_pair_fails=lambda s, vals, q: "the row holds C" if s == "JobSpec.prodSourceLabel" else None,
+                   _trees_false=lambda trees, q, told: [(t.entry, [N(subject="JobSpec.c")]) for t in trees],
+                   _tree_words=lambda entry, leaves: f"{entry} false")
+            q = N(subject="JobSpec.jobStatus")
+            got = [RR.Rerun._added_on_route(me, st, N(constants=c), q)
+                   for c in ({"labels": "[..., ...]"}, {"labels": "[]"}, {}, {"labels": "[...]", "flag": "True"})]
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    said = ("asks JobSpec.prodSourceLabel in ['A', 'B']; the row holds C -- added under labels != [] (jsm.py:818) at "
+            "jsm.py:820, which this call's constants pass")
+    assert got == [[said], [], [], [said, "c IN (:c) false -- added under flag and labels != [] (jsm.py:900) at "
+                                      "jsm.py:820, which this call's constants pass"]], got
+
+
+def test_a_branch_starts_from_what_the_fork_rested_on(tmp_path):
+    """P105's measure: a premise one branch of a fork takes on (NT-aborting-late's branch 1, its passes read as left by
+    211) is not what the next branch's END rests on (branch 2's getTasksToExecCommand_JEDI END): each branch starts
+    from the fork's ``rests``, as from its touched rows and facts."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            me = N(say=lambda *a: None, rests=("taken in branch 1",), touched=[], row_facts={}, question=None)
+            kept = ([], {}, None, (), ("before the fork",))
+            RR.Rerun._branch(me, 2, 2, None, "label", kept)
+            old = N(say=lambda *a: None, rests=("as it was",), touched=[], row_facts={}, question=None)
+            RR.Rerun._branch(old, 1, 1, None, "label", ([], {}, None))
+            print(json.dumps([list(me.rests), list(old.rests)]))
+            """,
+        )
+    )
+    assert json.loads(out.splitlines()[-1]) == [["before the fork"], ["as it was"]]
 
 
 def test_a_write_s_value_is_read_off_its_statement_s_printed_bind_map(tmp_path):
@@ -27017,6 +27129,20 @@ def test_p96_a_linked_row_with_no_history_is_read_at_the_passes_of_its_columns_p
         got["asked"] = read([], missed=[(N(key="k1"), "why")])
         marked["on"] = False
         got["no mark"] = read(two)
+        marked["on"] = True
+        # BH (the map's HoleRow): 1212's datasetSpec.status is the object's field as held, 1145's masterStatus another
+        # row's: neither is read, so 1212's 'done' does not make status two ways; the premise says so
+        def own(expr, col, value="read", row="own"):
+            return N(expression=expr, columns=[col], listed=False, rows=[N(row=row, value=value)])
+        bh = N(owner=IF, runs=prints.runs, statements=[
+            N(line=1146, rows=[N(holes=[own("nFilesToUseDS", "JediDatasetSpec.nFilesToBeUsed")])]),
+            N(line=819, rows=[N(holes=[own("nFilesUsedInDS", "JediDatasetSpec.nFilesUsed")])]),
+            N(line=1145, rows=[N(holes=[own("masterStatus", "JediDatasetSpec.status", row="another")])]),
+            N(line=1212, rows=[N(holes=[own("datasetSpec.status", "JediDatasetSpec.status", value="held")])]),
+            N(line=1263, rows=[N(holes=[own("oldDsStatus", "JediDatasetSpec.status")])])])
+        frag_bh = N(function_prints=[bh])
+        RR.mapdump.fragment = lambda: frag_bh
+        got["bh two ways"] = read([run(*pass_("2026-10-29 09:00:00,000", other="done"))])
         got["holds"] = [HOP.row_holds(tree, v) for v in (
             {"masterid": None, "type": "input", "status": "ready", "nfilesused": "0", "nfilestobeused": "10"},
             {"masterid": None, "type": "output", "status": "ready", "nfilesused": "0", "nfilestobeused": "10"},
@@ -27047,6 +27173,9 @@ def test_p96_a_linked_row_with_no_history_is_read_at_the_passes_of_its_columns_p
     assert got["no mark"]["strings"] is None and got["no mark"]["lines"][0].endswith(
         "insertFilesForDataset_JEDI prints its columns, but no mark of its runs holds JediDatasetSpec.jediTaskID: not "
         "asked by the bare key (P96)"), got["no mark"]
+    bh = got["bh two ways"]["stop"]
+    assert "was false at each of the 1 pass(es)" in bh and "HoleRow: own, read" in bh and "AQ's rest" not in bh, bh
+    assert "insertFilesForDataset_JEDI:1212" not in bh and "insertFilesForDataset_JEDI:1145" not in bh, bh
 
 
 def test_p104_a_stuck_value_kept_by_requests_alone_ends_at_the_arm(tmp_path):

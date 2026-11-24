@@ -3741,6 +3741,7 @@ def _column_prints(fragment_id: int, cols: tuple[str, ...], ident: tuple[str, ..
     1146 nFilesToUseDS (JediDatasetSpec.nFilesToBeUsed), 819 / 1131 nFilesUsedInDS (nFilesUsed), 1263 oldDsStatus
     (status), and 1145 / 1212 / 1216 (status)."""
     out: dict[str, dict[int, set[tuple[str, str]]]] = {}
+    whose = _holes_say_whose_row(fragment_id)
     for f in getattr(mapdump.fragment(), "function_prints", None) or []:
         keyed = {c for r in getattr(f, "runs", None) or [] for k in r.key or [] for c in getattr(k, "columns", None) or []}
         if not set(ident) <= keyed:
@@ -3750,8 +3751,27 @@ def _column_prints(fragment_id: int, cols: tuple[str, ...], ident: tuple[str, ..
                 for h in r.holes or []:
                     named = list(getattr(h, "columns", None) or [])
                     if len(named) == 1 and named[0] in cols and h.expression and not getattr(h, "listed", False):
+                        # BH (ad9141c): only a hole the map reads as the run's own row's column, as a statement read
+                        # it -- not 1145's masterStatus (the master's row), nor 1212's datasetSpec.status (the object's
+                        # field as held, what the pass then writes)
+                        if whose and not _own_row_as_read(h):
+                            continue
                         out.setdefault(_bare(f.owner), {}).setdefault(st.line, set()).add((h.expression, named[0]))
     return {o: {line: tuple(sorted(hs)) for line, hs in ls.items()} for o, ls in out.items()}
+
+
+@functools.cache
+def _holes_say_whose_row(fragment_id: int) -> bool:
+    """Whether the installed dump reads whose row a print hole's value is (the map's BH, ``SkeletonHole.rows``): a dump
+    before it reads none, and P96 reads every hole naming the column as before."""
+    return any(getattr(h, "rows", None) for f in getattr(mapdump.fragment(), "function_prints", None) or []
+               for st in f.statements or [] for r in st.rows or [] for h in r.holes or [])
+
+
+def _own_row_as_read(hole: Any) -> bool:
+    """A hole every source of which is the run's own row's column, as a statement fetched it (``HoleRow`` own, read)."""
+    rows = list(getattr(hole, "rows", None) or [])
+    return bool(rows) and all(x.row == "own" and x.value == "read" for x in rows)
 
 
 def _printed_cell(text: str) -> Any:
@@ -6195,7 +6215,7 @@ class Rerun:
     def fork(self, q: Fork):
         """Each branch to its end or its stop, each from the state the fork was reached in; a stop of any is the run's."""
         stops, codes, excluded = [], set(), 0
-        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()))
+        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()), self.rests)
         at = self.hop
         for n, (branch, label) in enumerate(zip(q.branches, q.labels, strict=True), 1):
             said = len(self.ends)
@@ -6221,6 +6241,8 @@ class Rerun:
         """Branch *n* of a fork walked to its end (None) or its stop, from the state *kept* the fork was reached in."""
         self.touched, self.row_facts, self.question = list(kept[0]), dict(kept[1]), kept[2]
         self.unread = kept[3] if len(kept) > 3 else ()
+        # what a branch takes on (P105's exit read, not shown) is its own: each branch starts from the fork's
+        self.rests = kept[4] if len(kept) > 4 else self.rests
         self.say()
         self.say(f"==== {n} of {of}: {label}")
         try:
@@ -6245,7 +6267,7 @@ class Rerun:
         if not arms:
             raise self._one_of(subject, value, q.one_of)
         at, ends, result = self.hop, len(self.ends), dict(self.result)
-        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()))
+        kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()), self.rests)
         self.say(f"{len(arms)} arm(s) left: each walks on from H3, at the newest row it may have written at (KNOWN_ISSUES.md K38)")
         # an attribute's one writer left, no other dropped by a guard and the value no default: the only way to the
         # value, so its guards held (KNOWN_ISSUES.md K66)
@@ -11296,7 +11318,8 @@ class Rerun:
         if before is None and polar == "NOT EXISTS" and all(h is False for _, h in holds):
             meeting = sorted({k for _, ks, _ in read for k in ks})
             shown = [f"{'/'.join(k)} ({', '.join(f'{a}={v}' for a, v in sorted(state[k].items()))})" for k in meeting[:6]]
-            premises = [T.Said("p96-a-hole-holds-the-row-s-column", {"prints": said_prints}),
+            premises = [T.Said("p96-a-hole-holds-the-row-s-column-bh" if _holes_say_whose_row(id(fragment))
+                               else "p96-a-hole-holds-the-row-s-column", {"prints": said_prints}),
                         T.Said("p96-rows-file-columns-unchanged", {"columns": sorted({a for k in meeting for a in fixed[k]
                                                                                        if a in {c.partition('.')[2].lower() for c in term.tested}})}),
                         T.Said("p96-nothing-between-the-passes", {})]
@@ -16810,6 +16833,82 @@ class Rerun:
                           + ": a test on the way did")
         return f"(the map's ExitKeeps: {'; '.join(parts)})", conclusion
 
+    @staticmethod
+    def _one_way_left(fn: R.Function, exits: list[int]) -> tuple[int, list[str]] | None:
+        """P105 (the investigator's u26a NT-aborting-late / MT-aborting-late 1; the map's BG, a4a508c): of the exits *exits*
+        a pass that ran no arm may have left by (S2's), the one left where every other is off the loop a pass is one
+        turn of (:meth:`_keeps_said`'s "no way it left by"), with the tests of the ``if`` s holding it as a run that
+        reached it took them (``ExitKeeps.tests``, outermost first; one in an ``else`` negated):
+        TaskCommandoThread.runImpl's break at 211, in 149's ``else`` -- ``not (pandaIDs == [])`` -- and under 210's
+        ``iLoop > 0``, the exit at 121 being outside the loop at 123.  None where the dump reads no ExitKeeps or no
+        loop for the pass, an exit is not listed, or not one is left."""
+        keeps = exit_keeps(getattr(fn, "owner", ""))
+        if not keeps or not exits:
+            return None
+        entry = R.entry_row(fn) if getattr(fn, "rows", None) and getattr(fn, "node", None) is not None else None
+        loops = print_loops(getattr(fn, "owner", ""), entry.line) if entry is not None else None
+        if not loops:
+            return None
+        left = []
+        for x in exits:
+            ek = keeps.get(x)
+            if ek is None:
+                return None
+            if loops[0] in {t.loop for t in getattr(ek, "turns", None) or []}:
+                left.append((x, ek))
+        if len(left) != 1:
+            return None
+        x, ek = left[0]
+        return x, [f"not ({t.test})" if t.orelse else t.test for t in getattr(ek, "tests", None) or []]
+
+    @staticmethod
+    def _other_ways_out(fn: R.Function, x: int, printed: list[set[int]], envs: list | None = None) -> list[str]:
+        """P105's premises (the harness, on the notice): the ways out of the turn the map lists besides the exit *x*
+        :meth:`_one_way_left` reads every pass as leaving by, which the passes do not rule out -- the turn run on past
+        a statement (the map's ``FallOff`` of the turn's loop: TaskCommandoThread.runImpl's turn past the loop at 136,
+        run out where 148's test was false in its last turn), and a raise out of the function (``ExitKeeps`` of an
+        ``uncaught`` exit).  A pass rules a fall-off out where its rows (*printed*, one set per pass; empty where not
+        read one call at a time) lack one of the fall-off's ``before`` prints, or the values it printed (*envs*) make
+        one of the fall-off's ``tests`` false -- 351's, in 131's else, where 129 printed commandStr kill; its prints
+        242 and 351 spell as 133's and 239's, so rows alone do not.  The fall-off after *x* is *x*'s way on."""
+        owner = getattr(fn, "owner", "")
+        entry = R.entry_row(fn) if getattr(fn, "rows", None) and getattr(fn, "node", None) is not None else None
+        loops = print_loops(owner, entry.line) if entry is not None else None
+        if not loops:
+            return []
+        key = LK.norm(owner)
+        envs = list(envs) if envs is not None else [None] * len(printed)
+
+        def false_on(fo, env) -> bool:
+            for t in getattr(fo, "tests", None) or []:
+                g = f"not ({t.test})" if t.orelse else t.test
+                try:
+                    if env is not None and E.truth(ast.parse(E.strip_annotation(g), mode="eval").body, {}, env) is False:
+                        return True
+                except SyntaxError:
+                    continue
+            return False
+
+        out = []
+        for fo in getattr(mapdump.fragment(), "fall_offs", None) or []:
+            if LK.norm(fo.owner) != key or fo.loop != loops[0] or fo.after == x:
+                continue
+            # the passes it is not ruled out on: their rows hold its prints, or are not read one call at a time; and
+            # no test of its way is false on their values
+            open_on = [rows for rows, env in zip(printed, envs, strict=False)
+                       if (not rows or set(fo.before) <= rows) and not false_on(fo, env)]
+            if not open_on:
+                continue
+            unread = sum(1 for rows in open_on if not rows)
+            out.append(f"ran the turn on past {fo.after} (the map's FallOff there, whose prints {sorted(fo.before)} "
+                       + (f"{len(open_on) - unread} pass(es) printed" if len(open_on) > unread else "")
+                       + (" and " if len(open_on) > unread and unread else "")
+                       + (f"{unread} pass(es) whose rows are not read one call at a time may have" if unread else "")
+                       + ", its tests false on none of their values)")
+        raised = sorted(int(ek.exit.rpartition("@")[2]) for ek in (exit_keeps(owner) or {}).values()
+                        if ek.exit.startswith("uncaught@"))
+        return out + ([f"raised out of it (the map's uncaught exits at {raised})"] if raised else [])
+
     def _settled_on_way(self, fn: R.Function, run, env: E.Env, path: list[str]) -> dict:
         """What the pass's way settles before S3 reads a guard: the tests on the path to the exit it left by (*path*)
         and on the ways its printed rows show, each solved true in *env* -- as S3's ``fixed`` is made."""
@@ -17285,9 +17384,26 @@ class Rerun:
             left_ways = list(q.took) or [None] * len(q.passes)
             paths = [path_of(x) if x is not None else [] for x in left_ways]
             keeps, so = self._keeps_said(fn, list(q.left_by), q.arms)
+            # P105: no pass's way shown, and one exit left a way out of the turn: every pass left by it, as the map's
+            # tests of the ifs holding it say a run that reached it went
+            one = (self._one_way_left(fn, list(q.left_by))
+                   if q.left_by and not any(x is not None for x in left_ways) else None)
+            if one is not None and one[1]:
+                paths = [one[1]] * len(q.passes)
             by_way = Counter(x for x in left_ways if x is not None)
             if not q.left_by:
                 self.say(f"{fn.shown}: every pass took none of its candidates, so no exit's path settles a guard")
+            elif one is not None and one[1]:
+                # read, not shown: what else the map lets a pass leave the turn by is said as the premise, and the
+                # answer rests on it
+                others = self._other_ways_out(fn, one[0], [self._rows_of_one_call(fn, run) for run in q.passes],
+                                              list(q.envs))
+                left = T.Said("passes-read-as-left-by", {
+                    "func": fn.shown, "exit": one[0], "tests": [f"`{t}`" for t in one[1]],
+                    "premise": T.Said("passes-left-by-premise", {"ways": others}) if others else ""})
+                self.say(f"{fn.shown}: every pass ran none of its arms; a pass may have left by {list(q.left_by)} {keeps}: "
+                         f"{T.text(left)}")
+                self.rests = (*self.rests, left)
             elif not by_way:
                 self.say(f"{fn.shown}: every pass ran none of its arms, so no exit's path settles a guard; a pass may have left "
                          f"by {list(q.left_by)} {keeps}{so}")
@@ -21061,6 +21177,8 @@ class Rerun:
                 continue
             running += 1
             why = [] if route.as_statement else self._route_refuses(route, q)
+            if not why and not route.as_statement:
+                why = self._added_on_route(st, route, q)
             if not why:
                 continue
             refusing += 1
@@ -21075,6 +21193,65 @@ class Rerun:
         stop = "; ".join(st.callers_stop) or (
             "the map places every call" if st.callers_complete else "the map does not say it places every call")
         return "refused on a call", [*lines, f"{refusing} of {running} route(s) refuse it; {stop}"]
+
+    def _added_on_route(self, st, route, q: Missed) -> list[str]:
+        """Q2 (walk w18, P94; the map's M1 ``added_under``): a term the statement *st* adds only under a test of its own
+        parameters refuses the row on a *route* whose constants pass that test, where the term, its values gathered
+        over every build, is false for the row: lockJobsForReassign@847's ``prodSourceLabel IN (:label__in)``, added
+        under 818's ``labels != []``, on each of copyArchive's four calls, every one handing a list of labels
+        (``[...]``), none the row's -- 2 of 4 routes read refusing before, by their status alone.  A test is read only
+        where every name it reads is a parameter the route hands a constant (Python literals; an elided list ``[...]``
+        is a list with elements); a select's pairs only where every place adding them decides them.  Nothing where
+        the map did not compute ``added_under``."""
+        under = _added_under(st)
+        if not under:
+            return []
+        handed: dict[str, Any] = {}
+        for name, text in (getattr(route, "constants", None) or {}).items():
+            try:
+                handed[name] = ast.literal_eval(text)
+            except (ValueError, SyntaxError, TypeError):
+                continue
+
+        def passes(place: dict) -> bool:
+            tests = place.get("tests") or []
+            for t in tests:
+                names = [r.get("name") for r in t.get("reads") or []]
+                if not names or any(n not in handed for n in names):
+                    return False
+                env = E.Env()
+                for n in names:
+                    env.put(n, handed[n], "the route's constant")
+                try:
+                    if E.truth(ast.parse(E.strip_annotation(t["test"]), mode="eval").body, {}, env) is not True:
+                        return False
+                except SyntaxError:
+                    return False
+            return bool(tests)
+
+        def where(e: dict) -> str:
+            return "; ".join(f"added under {_tests(p)} at {_at(p['fragment'])}, which this call's constants pass"
+                             for p in e["places"])
+
+        said: list[str] = []
+        picked = {t: e for (f, t), e in under.items()
+                  if f == "selects" and e["places"] and all(p.get("decides") and passes(p) for p in e["places"])}
+        told: set[str] = set()
+        for subject, values in sorted(_by_subject(picked).items()):
+            if subject == q.subject:
+                continue
+            if why := self._pair_fails(subject, values, q):
+                e = picked[f"{subject}={sorted(values)[0]}"]
+                said.append(f"asks {subject} in {sorted(values)}; {why} -- {where(e)}")
+                told.add(subject)
+        entries = {t: e for (f, t), e in under.items() if f == "conditions" and e["places"]
+                   and all(passes(p) for p in e["places"])}
+        trees = [r for r in st.condition_trees if r.entry in entries]
+        for entry, leaves in self._trees_false(trees, q, set()):
+            if all(leaf.subject in told for leaf in leaves):
+                continue
+            said.append(f"{self._tree_words(entry, leaves)} -- {where(entries[entry])}")
+        return said
 
     def _written_in_window(self, trees, q: Missed) -> list[str]:
         """What a clock term reads on a row time written in the window, which :meth:`_compared` reads as no refusal:
