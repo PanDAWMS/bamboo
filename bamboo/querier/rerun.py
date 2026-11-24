@@ -21220,7 +21220,7 @@ class Rerun:
             if value is None or not began < value <= q.moved:
                 continue
             arms = sorted({b.line for j in self._subject_writers(subject) if _bare(j.owner) == own for b in j.branches
-                           if _written_offset(b) == datetime.timedelta(0)})
+                           if _written_offset(b) == datetime.timedelta(0) and not self._moves_out(own, subject, b.line, q)})
             if not arms:
                 continue
             out.append(f"{own.split('::')[-1]} writes {subject} with the clock itself on the rows it takes (at {arms}), "
@@ -21228,6 +21228,40 @@ class Rerun:
                        "each pass of it that takes the row stamps it again, so it takes the row no more often than "
                        "its term's gap")
         return out
+
+    def _moves_out(self, owner: str, column: str, line: int, q: Missed) -> bool:
+        """P114 (u28, NT-pending-stuck 64): whether *owner*'s clock arm of *column* at *line* writes in statements every
+        one of which also writes the asked subject to a literal other than the stay's value -- the pass that stamps the
+        column moves the row out of the stay, so it does not take it again in it: reactivatePendingTasks_JEDI's
+        4723 (modificationTime with the timeout's status, exhausted).  False where a statement writes no subject, or
+        one of its subject arms writes the stay's value or a value known only at run time (the map's ``KeyFrom.writes``
+        by statement)."""
+        here = _plain(owner)
+        statements = [kf for kf in key_froms() if _plain(kf.owner) == here and line in (kf.writes or {}).get(column, [])]
+        if not statements:
+            return False
+        # the map's writers of the asked subject, not the step's (q.writers is the movers L2 reads)
+        outcomes = {b.line: b.outcome for j in self._subject_writers(q.subject) if _plain(j.owner) == here
+                    for b in j.branches}
+
+        def moves(v) -> bool:
+            text = str(v) if v is not None else ""
+            if not text:
+                return False
+            # a copy of another column of the row (4728's ``passthrough(JediTaskSpec.oldStatus)``): the row's value
+            # of it all the stay, where that is known
+            if text.startswith("passthrough(") and text.endswith(")"):
+                known, held = self._held(text[len("passthrough("):-1], q)
+                return bool(known) and held is not None and str(held).strip("'\"") != q.observed
+            if text.startswith(SV.RUN_TIME):
+                return False
+            return text.strip("'\"") != q.observed
+
+        for kf in statements:
+            lines = (kf.writes or {}).get(q.subject, [])
+            if not lines or not all(moves(outcomes.get(n)) for n in lines):
+                return False
+        return True
 
     def _stamps_by_writes(self, st, q: Missed) -> list[T.Said]:
         """Bundle H, H-2 (P5, out/gm/qk-design.md, bundle H, tmaeno's OK 2026-11-17 17:1x): D-5's reading
@@ -21282,9 +21316,11 @@ class Rerun:
             lines.append(f"called from {route.chain[-1]}{via} ({constants}): " + "; ".join(why))
         if not refusing:
             return "not settled", stamps
-        lines += stamps
         if st.callers_complete and refusing == running:
+            # P114 (u28, NJ-defined-stuck 48): a selection every call of which refuses the row never takes it, so how
+            # often it would take it (D-5) is no reason here
             return "refused", [f"every call refuses it: {running} route(s), and the map places every call", *lines]
+        lines += stamps
         stop = "; ".join(st.callers_stop) or (
             "the map places every call" if st.callers_complete else "the map does not say it places every call")
         return "refused on a call", [*lines, f"{refusing} of {running} route(s) refuse it; {stop}"]

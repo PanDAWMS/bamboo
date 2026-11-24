@@ -3256,6 +3256,17 @@ build), reactivatePendingTasks_JEDI (NT-pending-stuck), rescueUnLockedTasksWithP
 one route of lockJobsForReassign (NJ-defined-stuck) -- with 11 "false from" sentences; the wording moves 12 lines
 (NJ-defined-late and NT-pending-late too).
 
+*Changed (P114, 2026-11-24, the investigator's u28):* D-5's sentence ("each pass of it that takes the row stamps it
+again") was said where the selection never takes the row again.  It is not said where every call refuses the row
+(`_routes`' refused: NJ-defined-stuck's lockJobsForReassign@847, its four copyArchive routes refusing since Q2), nor for
+a clock arm every statement of which also writes the asked status to a value other than the stay's (`_moves_out`, by
+the map's `KeyFrom.writes` and the status's writers): reactivatePendingTasks_JEDI's 4723 writes modificationTime in
+4729 beside 4715's 'exhausted' and 4728's copy of the row's oldStatus, which the row held as running all the stay --
+both move it out of pending (NT-pending-stuck).  A copy is read by the row's value of the column it copies, where that
+is known all the stay; a value known only at run time keeps the arm.  Measured (x46s / x45d, the 11 runs saying it):
+NJ-assigned-stuck (one of its 4), NT-pending-stuck, NJ-defined-stuck and MJ-defined-stuck lose it, one line each; the
+other 7 keep it.
+
 *Changed (2026-11-20, the investigator's P46 and P56, the delegated design):* H2's window for a value the statuslog's
 rows hold beside the status (`windows.value_held`) says the rows after the stretch's first hold it too ("not changed at
 them": NR-J-7423807701-cloud, 'WORLD' at pending, defined and activated).  L2 leaves out, as "writes only it", a mover

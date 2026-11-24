@@ -18210,6 +18210,49 @@ def test_a_write_stands_where_its_callers_rewrite_refuses_the_row(tmp_path):
     assert got["takes"] == [] and got["reached"] == [] and got["cut"] == [] and got["before"] == [], got
 
 
+def test_d5_is_not_said_where_the_selection_never_takes_the_row_again(tmp_path):
+    """P114 (u28): D-5's "each pass of it that takes the row stamps it again" is not said for a clock arm whose statement
+    moves the row out of the stay (reactivatePendingTasks_JEDI's 4723 writes modificationTime beside status 'exhausted',
+    the stay pending), nor where every call of the selection refuses the row (lockJobsForReassign@847, NJ-defined-stuck);
+    it is for an arm whose statement keeps the stay's value or writes no status (lockJobsForFinisher's 895)."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+
+            O = "t.py::reactivate"
+            RR.key_froms = lambda: [
+                N(owner=O, writes={"T.modificationTime": [4723], "T.status": [4715]}),
+                N(owner=O, writes={"T.modificationTime": [4800]}),
+                N(owner=O, writes={"T.modificationTime": [4900], "T.status": [4901]}),
+                N(owner=O, writes={"T.modificationTime": [5000], "T.status": [5001]})]
+            writers = [N(owner=O, branches=[N(line=4715, outcome="'exhausted'"), N(line=4901, outcome="'pending'"),
+                                            N(line=5001, outcome="runtime(oldStatus)")])]
+            # the step's writers are the movers it reads; the map's writers of the status are read instead
+            q = N(subject="T.status", observed="pending", writers=[])
+            me = N(_held=lambda subject, q: (False, None), _subject_writers=lambda subject: writers)
+            got = [RR.Rerun._moves_out(me, O, "T.modificationTime", line, q) for line in (4723, 4800, 4900, 5000, 6000)]
+            # 4729's two status arms: 'exhausted', and a copy of the row's oldStatus, running all the stay
+            RR.key_froms = lambda: [N(owner=O, writes={"T.modificationTime": [4723], "T.status": [4715, 4728]})]
+            writers[0].branches.append(N(line=4728, outcome="passthrough(T.oldStatus)"))
+            held = {"T.oldStatus": (True, "running")}
+            me = N(_held=lambda subject, q: held.get(subject, (False, None)), _subject_writers=lambda subject: writers)
+            got.append(RR.Rerun._moves_out(me, O, "T.modificationTime", 4723, q))
+            held["T.oldStatus"] = (False, None)
+            got.append(RR.Rerun._moves_out(me, O, "T.modificationTime", 4723, q))
+            print(json.dumps(got))
+            """,
+        )
+    )
+    # out: 4723 (to exhausted); kept: no status written (4800), the stay's value (4900), a run-time value (5000), no
+    # statement (6000)
+    # with the copy: out where the row's oldStatus is known and not pending, kept where it is not known
+    assert json.loads(out.splitlines()[-1]) == [True, False, False, False, False, True, False]
+
+
 def test_a_branch_starts_from_what_the_fork_rested_on(tmp_path):
     """P105's measure: a premise one branch of a fork takes on (NT-aborting-late's branch 1, its passes read as left by
     211) is not what the next branch's END rests on (branch 2's getTasksToExecCommand_JEDI END): each branch starts
