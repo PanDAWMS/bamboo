@@ -3095,8 +3095,8 @@ def test_a_parameter_key_is_what_its_callers_hand_read_up_to_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``handed_key``'s pid is the ``job.PandaID`` its caller hands, ``deep_key``'s the one handed two calls up; a
-    default is what a call leaving it hands, a spread says where it may fill the parameter; read one call up at most,
-    the caller's parameter is where it stops."""
+    default is what a call leaving it hands, a spread the item it fills the parameter with (``ids[0]`` of the caller's
+    own ``*ids``, where the reading stops); read one call up at most, the caller's parameter is where it stops."""
     keys = _keys(tmp_path)
     for marker, function in (("K21", "Keys.handed_key"), ("K25", "Keys.deep_key")):
         assert (keys[_line(KEYS, marker)].columns, keys[_line(KEYS, marker)].stops) == (
@@ -3107,11 +3107,7 @@ def test_a_parameter_key_is_what_its_callers_hand_read_up_to_the_cap(
         KeyStop(
             kind="value", what="a literal", at=[f"Keys.defaulted:{_line(KEYS, 'K26')}"]
         ),
-        KeyStop(
-            kind="handed_spread",
-            name="pid",
-            at=[f"Keys.hands_spread:{_line(KEYS, 'K24')}"],
-        ),
+        KeyStop(kind="value", what="an item of ids", at=[f"Keys.hands_spread:{_line(KEYS, 'K24')}"]),
         KeyStop(kind="no_use", at=["Keys.defaulted"]),
     ]
     monkeypatch.setattr(keycolumns, "CALLERS_UP", 1)

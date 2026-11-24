@@ -6535,3 +6535,451 @@ def test_a_map_kept_beside_its_values_says_a_constant_put_s_value_only(tmp_path)
         ("'failed'", [("constant", "'failed'")]),
         ("given.lower()", []),
     ]
+
+
+_SPREAD_BUFFER = """
+from pandaserver.taskbuffer.db_proxy_mods.job_complex_module import JobComplexModule
+
+
+class TaskBuffer:
+    def __init__(self):
+        self.proxy = JobComplexModule()
+
+    def storeJobs(self, jobs, user, fqans=[], userVO="atlas", toPending=False):
+        params_for_bulk_insert = []
+        for job in jobs:
+            serNum = 0
+            weight = 0.0
+            priorityOffset = 0
+            params_for_bulk_insert.append(
+                [
+                    [job, user, serNum, weight, priorityOffset, userVO, toPending],
+                    {"origEsJob": False, "eventServiceInfo": None},
+                    {"esIndex": None},
+                ]
+            )
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+_SPREAD_PROXY = """
+class JobComplexModule:
+    def insertNewJob(self, job, user, serNum, weight=0.0, priorityOffset=0, userVO=None, toPending=False,
+                     origEsJob=False, eventServiceInfo=None, no_late_bulk_exec=True, extracted_sqls=None):
+        self.note(user, userVO, origEsJob)
+
+    def note(self, user, userVO, origEsJob):
+        pass
+
+    def bulk_insert_new_jobs(self, arg_list):
+        for args, kwargs, extra_params in arg_list:
+            new_kwargs = {"no_late_bulk_exec": False, "extracted_sqls": {}}
+            kwargs.update(new_kwargs)
+            ret = self.insertNewJob(*args, **kwargs)  # SPREAD
+
+    def keyed(self, job):
+        params = {"job": job, "user": "me", "serNum": 3}
+        self.insertNewJob(**params)  # DISPLAY
+
+    def mixed(self, rest):
+        self.insertNewJob(*rest, 5)  # MIXED
+
+    def keys(self):
+        d = {"job": 1}
+        self.insertNewJob(*d)  # KEYS
+
+    def local(self, jobs):
+        params = []
+        for job in jobs:
+            params.append([job, "me"])
+        for args in params:
+            self.insertNewJob(*args)  # LOCAL
+
+    def minus(self, job, extra):
+        args = [job, "me"] - extra
+        self.insertNewJob(*args)  # MINUS
+
+    def sliced(self, job):
+        whole = [job, "me", 7]
+        self.insertNewJob(*whole[1:])  # SLICED
+
+    def given(self, rest, u):
+        self.insertNewJob(*rest, **{"user": u})  # GIVEN
+"""
+
+_SPREAD_PILOT = """
+def update_job(req, job_id, job_status, cpu_consumption_time=None, node=None):
+    pass
+
+
+def update_jobs_bulk(req, job_list, harvester_id=None):
+    for job_dict in job_list:
+        job_id = job_dict["job_id"]
+        del job_dict["job_id"]
+        status = job_dict["job_status"]
+        del job_dict["job_status"]
+        tmp_ret = update_job(req, job_id, status, **job_dict)
+"""
+
+
+def _spread_parameters(tmp_path, asked: list[tuple[str, str, str]]):
+    """The ParameterFroms of *asked* (file, function, parameter) over the spread shapes, as the guard slice reads them."""
+    files = {
+        "pandaserver/taskbuffer/TaskBuffer.py": _SPREAD_BUFFER,
+        "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": _SPREAD_PROXY,
+        "pandaserver/api/v1/pilot_api.py": _SPREAD_PILOT,
+    }
+    modules, calls, record = _keyed_corpus(tmp_path, files)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    wanted = [
+        (file, next(node for node in ast.walk(trees[file]) if isinstance(node, ast.FunctionDef) and node.name == func), name)
+        for file, func, name in asked
+    ]
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=wanted)
+    return {(one.owner.rpartition("::")[2], one.parameter): one for one in parameters}
+
+
+def _said_sources(found, line: int) -> tuple[list, list]:
+    """*found*'s sources and stops through the call at *line* (the first of their route, a stop's at)."""
+    return (
+        sorted((one.kind, one.name, tuple(one.steps)) for one in found.sources if one.route[:1] and one.route[0].endswith(f":{line}")),
+        sorted((one.kind, one.name, one.what) for one in found.stops if one.at[:1] and one.at[0].endswith(f":{line}")),
+    )
+
+
+def test_a_parameter_a_spread_fills_is_the_spread_s_item(tmp_path):
+    """bulk_insert_new_jobs' ``self.insertNewJob(*args, **kwargs)`` (pin s JCM 3697, its arg_list TaskBuffer's list
+    displays, TB 476-478): user is ``args[1]`` and userVO ``args[5]`` -- or ``kwargs["user"]`` where args is shorter
+    --, read in the caller as its arg_list's element's parts, not a stop where the spread may fill them.  A parameter
+    past args' items, origEsJob, is ``args[7]`` or ``kwargs["origEsJob"]`` the same way."""
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    found = _spread_parameters(tmp_path, [(proxy, "insertNewJob", name) for name in ("user", "userVO", "origEsJob")])
+
+    for name, position in (("user", 1), ("userVO", 5), ("origEsJob", 7)):
+        assert _said_sources(found[("insertNewJob", name)], _x_line(_SPREAD_PROXY, "# SPREAD")) == (
+            sorted([("parameter", "arg_list", ("[*]", "[0]", f"[{position}]")), ("parameter", "arg_list", ("[*]", "[1]", f"[{name!r}]"))]),
+            [],
+        ), name
+
+
+def test_a_spread_too_short_for_a_parameter_hands_it_nothing(tmp_path):
+    """``for args in params: self.insertNewJob(*args)``, each element of params a display of two -- job and ``"me"``:
+    user is ``"me"``, and serNum, past the display's end, is handed nothing by the spread (no source through the
+    call), not a value no way reaches."""
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    found = _spread_parameters(tmp_path, [(proxy, "insertNewJob", name) for name in ("user", "serNum")])
+    local = _x_line(_SPREAD_PROXY, "# LOCAL")
+
+    assert _said_sources(found[("insertNewJob", "user")], local) == ([("constant", "'me'", ())], [])
+    assert _said_sources(found[("insertNewJob", "serNum")], local) == ([], [])
+
+
+def test_a_spread_s_item_not_known_absent_stays_unread(tmp_path):
+    """Where the spread is not a display the reading knows whole -- ``[job, "me"] - extra``, an operation whose
+    element the reading does not take --, a part past the display's end is not known to be absent: serNum keeps the
+    unread way, not nothing."""
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    found = _spread_parameters(tmp_path, [(proxy, "insertNewJob", "serNum")])
+
+    assert _said_sources(found[("insertNewJob", "serNum")], _x_line(_SPREAD_PROXY, "# MINUS")) == (
+        [("unknown", "args[2]", ())],
+        [],
+    )
+
+
+def test_a_parameter_a_keyword_spread_may_fill_is_its_key_s_item(tmp_path):
+    """pilot_api's update_jobs_bulk hands each job's dict with ``**job_dict`` (pin s 763): cpu_consumption_time is
+    the dict's item under its name, a part of the job_list element the caller is handed -- where the reading stops,
+    not a stop at the spread."""
+    pilot = "pandaserver/api/v1/pilot_api.py"
+    found = _spread_parameters(tmp_path, [(pilot, "update_job", "cpu_consumption_time")])
+
+    assert _said_sources(found[("update_job", "cpu_consumption_time")], _x_line(_SPREAD_PILOT, "**job_dict")) == (
+        [("parameter", "job_list", ("[*]", "['cpu_consumption_time']"))],
+        [],
+    )
+
+
+def test_a_spread_pairs_a_parameter_only_where_its_place_is_known(tmp_path):
+    """``**params`` of a dict display the function spells hands each key's value and leaves the others to their
+    defaults; ``*rest`` before another argument, ``*d`` of a dict display (its keys) and ``*whole[1:]`` (a slice the
+    reading takes whole) place no parameter -- the spread stays where the reading stops."""
+    from bamboo.codemap import calls as C
+    from tests.test_codemap import _module
+
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    tree = _module(_SPREAD_PROXY, proxy).tree
+    attach_parents(tree)
+    cls = tree.body[0]
+    target = C.Target(proxy, cls.body[0], cls)
+
+    def handed(function: str) -> dict[str, str]:
+        func = next(one for one in cls.body if isinstance(one, ast.FunctionDef) and one.name == function)
+        call = next(
+            node
+            for node in ast.walk(func)
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "insertNewJob"
+        )
+        return {name: ast.unparse(one) for name, one in C.spread_items(func, call, target, False).items()}
+
+    keyed = handed("keyed")
+    assert {name: keyed[name] for name in ("job", "user", "serNum", "weight", "userVO")} == {
+        "job": "job",
+        "user": "'me'",
+        "serNum": "3",
+        "weight": "0.0",
+        "userVO": "None",
+    }
+    assert handed("mixed") == {}
+    assert handed("keys") == {}
+    assert handed("sliced") == {}
+    # A display's item the call spells is handed as it is, its parents its own: read in the caller as written.
+    given = next(one for one in cls.body if isinstance(one, ast.FunctionDef) and one.name == "given")
+    call = next(
+        node for node in ast.walk(given) if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "insertNewJob"
+    )
+    display = next(node for node in ast.walk(call) if isinstance(node, ast.Dict))
+    assert ast.unparse(C.spread_items(given, call, target, False)["user"]) == "rest[1] if len(rest) > 1 else u"
+    assert display.values[0].parent is display
+
+
+_BULK_PROXY = '''
+class JobModule:
+    def insertNewJob(self, job: JobSpec, user, no_late_bulk_exec=True, extracted_sqls=None):
+        sql1 = f"INSERT INTO ATLAS_PANDA.jobsDefined4 ({JobSpec.columnNames()}) "
+        sql1 += JobSpec.bindValuesExpression()
+        self.cur.execute(sql1 + comment, job.valuesMap())  # NEW JOB
+
+    def bulk_insert_new_jobs(self, arg_list):
+        for args, kwargs, extra_params in arg_list:
+            new_kwargs = {"no_late_bulk_exec": False, "extracted_sqls": {}}
+            kwargs.update(new_kwargs)
+            ret = self.insertNewJob(*args, **kwargs)
+
+    def fetch_ids(self, n):
+        self.cur.execute("SELECT ATLAS_PANDA.JOBSDEFINED4_PANDAID_SEQ.nextval FROM dual", {})
+        return [one for (one,) in self.cur.fetchall()]
+'''
+
+_BULK_HEAD = """
+from pandaserver.taskbuffer.Specs import JobSpec
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+
+
+class Buffer:
+    def __init__(self, proxy: JobModule):
+        self.proxy = proxy
+"""
+
+#: storeJobs' shape (pin s TB 358, 476-489, 510): the key assigned on every way to the append, then the bulk run --
+#: the display as long as TB's, past the cut of a put's value_text.
+_BULK_SET = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user, serNum=0, weight=0.0, priorityOffset=0, userVO=None, toPending=False):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            job.PandaID = new_ids[idx]  # SET ID
+            jobOldPandaIDs = None
+            params_for_bulk_insert.append(
+                [
+                    [job, user, serNum, weight, priorityOffset, userVO, toPending],
+                    {
+                        "origEsJob": False,
+                        "eventServiceInfo": None,
+                        "oldPandaIDs": jobOldPandaIDs,
+                    },
+                    {"esIndex": None},
+                ]
+            )
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+#: The key never assigned before the append.
+_BULK_UNSET = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+#: One way to the append round the assignment: a locked job is appended and the turn goes on.
+_BULK_SKIP = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            if job.lockedby:
+                params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+                continue
+            job.PandaID = new_ids[idx]  # SET ID
+            params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+#: The display's [0][0] is a job given no key; another object beside it at [0][1] is given one.
+_BULK_BESIDE = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user, parents: list[JobSpec]):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            parent = parents[idx]
+            parent.PandaID = new_ids[idx]  # SET PARENT
+            params_for_bulk_insert.append([[job, parent], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+
+def _bulk_mark(tmp_path, caller_source: str, proxy_source: str = _BULK_PROXY):
+    """insertNewJob's INSERT mark after the births, its object handed by bulk_insert_new_jobs' spread from the list
+    *caller_source*'s storeJobs builds -- as test_codemap's _handed_built reads it, the modules handed to the births.
+    ``(new_row, new_row_by, new_row_at)``."""
+    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.panda import sqltext
+    from tests.test_codemap import _MAPPED_SPECS, _records_held
+
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    caller = "pandaserver/taskbuffer/Buffer.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS, proxy: proxy_source, caller: caller_source}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    froms: list[KeyFrom] = []
+    trees = {module.rel_path: module.tree for module in modules}
+    with (
+        sql.across_calls(calls),
+        sqltext.with_schema(None, {"jobsdefined4": frozenset({"pandaid"})}, {}),
+        _records_held(modules, calls, record),
+    ):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        sqlwrite.attach_key_sources(
+            [], junctions + arms, calls, record, key_froms=froms, read_sites=sites,
+            table_class=attributor.class_for_table, modules=modules, attributor=attributor,
+        )
+        ends = sqlwrite.parameter_ends(froms)
+        _guards, parameters, _sets, writes, _fields = heldfrom.guard_froms(
+            junctions + arms, sites, trees, calls, record, parameters=ends
+        )
+    sqlwrite.handed_births(froms, junctions + arms, writes, parameters, modules)
+    (mark,) = {(one.new_row, one.new_row_by, one.new_row_at) for one in froms if one.owner.endswith("::insertNewJob")}
+    return mark
+
+
+def test_an_insert_handed_its_object_through_a_spread_is_new_where_the_key_was_put_with_it(tmp_path):
+    """storeJobs gives each job its PandaID and appends it to the list bulk_insert_new_jobs runs insertNewJob over by
+    ``*args`` (pin s TB 358, 476-478, 510; JCM 3697): the INSERT is new, the key given where the job was put -- read
+    through the hand-on, args' ``[*][0][0]`` landing on the display's job, kwargs' item for it no way (args holds it)."""
+    caller = "pandaserver/taskbuffer/Buffer.py"
+    assert _bulk_mark(tmp_path, _BULK_SET) == (True, "not of its class", f"{caller}:{_x_line(_BULK_SET, '# SET ID')}")
+
+
+def test_an_insert_handed_an_object_put_without_its_key_is_not_said(tmp_path):
+    """The same bulk run of jobs put without a PandaID -- on no way, on one way round the assignment (a locked job
+    appended and the turn gone on), or with the key given to the object beside it at ``[0][1]`` -- leaves the INSERT
+    not said."""
+    for name, source in (("unset", _BULK_UNSET), ("skip", _BULK_SKIP), ("beside", _BULK_BESIDE)):
+        assert _bulk_mark(tmp_path / name, source)[:2] == (None, "handed in as its class"), name
+
+
+#: bulk_insert_new_jobs with no merge into kwargs before the call.
+_BULK_PROXY_PLAIN = _BULK_PROXY.replace("            kwargs.update(new_kwargs)\n", "")
+
+#: A locked job is put with no positional item -- its job is kwargs' -- and given its PandaID first.
+_BULK_NAMED = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            job.PandaID = new_ids[idx]  # SET ID
+            if job.lockedby:
+                params_for_bulk_insert.append([[], {"job": job, "user": user}, {"esIndex": None}])
+            else:
+                params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+#: The same, the PandaID given only to the job put by position.
+_BULK_NAMED_UNSET = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            if job.lockedby:
+                params_for_bulk_insert.append([[], {"job": job, "user": user}, {"esIndex": None}])
+            else:
+                job.PandaID = new_ids[idx]  # SET ID
+                params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+
+def test_a_put_holding_no_positional_item_hands_its_mapping_s(tmp_path):
+    """Two appends to the list bulk_insert_new_jobs runs over, one holding no positional item: insertNewJob's job is
+    ``args[0]`` at the other and ``kwargs['job']`` at it, so each put's own item is read -- the INSERT is new where
+    both jobs are given the PandaID, not said where the one put by name is not, and not said where kwargs is merged
+    into on the way to the call (``kwargs.update(new_kwargs)``, JCM 3696), which may put another job there."""
+    caller = "pandaserver/taskbuffer/Buffer.py"
+    assert _bulk_mark(tmp_path / "named", _BULK_NAMED, _BULK_PROXY_PLAIN) == (
+        True,
+        "not of its class",
+        f"{caller}:{_x_line(_BULK_NAMED, '# SET ID')}",
+    )
+    assert _bulk_mark(tmp_path / "unset", _BULK_NAMED_UNSET, _BULK_PROXY_PLAIN)[:2] == (None, "handed in as its class")
+    assert _bulk_mark(tmp_path / "merged", _BULK_NAMED)[:2] == (None, "handed in as its class")
+
+
+#: The jobs put in a list of pairs, handed to a function putting each pair's parts in the list run over.
+_BULK_TWICE = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        job_pairs = []
+        for idx, job in enumerate(jobs):
+            job.PandaID = new_ids[idx]  # SET ID
+            job_pairs.append([job, user])
+        self.insert_pairs(job_pairs)
+
+    def insert_pairs(self, job_pairs):
+        params_for_bulk_insert = []
+        for pair in job_pairs:
+            params_for_bulk_insert.append([[pair[0], pair[1]], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+
+def test_an_object_put_by_a_part_of_what_its_function_was_handed_is_read_where_that_part_was_put(tmp_path):
+    """insert_pairs puts each pair's ``pair[0]`` where bulk_insert_new_jobs' ``args[0]`` is taken: the job is read
+    on in the pairs storeJobs put, given its PandaID before the append -- two hand-ons."""
+    caller = "pandaserver/taskbuffer/Buffer.py"
+    assert _bulk_mark(tmp_path, _BULK_TWICE) == (True, "not of its class", f"{caller}:{_x_line(_BULK_TWICE, '# SET ID')}")
+
+
+#: The key cleared on each job in an earlier loop, then given again in the turn putting it.
+_BULK_CLEARED = _BULK_HEAD + """
+    def storeJobs(self, jobs: list[JobSpec], user):
+        for job in jobs:
+            job.PandaID = None  # CLEARED
+        new_ids = self.proxy.fetch_ids(len(jobs))
+        params_for_bulk_insert = []
+        for idx, job in enumerate(jobs):
+            job.PandaID = new_ids[idx]  # SET ID
+            params_for_bulk_insert.append([[job, user], {"origEsJob": False}, {"esIndex": None}])
+        self.proxy.bulk_insert_new_jobs(params_for_bulk_insert)
+"""
+
+
+def test_an_insert_handed_its_object_through_a_spread_is_new_where_the_key_reaching_the_put_was_given(tmp_path):
+    """An assignment of the key that reaches no put -- the earlier loop's ``job.PandaID = None``, overwritten by the
+    turn's own -- is not where the INSERT's key was given."""
+    caller = "pandaserver/taskbuffer/Buffer.py"
+    assert _bulk_mark(tmp_path, _BULK_CLEARED) == (
+        True,
+        "not of its class",
+        f"{caller}:{_x_line(_BULK_CLEARED, '# SET ID')}",
+    )

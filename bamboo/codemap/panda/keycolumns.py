@@ -668,8 +668,7 @@ class Reader:
                 at = f"{_short(caller) or site.file}:{site.call.lineno}"
                 stops.append(_stop("handed_spread", name=name, at=at))
                 continue
-            on_class = self.calls.callees(site.file, site.func, site.call).on_class
-            if name not in C.said(site.call, target, on_class):
+            if name not in self.calls.filled(site, target):
                 # Left to its default: written in the function's own signature, not at the call.
                 at = f"{_short(owner)}:{getattr(handed, 'lineno', '?')}"
                 stops.append(_stop("value", what=_kind(handed), at=at))

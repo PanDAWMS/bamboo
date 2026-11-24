@@ -891,7 +891,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.
         sqlwrite.handed_births(
-            fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms
+            fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms, self._modules
         )
         # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
         fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)

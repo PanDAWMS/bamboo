@@ -1799,14 +1799,18 @@ class Calls:
     def handed(self, site: CallSite, target: Target) -> dict[str, Optional[ast.expr]]:
         """:func:`bind` for *site*, its method read off a class where :meth:`callees` placed it so; a parameter a
         ``**`` spread may fill holds the constant the spread mapping certainly holds under its name
-        (:func:`spread_constant`)."""
-        bound = bind(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        (:func:`spread_constant`), and else what the spread hands it (:func:`spread_items`)."""
+        on_class = self.callees(site.file, site.func, site.call).on_class
+        bound = bind(site.call, target, on_class)
         spreads = [keyword.value for keyword in site.call.keywords if keyword.arg is None]
-        if not spreads or len(spreads) > 1 or not isinstance(spreads[0], ast.Name):
-            return bound
-        for name, value in bound.items():
-            if value is None and (constant := spread_constant(site.func, site.call, spreads[0].id, name)) is not None:
-                bound[name] = constant
+        if len(spreads) == 1 and isinstance(spreads[0], ast.Name):
+            for name, value in bound.items():
+                if value is None and (constant := spread_constant(site.func, site.call, spreads[0].id, name)) is not None:
+                    bound[name] = constant
+        if any(value is None for value in bound.values()):
+            for name, item in spread_items(site.func, site.call, target, on_class).items():
+                if name in bound and bound[name] is None:
+                    bound[name] = item
         return bound
 
     def handed_classes(self, file: str, func: ast.AST, name: str, depth: int) -> Optional[Classes]:
@@ -1894,8 +1898,13 @@ class Calls:
             self._handing_callables.discard(key)
 
     def filled(self, site: CallSite, target: Target) -> set[str]:
-        """:func:`said` for *site*, as :meth:`handed`."""
-        return said(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        """:func:`said` for *site*, as :meth:`handed`, and each parameter a spread at the call fills
+        (:func:`spread_items`) -- not one it leaves to its default."""
+        on_class = self.callees(site.file, site.func, site.call).on_class
+        defaults = {id(one) for one in _defaults_of(target.func)}
+        return said(site.call, target, on_class) | {
+            name for name, item in spread_items(site.func, site.call, target, on_class).items() if id(item) not in defaults
+        }
 
     def spellings(self, target: Target) -> list[str]:
         """Every name a call that lands at *target* can be spelled with, its own name first.
@@ -2548,6 +2557,167 @@ def spread_constant(func: ast.AST, call: ast.Call, mapping: str, key: str) -> Op
 
 #: :func:`_display_item`'s answer where the display holds no item under the key.
 _ABSENT = object()
+
+
+def spread_items(func: ast.AST, call: ast.Call, target: Target, on_class: bool) -> dict[str, ast.expr]:
+    """What a ``*X`` or ``**K`` at *call* hands each parameter of *target* it may fill (:func:`bind` leaves them
+    ``None``): an item read where the spread value is a display *func* spells (:func:`_display_item`,
+    :func:`_listed_item`), the parameter's default where that display holds none, and else the spread's item as the
+    reading takes it -- an ``ast.Subscript`` not in the tree, ``spread_item`` set, its value the spread's own node,
+    its place the ``*X`` or ``**K`` -- or that item or what else fills the parameter (``X[i] if len(X) > i else
+    K["name"]``, the default) where something does, the spread holding it or not.
+
+    ``bulk_insert_new_jobs``' ``self.insertNewJob(*args, **kwargs)``: user is ``args[1]``, userVO ``args[5]``, args an
+    element's ``[0]`` of ``params_for_bulk_insert``, the list display TaskBuffer appends.  Only a single ``*X`` that is
+    the last positional argument places parameters: after another argument or a second ``*``, which one a parameter
+    takes depends on lengths no reading says, and it is left unknown.  Made once per call and target, so readers
+    keyed by node meet the same one."""
+    held = getattr(call, "_spread_items", None)
+    if held is None:
+        held = {}
+        try:
+            call._spread_items = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    key = (id(target.func), on_class)
+    if key in held:
+        return dict(held[key])
+    args = target.func.args  # type: ignore[attr-defined]
+    positional = _positional(target, on_class)
+    defaults = dict(
+        zip([p.arg for p in positional][len(positional) - len(args.defaults) :], args.defaults, strict=True)
+    )
+    defaults.update(
+        {p.arg: d for p, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is not None}
+    )
+    named = {keyword.arg for keyword in call.keywords if keyword.arg}
+    # What a ``**K`` hands each parameter it may fill: a display's item, the default where it holds none, else
+    # ``K["name"]``.  Also what a ``*X`` too short to fill it leaves (``X[i] if len(X) > i else K["name"]``).
+    keyed: dict[str, Optional[ast.expr]] = {}
+    spreads = [keyword for keyword in call.keywords if keyword.arg is None]
+    if len(spreads) == 1:
+        for parameter in [*positional, *args.kwonlyargs]:
+            if parameter.arg not in named:
+                item = _display_item(func, spreads[0].value, parameter.arg)
+                keyed[parameter.arg] = _spread_item(
+                    call, spreads[0], spreads[0].value, parameter.arg, item, defaults.get(parameter.arg)
+                )
+    found: dict[str, Optional[ast.expr]] = {}
+    starred = [index for index, one in enumerate(call.args) if isinstance(one, ast.Starred)]
+    if (
+        len(starred) == 1
+        and starred[0] == len(call.args) - 1
+        and not _mapping_display(func, call.args[starred[0]])
+        and not _sliced(func, call.args[starred[0]])
+    ):
+        start = starred[0]
+        spread = cast(ast.Starred, call.args[start])
+        for place in range(start, len(positional)):
+            name = positional[place].arg
+            if name in named:
+                continue
+            item = _listed_item(func, spread.value, place - start)
+            if item is _ABSENT:
+                found[name] = keyed.get(name, defaults.get(name))
+            elif isinstance(item, ast.expr):
+                found[name] = item
+            else:
+                other = keyed.get(name)
+                if other is not None and any(other is one for one in _defaults_of(target.func)):
+                    other = None  # the callee's default, read in the callee: not beside a caller's node
+                found[name] = _either(call, spread, _spread_subscript(call, spread, spread.value, place - start), other)
+    for name, value in keyed.items():
+        found.setdefault(name, value)
+    placed = {name: one for name, one in found.items() if one is not None}
+    held[key] = placed
+    return dict(placed)
+
+
+def _listed_item(func: ast.AST, node: ast.expr, index: int) -> object:
+    """The item a list or tuple display -- *node*, or the one display a name of *func* is bound to and never changed
+    -- holds at *index*; :data:`_ABSENT` where it is shorter; ``None`` where that is not known."""
+    display: Optional[ast.expr] = node
+    if isinstance(node, ast.Name):
+        display = pathcond.single_definition(func, node.id)
+        if any(
+            (isinstance(one, ast.Subscript) and isinstance(one.value, ast.Name) and one.value.id == node.id
+             and not isinstance(one.ctx, ast.Load))
+            or (isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == node.id)
+            for one in walk(func)
+        ):
+            return None
+    if not isinstance(display, (ast.List, ast.Tuple)) or any(isinstance(one, ast.Starred) for one in display.elts):
+        return None
+    return display.elts[index] if index < len(display.elts) else _ABSENT
+
+
+def _spread_item(
+    call: ast.Call, place: ast.AST, spread: ast.expr, key: str, item: object, default: Optional[ast.expr]
+) -> Optional[ast.expr]:
+    """What a ``**K`` at *call* hands one parameter: *item* where a display says it, *default* where the display holds
+    none (``None`` without one: the call does not run), and else ``K["key"]`` as the reading takes it.  The default
+    is not set beside an item the reading cannot place: it is the callee's, read in the callee
+    (:func:`_defaults_of`), and a node the call holds would be read in the caller."""
+    if item is _ABSENT:
+        return default
+    if isinstance(item, ast.expr):
+        return item
+    return _spread_subscript(call, place, spread, key)
+
+
+def _spread_subscript(call: ast.Call, place: ast.AST, spread: ast.expr, key: int | str) -> ast.Subscript:
+    """``X[i]`` / ``K["name"]``: an ``ast.Subscript`` not in the tree (``spread_item`` set), its value the spread's
+    own node, its place the ``*X`` or ``**K``, its parent the call."""
+    taken = ast.Subscript(value=spread, slice=ast.Constant(value=key), ctx=ast.Load())
+    taken.spread_item = True  # type: ignore[attr-defined]
+    ast.copy_location(taken, place)
+    ast.copy_location(taken.slice, place)
+    taken.parent = call  # type: ignore[attr-defined]
+    taken.slice.parent = taken  # type: ignore[attr-defined]
+    return taken
+
+
+def _either(call: ast.Call, place: ast.AST, item: ast.Subscript, other: Optional[ast.expr]) -> ast.expr:
+    """*item* (``X[i]``), or -- where a ``**K`` may fill the parameter too (*other*, a node of the caller) -- ``X[i]
+    if len(X) > i else K["name"]``: both read in the caller, either the value (an ``if`` expression's two sides,
+    :meth:`heldfrom._Reader._placed`)."""
+    if other is None:
+        return item
+    length = ast.Call(func=ast.Name(id="len", ctx=ast.Load()), args=[item.value], keywords=[])
+    test = ast.Compare(left=length, ops=[ast.Gt()], comparators=[ast.Constant(value=cast(ast.Constant, item.slice).value)])
+    either = ast.IfExp(test=test, body=item, orelse=other)
+    for node in (test, length, length.func, *test.comparators, either):
+        ast.copy_location(node, place)
+    either.parent = call  # type: ignore[attr-defined]
+    # Only the nodes made here: a display's item the call spells keeps its own parents, read in the caller as written.
+    for child in (item, test, *([other] if getattr(other, "spread_item", False) else [])):
+        child.parent = either  # type: ignore[attr-defined]
+    return either
+
+
+def _defaults_of(func: ast.AST) -> list[ast.expr]:
+    """The default nodes *func*'s signature states."""
+    args = getattr(func, "args", None)
+    if args is None:
+        return []
+    return [*args.defaults, *(one for one in args.kw_defaults if one is not None)]
+
+
+def _sliced(func: ast.AST, starred: ast.expr) -> bool:
+    """Whether a ``*X`` spreads a slice, or a name bound once to one: the reading takes a slice for the value it is cut
+    from, so a position in it is not the item's (``core_exec(*sys.argv[1:])``)."""
+    value = getattr(starred, "value", None)
+    if isinstance(value, ast.Name):
+        value = pathcond.single_definition(func, value.id)
+    return isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice)
+
+
+def _mapping_display(func: ast.AST, starred: ast.expr) -> bool:
+    """Whether a ``*X`` spreads a dict display, or a name bound once to one: its items are keys, not values."""
+    value = getattr(starred, "value", None)
+    if isinstance(value, ast.Name):
+        value = pathcond.single_definition(func, value.id)
+    return isinstance(value, ast.Dict)
 
 
 def _display_item(func: ast.AST, node: ast.expr, key: str) -> object:

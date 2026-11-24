@@ -774,6 +774,16 @@ def _taken(
     return found
 
 
+def _displayed_whole(ways: list[_Way]) -> bool:
+    """Whether *ways* are displays the reading knows whole: each a literal container's own way
+    (:data:`KEY_CONTAINER`) or an element the reader placed in one -- paths its own, not the carry's (*loose*), no
+    operation on the way --, and one display at least."""
+    return any(way.kind == KEY_CONTAINER and not way.paths for way in ways) and all(
+        (way.kind == KEY_CONTAINER and not way.paths) or (bool(way.paths) and not way.loose and not way.through)
+        for way in ways
+    )
+
+
 def _put_values(puts: list["_Change"], way: _Way, select: Optional[tuple[str, str]] = None) -> list[_Way]:
     """The ways of the values *puts* put into the value *way* reads, as an element of it: each through the calls to
     its put (*via*) after *way*'s route, carrying what may change an element in the container (:func:`_joined`,
@@ -2455,7 +2465,14 @@ class _Reader:
             else:
                 step = f".{expr.attr}"
             unread = _Way(KEY_ATTRIBUTE if isinstance(expr, ast.Attribute) else KEY_UNKNOWN, ast.unparse(expr), line)
-            return _taken(self.read(expr.value, at, file, func, selves=selves), step, unread=unread, select=select)
+            ways = self.read(expr.value, at, file, func, selves=selves)
+            taken = _taken(ways, step, unread=unread, select=select)
+            if getattr(expr, "spread_item", False) and len(taken) == 1 and taken[0] is unread and _displayed_whole(ways):
+                # A spread's item no display of the spread holds (calls.spread_items), every way of it a display the
+                # reading knows whole: the spread does not fill the parameter -- a list display shorter, a dict
+                # display without the key -- and hands it nothing.  Anywhere else the part is not known: unread.
+                return []
+            return taken
         if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             # A new collection of the element's values: the element's ways, through the comprehension.
             element = expr.value if isinstance(expr, ast.DictComp) else expr.elt

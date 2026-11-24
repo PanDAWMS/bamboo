@@ -89,6 +89,8 @@ from bamboo.codemap.calls import (
 )
 from bamboo.codemap.models import (
     CALL_READING_ROUTE,
+    CHANGE_METHOD,
+    CHANGE_STORE,
     FALL_BODY,
     FALL_ELSE,
     HOP_HANDED,
@@ -157,6 +159,7 @@ from bamboo.codemap.models import (
     HandedParameter,
     HandOn,
     HandOnPrint,
+    HeldChange,
     HeldSource,
     JoinPair,
     JunctionNode,
@@ -9217,6 +9220,7 @@ def handed_births(
     junctions: Iterable[JunctionNode],
     write_froms: Iterable[WriteFrom],
     parameter_froms: Iterable[ParameterFrom],
+    modules: Iterable[SourceModule] = (),
 ) -> None:
     """Mark new each ``INSERT`` whose mark is :data:`NEW_ROW_HANDED` -- its key carried from a field of an object of
     the table's class handed in -- where the field was given a value on that object before the statement on every
@@ -9241,6 +9245,7 @@ def handed_births(
         if one.role == WRITE_OBJECT:
             stores.setdefault((one.owner, one.subject), []).append(one)
     parameters = {(one.owner, one.line, one.parameter): one for one in parameter_froms}
+    trees = {module.rel_path: module.tree for module in modules if module.tree is not None}
     statements: dict[tuple[str, int, str], list[KeyFrom]] = {}
     for key_from in key_froms:
         if key_from.new_row is None and key_from.new_row_by == NEW_ROW_HANDED:
@@ -9248,7 +9253,7 @@ def handed_births(
     for together in statements.values():
         found: list[tuple[str, str]] = []
         for key_from in together:
-            given = _field_given(key_from, stores, parameters, outcomes)
+            given = _field_given(key_from, stores, parameters, outcomes, trees)
             if given is None:
                 break
             found += given
@@ -9263,6 +9268,7 @@ def _field_given(
     stores: dict[tuple[str, str], list[WriteFrom]],
     parameters: dict[tuple[str, int, str], ParameterFrom],
     outcomes: dict[tuple[str, str, int], str],
+    trees: Optional[dict[str, ast.AST]] = None,
 ) -> Optional[list[tuple[str, str]]]:
     """``(file:line, outcome)`` of each assignment giving the key's field on the object handed in its value, for each
     of *key_from*'s binds (see :func:`handed_births`); ``None`` where a bind is no field of a parameter, or a way
@@ -9305,7 +9311,7 @@ def _field_given(
                 if isinstance(one, ast.stmt)
             ]
         if entry:
-            handed = _callers_given(source, stores, parameters, outcomes)
+            handed = _callers_given(source, stores, parameters, outcomes, trees)
             if handed is None:
                 return None
             found += handed
@@ -9323,35 +9329,310 @@ def _same_way(one: HeldSource, other: HeldSource) -> bool:
     )
 
 
+#: How many hand-ons :func:`_callers_given` follows -- a caller handing on, by its own parameter, the object it was
+#: handed -- before a way is left unsaid.
+_HAND_ON_HOPS = 3
+
+
 def _callers_given(
     source: KeySource,
     stores: dict[tuple[str, str], list[WriteFrom]],
     parameters: dict[tuple[str, int, str], ParameterFrom],
     outcomes: dict[tuple[str, str, int], str],
+    trees: Optional[dict[str, ast.AST]] = None,
 ) -> Optional[list[tuple[str, str]]]:
     """``(file:line, outcome)`` of each assignment of *source*'s field, in each caller its parameter's
     :class:`ParameterFrom` reaches, on the object that caller hands, before its call; ``None`` where a way has
-    none."""
+    none.  A caller assigning none that hands on what it was handed -- a way ending at its own parameter, a part of
+    it (``bulk_insert_new_jobs``' ``arg_list [*][0][0]``) -- is read on where that part was put (:func:`_put_given`),
+    up to :data:`_HAND_ON_HOPS` hand-ons."""
+    assert source.attr is not None
     parameter = parameters.get((source.site_owner, source.site_line or 0, source.name))
+    return _given_by(parameter, source.attr, stores, parameters, outcomes, trees or {}, 0) or None
+
+
+def _given_by(
+    parameter: Optional[ParameterFrom],
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+) -> Optional[list[tuple[str, str]]]:
+    """The assignments of *attr* each way of *parameter* gives; ``None`` where one gives none.  Of a spread's two
+    ways of one parameter through one call (``calls.spread_items``: ``args[0] if len(args) > 0 else kwargs["job"]``)
+    the mapping's is read at each put where the sequence's holds nothing (:func:`_put_given`)."""
     if parameter is None or not parameter.sources:
         return None
+    ways = [way for way in parameter.sources if way.kind != KEY_CONSTANT]
     found: list[tuple[str, str]] = []
-    for way in parameter.sources:
-        if way.kind == KEY_CONSTANT:
+    for way in ways:
+        if any(_spread_pair(other, way) for other in ways):
+            continue  # a mapping's item read beside the sequence's (below)
+        other = next((one for one in ways if _spread_pair(way, one)), None)
+        given = _given_on(way, attr, stores, parameters, outcomes, trees, hops, other)
+        if given is None:
+            return None
+        found += given
+    return found
+
+
+def _spread_pair(way: HeldSource, other: HeldSource) -> bool:
+    """Whether *other* is the ``**K`` item beside *way*, the ``*X`` item, of one parameter through one call: both
+    parts of the same parameter handed on, through the same call, *way*'s last step an index and *other*'s a name."""
+    return (
+        other is not way
+        and way.kind == other.kind == KEY_PARAMETER
+        and (way.site_owner, way.site_line, way.name) == (other.site_owner, other.site_line, other.name)
+        and way.route[:1] == other.route[:1]
+        and bool(way.steps)
+        and bool(other.steps)
+        and way.steps[-1][1:-1].isdigit()
+        and other.steps[-1].startswith("['")
+    )
+
+
+def _given_on(
+    way: HeldSource,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+    other: Optional[HeldSource] = None,
+) -> Optional[list[tuple[str, str]]]:
+    """The assignments of *attr* on the object *way* ends at, in its function before the call the way leaves it by --
+    or, where none and the way ends at a part of that function's own parameter, where that part was put in the
+    callers it is handed on from (:func:`_put_given`, *other* the spread's other item); ``None`` where none."""
+    file = way.site_owner.partition("::")[0]
+    call = next((int(at.rpartition(":")[2]) for at in way.route if at.rpartition(":")[0] == file), None)
+    if not way.site_owner or call is None:
+        return None
+    there = [
+        one
+        for one in stores.get((way.site_owner, attr), ())
+        if one.line < call and any(_same_way(held, way) for held in one.sources)
+    ]
+    if there:
+        return [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there]
+    if way.kind != KEY_PARAMETER or not way.steps or hops >= _HAND_ON_HOPS:
+        return None
+    return _put_given(way, attr, stores, parameters, outcomes, trees, hops + 1, other)
+
+
+def _put_given(
+    way: HeldSource,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+    other: Optional[HeldSource] = None,
+) -> Optional[list[tuple[str, str]]]:
+    """*way*, a part (its *steps*) of what a function was handed and hands on, read in each way of the parameter's
+    :class:`ParameterFrom`: each put placing a value there (:func:`_put_objects`), the name it puts there given the
+    field on every way to the put (:func:`_assigned_at_put`) -- or, where it puts a part of what its own function
+    was handed and every way of its value was read (no stop), read on so.  *other*, a ``**K``'s item of the same
+    parameter, is read at each put whose display holds nothing at *way*'s steps: the parameter is the mapping's
+    there.  A way changed on its way to the call by a change not of an attribute -- a put, an item's store, a merge
+    (``kwargs.update(new_kwargs)``) -- may hold another object there, and a put holding nothing at either is no way
+    of the object; a way not read, or so changed where it is read, leaves *way* unsaid: ``None``."""
+    parameter = parameters.get((way.site_owner, way.site_line or 0, way.name))
+    if parameter is None or not parameter.sources or _parts_changed(way):
+        return None
+    found: list[tuple[str, str]] = []
+    for held in parameter.sources:
+        if held.kind == KEY_CONSTANT:
             continue
-        file = way.site_owner.partition("::")[0]
-        call = next((int(at.rpartition(":")[2]) for at in way.route if at.rpartition(":")[0] == file), None)
-        if not way.site_owner or call is None:
+        objects = _put_objects(held, way.steps, other.steps if other is not None else None, trees)
+        if objects is None:
             return None
-        there = [
-            one
-            for one in stores.get((way.site_owner, source.attr), ())
-            if one.line < call and any(_same_way(held, way) for held in one.sources)
-        ]
-        if not there:
-            return None
-        found += [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there]
+        for put, steps, placed, ways in objects:
+            if other is not None and steps == other.steps and _parts_changed(other):
+                return None
+            given = None
+            if isinstance(placed, ast.Name):
+                given = _assigned_at_put(put, placed.id, attr, stores, outcomes, trees)
+            if given is None and not put.value_stops and hops < _HAND_ON_HOPS:
+                handed = [
+                    _put_given(value, attr, stores, parameters, outcomes, trees, hops + 1)
+                    if value.kind == KEY_PARAMETER and value.steps
+                    else None
+                    for value in ways
+                ]
+                if handed and all(one is not None for one in handed):
+                    given = [found_one for one in handed for found_one in cast(list, one)]
+            if given is None:
+                return None
+            found += given
     return found or None
+
+
+def _parts_changed(way: HeldSource) -> bool:
+    """Whether *way* carries a change not of an attribute: one that may put another value at a part it steps through."""
+    return any(not change.key.startswith(".") for change in way.changes)
+
+
+def _put_objects(
+    held: HeldSource, steps: list[str], other: Optional[list[str]], trees: dict[str, ast.AST]
+) -> Optional[list[tuple[HeldChange, list[str], ast.expr, list[HeldSource]]]]:
+    """``[(put, steps, expression, ways)]``: each put of *held* -- a container made empty, whole -- at the first of
+    *steps* placing a value at the rest of them (:func:`_put_place`: ``[0][0]``, the ``job`` of the display
+    ``storeJobs`` appends), or where its display holds nothing there at the rest of *other*'s, with the steps it is
+    placed by, the expression placed and the ways of the value read there.  A put whose display holds nothing at
+    either is no way of the object and left out; ``None`` where that is not read -- no such container, one kept
+    beside its puts, a put whose place is not known."""
+    from bamboo.codemap.panda.heldfrom import _puts_at
+
+    if not steps or not held.made_empty or held.steps or held.through or (other is not None and other[:1] != steps[:1]):
+        return None
+    puts = [one for one in held.changes if _puts_at(one, steps[0])]
+    if not puts:
+        return None
+    found: list[tuple[HeldChange, list[str], ast.expr, list[HeldSource]]] = []
+    for put in puts:
+        for placing in (steps, other):
+            if placing is None:
+                continue
+            placed = _put_place(put, placing[1:], trees)
+            if placed is None:
+                return None
+            if placed is _NOT_HELD:
+                continue
+            rest = "".join(placing[1:])
+            landed = [value for value in put.value if (rest in value.paths if rest else not value.paths)]
+            ways = [one.model_copy(update={"paths": []}) for one in landed]
+            found.append((put, placing, cast(ast.expr, placed), ways))
+            break
+    return found
+
+
+#: What :func:`_put_place` answers where the put's display holds nothing at the steps.
+_NOT_HELD = "not held"
+
+
+def _put_place(put: HeldChange, steps: list[str], trees: dict[str, ast.AST]) -> object:
+    """The expression *put* puts at *steps* of its value (:func:`_put_value`), read through list, tuple and dict
+    displays: ``job`` at ``[0][0]`` of ``[[job, user], {...}]``.  :data:`_NOT_HELD` where a display holds nothing
+    there -- ``[]``'s ``[0]``, a dict display without the key --; ``None`` where that is not known: the value not
+    read, a part no display, a display with a ``*`` or ``**`` in it."""
+    node = _put_value(put, trees)
+    if node is None:
+        return None
+    for step in steps:
+        index = re.fullmatch(r"\[(\d+)\]", step)
+        key = re.fullmatch(r"\['([^'\\]*)'\]", step)
+        if index and isinstance(node, (ast.List, ast.Tuple)):
+            if any(isinstance(one, ast.Starred) for one in node.elts):
+                return None
+            if len(node.elts) <= int(index.group(1)):
+                return _NOT_HELD
+            node = node.elts[int(index.group(1))]
+        elif key and isinstance(node, ast.Dict):
+            if not all(isinstance(name, ast.Constant) for name in node.keys):
+                return None
+            values = [
+                value
+                for name, value in zip(node.keys, node.values, strict=True)
+                if cast(ast.Constant, name).value == key.group(1)
+            ]
+            if not values:
+                return _NOT_HELD
+            node = values[-1]
+        else:
+            return None
+    return node
+
+
+def _put_value(put: HeldChange, trees: dict[str, ast.AST]) -> Optional[ast.expr]:
+    """The value *put* -- an ``append`` or an item's store, made in the function of the container's way -- puts, as
+    its file spells it at its line (:attr:`HeldChange.value_text` is cut: TB 476's display is longer); ``None`` where
+    it is no such put, or its line holds none or several."""
+    file, _sep, line = put.at.rpartition(":")
+    tree = trees.get(file)
+    if put.via or tree is None or not line.isdigit():
+        return None
+    found: list[ast.expr] = []
+    if put.kind == CHANGE_METHOD and put.what == "append":
+        found = [
+            node.args[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and node.lineno == int(line)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "append"
+            and len(node.args) == 1
+            and not node.keywords
+        ]
+    elif put.kind == CHANGE_STORE:
+        found = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and node.lineno == int(line)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Subscript)
+        ]
+    return found[0] if len(found) == 1 else None
+
+
+def _assigned_at_put(
+    put: HeldChange,
+    name: str,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+) -> Optional[list[tuple[str, str]]]:
+    """``(file:line, outcome)`` of the assignments of *attr* on *name*, the name *put* puts (:func:`_put_place`), in
+    the put's function, that reach the put, where every way from a binding of the name to the put passes one: the
+    object put is the one given the field in that turn (``storeJobs``' ``job.PandaID = new_panda_ids[idxJob]`` at 358
+    before the append at 476-478; 525's, after it, not), whatever else of the put's value is not read.  A turn
+    reaching the put round an assignment -- a ``continue``, a branch -- puts a job with none: ``None``."""
+    file, _sep, line = put.at.rpartition(":")
+    tree = trees.get(file)
+    if tree is None or not line.isdigit():
+        return None
+    funcs = [
+        node for node, _cls in functions_with_owner(tree) if node.lineno <= int(line) <= (node.end_lineno or node.lineno)
+    ]
+    if not funcs:
+        return None
+    func = min(funcs, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)
+    statements = [node for node in own_nodes(func) if isinstance(node, ast.stmt) and not isinstance(node, _COMPOUND)]
+    put_statement = next((node for node in statements if node.lineno <= int(line) <= (node.end_lineno or node.lineno)), None)
+    lines = {node.lineno for node in statements}
+    there = [
+        one
+        for (owner, subject), ones in stores.items()
+        if subject == attr and owner.partition("::")[0] == file
+        for one in ones
+        if one.expression == name and one.line in lines
+    ]
+    assignments = [node for node in statements if node.lineno in {one.line for one in there}]
+    if put_statement is None or not assignments:
+        return None
+    binders = [
+        node
+        for node in own_nodes(func)
+        if isinstance(node, ast.stmt)
+        and (
+            any(isinstance(target, ast.Name) and target.id == name for target in targets_of(node))
+            or (
+                isinstance(node, (ast.For, ast.AsyncFor))
+                and name in {bound for bound, _slot, _unpacked in names_bound_by(node.target)}
+            )
+        )
+    ]
+    starts = [func.args, *binders]  # type: ignore[attr-defined]
+    reached = reaching(put_statement, [*starts, *assignments])
+    if any(one is start for one in reached for start in starts):
+        return None
+    given = {one.lineno for one in reached if isinstance(one, ast.stmt)}
+    return [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there if one.line in given]
 
 
 def unset_births(
