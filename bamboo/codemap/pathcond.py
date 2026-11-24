@@ -3455,6 +3455,20 @@ def flag_values(
     way, and so do *start* reached again and *stops* -- what binds again the value the walk is asked for.  Ways are
     kept apart up to :data:`_FLAG_STATES` at a statement, then joined: a test decided in each way but not in their
     join is still decided."""
+    return _flag_walk(func, start, values, known, stops, tracked, built)[0]
+
+
+def _flag_walk(
+    func: ast.AST,
+    start: ast.stmt,
+    values: dict[str, object],
+    known: Optional[dict[str, object]],
+    stops: Sequence[ast.AST],
+    tracked: Sequence[str],
+    built: frozenset[int],
+) -> tuple[dict[int, dict[str, object]], dict[int, set[int]], dict[int, ast.AST]]:
+    """:func:`flag_values`' walk: its tests, and the ways it took -- each statement's next ones it went on to (by
+    ``id``; :data:`_FLAG_END`'s for the function's end), and the statements by ``id``."""
     flags = flags_of(func)
     followed = set(flags) | set(tracked)
     names = set(values) | followed
@@ -3511,6 +3525,8 @@ def flag_values(
     joined: set[int] = set()
     tests: dict[int, dict[str, object]] = {}
     work: list[tuple[ast.AST, dict[str, object]]] = []
+    taken: dict[int, set[int]] = {}
+    nodes: dict[int, ast.AST] = {id(start): start}
 
     def reach(node: object, held: dict[str, object]) -> None:
         if node is _FLAG_END:
@@ -3539,9 +3555,11 @@ def flag_values(
     ended = {id(start), *(id(one) for one in stops)}
     for target, label in graph.next.get(id(start), []):
         if label is not _FLAG_RAISED:
+            taken.setdefault(id(start), set()).add(id(target))
             reach(target, after(start, state, skip=list(values)))
     while work:
         node, held = work.pop()
+        nodes[id(node)] = node
         if isinstance(node, (ast.If, ast.While)):
             seen = tests.get(id(node.test))
             tests[id(node.test)] = dict(held) if seen is None else _flag_join(seen, held)
@@ -3551,6 +3569,7 @@ def flag_values(
         for target, label in graph.next.get(id(node), []):
             if isinstance(label, frozenset):
                 # Names bound on the way that are not walked: a ``finally`` a jump leaves through, a ``case``'s pattern.
+                taken.setdefault(id(node), set()).add(id(target))
                 reach(target, {name: FLAG_UNKNOWN if name in label else value for name, value in out.items()})
                 continue
             if isinstance(label, tuple) and label is not _FLAG_RAISED:
@@ -3561,5 +3580,64 @@ def flag_values(
                 result = decided(test, facts) if facts else UNDECIDED
                 if result is not UNDECIDED and bool(result) is not arm:
                     continue
+            taken.setdefault(id(node), set()).add(id(target))
             reach(target, out)
-    return tests
+    return tests, taken, nodes
+
+
+def passed_on_every_way(
+    func: ast.AST,
+    start: ast.stmt,
+    values: dict[str, object],
+    ends: Sequence[ast.AST] = (),
+    stops: Sequence[ast.AST] = (),
+    known: Optional[dict[str, object]] = None,
+    tracked: Sequence[str] = (),
+    built: frozenset[int] = frozenset(),
+) -> list[ast.AST]:
+    """The statements of *func* every way from *start* passes before it is over, on :func:`flag_values`' walk --
+    the same state, each ``if`` / ``while`` the names' values and *known* decide taking its arm alone: from the end
+    of ContentsFeeder 457's handler arm that binds ``taskBroken = True``, 740's ``if taskBroken or taskToFinish:``
+    has no way past its body, and 746 is on every way to the turn's end.  In the order the statements were reached.
+
+    A way is over at one of *ends* -- the caller's reading of what ends one: a ``return``, a ``raise`` the function
+    does not catch, a ``continue`` / ``break`` leaving the walk's scope, the head of a loop whose turn it is (not
+    passed) --, at one of *stops* (as :func:`flag_values` stops), at a ``return`` or ``raise`` the walk goes nowhere
+    from, or at the function's end; *start* reached again goes on as from *start*.  A statement raises only where the
+    walk's graph says so: a ``raise``, and each statement of a ``try`` body into its handlers -- a walk where any call
+    may raise out of the function would pass nothing on every way.  None where no way is over."""
+    _tests, taken, nodes = _flag_walk(func, start, values, known, (*stops, *ends), tracked, built)
+    over = {id(one) for one in (*ends, *stops) if id(one) in nodes and id(one) != id(start)}
+    end = id(_FLAG_END)
+    for key, node in nodes.items():
+        if key != id(start) and not taken.get(key) and isinstance(node, (ast.Return, ast.Raise)):
+            over.add(key)
+    if any(end in targets for targets in taken.values()):
+        over.add(end)
+    # What every way to a way's end passes: the dominators of one exit after all of them, from *start*.
+    exit_ = -1
+    preds: dict[int, set[int]] = {}
+    for key, targets in taken.items():
+        if key in over:
+            continue
+        for target in targets:
+            preds.setdefault(target, set()).add(key)
+    for key in over:
+        preds.setdefault(exit_, set()).add(key)
+    if exit_ not in preds:
+        return []
+    order = [id(start), *(key for key in nodes if key != id(start)), end, exit_]
+    everything = set(order)
+    dominators: dict[int, set[int]] = {key: set(everything) for key in order}
+    dominators[id(start)] = {id(start)}
+    changed = True
+    while changed:
+        changed = False
+        for key in order[1:]:
+            ins = [dominators[one] for one in preds.get(key, ()) if one in dominators]
+            held = ({key} | set.intersection(*ins)) if ins else {key}
+            if held != dominators[key]:
+                dominators[key] = held
+                changed = True
+    passed = dominators[exit_] - {id(start), end, exit_} - over
+    return [nodes[key] for key in nodes if key in passed]

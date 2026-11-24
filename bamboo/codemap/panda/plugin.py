@@ -1077,7 +1077,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
-        kept = exitkeeps.attach(fragment, self._modules, record)
+        kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "

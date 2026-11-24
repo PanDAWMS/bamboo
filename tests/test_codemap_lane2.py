@@ -1048,14 +1048,14 @@ def _handled_exit(tmp_path):
 def test_a_caught_raise_holds_its_handler_s_prints_and_the_prints_on_every_way_on(tmp_path):
     """copyArchive's raise at 1142, caught at 1180, whose handler prints 1181; ContentsFeeder's raise at 415, caught at
     457, whose handler prints 459 and falls on to the turn's end.  A helper the handler calls that prints on every way
-    through it is the handler's print too (dump_error_message).  A print under a flag the handler sets is not read as
-    certain by the flow alone."""
+    through it is the handler's print too (dump_error_message).  A print under a flag the handler sets is certain where
+    the flag's literal decides its test: ``broken = True`` sends ``if broken:`` to A2."""
     keep, lines = _handled_exit(tmp_path)
 
     assert keep.handled == [lines["H1"]]
     assert list(keep.handled_by.values()) == [[lines["D1"]]]
     assert lines["A1"] in keep.after_handler
-    assert lines["A2"] not in keep.after_handler
+    assert lines["A2"] in keep.after_handler
 
 
 _UNCAUGHT = '''\
@@ -3854,3 +3854,914 @@ def test_a_binding_whose_constant_the_test_rules_out_is_no_stop_where_another_bi
 
     assert ways
     assert not [one for one in ways if one[0] == "ruled_out"]
+
+
+#: ContentsFeeder.py (pin s): its imports, the logger, and ContentsFeederThread.feed_contents_to_tasks (142-791) with
+#: updateDatasetStatus, pasted whole.
+_AA2_FEEDER = r'''
+import math
+import os
+import re
+import socket
+import time
+import traceback
+import uuid
+from multiprocessing.connection import Connection
+from typing import TYPE_CHECKING, Any
+
+from pandajedi.jediconfig import jedi_config
+from pandajedi.jedicore import Interaction
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+from pandajedi.jedicore.ScoutUtils import get_num_scout_chunks_for_dataset
+from pandajedi.jedicore.ThreadUtils import ListWithLock, ThreadPool, WorkerThread
+from pandajedi.jedirefine import RefinerUtils
+from pandaserver.taskbuffer.JediDatasetSpec import JediDatasetSpec
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+from .JediKnight import JediKnight
+
+logger = PandaLogger().getLogger(__name__.split(".")[-1])
+
+
+class ContentsFeederThread(WorkerThread):
+    def feed_contents_to_tasks(self, task_ds_list: list[tuple[int, list[JediDatasetSpec]]], real_run: bool = True) -> None:
+        # max number of file records per dataset
+        maxFileRecords = 200000
+        # loop over all tasks
+        for jediTaskID, dsList in task_ds_list:
+            allUpdated = True
+            taskBroken = False
+            taskOnHold = False
+            runningTask = False
+            taskToFinish = False
+            missingMap = {}
+            datasetsIdxConsistency = []
+
+            # get task
+            tmpStat, taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID, False, real_run, self.pid, 10)
+            if not tmpStat or taskSpec is None:
+                self.logger.debug(f"failed to get taskSpec for jediTaskID={jediTaskID}")
+                continue
+            # get constituent datasets grouped by their master input datasetID
+            # keyed by the master input dataset's datasetID, holding (datasetID, name)
+            constituent_by_master: dict[int, list[tuple[int, str]]] = {}
+            _, c_datasets = self.taskBufferIF.getDatasetsWithJediTaskID_JEDI(jediTaskID, [JediDatasetSpec.get_constituent_input_type()])
+            if c_datasets:
+                for c_ds in c_datasets:
+                    constituent_by_master.setdefault(c_ds.masterID, []).append((c_ds.datasetID, c_ds.datasetName))  # type: ignore[arg-type]
+
+            # make logger
+            try:
+                gshare = "_".join(taskSpec.gshare.split(" "))  # type: ignore[union-attr]
+            except Exception:
+                gshare = "Undefined"
+            tmpLog = MsgWrapper(self.logger, f"<jediTaskID={jediTaskID} gshare={gshare}>")
+
+            try:
+                # get task parameters
+                taskParam = self.taskBufferIF.getTaskParamsWithID_JEDI(jediTaskID)
+                taskParamMap = RefinerUtils.decodeJSON(taskParam)  # type: ignore[arg-type]
+            except Exception as e:
+                tmpLog.error(f"task param conversion from json failed with {str(e)}")
+                # unlock
+                tmpStat = self.taskBufferIF.unlockSingleTask_JEDI(jediTaskID, self.pid)
+                tmpLog.debug(f"unlocked with {tmpStat}")
+                continue
+            # renaming of parameters
+            if "nEventsPerInputFile" in taskParamMap:
+                taskParamMap["nEventsPerFile"] = taskParamMap["nEventsPerInputFile"]
+            # the number of files per job
+            nFilesPerJob = taskSpec.getNumFilesPerJob()
+            # the number of chunks used by scout, shared by all master input datasets
+            nChunksForScoutTotal = 10
+            nChunksForScout = nChunksForScoutTotal
+
+            # skip files used by another task
+            if "skipFilesUsedBy" in taskParamMap:
+                skipFilesUsedBy = taskParamMap["skipFilesUsedBy"]
+            else:
+                skipFilesUsedBy = None
+            # check no wait
+            noWaitParent = False
+            parentOutDatasets = set()
+            if taskSpec.noWaitParent() and taskSpec.parent_tid not in [None, taskSpec.jediTaskID]:
+                tmpStat = self.taskBufferIF.checkParentTask_JEDI(taskSpec.parent_tid, taskSpec.jediTaskID)
+                if tmpStat is None or tmpStat == "running":
+                    noWaitParent = True
+                    # get output datasets from parent task
+                    tmpParentStat, tmpParentOutDatasets = self.taskBufferIF.getDatasetsWithJediTaskID_JEDI(taskSpec.parent_tid, ["output", "log"])
+                    # collect dataset names
+                    for tmpParentOutDataset in tmpParentOutDatasets:  # type: ignore[union-attr]
+                        parentOutDatasets.add(tmpParentOutDataset.datasetName)
+                        if tmpParentOutDataset.containerName:
+                            if tmpParentOutDataset.containerName.endswith("/"):
+                                parentOutDatasets.add(tmpParentOutDataset.containerName)
+                                parentOutDatasets.add(tmpParentOutDataset.containerName[:-1])
+                            else:
+                                parentOutDatasets.add(tmpParentOutDataset.containerName)
+                                parentOutDatasets.add(tmpParentOutDataset.containerName + "/")
+            # loop over all datasets
+            nFilesMaster = 0
+            nFilesMasterReady = 0
+            checkedMaster = False
+            setFrozenTime = True
+            master_offset = None
+            master_is_open = False
+            # the DDM plugin for the task's VO, None when the configuration has none for it
+            ddmIF = None if taskBroken else self.ddmIF.getInterface(taskSpec.vo, taskSpec.cloud)
+            if ddmIF is None and not taskBroken:
+                # not a fault of the task, so the same answer the metadata and file lookups
+                # below give for a DDM problem that may yet clear: hold it, and say what was
+                # missing instead of raising AttributeError from somewhere inside the loop
+                tmp_err_str = f"no DDM interface for vo={taskSpec.vo} cloud={taskSpec.cloud}"
+                tmpLog.error(tmp_err_str)
+                taskSpec.setErrDiag(tmp_err_str)
+                taskOnHold = True
+            if ddmIF is not None:
+                origNumFiles = None
+                if "nFiles" in taskParamMap:
+                    origNumFiles = taskParamMap["nFiles"]
+                # containerName is NULL for a dataset that is not in a container, and the
+                # only reader below splits it, so those entries have nothing to offer
+                id_to_container = {ds.datasetID: ds.containerName for ds in dsList if ds.containerName is not None}
+                skip_secondaries = False
+                # the number of master input datasets to which scout chunks are distributed
+                num_remaining_scout_datasets = len(
+                    [
+                        tmpDatasetSpec
+                        for tmpDatasetSpec in dsList
+                        if tmpDatasetSpec.isMaster() and taskSpec.useScout() and (tmpDatasetSpec.status != "toupdate" or not taskSpec.isPostScout())
+                    ]
+                )
+                for datasetSpec in dsList:
+                    tmpLog.debug(f"start loop for {datasetSpec.datasetName}(id={datasetSpec.datasetID})")
+                    if datasetSpec.datasetName is None or datasetSpec.datasetID is None:
+                        # both are NOT NULL in the schema, so a spec read from the DB
+                        # carries them; one that does not cannot be looked up at all
+                        tmpLog.error("skip a dataset that has no name or no datasetID")
+                        allUpdated = False
+                        continue
+                    if skip_secondaries and not datasetSpec.isMaster():
+                        tmpLog.debug(f"skip {datasetSpec.datasetName} since it is secondary")
+                        continue
+                    # index consistency
+                    if datasetSpec.indexConsistent():
+                        datasetsIdxConsistency.append(datasetSpec.datasetID)
+                    # prestaging
+                    if taskSpec.inputPreStaging() and (datasetSpec.isMaster() or datasetSpec.isSeqNumber()):
+                        if datasetSpec.is_no_staging():
+                            inputPreStaging = False
+                        elif (
+                            (nStaging := self.taskBufferIF.getNumStagingFiles_JEDI(taskSpec.jediTaskID)) is not None  # type: ignore[arg-type]
+                            and nStaging == 0
+                            and (datasetSpec.nFiles or 0) > 0
+                        ):
+                            inputPreStaging = False
+                        else:
+                            inputPreStaging = True
+                    else:
+                        inputPreStaging = False
+                    # get dataset metadata
+                    tmpLog.debug("get metadata")
+                    stateUpdateTime = naive_utcnow()
+                    try:
+                        if not datasetSpec.isPseudo():
+                            tmpMetadata = ddmIF.getDatasetMetaData(datasetSpec.datasetName, ignore_missing=True)
+                        else:
+                            # dummy metadata for pseudo dataset
+                            tmpMetadata = {"state": "closed"}
+                        # check if master is open
+                        if datasetSpec.isMaster() and tmpMetadata["state"] == "open":
+                            master_is_open = True
+                        # set mutable when the dataset is open and parent is running or task is configured to run until the dataset is closed
+                        if (noWaitParent or taskSpec.runUntilClosed() or inputPreStaging) and (
+                            tmpMetadata["state"] == "open"
+                            or datasetSpec.datasetName in parentOutDatasets
+                            or datasetSpec.datasetName.split(":")[-1] in parentOutDatasets
+                            or inputPreStaging
+                        ):
+                            # dummy metadata when parent is running
+                            tmpMetadata = {"state": "mutable"}
+                        # set mutable when workflow holdup is set
+                        if taskSpec.is_workflow_holdup():
+                            tmpMetadata = {"state": "mutable"}
+                    except Exception as e:
+                        tmpLog.error(f"{self.__class__.__name__} failed to get metadata to {type(e).__name__}:{e}")
+                        if type(e) == Interaction.JEDIFatalError:
+                            # fatal error
+                            datasetStatus = "broken"
+                            taskBroken = True
+                            # update dataset status
+                            self.updateDatasetStatus(datasetSpec, datasetStatus, tmpLog)
+                        else:
+                            if not taskSpec.ignoreMissingInDS():
+                                # temporary error
+                                taskOnHold = True
+                            else:
+                                # ignore missing
+                                datasetStatus = "failed"
+                                # update dataset status
+                                self.updateDatasetStatus(datasetSpec, datasetStatus, tmpLog)
+                        taskSpec.setErrDiag(f"failed to get metadata for {datasetSpec.datasetName}")
+                        if not taskSpec.ignoreMissingInDS():
+                            allUpdated = False
+                    else:
+                        # to skip missing dataset
+                        if tmpMetadata["state"] == "missing":
+                            # ignore missing
+                            datasetStatus = "finished"
+                            # update dataset status
+                            self.updateDatasetStatus(datasetSpec, datasetStatus, tmpLog, "closed")
+                            tmpLog.debug(f"disabled missing {datasetSpec.datasetName}")
+                            continue
+                        # get file list specified in task parameters
+                        if taskSpec.is_work_segmented() and not datasetSpec.isPseudo() and not datasetSpec.isMaster():
+                            fileList: list[str] = []
+                            includePatt: list[str] = []
+                            excludePatt: list[str] = []
+                            try:
+                                segment_id = int(id_to_container[datasetSpec.masterID].split("/")[-1])
+                                for item in taskParamMap["segmentSpecs"]:
+                                    if item["id"] == segment_id:
+                                        if "files" in item:
+                                            fileList = item["files"]
+                                        elif "datasets" in item:
+                                            for tmpDatasetName in item["datasets"]:
+                                                tmpRet = ddmIF.getFilesInDataset(tmpDatasetName)
+                                                fileList += [tmpAttr["lfn"] for tmpAttr in tmpRet.values()]
+                            except Exception:
+                                pass
+                        else:
+                            fileList, includePatt, excludePatt = RefinerUtils.extractFileList(taskParamMap, datasetSpec.datasetName)
+                        # get the number of events in metadata
+                        if "getNumEventsInMetadata" in taskParamMap:
+                            getNumEvents = True
+                        else:
+                            getNumEvents = False
+                        # get file list from DDM
+                        tmpLog.debug("get files")
+                        try:
+                            skipDuplicate = not datasetSpec.useDuplicatedFiles()
+                            if not datasetSpec.isPseudo():
+                                if fileList != [] and "useInFilesInContainer" in taskParamMap and datasetSpec.containerName not in ["", None]:
+                                    # read files from container if file list is specified in task parameters
+                                    tmpDatasetName = datasetSpec.containerName
+                                else:
+                                    tmpDatasetName = datasetSpec.datasetName
+                                # use long format for LB
+                                longFormat = False
+                                if taskSpec.respectLumiblock() or taskSpec.orderByLB():
+                                    longFormat = True
+                                tmpRet = ddmIF.getFilesInDataset(tmpDatasetName, getNumEvents=getNumEvents, skipDuplicate=skipDuplicate, longFormat=longFormat)
+                                tmpLog.debug(f"got {len(tmpRet)} files in {tmpDatasetName}")
+                            else:
+                                if datasetSpec.isSeqNumber():
+                                    # make dummy files for seq_number
+                                    num_records = datasetSpec.getNumRecords()
+                                    if num_records is not None:
+                                        nPFN = num_records
+                                    elif origNumFiles is not None:
+                                        nPFN = origNumFiles
+                                        if "nEventsPerFile" in taskParamMap and taskSpec.get_min_granularity():
+                                            nPFN = nPFN * taskParamMap["nEventsPerFile"] // taskSpec.get_min_granularity()
+                                        elif (
+                                            "nEventsPerJob" in taskParamMap
+                                            and "nEventsPerFile" in taskParamMap
+                                            and taskParamMap["nEventsPerFile"] > taskParamMap["nEventsPerJob"]
+                                        ):
+                                            nPFN = nPFN * math.ceil(taskParamMap["nEventsPerFile"] / taskParamMap["nEventsPerJob"])
+                                        elif "nEventsPerJob" in taskParamMap and "nEventsPerFile" not in taskParamMap:
+                                            max_events_in_file = self.taskBufferIF.get_max_events_in_dataset(jediTaskID, datasetSpec.masterID)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                                            if max_events_in_file and max_events_in_file > taskParamMap["nEventsPerJob"]:
+                                                nPFN = nPFN * math.ceil(max_events_in_file / taskParamMap["nEventsPerJob"])
+                                    elif "nEvents" in taskParamMap and "nEventsPerJob" in taskParamMap:
+                                        nPFN = math.ceil(taskParamMap["nEvents"] / taskParamMap["nEventsPerJob"])
+                                    elif "nEvents" in taskParamMap and "nEventsPerFile" in taskParamMap and taskSpec.getNumFilesPerJob() is not None:
+                                        nPFN = math.ceil(taskParamMap["nEvents"] / taskParamMap["nEventsPerFile"] / taskSpec.getNumFilesPerJob())
+                                    else:
+                                        # the default number of records for seq_number
+                                        seqDefNumRecords = 10000
+                                        # get nFiles of the master
+                                        tmpMasterAtt = self.taskBufferIF.getDatasetAttributes_JEDI(datasetSpec.jediTaskID, datasetSpec.masterID, ["nFiles"])  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                                        # use nFiles of the master as the number of records if it is larger than the default
+                                        if "nFiles" in tmpMasterAtt and tmpMasterAtt["nFiles"] > seqDefNumRecords:
+                                            nPFN = tmpMasterAtt["nFiles"]
+                                        else:
+                                            nPFN = seqDefNumRecords
+                                        # check usedBy
+                                        if skipFilesUsedBy is not None:
+                                            for tmpJediTaskID in str(skipFilesUsedBy).split(","):
+                                                tmpParentAtt = self.taskBufferIF.getDatasetAttributesWithMap_JEDI(
+                                                    tmpJediTaskID, {"datasetName": datasetSpec.datasetName}, ["nFiles"]
+                                                )
+                                                if "nFiles" in tmpParentAtt and tmpParentAtt["nFiles"]:
+                                                    nPFN += tmpParentAtt["nFiles"]
+                                    if nPFN > maxFileRecords:
+                                        raise Interaction.JEDIFatalError(f"Too many file records for seq_number >{maxFileRecords}")
+                                    tmpRet = {}
+                                    # get offset
+                                    tmpOffset = datasetSpec.getOffset()
+                                    tmpOffset += 1
+                                    for iPFN in range(nPFN):
+                                        tmpRet[str(uuid.uuid4())] = {
+                                            "lfn": iPFN + tmpOffset,
+                                            "scope": None,
+                                            "filesize": 0,
+                                            "checksum": None,
+                                        }
+                                elif not taskSpec.useListPFN():
+                                    # dummy file list for pseudo dataset
+                                    tmpRet = {
+                                        str(uuid.uuid4()): {
+                                            "lfn": "pseudo_lfn",
+                                            "scope": None,
+                                            "filesize": 0,
+                                            "checksum": None,
+                                        }
+                                    }
+                                else:
+                                    # make dummy file list for PFN list
+                                    if "nFiles" in taskParamMap:
+                                        nPFN = taskParamMap["nFiles"]
+                                    else:
+                                        nPFN = 1
+                                    tmpRet = {}
+                                    for iPFN in range(nPFN):
+                                        base_name = taskParamMap["pfnList"][iPFN].split("/")[-1]
+                                        n_events = None
+                                        if "^" in base_name:
+                                            base_name, n_events = base_name.split("^")
+
+                                        tmpRet[str(uuid.uuid4())] = {
+                                            "lfn": f"{iPFN:06d}:{base_name}",
+                                            "scope": None,
+                                            "filesize": 0,
+                                            "checksum": None,
+                                            "events": n_events,
+                                        }
+                        except Exception as e:
+                            reason = str(e)
+                            tmpLog.error(f"failed to get files in {self.__class__.__name__}:{type(e).__name__} due to {reason}")
+                            if type(e) == Interaction.JEDIFatalError:
+                                # fatal error
+                                datasetStatus = "broken"
+                                taskBroken = True
+                                # update dataset status
+                                self.updateDatasetStatus(datasetSpec, datasetStatus, tmpLog)
+                            else:
+                                # temporary error
+                                taskOnHold = True
+                            taskSpec.setErrDiag(f"failed to get files for {datasetSpec.datasetName} due to {reason}")
+                            allUpdated = False
+                        else:
+                            # parameters for master input
+                            respectLB = False
+                            useRealNumEvents = False
+                            if datasetSpec.isMaster():
+                                # respect LB boundaries
+                                respectLB = taskSpec.respectLumiblock()
+                                # use real number of events
+                                useRealNumEvents = taskSpec.useRealNumEvents()
+                            # the number of events per file
+                            nEventsPerFile = None
+                            nEventsPerJob = None
+                            nEventsPerRange = None
+                            tgtNumEventsPerJob = None
+                            if (datasetSpec.isMaster() and ("nEventsPerFile" in taskParamMap or useRealNumEvents)) or (
+                                datasetSpec.isPseudo() and "nEvents" in taskParamMap and not datasetSpec.isSeqNumber()
+                            ):
+                                if "nEventsPerFile" in taskParamMap:
+                                    nEventsPerFile = taskParamMap["nEventsPerFile"]
+                                elif datasetSpec.isMaster() and datasetSpec.isPseudo() and "nEvents" in taskParamMap:
+                                    # use nEvents as nEventsPerFile for pseudo input
+                                    nEventsPerFile = taskParamMap["nEvents"]
+                                if taskSpec.get_min_granularity():
+                                    nEventsPerRange = taskSpec.get_min_granularity()
+                                elif "nEventsPerJob" in taskParamMap:
+                                    nEventsPerJob = taskParamMap["nEventsPerJob"]
+                                if "tgtNumEventsPerJob" in taskParamMap:
+                                    tgtNumEventsPerJob = taskParamMap["tgtNumEventsPerJob"]
+                                    # reset nEventsPerJob
+                                    nEventsPerJob = None
+                            # max attempts
+                            maxAttempt = None
+                            maxFailure = None
+                            if datasetSpec.isMaster() or datasetSpec.toKeepTrack():
+                                # max attempts
+                                if taskSpec.disableAutoRetry():
+                                    # disable auto retry
+                                    maxAttempt = 1
+                                elif "maxAttempt" in taskParamMap:
+                                    maxAttempt = taskParamMap["maxAttempt"]
+                                else:
+                                    # use default value
+                                    maxAttempt = 3
+                                # max failure
+                                if "maxFailure" in taskParamMap:
+                                    maxFailure = taskParamMap["maxFailure"]
+                            # first event number
+                            firstEventNumber = None
+                            if datasetSpec.isMaster():
+                                # first event number
+                                firstEventNumber = 1 + taskSpec.getFirstEventOffset()
+                            # nMaxEvents
+                            nMaxEvents = None
+                            if datasetSpec.isMaster() and "nEvents" in taskParamMap:
+                                nMaxEvents = taskParamMap["nEvents"]
+                            # nMaxFiles
+                            nMaxFiles = None
+                            if "nFiles" in taskParamMap:
+                                if datasetSpec.isMaster():
+                                    nMaxFiles = taskParamMap["nFiles"]
+                                else:
+                                    # calculate for secondary
+                                    if not datasetSpec.isPseudo() and origNumFiles is not None:
+                                        # check nFilesPerJob
+                                        nFilesPerJobSec = datasetSpec.getNumFilesPerJob()
+                                        if nFilesPerJobSec is not None:
+                                            nMaxFiles = origNumFiles * nFilesPerJobSec
+                                    # check ratio
+                                    if nMaxFiles is None and origNumFiles is not None:
+                                        nMaxFiles = datasetSpec.getNumMultByRatio(origNumFiles)
+                                    # multiplied by the number of jobs per file for event-level splitting
+                                    if nMaxFiles is not None:
+                                        if "nEventsPerFile" in taskParamMap:
+                                            min_granularity = taskSpec.get_min_granularity()
+                                            if min_granularity:
+                                                if taskParamMap["nEventsPerFile"] > min_granularity:
+                                                    nMaxFiles *= float(taskParamMap["nEventsPerFile"]) / float(min_granularity)
+                                                    nMaxFiles = int(math.ceil(nMaxFiles))
+                                            elif "nEventsPerJob" in taskParamMap:
+                                                if taskParamMap["nEventsPerFile"] > taskParamMap["nEventsPerJob"]:
+                                                    nMaxFiles *= float(taskParamMap["nEventsPerFile"]) / float(taskParamMap["nEventsPerJob"])
+                                                    nMaxFiles = int(math.ceil(nMaxFiles))
+                                        elif "useRealNumEvents" in taskParamMap:
+                                            # reset nMaxFiles since it is unknown
+                                            nMaxFiles = None
+                            # use scout
+                            useScout = False
+                            if datasetSpec.isMaster() and taskSpec.useScout() and (datasetSpec.status != "toupdate" or not taskSpec.isPostScout()):
+                                useScout = True
+                            # the number of scout chunks for this dataset
+                            if useScout:
+                                nChunksForScoutDS = get_num_scout_chunks_for_dataset(nChunksForScout, num_remaining_scout_datasets)
+                                num_remaining_scout_datasets -= 1
+                                tmpLog.debug(f"{nChunksForScoutDS} scout chunks out of {nChunksForScout} for this dataset")
+                            else:
+                                nChunksForScoutDS = nChunksForScout
+                            # use files with new attempt numbers
+                            useFilesWithNewAttemptNr = False
+                            if not datasetSpec.isPseudo() and fileList != [] and "useInFilesWithNewAttemptNr" in taskParamMap:
+                                useFilesWithNewAttemptNr = True
+                            # ramCount
+                            ramCount = 0
+                            # skip short input
+                            if (
+                                datasetSpec.isMaster()
+                                and not datasetSpec.isPseudo()
+                                and nEventsPerFile is not None
+                                and nEventsPerJob is not None
+                                and nEventsPerFile >= nEventsPerJob
+                                and "skipShortInput" in taskParamMap
+                                and taskParamMap["skipShortInput"] is True
+                            ):
+                                skipShortInput = True
+                            else:
+                                skipShortInput = False
+                            # skip short output
+                            if datasetSpec.isMaster() and not datasetSpec.isPseudo() and taskParamMap.get("skipShortOutput"):
+                                skip_short_output = True
+                            else:
+                                skip_short_output = False
+                            # skip empty input
+                            if datasetSpec.isMaster() and not datasetSpec.isPseudo() and taskParamMap.get("skipEmptyInput"):
+                                skip_empty_input = True
+                            else:
+                                skip_empty_input = False
+                            # order by
+                            if taskSpec.order_input_by() and datasetSpec.isMaster() and not datasetSpec.isPseudo():
+                                orderBy = taskSpec.order_input_by()
+                            else:
+                                orderBy = None
+                            # build LFN -> constituent datasetID map for this input dataset
+                            lfn_constituent_map = {}
+                            if datasetSpec.datasetID in constituent_by_master:
+                                for c_id, c_name in constituent_by_master[datasetSpec.datasetID]:
+                                    try:
+                                        c_files = ddmIF.getFilesInDataset(c_name)
+                                        for f_data in c_files.values():
+                                            lfn_constituent_map[str(f_data["lfn"])] = c_id
+                                    except Exception:
+                                        tmpLog.warning(f"failed to get files for constituent dataset {c_name}")
+                            # feed files to the contents table
+                            tmpLog.debug("update contents")
+                            res_dict = self.taskBufferIF.insertFilesForDataset_JEDI(
+                                datasetSpec,
+                                tmpRet,
+                                tmpMetadata["state"],
+                                stateUpdateTime,
+                                nEventsPerFile,
+                                nEventsPerJob,
+                                maxAttempt,
+                                firstEventNumber,
+                                nMaxFiles,
+                                nMaxEvents,
+                                useScout,
+                                fileList,
+                                useFilesWithNewAttemptNr,
+                                nFilesPerJob,
+                                nEventsPerRange,
+                                nChunksForScoutDS,
+                                includePatt,
+                                excludePatt,
+                                noWaitParent,
+                                taskSpec.parent_tid,
+                                self.pid,
+                                maxFailure,
+                                useRealNumEvents,
+                                respectLB,
+                                tgtNumEventsPerJob,
+                                skipFilesUsedBy,
+                                ramCount,
+                                taskSpec,
+                                skipShortInput,
+                                inputPreStaging,
+                                orderBy,
+                                maxFileRecords,
+                                skip_short_output,
+                                skip_empty_input,
+                                lfn_constituent_map=lfn_constituent_map,
+                            )
+                            retDB = res_dict["ret_val"]
+                            missingFileList = res_dict["missingFileList"]
+                            nFilesUnique = res_dict["numUniqueLfn"]
+                            diagMap = res_dict["diagMap"]
+                            if retDB is False:
+                                taskSpec.setErrDiag(f"failed to insert files for {datasetSpec.datasetName}. {diagMap['errMsg']}")
+                                allUpdated = False
+                                taskBroken = True
+                                break
+                            elif retDB is None:
+                                # the dataset is locked by another or status is not applicable
+                                allUpdated = False
+                                tmpLog.debug("escape since task or dataset is locked")
+                                break
+                            elif missingFileList != []:
+                                # files are missing
+                                tmpErrStr = f"{len(missingFileList)} files missing in {datasetSpec.datasetName}"
+                                tmpLog.debug(tmpErrStr)
+                                taskSpec.setErrDiag(tmpErrStr)
+                                allUpdated = False
+                                taskOnHold = True
+                                missingMap[datasetSpec.datasetName] = {"datasetSpec": datasetSpec, "missingFiles": missingFileList}
+                            else:
+                                # reduce the number of files to be read
+                                if "nFiles" in taskParamMap:
+                                    if datasetSpec.isMaster():
+                                        taskParamMap["nFiles"] -= nFilesUnique
+                                # reduce the number of files for scout
+                                if useScout:
+                                    nChunksForScout = max(nChunksForScout - (nChunksForScoutDS - diagMap["nChunksForScout"]), 0)
+                                # number of master input files
+                                if datasetSpec.isMaster():
+                                    checkedMaster = True
+                                    nFilesMaster += nFilesUnique
+                                    nFilesMasterReady += res_dict.get("nReady", 0)
+                                    master_offset = datasetSpec.getOffset()
+                            # running task
+                            if diagMap["isRunningTask"]:
+                                runningTask = True
+                            # no activated pending input for noWait
+                            if (
+                                (noWaitParent or inputPreStaging)
+                                and diagMap["nActivatedPending"] == 0
+                                and not (useScout and nChunksForScout < nChunksForScoutTotal)
+                                and tmpMetadata["state"] != "closed"
+                                and datasetSpec.isMaster()
+                            ):
+                                tmpErrStr = "insufficient inputs are ready. "
+                                if inputPreStaging:
+                                    # message for pending for staging
+                                    tmpErrStr += "inputs are staging from a tape. "
+                                tmpErrStr += diagMap["errMsg"]
+                                tmpLog.debug(tmpErrStr + ". skipping secondary datasets from now")
+                                taskSpec.setErrDiag(tmpErrStr)
+                                taskOnHold = True
+                                setFrozenTime = False
+                                skip_secondaries = True
+                    tmpLog.debug("end loop")
+            # task holdup by workflow if not enough master inputs are ready and parent steps are not all done
+            insufficient_ready_files = nFilesMasterReady == 0 or (nFilesPerJob and nFilesMasterReady < nFilesPerJob)
+            if not taskOnHold and not taskBroken and allUpdated and insufficient_ready_files and checkedMaster and taskSpec.is_workflow_holdup():
+                # hold up by the workflow
+                taskOnHold = True
+                tmpLog.debug("task to hold up by workflow")
+            # no master input
+            if not taskOnHold and not taskBroken and allUpdated and nFilesMaster == 0 and checkedMaster:
+                tmpErrStr = "primary input dataset is empty or all files are excluded "
+                if master_offset:
+                    tmpErrStr += f" with offset={master_offset}"
+                tmpLog.error(tmpErrStr)
+                taskSpec.setErrDiag(tmpErrStr, None)
+                if noWaitParent:
+                    # parent is running
+                    taskOnHold = True
+                else:
+                    # the task has no parent or parent is finished
+                    if master_is_open and taskSpec.runUntilClosed():
+                        # wait until the input dataset is closed
+                        taskOnHold = True
+                    elif not taskSpec.allowEmptyInput():
+                        # empty input is not allowed
+                        taskBroken = True
+                    else:
+                        # finish the task with empty input
+                        taskToFinish = True
+            # index consistency
+            if not taskOnHold and not taskBroken and len(datasetsIdxConsistency) > 0:
+                self.taskBufferIF.removeFilesIndexInconsistent_JEDI(jediTaskID, datasetsIdxConsistency)
+            # update task status
+            if taskBroken or taskToFinish:
+                if taskBroken:
+                    # task is broken
+                    taskSpec.status = "tobroken"
+                else:
+                    taskSpec.status = "finishing"
+                tmpMsg = f"set task_status={taskSpec.status}"
+                tmpLog.info(tmpMsg)
+                tmpLog.sendMsg(tmpMsg, self.msgType)
+                self.taskBufferIF.updateTaskStatusByContFeeder_JEDI(jediTaskID, taskSpec, pid=self.pid)
+            # change task status unless the task is running
+            if not runningTask:
+                # send prestaging request
+                if taskSpec.inputPreStaging() and taskSpec.is_first_contents_feed():
+                    tmpStat, prestagingErrStr = self.send_prestaging_request(taskSpec, taskParamMap, dsList, tmpLog)
+                    if tmpStat:
+                        taskSpec.set_first_contents_feed(False)
+                    else:
+                        tmpLog.debug(prestagingErrStr)
+                        taskSpec.setErrDiag(prestagingErrStr)
+                        taskOnHold = True
+                if taskOnHold:
+                    # go to pending state
+                    if taskSpec.status not in ["broken", "tobroken", "finishing"]:
+                        taskSpec.setOnHold()
+                    tmpMsg = f"set task_status={taskSpec.status}"
+                    tmpLog.info(tmpMsg)
+                    tmpLog.sendMsg(tmpMsg, self.msgType)
+                    self.taskBufferIF.updateTaskStatusByContFeeder_JEDI(jediTaskID, taskSpec, pid=self.pid, setFrozenTime=setFrozenTime)
+                elif allUpdated:
+                    # all OK
+                    _, newTaskStatus = self.taskBufferIF.updateTaskStatusByContFeeder_JEDI(
+                        jediTaskID, getTaskStatus=True, pid=self.pid, useWorldCloud=taskSpec.useWorldCloud()
+                    )
+                    tmpMsg = f"set task_status={newTaskStatus}"
+                    tmpLog.info(tmpMsg)
+                    tmpLog.sendMsg(tmpMsg, self.msgType)
+                # just unlock
+                retUnlock = self.taskBufferIF.unlockSingleTask_JEDI(jediTaskID, self.pid)
+                tmpLog.debug(f"unlock not-running task with {retUnlock}")
+            else:
+                # just unlock
+                retUnlock = self.taskBufferIF.unlockSingleTask_JEDI(jediTaskID, self.pid)
+                tmpLog.debug(f"unlock task with {retUnlock}")
+            # send message to job generator if new inputs are ready
+            if not taskOnHold and not taskBroken and allUpdated and taskSpec.is_msg_driven():
+                push_ret = self.taskBufferIF.push_task_trigger_message("jedi_job_generator", jediTaskID, task_spec=taskSpec)
+                if push_ret:
+                    tmpLog.debug("pushed trigger message to jedi_job_generator")
+                else:
+                    tmpLog.warning("failed to push trigger message to jedi_job_generator")
+            tmpLog.debug("done")
+
+    # update dataset
+    def updateDatasetStatus(self, datasetSpec: JediDatasetSpec, datasetStatus: str, tmpLog: MsgWrapper, datasetState: str | None = None) -> None:
+        # update dataset status
+        datasetSpec.status = datasetStatus
+        datasetSpec.lockedBy = None
+        if datasetState:
+            datasetSpec.state = datasetState
+        tmpLog.info(f"update dataset status to {datasetSpec.status} state to {datasetSpec.state}")
+        self.taskBufferIF.updateDataset_JEDI(datasetSpec, {"datasetID": datasetSpec.datasetID, "jediTaskID": datasetSpec.jediTaskID}, lockTask=True)
+
+    # send prestaging request
+'''[1:]
+
+#: Interaction.py 464-465 (pin s): the class ContentsFeeder 415 raises.
+_AA2_INTERACTION = r'''
+class JEDIFatalError(Exception):
+    pass
+'''[1:]
+
+#: ConBridge.py (pin s): its imports, the logger, HarmlessEx, and ConBridge.bridge_recv (200-268), pasted whole.
+_AA2_BRIDGE = r'''
+import os
+import pickle
+import random
+import signal
+import socket
+import sys
+import threading
+import time
+import traceback
+import types
+from typing import Any
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_logger = PandaLogger().getLogger("ConBridge")
+
+
+# exception for normal termination
+class HarmlessEx(Exception):
+    pass
+
+
+class ConBridge(object):
+    def bridge_recv(self) -> tuple[bool, Any]:
+        try:
+            # set timeout
+            if self.isMaster:
+                self.mysock.settimeout(self.timeout)
+            # get size
+            strSize = None
+            headSize = 50
+            while strSize is None or len(strSize) < headSize:
+                if strSize is None:
+                    tmpSize = headSize
+                else:
+                    tmpSize = headSize - len(strSize)
+                tmpStr = self.mysock.recv(tmpSize)
+                if len(tmpStr) == 0:
+                    if self.isMaster:
+                        raise socket.error("empty packet")
+                    else:
+                        # master closed socket
+                        raise HarmlessEx("empty packet")
+                if strSize is None:
+                    strSize = tmpStr
+                else:
+                    strSize += tmpStr
+            if strSize is None:
+                strSize = ""
+            else:
+                strSize = strSize.decode()
+            # get body
+            strBody = None
+            bodySize = int(strSize)
+            while strBody is None or len(strBody) < bodySize:
+                if strBody is None:
+                    tmpSize = bodySize
+                else:
+                    tmpSize = bodySize - len(strBody)
+                tmpStr = self.mysock.recv(tmpSize)
+                if len(tmpStr) == 0:
+                    if self.isMaster:
+                        raise socket.error("empty packet")
+                    else:
+                        # master closed socket
+                        raise HarmlessEx("empty packet")
+                if strBody is None:
+                    strBody = tmpStr
+                else:
+                    strBody += tmpStr
+            if strBody is None:
+                strBody = "".encode()
+            # set timeout back
+            if self.isMaster:
+                self.mysock.settimeout(None)
+            # deserialize
+            retVal = pickle.loads(strBody)
+            return True, retVal
+        except Exception as e:
+            if self.isMaster:
+                roleType = "master"
+            else:
+                roleType = "child "
+            if isinstance(e, HarmlessEx):
+                _logger.debug(f"{roleType} {self.pid} recv harmless ex : {str(e)}")
+            else:
+                _logger.error(f"{roleType} {self.pid} recv error : {str(e)} {traceback.format_exc()}")
+            # terminate child
+            if not self.isMaster:
+                self.bridge_childExit()
+            raise e
+'''[1:]
+
+
+def _aa2_keeps(tmp_path, files):
+    """The exit_keeps of *files* (rel path -> text), read as the build reads them, with the corpus's calls."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach, trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        FunctionPrintsNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.panda.recognizers import sqlwrite as sqlwrite_mod
+
+    modules = []
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        parsed = calls_mod.parsed(path)
+        modules.append(
+            SourceModule(package=rel.split("/")[0], rel_path=rel, tree=parsed[1], source=text, blob_sha=blob_sha(text))
+        )
+    roots = {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}}
+    calls = sqlwrite_mod.corpus_calls(modules, roots)
+    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(
+                package=found.owner.split("/")[0], file=found.owner.partition("::")[0], line_start=found.func.lineno,
+                line_end=found.func.end_lineno,
+            ),
+        )
+        for found in trace.function_prints(roots, list(files))
+    ]
+    fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    exitkeeps.attach(fragment, modules, record, calls=calls)
+    return fragment.exit_keeps
+
+
+def _aa2_line(text, holding, start=1):
+    return next(number for number, one in enumerate(text.splitlines(), 1) if number >= start and holding in one)
+
+
+_AA2_FEEDER_REL = "pandajedi/jediorder/ContentsFeeder.py"
+
+
+def test_every_way_from_a_flag_s_binding_takes_the_arm_its_literal_decides():
+    """ContentsFeeder.feed_contents_to_tasks (pin s, pasted whole): from the end of 457's handler arm for a
+    ``JEDIFatalError`` -- ``taskBroken = True`` --, every way to the end of the task's turn (146) passes 746's
+    ``tmpLog.info(tmpMsg)``: 740's ``if taskBroken or taskToFinish:`` has no way past its body (its skip edge is not
+    taken), the dataset loop going round as often as it may.  From the handler's end with the arm not decided,
+    taskBroken is not known there, and 746 is on no every-way."""
+    from bamboo.codemap import pathcond
+    from bamboo.codemap.panda import exitkeeps
+
+    tree = ast.parse(_AA2_FEEDER)
+    attach_parents(tree)
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "feed_contents_to_tasks")
+    handler_line = _aa2_line(_AA2_FEEDER, "reason = str(e)") - 1
+    handler = next(node for node in ast.walk(func) if isinstance(node, ast.ExceptHandler) and node.lineno == handler_line)
+    test = next(node for node in ast.walk(handler) if isinstance(node, ast.If))
+    loop = next(node for node in ast.walk(func) if isinstance(node, ast.For) and "task_ds_list" in ast.unparse(node.iter))
+    printed = _aa2_line(_AA2_FEEDER, "tmpLog.info(tmpMsg)", _aa2_line(_AA2_FEEDER, "if taskBroken or taskToFinish:"))
+
+    way = list(exitkeeps._decided_way(handler.body, {id(test): True}))
+    assert exitkeeps._literals_on(way)["taskBroken"] is True
+    decided = pathcond.passed_on_every_way(func, way[-1], exitkeeps._literals_on(way), ends=[loop])
+    assert printed in [getattr(one, "lineno", 0) for one in decided]
+
+    undecided = list(exitkeeps._decided_way(handler.body, {}))
+    either = pathcond.passed_on_every_way(func, undecided[-1], exitkeeps._literals_on(undecided), ends=[loop])
+    assert printed not in [getattr(one, "lineno", 0) for one in either]
+
+
+def test_a_caught_raise_s_class_decides_its_handler_s_test_and_the_flag_it_sets(tmp_path):
+    """ContentsFeeder 415's ``raise Interaction.JEDIFatalError(...)``, caught at 457 (pin s, pasted whole): the raised
+    class, resolved to Interaction's definition, takes the handler's ``if type(e) == Interaction.JEDIFatalError:``,
+    whose ``taskBroken = True`` sends 740 to 746 -- certain after the handler, to the end of the task's turn."""
+    keeps = _aa2_keeps(
+        tmp_path, {_AA2_FEEDER_REL: _AA2_FEEDER, "pandajedi/jedicore/Interaction.py": _AA2_INTERACTION}
+    )
+    raised = _aa2_line(_AA2_FEEDER, "raise Interaction.JEDIFatalError(f\"Too many file records")
+    (keep,) = [one for one in keeps if one.exit == f"raise@{raised}"]
+
+    assert keep.caught == _aa2_line(_AA2_FEEDER, "reason = str(e)") - 1
+    assert _aa2_line(_AA2_FEEDER, "tmpLog.info(tmpMsg)", _aa2_line(_AA2_FEEDER, "if taskBroken or taskToFinish:")) in (
+        keep.after_handler
+    )
+
+
+def test_an_isinstance_of_the_handler_is_decided_by_where_the_raised_class_is_defined(tmp_path):
+    """ConBridge.bridge_recv (pin s, pasted whole): its handler prints the debug line under ``isinstance(e,
+    HarmlessEx)`` for a ``raise HarmlessEx(...)``, the error line for a ``raise socket.error(...)`` -- a class outside
+    the corpus, which no corpus class (HarmlessEx) can be a base of."""
+    rel = "pandaserver/taskbuffer/ConBridge.py"
+    keeps = {one.exit: one for one in _aa2_keeps(tmp_path, {rel: _AA2_BRIDGE})}
+    start = _aa2_line(_AA2_BRIDGE, "def bridge_recv")
+    harmless = [number for number, one in enumerate(_AA2_BRIDGE.splitlines(), 1) if 'raise HarmlessEx("empty packet")' in one]
+    errors = [number for number, one in enumerate(_AA2_BRIDGE.splitlines(), 1) if 'raise socket.error("empty packet")' in one]
+    debug = _aa2_line(_AA2_BRIDGE, "recv harmless ex", start)
+    error = _aa2_line(_AA2_BRIDGE, "recv error", start)
+
+    assert len(harmless) == 2 and len(errors) == 2
+    for line in harmless:
+        assert keeps[f"raise@{line}"].handled == [debug]
+    for line in errors:
+        assert keeps[f"raise@{line}"].handled == [error]

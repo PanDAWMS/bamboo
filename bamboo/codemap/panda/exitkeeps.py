@@ -92,11 +92,14 @@ class _Function:
         self.records: dict[int, list[PrintStatement]] = {}
 
 
-def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None) -> int:
+def attach(
+    fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None, calls=None
+) -> int:
     """Fill *fragment*'s :attr:`~bamboo.codemap.models.MapFragment.exit_keeps`,
     :attr:`~bamboo.codemap.models.MapFragment.print_loops`, :attr:`~bamboo.codemap.models.MapFragment.fall_offs` and
     :attr:`~bamboo.codemap.models.MapFragment.loop_targets`; the calls into arms from *record*, none without it.
-    Returns how many exits keep a run from an arm."""
+    *calls*, the corpus's, resolves the classes a caught raise's handler tests (:func:`_class_arms`), none without
+    it.  Returns how many exits keep a run from an arm."""
     trees = {module.rel_path: module.tree for module in modules}
     functions = _functions(fragment.junctions, fragment.function_prints, trees)
     if record is not None:
@@ -106,7 +109,7 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
     ends: list[FallOff] = []
     targets: list[LoopTarget] = []
     for held in sorted(functions.values(), key=lambda one: (one.file, getattr(one.func, "lineno", 0))):
-        found += _keeps(held)
+        found += _keeps(held, calls)
         found += _uncaught(held)
         loops += _print_loops(held)
         ends += _fall_offs(held)
@@ -116,7 +119,7 @@ def attach(fragment: MapFragment, modules: Sequence[SourceModule], record: Optio
     fragment.fall_offs = ends
     fragment.loop_targets = targets
     if record is not None:
-        _handled_by(functions, found, ends, record)
+        _handled_by(functions, found, ends, record, calls)
     fragment.change_points = _change_points(fragment, functions, trees)
     return sum(1 for one in found if one.arms)
 
@@ -821,7 +824,7 @@ def _owner(held: _Function) -> str:
     return f"{held.file}::{def_name(held.func)}"
 
 
-def _keeps(held: _Function) -> list[ExitKeeps]:
+def _keeps(held: _Function, calls=None) -> list[ExitKeeps]:
     owner = _owner(held)
     asked = [statement for statement, _lines in (*held.arms.values(), *held.prints.values(), *held.calls.values())]
     entry = [held.func.args]  # type: ignore[attr-defined]
@@ -861,7 +864,8 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
             )
         under, test, in_else = _under(node)
         handler = _caught(node) if isinstance(node, ast.Raise) else None
-        after_prints, after_calls = _after_handler(held, handler) if handler is not None else ([], {})
+        arms = _class_arms(held.file, node, handler, calls) if handler is not None else {}
+        after_prints, after_calls = _after_handler(held, handler, arms) if handler is not None else ([], {})
         found.append(
             ExitKeeps(
                 owner=owner,
@@ -878,7 +882,7 @@ def _keeps(held: _Function) -> list[ExitKeeps]:
                 under_else=in_else,
                 tests=_tests(node),
                 caught=handler.lineno if handler is not None else 0,
-                handled=_print_lines(held, _handler_prints(held, handler)[0]) if handler is not None else [],
+                handled=_print_lines(held, _handler_prints(held, handler, arms)[0]) if handler is not None else [],
                 after_handler=_print_lines(held, after_prints) if handler is not None else [],
                 handler_calls=after_calls if handler is not None else {},
             )
@@ -1067,12 +1071,16 @@ def _carried_prints(held: _Function, exit_: ast.stmt) -> tuple[list[ast.stmt], l
     return [one for one in first.prints if all(any(one is other for other in way.prints) for way in others)], ways
 
 
-def _handler_prints(held: _Function, handler: ast.ExceptHandler) -> tuple[list[ast.stmt], list[ast.stmt]]:
+def _handler_prints(
+    held: _Function, handler: ast.ExceptHandler, arms: Optional[dict[int, bool]] = None
+) -> tuple[list[ast.stmt], list[ast.stmt]]:
     """*handler*'s print statements on every way through its body, and its call statements so: its statements of its
-    own body before any that may leave it (a ``return``, ``raise``, ``continue`` or ``break`` in it), and that one."""
+    own body before any that may leave it (a ``return``, ``raise``, ``continue`` or ``break`` in it), and that one --
+    an ``if`` the raised class decides read as its arm's statements (*arms*, :func:`_class_arms`): bridge_recv's
+    ``isinstance(e, HarmlessEx)`` prints its debug line for a ``HarmlessEx``."""
     prints: list[ast.stmt] = []
     calls: list[ast.stmt] = []
-    for statement in handler.body:
+    for statement in _decided_way(handler.body, arms or {}):
         if id(statement) in held.prints:
             prints.append(statement)
         elif isinstance(statement, (ast.Expr, ast.Assign)) and isinstance(statement.value, ast.Call):
@@ -1084,6 +1092,148 @@ def _handler_prints(held: _Function, handler: ast.ExceptHandler) -> tuple[list[a
 
 #: Statements leaving a body.
 _LEAVING = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+
+
+def _decided_way(statements: Sequence[ast.stmt], arms: dict[int, bool]):
+    """*statements* in their order, an ``if`` of *arms* read as the statements of its arm there (``True`` its body,
+    ``False`` its ``else``)."""
+    for statement in statements:
+        if isinstance(statement, ast.If) and id(statement) in arms:
+            yield from _decided_way(statement.body if arms[id(statement)] else statement.orelse, arms)
+        else:
+            yield statement
+
+
+def _literals_on(way: Sequence[ast.stmt]) -> dict[str, object]:
+    """The names *way*'s statements, run in order, leave holding a literal: each ``name = <literal>``, a name bound
+    otherwise after it not."""
+    held: dict[str, object] = {}
+    for statement in way:
+        if (
+            isinstance(statement, (ast.Assign, ast.AnnAssign))
+            and len(pathcond.targets_of(statement)) == 1
+            and isinstance(pathcond.targets_of(statement)[0], ast.Name)
+            and isinstance(statement.value, ast.Constant)
+        ):
+            held[pathcond.targets_of(statement)[0].id] = statement.value.value  # type: ignore[attr-defined]
+            continue
+        for one in walk(statement):
+            if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store):
+                held.pop(one.id, None)
+    return held
+
+
+def _class_arms(file: str, node: ast.AST, handler: ast.ExceptHandler, calls) -> dict[int, bool]:
+    """The ``if``s of *handler* whose test of the caught exception's class the class *node* raises decides, by ``id``,
+    with the arm it takes: ``type(e) == C`` / ``is C`` / ``in (C, ...)`` (and their negations) by whether the raised
+    class is C, both resolved to their definitions (:meth:`~bamboo.codemap.calls.Types.class_named`, a class
+    outside the corpus by its module and name); ``isinstance(e, C)`` true where C is in the raised class's lineage,
+    false only where C is a corpus class and the raised class is defined outside it (an outside class cannot derive
+    from a corpus one).  ContentsFeeder 415's ``raise Interaction.JEDIFatalError(...)`` takes 457's ``if type(e) ==
+    Interaction.JEDIFatalError:``.  None where *calls* is not handed."""
+    if calls is None or handler.name is None or not isinstance(node, ast.Raise):
+        return {}
+    exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    raised = _resolved_class(file, exc, calls) if exc is not None else None
+    if raised is None:
+        return {}
+    found: dict[int, bool] = {}
+    for one in walk(handler):
+        if isinstance(one, ast.If):
+            arm = _class_test(one.test, handler.name, raised, file, calls)
+            if arm is not None:
+                found[id(one)] = arm
+    return found
+
+
+def _resolved_class(file: str, expression: ast.expr, calls) -> Optional[tuple]:
+    """*expression*'s class: ``("corpus", file, ClassDef)`` for one the corpus defines, ``("outside", module, name)``
+    for one imported from outside it; ``None`` where it names neither."""
+    found = calls.types.class_named(file, expression)
+    if found is not None:
+        return ("corpus", found[0], found[1])
+    outside = calls.types.library_class(file, expression)
+    return ("outside", outside[0], outside[1]) if outside is not None else None
+
+
+def _same_class(one: tuple, other: tuple) -> bool:
+    if one[0] != other[0]:
+        return False
+    return one[1] == other[1] and (one[2] is other[2] if one[0] == "corpus" else one[2] == other[2])
+
+
+def _class_test(test: ast.expr, name: str, raised: tuple, file: str, calls) -> Optional[bool]:
+    """What *test* is for an exception *name* holding an instance of *raised*: ``None`` where it does not say."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _class_test(test.operand, name, raised, file, calls)
+        return None if inner is None else not inner
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        left, right = test.left, test.comparators[0]
+        if not _is_type_of(left, name):
+            left, right = right, left
+        if not _is_type_of(left, name) or _is_type_of(right, name):
+            return None
+        op = test.ops[0]
+        if isinstance(op, (ast.Eq, ast.Is, ast.NotEq, ast.IsNot)):
+            same = _named_class_is(right, raised, file, calls)
+            return None if same is None else (same if isinstance(op, (ast.Eq, ast.Is)) else not same)
+        if isinstance(op, (ast.In, ast.NotIn)) and isinstance(right, (ast.Tuple, ast.List, ast.Set)):
+            each = [_named_class_is(one, raised, file, calls) for one in right.elts]
+            inside = True if any(one is True for one in each) else (False if all(one is False for one in each) else None)
+            return None if inside is None else (inside if isinstance(op, ast.In) else not inside)
+        return None
+    if (
+        isinstance(test, ast.Call)
+        and isinstance(test.func, ast.Name)
+        and test.func.id == "isinstance"
+        and len(test.args) == 2
+        and isinstance(test.args[0], ast.Name)
+        and test.args[0].id == name
+    ):
+        tested = test.args[1].elts if isinstance(test.args[1], ast.Tuple) else [test.args[1]]
+        each = [_instance_of(one, raised, file, calls) for one in tested]
+        return True if any(one is True for one in each) else (False if all(one is False for one in each) else None)
+    return None
+
+
+def _is_type_of(node: ast.expr, name: str) -> bool:
+    """Whether *node* is ``type(<name>)``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "type"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == name
+    )
+
+
+def _named_class_is(expression: ast.expr, raised: tuple, file: str, calls) -> Optional[bool]:
+    """Whether the class *expression* names is *raised* itself (``type(e) == C``); ``None`` where it is not resolved."""
+    tested = _resolved_class(file, expression, calls)
+    return None if tested is None else _same_class(tested, raised)
+
+
+def _instance_of(expression: ast.expr, raised: tuple, file: str, calls) -> Optional[bool]:
+    """``isinstance`` of an instance of *raised* and the class *expression* names: true where the class is in the
+    raised class's lineage (a corpus base, or a base outside the corpus its bases name), false only where the class is
+    the corpus's and *raised* is defined outside it; ``None`` else."""
+    tested = _resolved_class(file, expression, calls)
+    if tested is None:
+        return None
+    if _same_class(tested, raised):
+        return True
+    if raised[0] == "outside":
+        return False if tested[0] == "corpus" else None
+    for where, cls in calls.types.lineage(raised[1], raised[2]):
+        if tested[0] == "corpus" and where == tested[1] and cls is tested[2]:
+            return True
+        if tested[0] == "outside":
+            for base in cls.bases:
+                outside = _resolved_class(where, base, calls)
+                if outside is not None and _same_class(outside, tested):
+                    return True
+    return None
 
 
 def _uncaught(held: _Function) -> list[ExitKeeps]:
@@ -1197,33 +1347,42 @@ def _caught_all(node: ast.AST) -> bool:
     return False
 
 
-def _after_handler(held: _Function, handler: ast.ExceptHandler) -> tuple[list[ast.stmt], dict[str, list[int]]]:
-    """Where *handler* falls on (no statement of its body may leave it): the prints on every way from its end to the
-    end of the turn of the innermost loop around it -- or of the function's body -- and the calls into arms or writes
-    on some such way.  The flow's alone; a way the run cannot take for the raised class is not left out."""
-    if any(isinstance(one, _LEAVING) for statement in handler.body for one in ast.walk(statement)):
+def _after_handler(
+    held: _Function, handler: ast.ExceptHandler, arms: Optional[dict[int, bool]] = None
+) -> tuple[list[ast.stmt], dict[str, list[int]]]:
+    """Where *handler* falls on -- no statement on its way through may leave it, the arms the raised class decides
+    taken alone (*arms*, :func:`_class_arms`) --: the prints on every way from its end to the end of the turn of the
+    outermost loop around it in its function, an inner loop going round as often as it may, or of the function's body
+    (:func:`pathcond.passed_on_every_way`: each ``if`` the flags decide taking its arm alone, the literals its way
+    binds held -- ContentsFeeder 457's ``taskBroken = True`` for a ``JEDIFatalError`` sends 740's ``if taskBroken or
+    taskToFinish:`` to 746), and the calls into arms or writes on some such way (the flow's).  A way ends at a
+    ``return``, a raise the function does not catch, a ``continue`` / ``break`` of that loop, or its turn's head."""
+    way = list(_decided_way(handler.body, arms or {}))
+    if any(isinstance(one, _LEAVING) for statement in way for one in ast.walk(statement)):
         return [], {}
-    start = [handler.body[-1]]
+    start = [way[-1]]
     loops = flow.loops_around(handler)
-    loop = loops[0] if loops else None
+    loop = loops[-1] if loops else None
     scope = loop if loop is not None else held.func
     ends: list[ast.AST] = list(dict.fromkeys(_ends(scope.body)))  # type: ignore[attr-defined]
+    over: list[ast.AST] = [loop] if loop is not None else []
     for node in own_nodes(scope):
         if isinstance(node, (ast.Continue, ast.Break)):
             around = flow.loops_around(node)
             if around and around[0] is loop:
                 ends.append(node)
+                over.append(node)
         elif isinstance(node, ast.Return) or (isinstance(node, ast.Raise) and _caught(node) is None):
             ends.append(node)
+            over.append(node)
     killers: list[ast.AST] = [loop] if loop is not None else []
     reached = [end for end in ends if reaching(end, start, killers)]
     if not reached:
         return [], {}
     inside = {id(one) for one in ast.walk(handler)}
+    passed = {id(one) for one in pathcond.passed_on_every_way(held.func, way[-1], _literals_on(way), ends=over)}
     prints = [
-        statement
-        for statement, _lines in held.prints.values()
-        if id(statement) not in inside and all(not reaching(end, start, [*killers, statement]) for end in reached)
+        statement for statement, _lines in held.prints.values() if id(statement) not in inside and id(statement) in passed
     ]
     calls: dict[str, list[int]] = {}
     for callee, statements in held.callees.items():
@@ -1236,7 +1395,7 @@ def _after_handler(held: _Function, handler: ast.ExceptHandler) -> tuple[list[as
 
 
 def _handled_by(
-    functions: dict[int, _Function], found: list[ExitKeeps], ends: list[FallOff], record: reach.ReachGraph
+    functions: dict[int, _Function], found: list[ExitKeeps], ends: list[FallOff], record: reach.ReachGraph, calls=None
 ) -> None:
     """Fill each caught raise's :attr:`~bamboo.codemap.models.ExitKeeps.handled_by`: the functions its handler calls on
     every way through its body that print on every way through themselves -- every end of theirs (a ``return``, a
@@ -1273,7 +1432,7 @@ def _handled_by(
             handler = _caught(node)
             if keep is None or handler is None:
                 continue
-            for statement in _handler_prints(held, handler)[1]:
+            for statement in _handler_prints(held, handler, _class_arms(held.file, node, handler, calls))[1]:
                 for call in row.calls:
                     if statement.lineno in (call.lines or [call.line]):
                         callee = named.get(call.to)
