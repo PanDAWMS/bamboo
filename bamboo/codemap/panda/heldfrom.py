@@ -3047,7 +3047,9 @@ class _Reader:
         assert one.value is not None and isinstance(one.func, _FUNCTIONS)
         read = self._safely(one.value, one.value, one.file, one.func)
         if one.element:
-            read = self._stepped(read, one.element)
+            # An element of the value (``(spec.userName,) = tmp_res``: ``[0]``), as a read of ``tmp_res[0]`` is: the
+            # select item the step takes whole is read as that item (:meth:`_item_read`).
+            read = [self._item_read(way) for way in self._stepped(read, one.element)]
         return tuple(
             way._replace(changes=tuple(map(_own_level, way.changes)))
             if way.kind == KEY_OBJECT or _holds_puts(way)

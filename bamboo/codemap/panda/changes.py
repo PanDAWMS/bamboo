@@ -1072,19 +1072,19 @@ class _Reading:
                     if isinstance(node, (ast.Assign, ast.Delete))
                     else [node.target]
                 )
-                for target, alone in _flat_targets(direct):
-                    change = _target_change(file, func, node, target, alone, holding)
-                    if change is not None:
-                        add(node, change)
                 value = (
                     None
                     if isinstance(node, ast.AugAssign)
                     else getattr(node, "value", None)
                 )
+                for target, given, step in _flat_targets(direct, value):
+                    change = _target_change(file, func, node, target, given, step, holding)
+                    if change is not None:
+                        add(node, change)
                 if value is None:
                     continue
                 if _is_object(value, holding):
-                    for target, _alone in _flat_targets(direct):
+                    for target, _given, _step in _flat_targets(direct):
                         if (
                             isinstance(target, ast.Name)
                             or holding(target)
@@ -1814,16 +1814,44 @@ def _statement(node: ast.AST) -> Optional[ast.stmt]:
     return here
 
 
-def _flat_targets(targets: list[ast.expr]) -> list[tuple[ast.expr, bool]]:
-    """Each target, and whether it is written alone -- not one of a tuple's."""
-    found: list[tuple[ast.expr, bool]] = []
+def _flat_targets(
+    targets: list[ast.expr], value: Optional[ast.expr] = None
+) -> list[tuple[ast.expr, Optional[ast.expr], str]]:
+    """Each target, with what it is given where that is said: *value* and the step from it to the target's part.  A
+    target written alone takes *value* itself; one of a tuple's the element at its place -- a literal's own element,
+    else *value* stepped by its index: ``(original_task_spec.userName,) = tmp_res`` stores ``tmp_res`` ``[0]``, the
+    first column of the row fetched (task_complex_module.py 2272), counted from the end after a starred target.  A
+    starred target, which takes a list of several, is given nothing said."""
+    found: list[tuple[ast.expr, Optional[ast.expr], str]] = []
     for target in targets:
-        if isinstance(target, (ast.Tuple, ast.List)):
-            found += [(one, False) for one, _alone in _flat_targets(list(target.elts))]
-        elif isinstance(target, ast.Starred):
-            found.append((target.value, False))
+        found += _given(target, value, "")
+    return found
+
+
+def _given(target: ast.expr, value: Optional[ast.expr], step: str) -> list[tuple[ast.expr, Optional[ast.expr], str]]:
+    """:func:`_flat_targets` of one target given *value* stepped by *step*."""
+    if isinstance(target, ast.Starred):
+        return [(one, None, "") for one, _value, _step in _given(target.value, None, "")]
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return [(target, value, step)]
+    parts = list(target.elts)
+    starred = next((index for index, one in enumerate(parts) if isinstance(one, ast.Starred)), None)
+    literal = (
+        isinstance(value, (ast.Tuple, ast.List))
+        and not step
+        and starred is None
+        and len(value.elts) == len(parts)
+        and not any(isinstance(one, ast.Starred) for one in value.elts)
+    )
+    found: list[tuple[ast.expr, Optional[ast.expr], str]] = []
+    for index, one in enumerate(parts):
+        if literal:
+            found += _given(one, cast("ast.Tuple", value).elts[index], "")
+        elif value is None or isinstance(one, ast.Starred):
+            found += _given(one, None, "")
         else:
-            found.append((target, True))
+            place = index - len(parts) if starred is not None and index > starred else index
+            found += _given(one, value, f"{step}[{place}]")
     return found
 
 
@@ -1837,9 +1865,16 @@ def _step(node: ast.AST) -> str:
 
 
 def _target_change(
-    file: str, func: ast.AST, statement: ast.stmt, target: ast.expr, alone: bool, holds
+    file: str,
+    func: ast.AST,
+    statement: ast.stmt,
+    target: ast.expr,
+    given: Optional[ast.expr],
+    step: str,
+    holds,
 ) -> Optional[ObjectChange]:
-    """A store or delete of *target* on the object or on a part of it."""
+    """A store or delete of *target* on the object or on a part of it; a store's value *given* stepped by *step*
+    (:func:`_flat_targets`)."""
     here: ast.expr = target
     while (
         isinstance(here, (ast.Subscript, ast.Attribute))
@@ -1873,8 +1908,9 @@ def _target_change(
     under = here.slice if isinstance(here, ast.Subscript) and not isinstance(here.slice, ast.Slice) else None
     if isinstance(statement, ast.AugAssign):
         return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func, key_text=spelled, key_value=under)
-    value = getattr(statement, "value", None) if alone else None
-    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value, key_text=spelled, key_value=under)
+    return ObjectChange(
+        file, line, CHANGE_STORE, key, func=func, value=given, key_text=spelled, key_value=under, element=step
+    )
 
 
 def _item_under(statement: ast.stmt, target: ast.expr, part: ast.expr) -> Optional[ast.expr]:

@@ -3862,3 +3862,62 @@ def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_colum
     assert [(one.row, one.by, one.value, one.site) for one in holes["T"].rows] == [("own", [], "read", line["SELECT_T"])]
     assert [(one.row, one.by, one.value, one.site) for one in holes["J"].rows] == [("own", [], "read", line["SELECT_J"])]
     assert said == {"own": 3}
+
+
+DN_TCM = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+DN = {
+    "pandaserver/taskbuffer/JediTaskSpec.py": """\
+        class JediTaskSpec(object):
+            _attributes = ("jediTaskID", "status", "userName")
+
+            def __init__(self):
+                for attr in self._attributes:
+                    object.__setattr__(self, attr, None)
+
+            def pack(self, values):
+                for i in range(len(self._attributes)):
+                    object.__setattr__(self, self._attributes[i], values[i])
+        """,
+    DN_TCM: """\
+        from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+
+        class TaskComplexModule:
+            def _check_task_with_unprocessed_inputs(self, original_task_spec):
+                sql_dn = "SELECT dn FROM ATLAS_PANDAMETA.users WHERE name=:name "
+                var_map = {}
+                var_map[":name"] = original_task_spec.userName
+                self.cur.execute(sql_dn, var_map)  # DN_READ
+                tmp_res = self.cur.fetchone()
+                if tmp_res is None:
+                    return False
+                original_task_spec.origUserName = original_task_spec.userName
+                (original_task_spec.userName,) = tmp_res  # DN
+                return True
+
+            def getTasksToBeProcessed_JEDI(self, res):
+                orig_task_spec = JediTaskSpec()
+                orig_task_spec.pack(res)
+                self._check_task_with_unprocessed_inputs(orig_task_spec)  # CHECK
+                if orig_task_spec.userName is None:  # T1
+                    orig_task_spec.status = "broken"  # R1
+                return orig_task_spec
+        """,
+}
+
+
+def test_a_store_into_a_tuple_target_holds_its_element_s_value_and_column(tmp_path: Path) -> None:
+    """BB-1: _check_task_with_unprocessed_inputs (TaskComplexModule 2272 on pin s) stores the user's DN into the spec
+    by unpacking a fetched row, ``(original_task_spec.userName,) = tmp_res``: the change the guard of
+    getTasksToBeProcessed_JEDI on ``orig_task_spec.userName`` reads holds that element -- item 0 of the select at
+    DN_READ, users.dn -- not no value."""
+    fragment = _build(tmp_path, DN, (("getTasksToBeProcessed_JEDI", "R1"),), base=DN_TCM)
+    stored = {
+        (change.at, one.kind, one.site_line, one.column)
+        for guard in fragment.guard_froms
+        for source in guard.sources
+        for change in source.changes
+        if change.key == ".userName"
+        for one in change.value
+    }
+    assert stored == {(f"{DN_TCM}:{_line(DN_TCM, 'DN', DN)}", "rows", _line(DN_TCM, "DN_READ", DN), "users.dn")}
