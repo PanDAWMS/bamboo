@@ -3066,6 +3066,53 @@ def test_the_tables_at_one_moment_check_where_reading_2_puts_a_job(tmp_path):
     assert rows == [True, None, False, True]
 
 
+def test_p115_s5_reads_the_job_rows_of_the_rows_file_s_collection_form(tmp_path):
+    """P115 (the harness's rr6 rows-r1 of MT-aborting-late): S5 reads task/get_job_rows' job_rows / job_statuslog as
+    before, and where the rows file has neither, its collection form -- the linked JobSpec rows from the task's key (the
+    columns in lower case, ``table`` as ``tbl``, ``t_final`` the first final state's time in the job's history) and
+    statuslogs' JobSpec states by PandaID; the entry's not_read is the cut S5 stops on."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from bamboo.querier.rerun import task_jobs
+
+            st = lambda *xs: [{"status": s, "time": a[:19], "time_extended": a, "computingSite": "S"} for s, a in xs]
+            row = lambda pid, status, table: {"PandaID": pid, "jediTaskID": 5, "jobStatus": status, "table": table,
+                                              "creationTime": "2026-01-01 00:00:00", "modificationTime": "2026-01-01 03:00:00",
+                                              "endTime": None, "attemptNr": 1, "computingSite": "S"}
+            linked = {"class": "JobSpec", "via": {"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"},
+                      "asked": [5], "tables": ["jobsDefined4", "jobsActive4", "jobsArchived4", "jobsArchived"],
+                      "source": "the archive", "as_of": "2026-01-02 00:00:00", "clock": "db",
+                      "rows": [row(1, "failed", "jobsArchived"), row(2, "running", "jobsActive4")],
+                      "not_read": {"jobsArchived": "cut at 1000 rows"}}
+            logs = {"key": "PandaID", "by_key": {
+                "1": {"states": st(("running", "2026-01-01 01:00:00.5"), ("failed", "2026-01-01 02:00:00.25"),
+                                   ("closed", "2026-01-01 04:00:00.1"))},
+                "2": {"states": st(("running", "2026-01-01 01:30:00.0"))}}}
+            data = {"linked": [linked], "statuslogs": {"JobSpec": logs}}
+            rows, log, cut = task_jobs(data, "JediTaskSpec")
+            old = {"job_rows": {"rows": [{"pandaid": 3}], "source": "task/get_job_rows"}, "job_statuslog": {"by_pandaid": {}},
+                   "linked": [linked], "statuslogs": {"JobSpec": logs}}
+            other = task_jobs({**data, "linked": [{**linked, "via": {"from": "JobSpec.PandaID"}}]}, "JediTaskSpec")
+            print(json.dumps([rows, sorted(log["by_pandaid"]), log["as_of"], cut, task_jobs(old, "JediTaskSpec"), other]))
+            """,
+        )
+    )
+    rows, logged, as_of, cut, old, other = json.loads(out.splitlines()[-1])
+    assert [(r["pandaid"], r["jobstatus"], r["tbl"], r["t_final"]) for r in rows["rows"]] == [
+        (1, "failed", "jobsArchived", "2026-01-01 02:00:00"), (2, "running", "jobsActive4", None)]
+    assert rows["rows"][0]["creationtime"] == "2026-01-01 00:00:00" and "table" not in rows["rows"][0]
+    assert (rows["source"], rows["as_of"], logged, as_of) == ("the archive", "2026-01-02 00:00:00", ["1", "2"],
+                                                              "2026-01-02 00:00:00")
+    assert cut == {"jobsArchived": "cut at 1000 rows"}
+    # task/get_job_rows' form is read as before, whatever else the file has
+    assert old == [{"rows": [{"pandaid": 3}], "source": "task/get_job_rows"}, {"by_pandaid": {}}, {}]
+    # a JobSpec collection not reached from the task's key is not the task's jobs
+    assert other == [{}, {}, {}]
+
+
 def test_a_mover_reaches_a_writer_by_the_calls_the_map_placed_into_it(tmp_path):
     out = _ok(
         _run(

@@ -941,6 +941,7 @@ TEMPLATES: dict[str, str] = {
     "the-row-itself-once-in-its-own": "the row itself, once, in its own group of those that held {miss_observed!r} at the move under the call's WHERE (the answer counts it {fact} time(s) there, {fact_2} in all; the terms read on the row as it is now: {fact_3})",
     "the-rows-file-s-row-of-its": 'the rows file\'s row of {cls} (its "classes" say which row is which class)',
     "the-rows-returned-in-each-pass-the": "the rows {callee} returned in each pass (the rows file has none)",
+    "the-job-rows-held-in-part": "every job of the key not final at the first pass {first} (the rows file holds {tables:join=, } in part: P115)",
     "the-run-of-at": "the run of {candidate_func} at {when}",
     "the-run-s-value-of-every-bind": "the run's value of every bind of the call's WHERE (not written in: {unfilled})",
     "the-same-guards-against-the-arms-in": "the same guards against the arms in every pass",

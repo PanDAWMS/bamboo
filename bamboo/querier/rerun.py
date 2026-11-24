@@ -360,6 +360,32 @@ def stop_reading(detail: str) -> tuple[list[str], list[str]]:
     return (said[1].split(", ") if said else []), (unread[1].split(", ") if unread else [])
 
 
+def task_jobs(data: dict, cls: str) -> tuple[dict, dict, dict]:
+    """``(job_rows, job_statuslog, cut)`` S5 reads of the rows file: its ``job_rows`` and ``job_statuslog``
+    (task/get_job_rows' form), or, where it has neither, its collection form (P115, the harness's rr6 rows-r1 of
+    MT-aborting-late): the ``linked`` entry of class JobSpec reached from *cls*'s key (``via``), its rows read as
+    job_rows' -- the columns in lower case, ``table`` as ``tbl``, ``t_final`` the time of the first final state in the
+    job's history, as task/get_job_rows gives it -- and ``statuslogs['JobSpec']['by_key']``'s states as job_statuslog's
+    ``by_pandaid``.  *cut* is the entry's ``not_read``: the tables whose rows of the key the rows file holds only in part
+    (a cap)."""
+    if data.get("job_rows") or data.get("job_statuslog"):
+        return data.get("job_rows") or {}, data.get("job_statuslog") or {}, {}
+    entry = next((e for e in data.get("linked") or [] if e.get("class") == "JobSpec"
+                  and str((e.get("via") or {}).get("from", "")).partition(".")[0] == cls), None)
+    if entry is None:
+        return {}, {}, {}
+    logs = ((data.get("statuslogs") or {}).get("JobSpec") or {}).get("by_key") or {}
+    by_pandaid = {str(pid): list((log or {}).get("states") or []) for pid, log in logs.items()}
+    rows = []
+    for r in entry.get("rows") or []:
+        row = {k.lower(): v for k, v in r.items() if k != "table"}
+        row["tbl"] = r.get("table")
+        row["t_final"] = next((h["time"] for h in by_pandaid.get(str(r.get("PandaID")), []) if h.get("status") in FINAL_STATES), None)
+        rows.append(row)
+    kept = {k: entry.get(k) for k in ("as_of", "clock", "source")}
+    return {"rows": rows, **kept}, {"by_pandaid": by_pandaid, **kept}, dict(entry.get("not_read") or {})
+
+
 def at_one_moment(counts: list[dict], tables: list[str]) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, int]]:
     """The rows file's counts (``table``, ``jobStatus``, ``n``, all of one moment) against reading 2's assumption in
     S5: what *tables* hold, the jobs among them in FINAL_STATES, the jobs not yet final outside them, and the jobs
@@ -17998,8 +18024,9 @@ class Rerun:
             }),
             named and not named_unread and (set(named) <= set(at_call) if len(named) >= 6 else set(named) == set(at_call)),
         )
-        jobs = self.data.get("job_rows", {}).get("rows")
-        history = self.data.get("job_statuslog", {}).get("by_pandaid")
+        job_rows, job_log, cut = task_jobs(self.data, self.args.subject.partition(".")[0])
+        jobs: list[dict] = job_rows.get("rows") or []
+        history: dict = job_log.get("by_pandaid") or {}
         lacking = [n for n, v in (("job_rows", jobs), ("job_statuslog", history), ("counts", self.data.get("counts", {}).get("rows"))) if not v]
         if lacking:
             self.ask_rows({"kind": "statement", "method": callee, "site": sites, "tables": at_call, "binds": binds,
@@ -18007,7 +18034,16 @@ class Rerun:
                           f"the rows {callee} returned in each pass, their history and the tables' counts (the rows file lacks "
                           f"{', '.join(lacking)})", "call")
         self.need(T.Said("the-rows-returned-in-each-pass-the", {"callee": callee}), jobs and history)
-        self.say(f"rows: {self.data['job_rows']['source']}")
+        if cut:
+            # P115: the rows of the key held in part (a cap) set part of its jobs against the counts the passes
+            # printed; what readings 2 and 4 read is every job not final at the first pass
+            first = q.passes[0].first
+            self.ask_rows({"kind": "statement", "method": callee, "site": sites, "tables": at_call, "binds": binds,
+                           "at": [p.first for p in q.passes], "not_final_before": first},
+                          f"the rows {callee} returned in each pass: every job of the key not final at the first pass "
+                          f"{first}, and its history (the rows file holds {', '.join(sorted(cut))} in part)", "call")
+        self.need(T.Said("the-job-rows-held-in-part", {"tables": sorted(cut), "first": q.passes[0].first}), not cut)
+        self.say(f"rows: {job_rows['source']}")
         counts = self.need(T.Said("the-tables-rows-of-the-key-by"),
                            self.data.get("counts", {}).get("rows"))
         moment = self.data["counts"].get("source", "the rows file's counts")
@@ -18077,7 +18113,7 @@ class Rerun:
             # the jobs are named from the tables at the counts' moment: the job rows of that moment, after the last pass
             tables_at = self.need(T.Said("the-time-the-counts-were-read-their"),
                                   self.data["counts"].get("as_of"))
-            rows_at = self.data["job_rows"].get("as_of")
+            rows_at = job_rows.get("as_of")
             if any(r.get("tbl") for r in jobs):
                 self.need(T.Said("the-job-rows-read-at-the-counts", {"tables_at": tables_at, "rows_at": rows_at}),
                           rows_at == tables_at)

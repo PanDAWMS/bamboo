@@ -44,6 +44,18 @@ moment, and the output says so.  A call that reads only one of the two tables a 
 and its rows every page's, as of the last: rows naming no table are needed read at or after the counts' moment, not at
 it, and the rows-to-counts check that follows stays.  Rows a db_read file names tables for are read as before.
 
+*Changed (P115, 2026-11-24, the harness's rr6 rows-r1 of MT-aborting-late, delegated design):* the harness lays a
+task's jobs in the rows file's collection form too -- the `linked` JobSpec rows reached from the task's key, each naming
+its table, and `statuslogs`' JobSpec states by PandaID -- and S5 read `job_rows` / `job_statuslog` only: a rows file
+holding the jobs that way stopped as if it had none (rows-r1 changed no line of MT-aborting-late).  `task_jobs` reads
+that form as task/get_job_rows' (the columns in lower case, `table` as `tbl`, `t_final` the time of the first final
+state in the job's history, as the endpoint gives it); a file with `job_rows` is read as before.  The entry's
+`not_read` -- a table whose rows of the key are cut at a cap -- is a stop: reading 2 would set part of the key's jobs
+against the printed counts.  Its rows ask names what readings 2 and 4 read: every job of the key not final at the
+first pass (`not_final_before`), with its history.  Measured (x48, rr6's rows-r1): MT-aborting-late stops on the cut and asks
+the jobs not final at its first pass; NT-finishing-late, MT-finishing-late and NT-aborting-late (job_rows) keep every
+line.
+
 ### K2. S5's premise is not checked
 
 The premise: the count a pass printed is the number of rows the statement returned by the key.  A
