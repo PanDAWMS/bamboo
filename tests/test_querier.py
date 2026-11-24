@@ -20605,11 +20605,12 @@ def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_a
 
 def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(tmp_path):
     """P79b (walk w22, the investigator's u28 P79): an END's next question whose rows the harness laid in the rows file
-    (``hops``: the question, the rows of a case of it, its records' files) is walked in the same process by the same
-    steps -- its arguments the question's, its records the hop's and the case's, no hand, one level deeper -- its lines
-    set in under the step, its asks joined to the case's, what it found kept in ``next``'s ``read`` and said after the
-    next (``h-next-read``): its END lines, or where it stopped.  Read once per question; a question with no hop laid,
-    or met one level deep, is said as before; the walks the case asked (``asked.made``) are its own after."""
+    (``hops``: the question, the rows of a case of it, its records) is walked in the same process by the same steps --
+    its arguments the question's, its records the hop's alone (the case's where it names none), no hand, one level
+    deeper -- its lines set in under the step, its asks joined to the case's (an asks line naming the hop's question
+    where only the hop asked it), what it found kept in ``next``'s ``read`` and said after the next (``h-next-read``):
+    its END lines, or where it stopped.  Read once per question; a question with no hop laid, or met one level deep,
+    is said as before; the walks the case asked (``asked.made``) are its own after."""
     out = _ok(
         _run(
             tmp_path,
@@ -20639,7 +20640,7 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
                 if q.key == "7":
                     self.end("updateJobStatus kept the value")
                     return
-                self.unanswered.append(("L2", N(key="k1"), "the pilot's reports"))
+                self.unanswered.append(("L2", N(key="k1", canonical=lambda: {"strings": ["k1"]}), "the pilot's reports"))
                 raise RR.Stop(T.at("L2", "asks the records do not answer"), "asks")
 
             RR.Rerun.walk = walk
@@ -20672,6 +20673,10 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
             stopped = q._note_next("JobSpec.jobStatus", "8", hist, "2026-01-01 01:00:00.000", "S")
             got["stop"] = [T.text(stopped.facts["read"]), q.result["next"][1]["read"],
                            [(at, a.key, why) for at, a, why in q.unanswered]]
+            # the asks file: the hop's ask names its question; one the case asked too is the case's
+            ask = lambda key: N(key=key, canonical=lambda: {"strings": [key]})
+            got["asks"] = RR._asks_json(q.unanswered, q._hop_asks)
+            got["asks shared"] = RR._asks_json([*q.unanswered, ("L2", ask("k1"), "the case's own")], q._hop_asks)
             # no hop laid for the question, and one met a level deep: said as before, nothing walked
             got["walks"] = len(got["walked"])
             got["none laid"] = case(laid[1:])._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
@@ -20684,7 +20689,9 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
     got = json.loads(out.splitlines()[-1])
     # the hop's question, its records the hop's and the case's, one level deeper, no hand, the rows laid
     assert got["walked"][0] == ["Late", "JobSpec.jobStatus", "running", "7", "2026-01-01 01:00:00.000002",
-                                ["hop.json", "case.json"], 1, {}, ["statuslog"]], got
+                                ["hop.json"], 1, {}, ["statuslog"]], got
+    # a hop laid with no records reads the case's
+    assert got["walked"][1][5] == ["case.json"], got
     kind, nxt, read, once, lines, kept, made = got["end"]
     assert kind == "h-next-read" and nxt == "S" and read == "END updateJobStatus kept the value" and once, got
     assert lines == ["== S5 read on: late JobSpec.jobStatus=running of 7 since 2026-01-01 01:00:00.000002 (P79b)", "  |",
@@ -20698,6 +20705,10 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
     assert read == "it stopped: L2: asks the records do not answer", got
     assert kept["kind"] == "stop" and kept["code"] == "asks" and kept["asks"] == 1, got
     assert asks == [["S5>L2", "k1", "the pilot's reports"]], got
+    assert got["asks"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "S5>L2", "why": "the pilot's reports",
+                                  "hop": {"subject": "JobSpec.jobStatus", "key": "8", "observed": "running",
+                                          "since": "2026-01-01 01:00:00.000002"}}}, got
+    assert got["asks shared"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "L2", "why": "the case's own"}}, got
     assert got["walks"] == 2 and got["walks after"] == 2, got
     assert got["none laid"] == "S" and got["deep"] == "S", got
 

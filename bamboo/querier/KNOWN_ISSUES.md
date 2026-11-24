@@ -1166,11 +1166,14 @@ running (11-13 21:10 to 11-14 17:44) and names the merge job as the last; NT-run
 *Changed (P79b, 2026-11-24, walk w22 on the investigator's u28 P79):* the hop is read when the case's output says the
 waited row's own END, as its case would (the three hop jobs of walk w22 are the measured HJ cases).  Where the rows
 file holds the rows the harness laid for a next question (`hops`: the question as `next` keeps it, `rows` as a case of
-it has them, `records` the files of its records), `Rerun._read_on` walks it in the same process by the same steps --
-its arguments the question's, its records the hop's and the case's, no hand, one level deeper (its own next is kept,
-not read) -- its lines set in under the step, its asks joined to the case's (the recording step answers them for the
-case), what it found kept in the `next` entry's `read` (its rows asks there too) and said after the next
-(`h-next-read`: its END lines, or where it stopped).  A next with no hop laid is said and kept as before: `next` stays
+it has them, `records` its records, a directory or files as `--records` takes), `Rerun._read_on` walks it in the
+same process by the same steps -- its arguments the question's, its records the hop's alone (the case's where the
+entry names none: the door holds one record per ask, so the case's records beside the hop's could stop it on an ask
+recorded in both), no hand, one level deeper (its own next is kept, not read) -- its lines set in under the step, its
+asks joined to the case's, the line of an ask only the hop made naming the hop's question (asks.jsonl's `hop`,
+`_asks_json`: the harness records it into the hop's records, which the hop's case and this walk both read), what it
+found kept in the `next` entry's `read` (its rows asks there too) and said after the next (`h-next-read`: its END
+lines, or where it stopped).  A next with no hop laid is said and kept as before: `next` stays
 the harness's ask.  The case's own walks (`asked.made`, the summary) are its own after the hop's.  Not read here: a
 killed job's running (the command's delivery by commandToPilot at the pilot's next report, walk w22's 4th): P79c.
 And P104 on a late value (walk w22's 3rd need): where every pass of the mover before the one that moved the value on

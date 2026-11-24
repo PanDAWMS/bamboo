@@ -10864,12 +10864,15 @@ class Rerun:
         """P79b (walk w22, the investigator's u28 P79: the hop is read when the case's output says the waited row's own
         END, as its case would): the question an END goes on to (*question*, :meth:`_note_next`'s), walked in this
         process by the same steps, on the rows the harness laid for it (*hop*, the rows file's ``hops`` entry: ``rows``
-        as a case of that question has them, ``records`` the files of its records) and this run's records.  Its lines go
-        in this run's output, set in under the step that went on to it; its asks join this run's, for the recording step
-        to answer for this case; its rows asks stay in what it found.  One hop deep: its own next is kept, not read.
-        What it found (as result.json keeps an outcome) and its sentence: its END lines, or where it stopped."""
+        as a case of that question has them, ``records`` its records, a directory or files as its ``--records``).  It
+        reads the hop's records alone, as the hop's own case does -- one record per ask, which the door holds to (a
+        second record of an ask in this run's records would stop it) -- and this run's where the entry names none.  Its
+        lines go in this run's output, set in under the step that went on to it; its asks join this run's, each naming
+        the hop's question (asks.jsonl's ``hop``: the harness records them into the hop's records); its rows asks stay in
+        what it found.  One hop deep: its own next is kept, not read.  What it found (as result.json keeps an outcome)
+        and its sentence: its END lines, or where it stopped."""
         a = self.args
-        records = [*(hop.get("records") or []), *(a.records or [])]
+        records = list(hop.get("records") or []) or list(a.records or [])
         sub_args = argparse.Namespace(**{**vars(a), "subject": question["subject"], "observed": question["observed"],
                                           "key": question["key"], "since": question.get("since"),
                                           "late": question["kind"] == "late", "stuck": question["kind"] == "stuck",
@@ -10892,8 +10895,10 @@ class Rerun:
         # a said text may hold several lines (a judgement's verdicts): each is set in
         for line in "\n".join(sub.lines).split("\n"):
             self.say(f"  | {line}" if line else "  |")
+        asked_by = {k: question[k] for k in ("subject", "key", "observed", "since") if k in question}
         for at, ask, why in sub.unanswered:
             self.unanswered.append((f"{self.hop}>{at}", ask, why))
+            self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", ask.key)] = asked_by
         outcome["branches"] = sub.branches or None
         kept = _records_json(outcome)
         if sub.unanswered:
@@ -22240,6 +22245,16 @@ class Rerun:
         self.need(T.Said("a-count-under-the-order-that-took-it", {"took": took}), False)
         return None
 
+def _asks_json(unanswered: list, hops: dict) -> dict[str, dict]:
+    """The asks file's lines by ask, each once: the ask, the step that made it and why.  P79b: an ask only a hop's walk
+    made (*hops*: ``(step, ask key)`` -> the hop's question) names the hop's question as ``hop``, so the harness records
+    it into the hop's records, which the hop's walk reads; one the case asked too is the case's."""
+    own = {ask.key for step, ask, _ in unanswered if (step, ask.key) not in hops}
+    return {ask.key: {"ask": ask.canonical(), "step": step, "why": why,
+                      **({"hop": hops[(step, ask.key)]} if (step, ask.key) in hops and ask.key not in own else {})}
+            for step, ask, why in unanswered}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--subject", required=True)
@@ -22292,7 +22307,7 @@ def main() -> None:
     asks = {}
     if r.unanswered:
         # every ask once, for the recording step to fetch together (analyzer-handover/stage2-record-format.md)
-        asks = {ask.key: {"ask": ask.canonical(), "step": hop, "why": why} for hop, ask, why in r.unanswered}
+        asks = _asks_json(r.unanswered, r.__dict__.get("_hop_asks") or {})
         _write(args.asks, "".join(json.dumps(a) + "\n" for a in asks.values()))
     if r.rows_asks and args.rows_asks:
         _write(args.rows_asks, "".join(json.dumps(a) + "\n" for a in r.rows_asks.values()))
