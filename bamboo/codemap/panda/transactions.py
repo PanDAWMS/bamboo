@@ -190,6 +190,11 @@ def rolled_back_raises(func: ast.AST) -> frozenset[int]:
     return frozenset(found)
 
 
+def commit_statements(func: ast.AST) -> list[ast.stmt]:
+    """The statements of *func*'s own body calling a commit: ``self._commit()``, ``self.conn.commit()``."""
+    return _ends_of(func)[1]
+
+
 def _ends_of(func: ast.AST) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt]]:
     """The statements of *func*'s own body calling ``begin()`` on a connection, a commit, and a rollback."""
     begins: list[ast.stmt] = []

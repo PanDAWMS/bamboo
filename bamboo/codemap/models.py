@@ -734,13 +734,15 @@ class HistoryPair(BaseModel):
         default="",
         description=(
             f"With {HISTORY_ROW_CAN!r}, why the way is not one the object must take, so the row is not "
-            f"{HISTORY_ROW_SAME!r}: the first of these that fails -- every write of ``writes`` is reached; each "
+            f"{HISTORY_ROW_SAME!r}: the first of these that fails -- a write of ``writes`` is reached (one it does not "
+            "reach is another object's record: archiveJob's of its downstream jobs at 1392 beside the job's own at "
+            "1850; the row is read on the reached ones, *carries*' keys); each "
             "call up from the arm hands the object whole, as the receiver or a parameter the function below binds "
             "again on no way before its statement on the way; the caller binds the path the way starts by again on "
             "no way between the point and the call; each step down hands the parameter itself, bound again on no way "
             "before the next step, an alias only where it has one binding; the writer is keyed by the parameter's "
             "key attribute or the key itself.  ``alias tmpTaskSpec bound otherwise`` (TaskRefiner: ``tmpTaskSpec = "
-            "JediTaskSpec()`` on one side of an ``if``), ``another write <owner:line>``."
+            "JediTaskSpec()`` on one side of an ``if``), ``another write <owner:line>`` where it reaches none."
         ),
     )
     object: str = Field(
@@ -894,7 +896,9 @@ class HistoryPair(BaseModel):
             "the callee's tests of its parameters (:func:`~bamboo.codemap.pathcond.decided`): "
             "``record_job_status_change``'s ``if no_late_bulk_exec:`` runs its ``INSERT`` where the call hands "
             "nothing for it.  A parameter the call hands any other value is not read: its test can skip the "
-            "write.  A test of configuration alone is a premise (*writes_given*)."
+            "write.  A test of configuration alone is a premise (*writes_given*).  Where the object reaches some of "
+            "the call's writes and not all, only those count (the record of the job at archiveJob 1850, not of its "
+            "downstream jobs at 1392)."
         ),
     )
     writes_given: list[str] = Field(
@@ -914,7 +918,10 @@ class HistoryPair(BaseModel):
             "the one it read from the row before (``updateTask_JEDI``'s ``statusInDB != taskSpec.status`` at 1466, "
             "through ``statusUpdated``), or its statement's row count (``nRows > 0``), or a flag set only under them "
             "(``updateJob``'s ``status_changed = updatedFlag and job.jobStatus != last_jobstatus``).  A pass that "
-            "changes the value writes the row."
+            "changes the value writes the row.  A statement changing only an object the callee makes itself "
+            "(archiveJob's downstream ``dJob = JobSpec()``) changes no handed object's value, and a way ending in a "
+            "raise the callee's handler rolls back, no commit between, changed nothing (archiveJob's 1690 after 1648).  "
+            "The writes that count as for *writes_taken*."
         ),
     )
     writes_if_changed: list[str] = Field(

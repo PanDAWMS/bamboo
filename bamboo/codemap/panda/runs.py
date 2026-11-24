@@ -498,14 +498,18 @@ class _Reader:
         self._runs: dict[str, list[RunStart]] = {}
         self._kills: dict[int, list[ast.stmt]] = {}
         self._afters: dict[tuple[int, int, int], bool] = {}
-        #: (owner, class, the values its parameters hold) -> whether every way through the function writes a history
-        #: row, and the tests of configuration that rests on (:meth:`_always_writes`).
-        self._always: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[bool, tuple[str, ...]]] = {}
+        #: (owner, class, the values its parameters hold, the history writes that count) -> whether every way
+        #: through the function writes a history row, and the tests of configuration that rests on
+        #: (:meth:`_always_writes`).
+        self._always: dict[
+            tuple[str, str, tuple[tuple[str, str], ...], Optional[frozenset[str]]], tuple[bool, tuple[str, ...]]
+        ] = {}
         #: The pairs above level 0 whose *taken_if_landed* is read from the caller's own statements writing the arm's
         #: value (:meth:`_landed_above`), by (level, caller, point, call): a raise below leaves before those run.
         self._landed_up: set[tuple[int, str, int, int]] = set()
         self._if_changed: dict[
-            tuple[str, str, tuple[tuple[str, str], ...], frozenset[str]], tuple[bool, tuple[str, ...]]
+            tuple[str, str, tuple[tuple[str, str], ...], frozenset[str], Optional[frozenset[str]]],
+            tuple[bool, tuple[str, ...]],
         ] = {}
         #: Whether a function, as a class, may change the value of attributes in its row (:meth:`_changes_rows`).
         self._rows_changed: dict[tuple[str, str, frozenset[str]], bool] = {}
@@ -1048,10 +1052,20 @@ class _Reader:
             return []
         return call.runs_as or entered.classes or [""]
 
-    def _call_writes(self, caller: ast.AST, call: ReachCall, line: int) -> tuple[bool, tuple[str, ...]]:
-        """Whether *call*, as *caller* makes it at *line*, writes a history row on every way through it -- each class
-        its callee runs as always does with the values the call there hands (:meth:`_always_writes`,
-        :func:`_handed_values`) -- and the tests of configuration that rests on."""
+    def _call_writes(
+        self,
+        caller: ast.AST,
+        call: ReachCall,
+        line: int,
+        counted: Optional[frozenset[str]] = None,
+        at: str = "",
+    ) -> tuple[bool, tuple[str, ...]]:
+        """Whether *call*, as *caller* -- the function *at* -- makes it at *line*, writes a history row on every way
+        through it -- each class its callee runs as always does with the values the call there hands
+        (:meth:`_always_writes`, :func:`_handed_values`) -- and the tests of configuration that rests on.  *counted*:
+        the history writes that count where not every one does (:meth:`_counts`)."""
+        if not self._counts(call, at, line, counted):
+            return False, ()
         classes = self._runs_as(call)
         if not classes:
             return False, ()
@@ -1059,22 +1073,33 @@ class _Reader:
         values = _handed_values(caller, [line], call.callee, found[1]) if found else {}
         given: set[str] = set()
         for one in classes:
-            writes, premises = self._always_writes(call.to, one, values)
+            writes, premises = self._always_writes(call.to, one, values, counted)
             if not writes:
                 return False, ()
             given.update(premises)
         return True, tuple(sorted(given))
 
+    def _counts(self, call: ReachCall, at: str, line: int, counted: Optional[frozenset[str]]) -> bool:
+        """Whether *call* at *line* of the function *at* may make a history write that counts: any call where
+        *counted* is ``None``; a call to a history writer only where *counted* holds its ``<at>:<line>`` -- the writes
+        the arm's object reaches (:meth:`_pairs_at`): archiveJob's record of the job at 1850, not the one of its
+        downstream jobs at 1392."""
+        return counted is None or call.to not in self.writers or f"{at}:{line}" in counted
+
     def _always_writes(
-        self, owner: str, cls: str, values: Optional[dict[str, object]] = None
+        self,
+        owner: str,
+        cls: str,
+        values: Optional[dict[str, object]] = None,
+        counted: Optional[frozenset[str]] = None,
     ) -> tuple[bool, tuple[str, ...]]:
         """Whether every way through *owner*'s function, run as *cls* with its parameters holding *values*, writes a
         history row: passes its own ``INSERT`` into a history table, or a plain call that always writes one --
         ``record_task_status_change`` inserts on every way; ``updateTask_JEDI`` calls it only where the status
         changed -- and the tests of configuration that rests on (:func:`_always_passes`).  A function on a cycle of
-        calls back to itself is not read as writing."""
+        calls back to itself is not read as writing.  *counted*: the history writes that count (:meth:`_counts`)."""
         values = values or {}
-        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())))
+        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), counted)
         held = self._always.get(key)
         if held is not None:
             return held
@@ -1096,7 +1121,7 @@ class _Reader:
             if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
-                writes, premises = self._call_writes(func, call, line)
+                writes, premises = self._call_writes(func, call, line, counted, owner)
                 site = mustprints._statement_at(func, line) if writes else None
                 if site is not None:
                     given.update(premises)
@@ -1106,10 +1131,19 @@ class _Reader:
         return self._always[key]
 
     def _call_writes_if_changed(
-        self, caller: ast.AST, call: ReachCall, line: int, attributes: frozenset[str]
+        self,
+        caller: ast.AST,
+        call: ReachCall,
+        line: int,
+        attributes: frozenset[str],
+        counted: Optional[frozenset[str]] = None,
+        at: str = "",
     ) -> tuple[bool, tuple[str, ...]]:
         """Whether *call* writes a history row on every way through it where its callee's statement changed the value
-        of *attributes* it writes (:meth:`_writes_if_changed`, each class it runs as), and the tests that rests on."""
+        of *attributes* it writes (:meth:`_writes_if_changed`, each class it runs as), and the tests that rests on.
+        *counted* and *at* as :meth:`_call_writes` reads them."""
+        if not self._counts(call, at, line, counted):
+            return False, ()
         classes = self._runs_as(call)
         if not classes:
             return False, ()
@@ -1117,7 +1151,7 @@ class _Reader:
         values = _handed_values(caller, [line], call.callee, found[1]) if found else {}
         tests: set[str] = set()
         for one in classes:
-            writes, held = self._writes_if_changed(call.to, one, values, attributes)
+            writes, held = self._writes_if_changed(call.to, one, values, attributes, counted)
             if not writes:
                 return False, ()
             tests.update(held)
@@ -1129,6 +1163,7 @@ class _Reader:
         cls: str,
         values: Optional[dict[str, object]] = None,
         attributes: frozenset[str] = frozenset(),
+        counted: Optional[frozenset[str]] = None,
     ) -> tuple[bool, tuple[str, ...]]:
         """:meth:`_always_writes` read from the statements that may change the value of *attributes* -- the
         function's executions writing a parameter's row with its values (:func:`_saves`), and its calls that write so
@@ -1136,10 +1171,13 @@ class _Reader:
         changed nothing (``updateTask_JEDI``'s ``return failedRet`` before its ``UPDATE``).  The tests that hold only
         where the statement changed the value are taken as going the way that writes (:func:`_change_test`):
         ``updateTask_JEDI`` records under ``if statusUpdated:`` after ``if nRows > 0:``; a call that writes so is a
-        site, its tests carried (``JediTaskBuffer.updateTask_JEDI`` returning the proxy's).  The tests it took, beside
-        the configuration ones."""
+        site, its tests carried (``JediTaskBuffer.updateTask_JEDI`` returning the proxy's).  A statement changing
+        only objects the function makes itself is none of them (:meth:`_changes_made_only`): no object handed in is
+        one.  A way from them ending in a raise the function rolls back changed nothing (:func:`_undone_from`).
+        *counted*: the history writes that count (:meth:`_counts`).  The tests it took, beside the configuration
+        ones."""
         values = values or {}
-        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), attributes)
+        key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), attributes, counted)
         held = self._if_changed.get(key)
         if held is not None:
             return held
@@ -1158,16 +1196,18 @@ class _Reader:
                         sites.append(site)
         changing = 0
         starts = [
-            one for one in (mustprints._statement_at(func, at) for at in sorted(self._value_writes(owner, func, attributes))) if one
+            one
+            for one in (mustprints._statement_at(func, at) for at in sorted(self._value_writes(owner, func, attributes)))
+            if one is not None and not self._changes_made_only(owner, func, one)
         ]
         row = self.rows.get(owner)
         for call in row.calls if row is not None else []:
             if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
-                writes, premises = self._call_writes(func, call, line)
+                writes, premises = self._call_writes(func, call, line, counted, owner)
                 if not writes:
-                    writes, premises = self._call_writes_if_changed(func, call, line, attributes)
+                    writes, premises = self._call_writes_if_changed(func, call, line, attributes, counted, owner)
                     changing += writes
                 site = mustprints._statement_at(func, line)
                 if site is None:
@@ -1175,7 +1215,7 @@ class _Reader:
                 if writes:
                     given.update(premises)
                     sites.append(site)
-                elif self._call_changes_rows(call, attributes):
+                elif self._call_changes_rows(call, attributes) and not self._changes_made_only(owner, func, site):
                     # A call writing the value's row and no history on some way: the value may change there too.
                     starts.append(site)
         if not starts:
@@ -1186,6 +1226,67 @@ class _Reader:
         passes, own = _always_passes(func, sites, values, file, changed, attributes, starts)
         self._if_changed[key] = (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
         return self._if_changed[key]
+
+    def _changes_made_only(self, owner: str, func: ast.AST, statement: ast.stmt) -> bool:
+        """Whether *statement* changes only objects *func* makes itself: the arguments of its calls name one
+        (:meth:`_made_names`) and no parameter of *func* but ``self``, nor a name a binding of which reads one --
+        archiveJob's ``self.propagateResultToJEDI(dJob, self.cur)`` at 1414 and its save of ``dJob.valuesMap()`` at
+        1390, after ``dJob = JobSpec()`` at 1370.  No object handed in is one the function makes, so such a statement
+        changes no handed object's row.  A name read one binding deep: its value, or a loop's iterable (archiveJob's
+        ``for (downID,) in res:``); an exception or a ``with`` target reads none here."""
+        made = self._made_names(owner, func)
+        if not made:
+            return False
+        names = {
+            node.id
+            for call in walk(statement)
+            if isinstance(call, ast.Call)
+            for argument in (*call.args, *(keyword.value for keyword in call.keywords))
+            for node in ast.walk(argument)
+            if isinstance(node, ast.Name)
+        }
+        if not names & made:
+            return False
+        parameters = _parameter_names(func) - {"self", "cls"}
+        for name in names - made:
+            if name in parameters:
+                return False
+            for binding in pathcond.bindings(func, name):
+                if binding.nested:
+                    continue
+                read = (
+                    binding.value
+                    if binding.value is not None
+                    else binding.site.iter
+                    if isinstance(binding.site, (ast.For, ast.AsyncFor))
+                    else None
+                )
+                if read is not None and any(
+                    isinstance(node, ast.Name) and node.id in parameters for node in ast.walk(read)
+                ):
+                    return False
+        return True
+
+    def _made_names(self, owner: str, func: ast.AST) -> frozenset[str]:
+        """The names *func* binds to a new object alone, every binding of each a constructor's (``dJob = JobSpec()``:
+        the reach row's result binding there calls an ``__init__`` alone).  Read once per function."""
+        held: Optional[frozenset[str]] = getattr(func, "_runs_made_names", None)
+        if held is not None:
+            return held
+        row = self.rows.get(owner)
+        made_at = {
+            (_unversioned(one.name), one.line)
+            for one in (row.bindings if row is not None else ())
+            if one.how == BIND_RESULT and one.to and all(to.rpartition(".")[2] == "__init__" for to in one.to)
+        }
+        found: set[str] = set()
+        for name in {name for name, _line in made_at if name.isidentifier()}:
+            sites = [one for one in pathcond.bindings(func, name) if not one.nested]
+            if sites and all((name, getattr(one.site, "lineno", 0)) in made_at for one in sites):
+                found.add(name)
+        made = frozenset(found)
+        func._runs_made_names = made  # type: ignore[attr-defined]
+        return made
 
     def _flushes(self, func: ast.AST) -> set[int]:
         """The lines of *func*'s executions writing a parameter's row with its values (:func:`_saves`)."""
@@ -1566,8 +1667,6 @@ class _Reader:
                 said = []
             elif not taken_if_landed:
                 said = said_changed
-            writing = [self._call_writes(func, call, line) for call in through]
-            writes_taken = all(writes for writes, _given in writing)
             began, ended = (
                 transactions.around(func, site)
                 if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1584,10 +1683,6 @@ class _Reader:
             # value its history is of (updateTask_JEDI's record under ``statusUpdated``), and the tests that takes --
             # of the call, as writes_taken is, whatever attribute the arm writes.
             attributes = frozenset(self.subject_of[write].rpartition(".")[2] for write in writes if write in self.subject_of)
-            changing = (
-                [] if writes_taken else [self._call_writes_if_changed(func, call, line, attributes) for call in through]
-            )
-            writes_taken_if_changed = bool(changing) and all(writes for writes, _tests in changing)
             row_said, row_why, held, start, steps, reached, same_why = self._row(
                 level,
                 owner,
@@ -1602,6 +1697,21 @@ class _Reader:
                 writes,
                 step,
             )
+            # Where the call writes other objects' records too, only the writes the arm's object reaches count for
+            # writes_taken and writes_taken_if_changed: the row is read on those (:meth:`_not_same`).
+            counted = (
+                frozenset(reached)
+                if row_said == HISTORY_ROW_SAME and reached and not writes <= set(reached)
+                else None
+            )
+            writing = [self._call_writes(func, call, line, counted, owner) for call in through]
+            writes_taken = all(writes for writes, _given in writing)
+            changing = (
+                []
+                if writes_taken
+                else [self._call_writes_if_changed(func, call, line, attributes, counted, owner) for call in through]
+            )
+            writes_taken_if_changed = bool(changing) and all(writes for writes, _tests in changing)
             runs, runs_in, run_hole = self._runs_at(owner, func, point)
             key = HISTORY_KEYS.get(subject.rpartition(".")[0], "")
             rekeyed = (
@@ -1850,7 +1960,9 @@ class _Reader:
         step: Optional[_Step],
     ) -> str:
         """Why the can way :meth:`_followed` found is not one the arm's object must take; empty where it is, the
-        history row then the arm's: every write of *writes* is reached; each call up from the arm hands the object
+        history row then the arm's: a write of *writes* is reached -- one it does not reach is another object's
+        record (archiveJob's of its downstream jobs at 1392, beside the job's own at 1850), and writes_taken /
+        writes_taken_if_changed are read with the reached ones alone --; each call up from the arm hands the object
         whole, as the receiver or a parameter the function below binds again on no way before its statement on the
         way (:meth:`_handed_up`); the caller binds the path the way starts by again on no way between the point and
         the call, in either order (as :meth:`_in_place`), nor writes it where it is an attribute chain; each step
@@ -1862,9 +1974,8 @@ class _Reader:
         ``updateTask_JEDI`` at 949, which hands it on to the one that records ``taskSpec.jediTaskID`` at
         task_complex_module.py:1570.  A returned object, an element, a fill, an alias bound otherwise
         (TaskRefiner's ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
-        missed = sorted(set(writes) - set(reached))
-        if missed:
-            return f"another write {missed[0]}"
+        if not reached:
+            return f"another write {sorted(writes)[0]}" if writes else "no write reached"
         if level:
             top, why = self._handed_up(arm, step)
             if why:
@@ -4385,23 +4496,50 @@ def _always_passes(
     ``raise`` or its end -- passes one of *sites*, each passed once entered, its parameters holding *values*; a
     statement raises only where a ``raise`` says so, as :func:`flow.passes_after` reads a way.  A site under an ``if``
     the values decide toward it is passed where the ``if`` is (:func:`_lifted`); a way out they rule out is none
-    (:func:`_excused`).  Beside it, the tests of configuration alone the answer takes as going the way that writes."""
+    (:func:`_excused`), nor, from *starts*, a raise that leaves their change undone (:func:`_undone_from`).  Beside it, the tests of configuration alone the answer takes as going the way that writes."""
     if not sites:
         return False, []
     values = values or {}
     given: list[str] = []
     lifted = [_lifted(func, site, values, given, file, changed, attributes) for site in sites]
     entry: list[ast.AST] = list(starts) if starts is not None else [func.args]  # type: ignore[attr-defined]
+    undone = _undone_from(func, entry, lifted) if starts is not None else frozenset()
     ends = [
         node
         for node in C.own_nodes(func)
-        if isinstance(node, (ast.Return, ast.Raise)) and not _excused(func, node, values, given, file, sites)
+        if isinstance(node, (ast.Return, ast.Raise))
+        and id(node) not in undone
+        and not _excused(func, node, values, given, file, sites)
     ]
     if any(reaching_each(ends, entry, lifted, entered=lifted, raised=())):
         return False, []
     if reaching_end(func, entry, lifted, entered=lifted, raised=()):
         return False, []
     return True, sorted(set(given))
+
+
+def _undone_from(func: ast.AST, starts: Sequence[ast.AST], lifted: Sequence[ast.AST]) -> frozenset[int]:
+    """The ``id`` of each raise a handler of *func* rolls back (:func:`transactions.rolled_back_raises`) that no way
+    from *starts* reaches through a commit, none of *lifted* passed: a way from a start ending there leaves the
+    start's change undone -- archiveJob's ``raise RuntimeError(f"PandaID={job.PandaID} already deleted")`` at 1690
+    after ``self.checkClonedJob(job, False)`` at 1645, caught by ``except Exception:`` running
+    ``self._rollback(True)``.  A commit between keeps the change (the downstream loop's commits every nDownChunk
+    jobs)."""
+    undone = transactions.rolled_back_raises(func)
+    if not undone or not starts:
+        return frozenset()
+    committed = [
+        one
+        for one in transactions.commit_statements(func)
+        if reaching(one, list(starts), lifted, entered=lifted, raised=())
+    ]
+    return frozenset(
+        id(node)
+        for node in C.own_nodes(func)
+        if isinstance(node, ast.Raise)
+        and id(node) in undone
+        and not (committed and reaching(node, committed, lifted, entered=lifted, raised=()))
+    )
 
 
 def _loops(node: ast.AST, func: ast.AST) -> list[ast.stmt]:

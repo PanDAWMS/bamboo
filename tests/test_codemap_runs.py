@@ -4523,11 +4523,12 @@ def test_a_way_the_object_must_take_to_the_writer_is_the_arms_row(tmp_path: Path
     assert (refined.row, refined.same_why) == (HISTORY_ROW_CAN, "alias spec bound otherwise")
     rerun = pair("BI_A3", "BI_C3")
     assert (rerun.row, rerun.same_why) == (HISTORY_ROW_CAN, "job bound again between")
+    # finish_job records the job's change at BI_H1 (under ``if n_rows > 0:``) and its child's at BI_H2 on every way:
+    # the child's record is another object's, so the row is read on BI_H1, and BI_H2 does not make writes_taken.
     finished = pair("BI_A4", "BI_C4")
-    assert (finished.row, finished.same_why) == (
-        HISTORY_ROW_CAN,
-        f"another write {module}::Buffer.finish_job:{_line(GENERATOR, 'BI_H2')}",
-    )
+    assert (finished.row, finished.same_why) == (HISTORY_ROW_SAME, "")
+    assert sorted(finished.carries) == [f"{module}::StatusProxy.update_job_status:{_line(GENERATOR, 'BI_H1')}"]
+    assert finished.writes_taken is False
     # TaskRefiner.runImpl: impl bound on two ways, both reaching the arm and the call; a field of impl.taskSpec set and a
     # method run on it between -- neither binds impl.taskSpec again, and the two versions of impl there are one.
     held = pair("BI_A8", "BI_C10")
@@ -6080,3 +6081,801 @@ def test_a_pair_above_the_arm_is_taken_where_the_caller_s_write_of_the_arm_s_val
         (pair,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(SCOUT, "BL_H8")]
         assert (pair.level, pair.row, pair.taken, pair.taken_if_landed) == (1, HISTORY_ROW_SAME, False, True)
         assert [one.split(" ", 1)[0].rpartition(":")[2] for one in pair.taken_tests] == [str(_line(SCOUT, "BL_T8"))]
+
+
+UNMERGED = r'''
+from typing import Any
+
+from pkg.spec import JobSpec
+
+
+class JobComplexModule:
+    # Stubs: the history writer, and two callees that write the row of the job they are handed.
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def propagateResultToJEDI(self, jobSpec, cur, oldJobStatus=None, extraInfo=None, finishPending=False, waitLock=False, async_params=None):
+        sql = f"UPDATE ATLAS_PANDA.jobsActive4 SET {jobSpec.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        cur.execute(sql, jobSpec.valuesMap(onlyChanged=True))
+
+    def checkClonedJob(self, jobSpec, useCommit=True):
+        sql = f"UPDATE ATLAS_PANDA.jobsActive4 SET {jobSpec.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        self.cur.execute(sql, jobSpec.valuesMap(onlyChanged=True))
+        return {"lock": True, "last": True, "win": None}
+
+    def updateUnmergedJobs(self, job: JobSpec, fileIDs: list[int] | set[int] | None = None, async_params: dict[str, Any] | None = None) -> None:
+        comment = " /* JediDBProxy.updateUnmergedJobs */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={job.PandaID}")
+        tmp_log.debug(f"start with {async_params}")
+        # get PandaID which produced unmerged files
+        umPandaIDs = []
+        umCheckedIDs = []
+        file_id_set: set[int] | list[int] = set() if fileIDs is None else fileIDs
+        # sql to get PandaIDs
+        sqlUMP = (
+            "SELECT PandaID,attemptNr FROM ATLAS_PANDA.filesTable4 "
+            "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND fileID=:fileID "
+            "AND type IN (:type1,:type2) ORDER BY attemptNr DESC "
+        )
+
+        # sql to check job status
+        sqlUMS = "SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+        # look for unmerged files
+        for tmpFile in job.Files:
+            if tmpFile.isUnMergedInput():
+                # only fileIDs which reach max attempt
+                if len(file_id_set) > 0 and tmpFile.fileID not in file_id_set:
+                    continue
+                varMap: dict[str, Any] = {
+                    ":jediTaskID": tmpFile.jediTaskID,
+                    ":datasetID": tmpFile.datasetID,
+                    ":fileID": tmpFile.fileID,
+                    ":type1": "output",
+                    ":type2": "log",
+                }
+                self.cur.arraysize = 100
+                self.cur.execute(sqlUMP + comment, varMap)
+                resUMP = self.cur.fetchall()
+                # loop for job in merging state
+                for tmpPandaID, tmpAttemptNr in resUMP:
+                    # skip checked PandaIDs
+                    if tmpPandaID in umCheckedIDs:
+                        continue
+                    # append to avoid redundant check
+                    umCheckedIDs.append(tmpPandaID)
+                    # check job status
+                    varMap = {":PandaID": tmpPandaID}
+                    self.cur.execute(sqlUMS + comment, varMap)
+                    resUMS = self.cur.fetchone()
+                    # unmerged job should be in merging state
+                    if resUMS is not None and resUMS[0] == "merging":
+                        # append
+                        umPandaIDs.append(tmpPandaID)
+                        break
+        # finish unmerge jobs
+        sqlJFJ = f"SELECT {JobSpec.columnNames()} FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+
+        sqlJFF = f"SELECT {FileSpec.columnNames()} FROM ATLAS_PANDA.filesTable4 WHERE PandaID=:PandaID"
+
+        for tmpPandaID in umPandaIDs:
+            # read job
+            varMap = {":PandaID": tmpPandaID}
+            self.cur.arraysize = 10
+            self.cur.execute(sqlJFJ + comment, varMap)
+            resJFJ = self.cur.fetchone()
+            umJob = JobSpec()
+            umJob.pack(resJFJ)
+            umJob.jobStatus = job.jobStatus  # R1_A1
+            if umJob.jobStatus in ["failed"] or umJob.isCancelled():
+                umJob.taskBufferErrorCode = ErrorCode.EC_MergeFailed
+                umJob.taskBufferErrorDiag = f"merge job {umJob.jobStatus}"
+                umJob.jobSubStatus = f"merge_{umJob.jobStatus}"
+            # read files
+            self.cur.arraysize = 10000
+            self.cur.execute(sqlJFF + comment, varMap)
+            resJFFs = self.cur.fetchall()
+            for resJFF in resJFFs:
+                umFile = FileSpec()
+                umFile.pack(resJFF)
+                if umFile.status not in ["nooutput"]:
+                    umFile.status = umJob.jobStatus
+                umJob.addFile(umFile)
+            # finish
+            tmp_log.debug(f"update unmerged PandaID={umJob.PandaID}")
+            self.archiveJob(umJob, False, useCommit=False, async_params=async_params)  # R1_C1
+        return
+
+    def archiveJob(
+        self,
+        job: JobSpec,
+        fromJobsDefined: bool,
+        useCommit: bool = True,
+        extraInfo: dict[str, Any] | None = None,
+        fromJobsWaiting: bool = False,
+        async_params: dict[str, Any] | None = None,
+    ) -> bool:
+        comment = " /* DBProxy.archiveJob */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={job.PandaID} jediTaskID={job.jediTaskID}")
+        tmp_log.debug(f"start status={job.jobStatus} label={job.prodSourceLabel} type={job.processingType} async_params={async_params}")
+        start_time = naive_utcnow()
+        if fromJobsDefined or fromJobsWaiting:
+            sql0 = "SELECT jobStatus FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID "
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql0 = "SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID FOR UPDATE "
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+
+        sql2 = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) "
+        sql2 += JobSpec.bindValuesExpression()
+
+        updatedJobList = []
+        nTry = 1
+        for iTry in range(nTry):
+            try:
+                # begin transaction
+                if useCommit:
+                    self.conn.begin()
+                # check if JEDI is used
+                useJEDI = False
+                if (
+                    hasattr(panda_config, "useJEDI")
+                    and panda_config.useJEDI is True
+                    and job.lockedby == "jedi"
+                    and get_task_event_module(self).checkTaskStatusJEDI(job.jediTaskID, self.cur)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                ):
+                    useJEDI = True
+                if useCommit:
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+                # delete downstream jobs first
+                if job.prodSourceLabel == "panda" and job.jobStatus == "failed":
+                    # look for outputs
+                    upOutputs = []
+                    for file in job.Files:
+                        if file.type == "output":
+                            upOutputs.append(file.lfn)
+                    toBeClosedSubList: dict[Any, Any] = {}
+                    topUserDsList = []
+                    # look for downstream jobs
+                    sqlD = "SELECT PandaID FROM ATLAS_PANDA.filesTable4 WHERE type=:type AND lfn=:lfn GROUP BY PandaID"
+
+                    sqlDJS = f"SELECT {JobSpec.columnNames()} FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
+
+                    sqlDJD = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
+
+                    sqlDJI = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) "
+                    sqlDJI += JobSpec.bindValuesExpression()
+
+                    sqlDFup = "UPDATE ATLAS_PANDA.filesTable4 SET status=:status WHERE PandaID=:PandaID AND type IN (:type1,:type2)"
+
+                    sqlFMod = "UPDATE ATLAS_PANDA.filesTable4 SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+                    sqlMMod = "UPDATE ATLAS_PANDA.metaTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+                    sqlPMod = "UPDATE ATLAS_PANDA.jobParamsTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+
+                    sqlGetSub = "SELECT DISTINCT destinationDBlock FROM ATLAS_PANDA.filesTable4 WHERE type=:type AND PandaID=:PandaID"
+
+                    sqlCloseSub = (
+                        'UPDATE /*+ INDEX_RS_ASC(TAB("DATASETS"."NAME")) */ ATLAS_PANDA.Datasets tab '
+                        "SET status=:status,modificationDate=CURRENT_DATE WHERE name=:name"
+                    )
+
+                    sqlDFile = f"SELECT {FileSpec.columnNames()} FROM ATLAS_PANDA.filesTable4 WHERE PandaID=:PandaID"
+
+                    for upFile in upOutputs:
+                        tmp_log.debug(f"look for downstream jobs for {upFile}")
+                        if useCommit:
+                            self.conn.begin()
+                        # select PandaID
+                        varMap: dict[str, Any] = {":lfn": upFile, ":type": "input"}
+                        self.cur.arraysize = 100000
+                        self.cur.execute(sqlD + comment, varMap)
+                        res = self.cur.fetchall()
+                        if useCommit:
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+                        iDownJobs = 0
+                        nDownJobs = len(res)
+                        nDownChunk = 20
+                        inTransaction = False
+                        tmp_log.debug(f"found {nDownJobs} downstream jobs for {upFile}")
+                        # loop over all downstream IDs
+                        for (downID,) in res:
+                            if useCommit:
+                                if not inTransaction:
+                                    self.conn.begin()
+                                    inTransaction = True
+                            tmp_log.debug(f"delete : {downID} ({iDownJobs}/{nDownJobs})")
+                            iDownJobs += 1
+                            # select jobs
+                            varMap = {":PandaID": downID}
+                            self.cur.arraysize = 10
+                            self.cur.execute(sqlDJS + comment, varMap)
+                            resJob = self.cur.fetchall()
+                            if len(resJob) == 0:
+                                if useCommit and (iDownJobs % nDownChunk) == 0:
+                                    if not self._commit():
+                                        raise RuntimeError("Commit error")
+                                    inTransaction = False
+                                continue
+                            # instantiate JobSpec
+                            dJob = JobSpec()
+                            dJob.pack(resJob[0])
+                            # delete
+                            varMap = {":PandaID": downID}
+                            self.cur.execute(sqlDJD + comment, varMap)
+                            retD = self.cur.rowcount
+                            if retD == 0:
+                                if useCommit and (iDownJobs % nDownChunk) == 0:
+                                    if not self._commit():
+                                        raise RuntimeError("Commit error")
+                                    inTransaction = False
+                                continue
+                            # error code
+                            dJob.jobStatus = "cancelled"
+                            dJob.endTime = naive_utcnow()
+                            dJob.taskBufferErrorCode = ErrorCode.EC_Kill
+                            dJob.taskBufferErrorDiag = "killed by Panda server : upstream job failed"
+                            dJob.modificationTime = dJob.endTime
+                            dJob.stateChangeTime = dJob.endTime
+                            # insert
+                            self.cur.execute(sqlDJI + comment, dJob.valuesMap())
+                            # record status change in the same transaction as the move
+                            self.record_job_status_change(downID, dJob.jobStatus, jobInfo=dJob)  # R1_H2
+                            # update file status
+                            varMap = {":PandaID": downID, ":status": "failed", ":type1": "output", ":type2": "log"}
+                            self.cur.execute(sqlDFup + comment, varMap)
+                            # update files,metadata,parameters
+                            varMap = {":PandaID": downID, ":modificationTime": dJob.modificationTime}
+                            self.cur.execute(sqlFMod + comment, varMap)
+                            self.cur.execute(sqlMMod + comment, varMap)
+                            self.cur.execute(sqlPMod + comment, varMap)
+                            # collect to push state change
+                            updatedJobList.append(dJob)
+                            # update JEDI tables
+                            if useJEDI:
+                                # read files
+                                varMap = {":PandaID": downID}
+                                self.cur.arraysize = 100000
+                                self.cur.execute(sqlDFile + comment, varMap)
+                                resDFiles = self.cur.fetchall()
+                                for resDFile in resDFiles:
+                                    tmpDFile = FileSpec()
+                                    tmpDFile.pack(resDFile)
+                                    dJob.addFile(tmpDFile)
+                                self.propagateResultToJEDI(dJob, self.cur)  # R1_S1
+                            # set tobeclosed to sub datasets
+                            if dJob.jobDefinitionID not in toBeClosedSubList:
+                                # init
+                                toBeClosedSubList[dJob.jobDefinitionID] = []
+                                # get sub datasets
+                                varMap = {":type": "output", ":PandaID": downID}
+                                self.cur.arraysize = 1000
+                                self.cur.execute(sqlGetSub + comment, varMap)
+                                resGetSub = self.cur.fetchall()
+                                if len(resGetSub) == 0:
+                                    if useCommit and (iDownJobs % nDownChunk) == 0:
+                                        if not self._commit():
+                                            raise RuntimeError("Commit error")
+                                        inTransaction = False
+                                    continue
+                                # loop over all sub datasets
+                                for (tmpDestinationDBlock,) in resGetSub:
+                                    if re.search("_sub\d+$", tmpDestinationDBlock) is None:
+                                        continue
+                                    if tmpDestinationDBlock not in toBeClosedSubList[dJob.jobDefinitionID]:
+                                        # set tobeclosed
+                                        varMap = {":status": "tobeclosed", ":name": tmpDestinationDBlock}
+                                        self.cur.execute(sqlCloseSub + comment, varMap)
+                                        tmp_log.debug(f"set tobeclosed for {tmpDestinationDBlock}")
+                                        # append
+                                        toBeClosedSubList[dJob.jobDefinitionID].append(tmpDestinationDBlock)
+                                        # close top-level user dataset
+                                        topUserDsName = re.sub("_sub\d+$", "", tmpDestinationDBlock)
+                                        if not useJEDI and topUserDsName != tmpDestinationDBlock and topUserDsName not in topUserDsList:
+                                            # set tobeclosed
+                                            varMap = {}
+                                            if dJob.processingType.startswith("gangarobot") or dJob.processingType.startswith("hammercloud"):
+                                                varMap[":status"] = "completed"
+                                            else:
+                                                varMap[":status"] = "tobeclosed"
+                                            varMap[":name"] = topUserDsName
+                                            self.cur.execute(sqlCloseSub + comment, varMap)
+                                            tmp_log.debug(f"set {varMap[':status']} for {topUserDsName}")
+                                            # append
+                                            topUserDsList.append(topUserDsName)
+                            if useCommit and (iDownJobs % nDownChunk) == 0:
+                                if not self._commit():
+                                    raise RuntimeError("Commit error")
+                                inTransaction = False
+                        if useCommit and inTransaction:
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+
+                # main job
+                if useCommit:
+                    self.conn.begin()
+                oldJobSubStatus = None
+                # get current status
+                currentJobStatus = None
+                if fromJobsDefined or fromJobsWaiting:
+                    varMap = {":PandaID": job.PandaID}
+                    self.cur.execute(sql0 + comment, varMap)
+                    res0 = self.cur.fetchone()
+                    if res0 is not None:
+                        (currentJobStatus,) = res0
+                else:
+                    # lock job so that events are not dispatched during the processing
+                    varMap = {":PandaID": job.PandaID}
+                    self.cur.execute(sql0 + comment, varMap)
+                    res0 = self.cur.fetchone()
+                # check input status for ES merge
+                if useJEDI and EventServiceUtils.isEventServiceMerge(job) and job.jobStatus == "finished":
+                    retInputStat = get_task_event_module(self).checkInputFileStatusInJEDI(job, useCommit=False, withLock=True)
+                    tmp_log.debug(f"checkInput for ES merge -> {retInputStat}")
+                    if retInputStat is None:
+                        raise RuntimeError(f"archiveJob : {job.PandaID} failed to check input")
+                    if not retInputStat:
+                        tmp_log.debug("set jobStatus=failed due to inconsistent input")
+                        job.jobStatus = "failed"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceInconsistentIn
+                        job.taskBufferErrorDiag = "inconsistent file status between Panda and JEDI"
+                        for fileSpec in job.Files:
+                            if fileSpec.type in ["output", "log"]:
+                                fileSpec.status = "failed"
+                # actions for jobs without tasks
+                if not useJEDI:
+                    # update HS06sec for non-JEDI jobs (e.g. HC)
+                    hs06sec = get_entity_module(self).setHS06sec(job.PandaID, inActive=True)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    tmp_log.debug(f"calculated hs06sec {hs06sec}")
+                    if hs06sec is not None:
+                        job.hs06sec = hs06sec  # type: ignore[assignment]  # "NULL" sentinel, see spec_column.py
+
+                    # update the g of CO2 emitted by the job
+                    try:
+                        gco2_regional, gco2_global = get_entity_module(self).set_co2_emissions(job.PandaID, in_active=True)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                        tmp_log.debug(f"calculated gCO2 regional {gco2_regional} and global {gco2_global}")
+                        if gco2_regional is not None:
+                            job.gco2_regional = gco2_regional
+                        if gco2_global is not None:
+                            job.gco2_global = gco2_global
+                    except Exception:
+                        tmp_log.error(f"failed calculating gCO2 with {traceback.format_exc()}")
+
+                    # fill pilot attributes from pilotID and pilotTiming if the pilot didn't report them
+                    try:
+                        get_metrics_module(self).backfill_pilot_attributes(job)
+                    except Exception:
+                        tmp_log.error(f"failed backfilling pilot attributes with {traceback.format_exc()}")
+
+                # actions for successful normal ES jobs
+                if useJEDI and EventServiceUtils.isEventServiceJob(job) and not EventServiceUtils.isJobCloningJob(job):
+                    # update some job attributes
+                    hs06sec = get_entity_module(self).setHS06sec(job.PandaID, inActive=True)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    if hs06sec is not None:
+                        job.hs06sec = hs06sec  # type: ignore[assignment]  # "NULL" sentinel, see spec_column.py
+
+                    # update the g of CO2 emitted by the job
+                    try:
+                        gco2_regional, gco2_global = get_entity_module(self).set_co2_emissions(job.PandaID, in_active=True)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                        tmp_log.debug(f"calculated gCO2 regional {gco2_regional} and global {gco2_global}")
+                        if gco2_regional is not None:
+                            job.gco2_regional = gco2_regional
+                        if gco2_global is not None:
+                            job.gco2_global = gco2_global
+                    except Exception:
+                        tmp_log.error(f"failed calculating gCO2 with {traceback.format_exc()}")
+
+                    # fill pilot attributes from pilotID and pilotTiming if the pilot didn't report them
+                    try:
+                        get_metrics_module(self).backfill_pilot_attributes(job)
+                    except Exception:
+                        tmp_log.error(f"failed backfilling pilot attributes with {traceback.format_exc()}")
+
+                    # post-processing
+                    oldJobSubStatus = job.jobSubStatus
+                    if oldJobSubStatus == "NULL":
+                        oldJobSubStatus = None
+                    retEvS, retNewPandaID = self.ppEventServiceJob(job, currentJobStatus, False)
+                    tmp_log.debug(f"ppE -> {retEvS}")
+                    # DB error
+                    if retEvS is None:
+                        raise RuntimeError("Failed to retry for Event Service")
+                    elif retEvS == 0:
+                        # retry event ranges
+                        job.jobStatus = "merging"
+                        job.jobSubStatus = "es_retry"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceRetried
+                        job.taskBufferErrorDiag = f"closed to retry unprocessed event ranges in PandaID={retNewPandaID}"
+                    elif retEvS in [2, 10]:
+                        # goes to merging
+                        if retEvS == 2:
+                            job.jobStatus = "merging"
+                        else:
+                            job.jobStatus = "closed"
+                        job.jobSubStatus = "es_merge"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceMerge
+                        job.taskBufferErrorDiag = f"closed to merge pre-merged files in PandaID={retNewPandaID}"
+                        # kill unused event service consumers
+                        get_task_event_module(self).killUnusedEventServiceConsumers(job, False, killAll=True)
+                    elif retEvS == 3:
+                        # maximum attempts reached
+                        job.jobStatus = "failed"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceMaxAttempt
+                        job.taskBufferErrorDiag = "maximum event attempts reached"
+                        # kill other consumers
+                        get_task_event_module(self).killEventServiceConsumers(job, False, False)
+                        get_task_event_module(self).killUnusedEventServiceConsumers(job, False, killAll=True, checkAttemptNr=True)
+                    elif retEvS == 4:
+                        # other consumers are running
+                        job.jobStatus = "merging"
+                        job.jobSubStatus = "es_wait"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceWaitOthers
+                        job.taskBufferErrorDiag = "no further action since other Event Service consumers were still running"
+                    elif retEvS == 5:
+                        # didn't process any event ranges
+                        job.jobStatus = "closed"
+                        job.jobSubStatus = "es_inaction"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceUnprocessed
+                        job.taskBufferErrorDiag = "didn't process any events on WN or reached last job attempt and take no further action"
+                    elif retEvS == 6:
+                        # didn't process any event ranges and last consumer
+                        job.jobStatus = "failed"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceLastUnprocessed
+                        job.taskBufferErrorDiag = "didn't process any events on WN and give up since this is the last consumer"
+                    elif retEvS == 7:
+                        # all event ranges failed
+                        job.jobStatus = "failed"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceAllFailed
+                        job.taskBufferErrorDiag = "all event ranges failed"
+                    elif retEvS == 8:
+                        # retry event ranges but no events were processed
+                        job.jobStatus = "closed"
+                        job.jobSubStatus = "es_noevent"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceNoEvent
+                        job.taskBufferErrorDiag = f"didn't process any events on WN and retry unprocessed even ranges in PandaID={retNewPandaID}"
+                    elif retEvS == 9:
+                        # closed in bad job status
+                        job.jobStatus = "closed"
+                        job.jobSubStatus = "es_badstatus"
+                        job.taskBufferErrorCode = ErrorCode.EC_EventServiceBadStatus
+                        job.taskBufferErrorDiag = "closed in bad jobStatus like defined and pending"
+                    # additional actions when retry
+                    codeListWithRetry = [0, 4, 5, 8, 9]
+                    if retEvS in codeListWithRetry and job.computingSite != EventServiceUtils.siteIdForWaitingCoJumboJobs:
+                        # check jumbo flag
+                        sqlJumbo = f"SELECT useJumbo FROM {panda_config.schemaJEDI}.JEDI_Tasks WHERE jediTaskID=:jediTaskID "
+                        varMap = {":jediTaskID": job.jediTaskID}
+                        self.cur.execute(sqlJumbo + comment, varMap)
+                        resJumbo = self.cur.fetchone()
+                        if resJumbo is not None:
+                            (useJumbo,) = resJumbo
+                        else:
+                            useJumbo = None
+                        tmp_log.debug(f"useJumbo={useJumbo}")
+                        # no new jobs
+                        if retNewPandaID is None and (retEvS != 4 or EventServiceUtils.isCoJumboJob(job) or useJumbo is not None):
+                            nActiveConsumers = get_task_event_module(self).getActiveConsumers(job.jediTaskID, job.jobsetID, job.PandaID)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                            # create a fake cojumbo
+                            if (
+                                nActiveConsumers == 0
+                                and retEvS in [4, 5]
+                                and (EventServiceUtils.isCoJumboJob(job) or useJumbo is not None)
+                                and job.computingSite != EventServiceUtils.siteIdForWaitingCoJumboJobs
+                            ):
+                                nActiveConsumers = get_task_event_module(self).makeFakeCoJumbo(job)
+                            # no ES queues for retry
+                            if nActiveConsumers == 0:
+                                job.jobStatus = "failed"
+                                job.taskBufferErrorCode = ErrorCode.EC_EventServiceNoEsQueues
+                                job.taskBufferErrorDiag = "no ES queues available for new consumers"
+                                tmp_log.debug(f"set {job.jobStatus} since {job.taskBufferErrorDiag}")
+                    # kill unused event ranges
+                    if job.jobStatus == "failed":
+                        if not job.notDiscardEvents():
+                            get_task_event_module(self).killUnusedEventRanges(job.jediTaskID, job.jobsetID)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                        get_task_event_module(self).updateRelatedEventServiceJobs(job, True)
+                elif useJEDI and EventServiceUtils.isEventServiceJob(job) and EventServiceUtils.isJobCloningJob(job):
+                    # check for cloned jobs
+                    retJC = self.checkClonedJob(job, False)  # R1_S2
+                    # DB error
+                    if retJC is None:
+                        raise RuntimeError("Failed to take post-action for cloned job")  # R1_R2
+                    elif retJC["lock"] is True:
+                        # kill other clones if the job done after locking semaphore
+                        get_task_event_module(self).killEventServiceConsumers(job, False, False)
+                        get_task_event_module(self).killUnusedEventServiceConsumers(job, False, killAll=True)
+                    else:
+                        # failed to lock semaphore
+                        if retJC["last"] is False:
+                            # set closed if it is not the last clone
+                            job.jobStatus = "closed"
+                            job.jobSubStatus = "jc_unlock"
+                            job.taskBufferErrorCode = ErrorCode.EC_JobCloningUnlock
+                            if retJC["win"] is not None:
+                                job.taskBufferErrorDiag = f"closed since another clone PandaID={retJC['win']} got semaphore"
+                            else:
+                                job.taskBufferErrorDiag = "closed since failed to lock semaphore"
+                elif useJEDI and EventServiceUtils.is_fine_grained_job(job):
+                    # fine-grained
+                    n_done, n_remain = self.check_fine_grained_processing(job)
+                    if n_done > 0 or n_remain == 0:
+                        job.jobStatus = "finished"
+                        if n_remain == 0:
+                            job.jobSubStatus = "fg_done"
+                        else:
+                            job.jobSubStatus = "fg_partial"
+                    else:
+                        job.jobSubStatus = "fg_stumble"
+                # release unprocessed samples for HPO
+                if job.is_hpo_workflow():
+                    get_task_event_module(self).release_unprocessed_events(job.jediTaskID, job.PandaID)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                # delete from jobsDefined/Active
+                varMap = {":PandaID": job.PandaID}
+                if fromJobsDefined:
+                    varMap[":oldJobStatus1"] = "assigned"
+                    varMap[":oldJobStatus2"] = "defined"
+                self.cur.execute(sql1 + comment, varMap)
+                n = self.cur.rowcount
+                if n == 0:
+                    # already deleted
+                    raise RuntimeError(f"PandaID={job.PandaID} already deleted")  # R1_R1
+                else:
+                    # insert
+                    job.modificationTime = naive_utcnow()
+                    job.stateChangeTime = job.modificationTime
+                    if job.endTime == "NULL":
+                        job.endTime = job.modificationTime
+                    self.cur.execute(sql2 + comment, job.valuesMap())
+                    # update files
+                    for file in job.Files:
+                        sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()}" + "WHERE row_ID=:row_ID"
+                        varMap = file.valuesMap(onlyChanged=True)
+                        if varMap != {}:
+                            varMap[":row_ID"] = file.row_ID
+                            tmp_log.debug(sqlF + comment + str(varMap))
+                            self.cur.execute(sqlF + comment, varMap)
+                    # update metadata and parameters
+                    sqlFMod = "UPDATE ATLAS_PANDA.filesTable4 SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+                    sqlMMod = "UPDATE ATLAS_PANDA.metaTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+                    sqlPMod = "UPDATE ATLAS_PANDA.jobParamsTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+                    varMap = {":PandaID": job.PandaID, ":modificationTime": job.modificationTime}
+                    self.cur.execute(sqlFMod + comment, varMap)
+                    self.cur.execute(sqlMMod + comment, varMap)
+                    self.cur.execute(sqlPMod + comment, varMap)
+                    # increment the number of failed jobs in _dis
+                    myDisList = []
+                    if job.jobStatus == "failed" and job.prodSourceLabel in [
+                        "managed",
+                        "test",
+                    ]:
+                        for tmpFile in job.Files:
+                            if tmpFile.type == "input" and tmpFile.dispatchDBlock not in ["", "NULL", None] and tmpFile.dispatchDBlock not in myDisList:
+                                varMap = {":name": tmpFile.dispatchDBlock}
+                                # check currentfiles
+                                sqlGetCurFiles = (
+                                    "SELECT /*+ BEGIN_OUTLINE_DATA "
+                                    'INDEX_RS_ASC(@"SEL$1" "TAB"@"SEL$1" ("DATASETS"."NAME")) '
+                                    'OUTLINE_LEAF(@"SEL$1") ALL_ROWS '
+                                    "IGNORE_OPTIM_EMBEDDED_HINTS "
+                                    "END_OUTLINE_DATA */ "
+                                    "currentfiles,vuid FROM ATLAS_PANDA.Datasets tab WHERE name=:name"
+                                )
+                                self.cur.execute(sqlGetCurFiles + comment, varMap)
+                                resCurFiles = self.cur.fetchone()
+                                tmp_log.debug(f"{str(resCurFiles)}")
+                                if resCurFiles is not None:
+                                    # increment currentfiles only for the first failed job since that is enough
+                                    tmpCurrentFiles, tmpVUID = resCurFiles
+                                    tmp_log.debug(f"{tmpFile.dispatchDBlock} currentfiles={tmpCurrentFiles}")
+                                    if tmpCurrentFiles == 0:
+                                        tmp_log.debug(f"{tmpFile.dispatchDBlock} update currentfiles")
+                                        varMap = {":vuid": tmpVUID}
+                                        sqlFailedInDis = "UPDATE ATLAS_PANDA.Datasets SET currentfiles=currentfiles+1 WHERE vuid=:vuid"
+                                        self.cur.execute(sqlFailedInDis + comment, varMap)
+                                myDisList.append(tmpFile.dispatchDBlock)
+                    # collect to record state change
+                    updatedJobList.append(job)
+                    # updates JEDI tables except for a successful ES consumer job awaiting merging or other active
+                    # consumers, or a closed/cancelled cloning job without getting a semaphore
+                    if useJEDI:
+                        to_propagate = True
+                        if EventServiceUtils.isEventServiceJob(job):
+                            if EventServiceUtils.isJobCloningJob(job):
+                                if job.isCancelled():
+                                    # check semaphore
+                                    check_jc = self.checkClonedJob(job, False)
+                                    if check_jc is not None and check_jc["lock"] is False:
+                                        tmp_log.debug("not propagate results to JEDI for cloning job without semaphore")
+                                        to_propagate = False
+                            elif job.isCancelled() or job.jobStatus == "merging":
+                                tmp_log.debug("not propagate results to JEDI for intermediate ES consumer")
+                                to_propagate = False
+                        if to_propagate:
+                            self.propagateResultToJEDI(
+                                job,
+                                self.cur,
+                                extraInfo=extraInfo,
+                                async_params=async_params,
+                            )
+                    # update related ES jobs when ES-merge job is done
+                    if (
+                        useJEDI
+                        and EventServiceUtils.isEventServiceMerge(job)
+                        and job.taskBufferErrorCode not in [ErrorCode.EC_PilotRetried]
+                        and not job.isCancelled()
+                    ):
+                        if job.jobStatus == "failed":
+                            get_task_event_module(self).updateRelatedEventServiceJobs(job, True)
+                        else:
+                            get_task_event_module(self).updateRelatedEventServiceJobs(job)
+                # propagate successful result to unmerge job
+                if useJEDI and job.processingType == "pmerge" and job.jobStatus == "finished":
+                    self.updateUnmergedJobs(job, async_params=async_params)
+                # overwrite job status
+                tmpJobStatus = job.jobStatus
+                sqlPRE = "SELECT /* use_json_type */ scj.data.pledgedcpu FROM ATLAS_PANDA.schedconfig_json scj WHERE scj.panda_queue=:siteID "
+
+                sqlOJS = "UPDATE ATLAS_PANDA.jobsArchived4 SET jobStatus=:jobStatus,jobSubStatus=:jobSubStatus WHERE PandaID=:PandaID "
+                if (
+                    oldJobSubStatus in ["pilot_failed", "es_heartbeat"]
+                    or oldJobSubStatus == "pilot_killed"
+                    and job.jobSubStatus in ["es_noevent", "es_inaction"]
+                ):
+                    # check if preemptable
+                    isPreemptable = False
+                    varMap = {":siteID": job.computingSite}
+                    self.cur.execute(sqlPRE + comment, varMap)
+                    resPRE = self.cur.fetchone()
+                    if resPRE is not None:
+                        try:
+                            if int(resPRE[0]) == -1:
+                                isPreemptable = True
+                        except Exception:
+                            pass
+                    # overwrite job status
+                    varMap = {":PandaID": job.PandaID}
+                    if isPreemptable and oldJobSubStatus not in ["pilot_failed"]:
+                        varMap[":jobStatus"] = "closed"
+                        varMap[":jobSubStatus"] = "es_preempted"
+                    else:
+                        varMap[":jobStatus"] = "failed"
+                        varMap[":jobSubStatus"] = oldJobSubStatus
+                    self.cur.execute(sqlOJS + comment, varMap)
+                    tmpJobStatus = varMap[":jobStatus"]
+                if EventServiceUtils.isEventServiceJob(job):
+                    if (
+                        job.jobStatus in ["failed", "closed"]
+                        and job.taskBufferErrorCode
+                        in [
+                            ErrorCode.EC_EventServiceLastUnprocessed,
+                            ErrorCode.EC_EventServiceUnprocessed,
+                        ]
+                        and job.nEvents > 0  # type: ignore[operator]  # "NULL" sentinel, see spec_column.py
+                    ):
+                        varMap = {":PandaID": job.PandaID, ":jobStatus": "merging"}
+                        if oldJobSubStatus in ["es_toolong"]:
+                            varMap[":jobSubStatus"] = oldJobSubStatus
+                        else:
+                            varMap[":jobSubStatus"] = "es_wait"
+                        self.cur.execute(sqlOJS + comment, varMap)
+                        tmpJobStatus = varMap[":jobStatus"]
+                        tmp_log.debug("change failed to merging")
+                    elif (
+                        job.jobStatus in ["failed"]
+                        and job.taskBufferErrorCode
+                        in [
+                            ErrorCode.EC_EventServiceLastUnprocessed,
+                            ErrorCode.EC_EventServiceUnprocessed,
+                        ]
+                        and (
+                            oldJobSubStatus in ["pilot_noevents"]
+                            or (job.pilotErrorCode == 0 and job.ddmErrorCode == 0 and job.supErrorCode == 0 and job.jobDispatcherErrorCode == 0)
+                        )
+                    ):
+                        varMap = {":PandaID": job.PandaID, ":jobStatus": "closed", ":jobSubStatus": oldJobSubStatus}
+                        self.cur.execute(sqlOJS + comment, varMap)
+                        tmpJobStatus = varMap[":jobStatus"]
+                        tmp_log.debug(f"change failed to closed for {oldJobSubStatus}")
+                # record status change of the main job in the same transaction as the move.
+                # downstream jobs were recorded when they were moved
+                self.record_job_status_change(job.PandaID, tmpJobStatus, jobInfo=job)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py  # R1_H1
+                # commit
+                if useCommit:
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+                # push status changes
+                try:
+                    for tmpJob in updatedJobList:
+                        if tmpJob is job:
+                            tmp_job_status = tmpJobStatus
+                        else:
+                            tmp_job_status = tmpJob.jobStatus
+                        extra_info_dict = {
+                            "job_nevents": tmpJob.nEvents,
+                            "job_ninputfiles": tmpJob.nInputFiles,
+                            "job_noutputdatafiles": tmpJob.nOutputDataFiles,
+                            "job_ninputdatafiles": tmpJob.nInputDataFiles,
+                            "job_inputfilebytes": tmpJob.inputFileBytes,
+                            "job_outputfilebytes": tmpJob.outputFileBytes,
+                            "job_hs06sec": tmpJob.hs06sec,
+                        }
+                        self.push_job_status_message(
+                            tmpJob,
+                            tmpJob.PandaID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                            tmp_job_status,
+                            extra_data=extra_info_dict,
+                        )
+                except Exception:
+                    tmp_log.error("push_job_status_message in archiveJob")
+                exec_time = naive_utcnow() - start_time
+                tmp_log.debug("done OK. took %s.%03d sec" % (exec_time.seconds, exec_time.microseconds / 1000))
+                return True
+            except Exception as e:
+                # roll back
+                if useCommit:
+                    self._rollback(True)
+                # error
+                if self.is_no_wait_exception(e):
+                    # resource busy and acquire with NOWAIT specified. Expected when another process holds the lock
+                    tmp_log.debug("skipped with NOWAIT since resource is locked")
+                else:
+                    self.dump_error_message(tmp_log)
+                exec_time = naive_utcnow() - start_time
+                tmp_log.debug("done NG. took %s.%03d sec" % (exec_time.seconds, exec_time.microseconds / 1000))
+                if not useCommit:
+                    raise RuntimeError("archiveJob failed")
+                return False
+        # nTry is 1 and every path through the loop body returns or raises, so the loop cannot
+        # fall out of the bottom. Saying so here rather than returning None keeps the bool
+        # promise: a None would read as a failed archive at the caller instead of failing here.
+        raise RuntimeError("archiveJob reached the end of its retry loop without a result")
+'''
+
+
+def test_a_call_s_history_writes_are_read_for_the_object_the_arm_s_row_is_held_by(tmp_path: Path) -> None:
+    """BL R1, updateUnmergedJobs' ``umJob.jobStatus = job.jobStatus`` and archiveJob as pin s writes them
+    (job_complex_module 1174-1255, 1257-1900): archiveJob records the job at 1850 and its downstream jobs at 1392.
+    The record of the downstream jobs is another object's: the row is the arm's, read on 1850.  Of the statements
+    changing the value, the downstream job's (``self.propagateResultToJEDI(dJob, self.cur)``, dJob made by
+    ``JobSpec()``) is none of the job's; the way from ``self.checkClonedJob(job, False)`` to the raises at 1651 and
+    1690 is rolled back by ``except Exception:`` running ``self._rollback(True)``.  So the call writes the job's
+    history row on every way its value changed, not on every way through it."""
+    defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
+    archived = EntityNode(name="jobsarchived4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsArchived4"])
+
+    def unmerged_pair(text: str, where: Path):
+        fragment = _build(
+            where,
+            [("unmerged", "JobComplexModule.updateUnmergedJobs", "R1_A1", "JobSpec.jobStatus")],
+            [*ENTITIES, defined, archived],
+            spec=SPEC,
+            unmerged=text,
+        )
+        (pair,) = [one for one in _branch(fragment, "R1_A1").history or [] if one.call == _line(text, "R1_C1")]
+        return pair
+
+    pair = unmerged_pair(UNMERGED, tmp_path)
+    module = f"{PACKAGE}/unmerged.py::JobComplexModule"
+    assert sorted(pair.writes) == [f"{module}.archiveJob:{_line(UNMERGED, 'R1_H2')}", f"{module}.archiveJob:{_line(UNMERGED, 'R1_H1')}"]
+    assert sorted(pair.carries) == [f"{module}.archiveJob:{_line(UNMERGED, 'R1_H1')}"]
+    assert (pair.order, pair.row, pair.same_why) == ("after", HISTORY_ROW_SAME, "")
+    assert (pair.writes_taken, pair.writes_taken_if_changed) == (False, True)
+    # A commit between the change and the raise keeps the change: that way leaves it unrecorded.
+    committed = UNMERGED.replace(
+        "retJC = self.checkClonedJob(job, False)  # R1_S2\n",
+        "retJC = self.checkClonedJob(job, False)  # R1_S2\n                    self._commit()\n",
+    )
+    assert committed != UNMERGED
+    pair = unmerged_pair(committed, tmp_path / "committed")
+    assert (pair.row, pair.writes_taken_if_changed) == (HISTORY_ROW_SAME, False)
+    # The downstream job's change handed a name read off the loop over the downstream rows is still its own; handed a
+    # value read off the job, it may be the job's.
+    for handed, where, landed in (("downID", "loop", True), ("job.PandaID", "handed", False)):
+        text = UNMERGED.replace(
+            "self.propagateResultToJEDI(dJob, self.cur)  # R1_S1",
+            f"self.propagateResultToJEDI(dJob, self.cur, {handed})  # R1_S1",
+        )
+        assert text != UNMERGED
+        pair = unmerged_pair(text, tmp_path / where)
+        assert (pair.row, pair.writes_taken_if_changed) == (HISTORY_ROW_SAME, landed)
