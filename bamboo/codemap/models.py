@@ -8990,10 +8990,13 @@ class GuardFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "Each place a constant of *sources* is set (:attr:`HeldSource.at`) -> the tests the statement there runs "
-            "under, as a junction's path condition spells them (:func:`bamboo.codemap.pathcond.arm_condition`, "
-            "``not (...)`` for an ``else``): which way of each test sets the flag -- archiveJob's flag set at 1759 under "
-            "``isEventServiceJob(job)``.  A place whose statement is not read (a parameter's default) is not listed."
+            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), and each place a put is made on a "
+            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), -> the tests the statement "
+            "there runs under, as a junction's path condition spells them "
+            "(:func:`bamboo.codemap.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
+            "the flag -- archiveJob's flag set at 1759 under ``isEventServiceJob(job)`` -- or adds to the container -- "
+            "doForPreStaging's ``user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)`` under "
+            "``userTotal > maxSize``.  A place whose statement is not read (a parameter's default) is not listed."
         ),
     )
     at_prints: dict[str, list["TurnPrints"]] = Field(

@@ -6119,15 +6119,21 @@ def guard_froms(
 
 
 def _at_conditions(guards: Iterable[GuardFrom], trees: dict[str, ast.AST]) -> None:
-    """Fill :attr:`GuardFrom.at_conditions` of *guards*: for each place a constant of its sources is set, the tests the
-    statement holding it runs under (:func:`pathcond.arm_condition`), read once per place."""
+    """Fill :attr:`GuardFrom.at_conditions` of *guards*: for each place a constant of its sources is set, and each
+    place a put is made on a container made empty one of its sources ends at, the tests the statement holding it runs
+    under (:func:`pathcond.arm_condition`), read once per place."""
     read: dict[str, Optional[list[str]]] = {}
     lines: dict[str, dict[int, ast.stmt]] = {}
     for guard in guards:
         for source in guard.sources:
-            if source.kind != KEY_CONSTANT:
+            if source.kind == KEY_CONSTANT:
+                places = list(source.at)
+            elif source.made_empty:
+                # A membership or an item of a container a loop filled: where each put was made (BK-2).
+                places = [change.at for change in source.changes if change.at]
+            else:
                 continue
-            for at in source.at:
+            for at in places:
                 conditions = _conditions_at(at, trees, read, lines)
                 if conditions is not None:
                     guard.at_conditions[at] = conditions

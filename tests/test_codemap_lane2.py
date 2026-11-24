@@ -1518,6 +1518,58 @@ def test_a_flag_s_constant_says_the_tests_its_assignment_runs_under():
     assert said[str(_line(base, "S3", _FLAG_SET))] == ["other == 2"]
 
 
+
+#: BK-2: pin s' AtlasAnalWatchDog.doForPreStaging 166-191 (its locks, config reads and the release call left out, an
+#: arm put after the membership test), the container filled in the first loop and tested in the second.
+_KEPT_THROTTLED = {
+    "pandajedi/jedidog/AtlasAnalWatchDog.py": """\
+        from typing import Any
+
+
+        class AtlasAnalWatchDog:
+            def __init__(self):
+                self.released = None
+
+            def doForPreStaging(self, dispUserTasks, thrUserTasks, maxPrestaging, maxTransfer):
+                tmpLog = MsgWrapper(logger, " #ATM #KV doForPreStaging label=user")
+                user_motion_to_keep_throttled: dict[str, Any] = {}
+                for userName, userDict in dispUserTasks.items():
+                    for transferType, maxSize in [("prestaging", maxPrestaging), ("transfer", maxTransfer)]:
+                        if transferType not in userDict:
+                            continue
+                        userTotal = int(userDict[transferType]["size"] / 1024)
+                        tmpLog.debug(f"user={userName} {transferType} total={userTotal} GB")
+                        if userTotal > maxSize:
+                            tmpLog.debug(f"user={userName} has too large {transferType} total={userTotal} GB")
+                            user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)  # A1
+                for userName, taskData in thrUserTasks.items():
+                    for transferType, taskIDs in taskData.items():
+                        if userName in user_motion_to_keep_throttled and transferType in user_motion_to_keep_throttled[userName]:  # T1
+                            continue
+                        self.released = taskIDs  # R1
+        """,
+}
+
+
+def test_a_container_s_put_says_the_tests_it_is_made_under():
+    """doForPreStaging's continue tests whether the user and transfer type are in the container the first loop
+    filled: the put that adds them says the tests it runs under, as a flag's constant does (BK-2)."""
+    import tempfile
+    from pathlib import Path
+
+    from tests.test_codemap_heldfrom import _build, _line
+
+    base = "pandajedi/jedidog/AtlasAnalWatchDog.py"
+    with tempfile.TemporaryDirectory() as held:
+        fragment = _build(Path(held), _KEPT_THROTTLED, (("doForPreStaging", "R1"),), base=base)
+    guards = [one for one in fragment.guard_froms if one.test_line == _line(base, "T1", _KEPT_THROTTLED)]
+    assert guards
+    said = {
+        at.rpartition(":")[2]: conditions for guard in guards for at, conditions in guard.at_conditions.items()
+    }
+
+    assert said[str(_line(base, "A1", _KEPT_THROTTLED))] == ["userTotal > maxSize", "not (transferType not in userDict)"]
+
 _FLAG_LAST_TURN = '''\
 import logging
 
