@@ -20603,6 +20603,105 @@ def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_a
     assert got["other class"] == [] and got["no key read"] == [], got
 
 
+def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(tmp_path):
+    """P79b (walk w22, the investigator's u28 P79): an END's next question whose rows the harness laid in the rows file
+    (``hops``: the question, the rows of a case of it, its records' files) is walked in the same process by the same
+    steps -- its arguments the question's, its records the hop's and the case's, no hand, one level deeper -- its lines
+    set in under the step, its asks joined to the case's, what it found kept in ``next``'s ``read`` and said after the
+    next (``h-next-read``): its END lines, or where it stopped.  Read once per question; a question with no hop laid,
+    or met one level deep, is said as before; the walks the case asked (``asked.made``) are its own after."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import argparse
+            import json
+            from types import SimpleNamespace as N
+            from bamboo.querier import asked as A
+            from bamboo.querier import rerun as RR
+            from bamboo.querier import render as T
+
+            got = {"walked": []}
+            RR.mapdump.require = lambda what: None
+
+            class Door:
+                def __init__(self, files):
+                    self.files = files
+
+            RR.RecordedLogs = Door
+
+            def walk(self, q):
+                got["walked"].append([type(q).__name__, q.subject, q.observed, q.key, getattr(q, "since", None),
+                                      self.args.records, self.depth, self.hand, sorted(self.data)])
+                A.made.append("the hop's walk")
+                self.start("L1", "what moved it on, and when")
+                self.say("judged\\n  kept x")
+                if q.key == "7":
+                    self.end("updateJobStatus kept the value")
+                    return
+                self.unanswered.append(("L2", N(key="k1"), "the pilot's reports"))
+                raise RR.Stop(T.at("L2", "asks the records do not answer"), "asks")
+
+            RR.Rerun.walk = walk
+            h = lambda *xs: [{"status": s, "time": a[:19], "time_extended": a, "host": "h1.x"} for s, a in xs]
+            hist = h(("activated", "2026-01-01 00:05:00.000001"), ("running", "2026-01-01 01:00:00.000002"),
+                     ("finished", "2026-01-01 03:00:00.000003"))
+            question = lambda key, since: {"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running",
+                                           "key": key, "since": since}
+
+            def case(hops, depth=0):
+                q = RR.Rerun.__new__(RR.Rerun)
+                q.args = argparse.Namespace(subject="JediTaskSpec.status", observed="running", key="100", since=None,
+                                            late=True, stuck=False, records=["case.json"], log=None, hand="h.json",
+                                            patterns="outside", decide="positive", rows="rows.json", asks="",
+                                            rows_asks="", out="", result="")
+                q.result, q.hop, q.lines, q.unanswered, q.depth = {}, "S5", [], [], depth
+                q.data = {"hops": hops}
+                return q
+
+            A.made[:] = ["the case's walk"]
+            laid = [{"question": question("7", "2026-01-01 01:00:00.000002"), "rows": {"statuslog": {"states": hist}},
+                     "records": ["hop.json"]},
+                    {"question": question("8", "2026-01-01 01:00:00.000002"), "rows": {}, "records": []}]
+            q = case(laid)
+            said = q._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
+            again = q._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
+            got["end"] = [said.kind, said.facts["next"], T.text(said.facts["read"]), T.text(again) == T.text(said),
+                          [line for line in q.lines], q.result["next"][0]["read"], list(A.made)]
+            got["end record"] = T.text(T.from_json(q.result["next"][0]["read"]["record"]))
+            stopped = q._note_next("JobSpec.jobStatus", "8", hist, "2026-01-01 01:00:00.000", "S")
+            got["stop"] = [T.text(stopped.facts["read"]), q.result["next"][1]["read"],
+                           [(at, a.key, why) for at, a, why in q.unanswered]]
+            # no hop laid for the question, and one met a level deep: said as before, nothing walked
+            got["walks"] = len(got["walked"])
+            got["none laid"] = case(laid[1:])._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
+            got["deep"] = case(laid, 1)._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
+            got["walks after"] = len(got["walked"])
+            print(json.dumps(got, default=str))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    # the hop's question, its records the hop's and the case's, one level deeper, no hand, the rows laid
+    assert got["walked"][0] == ["Late", "JobSpec.jobStatus", "running", "7", "2026-01-01 01:00:00.000002",
+                                ["hop.json", "case.json"], 1, {}, ["statuslog"]], got
+    kind, nxt, read, once, lines, kept, made = got["end"]
+    assert kind == "h-next-read" and nxt == "S" and read == "END updateJobStatus kept the value" and once, got
+    assert lines == ["== S5 read on: late JobSpec.jobStatus=running of 7 since 2026-01-01 01:00:00.000002 (P79b)", "  |",
+                     "  | == L1 what moved it on, and when", "  | judged", "  |   kept x",
+                     "  | END updateJobStatus kept the value"], got
+    assert kept["kind"] == "end" and kept["step"] == "L1" and "asks" not in kept, got
+    assert got["end record"] == "END updateJobStatus kept the value", got
+    # the case's walks are its own after the hop's
+    assert made == ["the case's walk"], got
+    read, kept, asks = got["stop"]
+    assert read == "it stopped: L2: asks the records do not answer", got
+    assert kept["kind"] == "stop" and kept["code"] == "asks" and kept["asks"] == 1, got
+    assert asks == [["S5>L2", "k1", "the pilot's reports"]], got
+    assert got["walks"] == 2 and got["walks after"] == 2, got
+    assert got["none laid"] == "S" and got["deep"] == "S", got
+
+
 def test_p79_s5_s_legitimate_wait_goes_on_to_the_last_job_it_waited_on(tmp_path):
     """P79 (the investigator's u4 NT-finishing-late 4) and P79a (walk w22): S5's legitimate wait goes on to the job of
     those it waited on whose own stay overlapped the wait longest, said from its own history (not cut to the task's
@@ -27326,6 +27425,10 @@ def test_p104_a_stuck_value_kept_by_requests_alone_ends_at_the_arm(tmp_path):
                "said": T.text(T.Said("ran-in-every-pass-and-wrote-the-by-requests", {
                    "fn_name": "updateJobStatus", "arm_line": 242, "n_q_passes": 11, "name": "jobStatus",
                    "observed": "running", "routes": ["v1/pilot/update_job"], "last": "2026-10-29 13:54:13"}))}
+        # P79b: a late value's passes before the one that moved it on, each a request
+        got["said late"] = T.text(T.Said("ran-in-every-pass-and-wrote-the-by-requests-late", {
+            "fn_name": "updateJobStatus", "arm_line": 242, "n_q_passes": 19, "name": "jobStatus", "observed": "running",
+            "routes": ["v1/pilot/update_job", "v1/pilot/update_jobs_bulk"], "last": "2026-11-01 07:30:02"}))
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -27335,6 +27438,10 @@ def test_p104_a_stuck_value_kept_by_requests_alone_ends_at_the_arm(tmp_path):
                            "the mover kept the value, each pass entered by a request to v1/pilot/update_job (every way in is "
                            "an endpoint's), the last at 2026-10-29 13:54:13: what the requests reported is the outside's, "
                            "and none came after it to the window's end (P104)"), got
+    assert got["said late"] == ("updateJobStatus:242 ran in every pass (19) and wrote jobStatus = 'running', the value "
+                                "observed: the mover kept the value, each pass entered by a request to v1/pilot/update_job or "
+                                "v1/pilot/update_jobs_bulk (every way in is an endpoint's), the last before the move at "
+                                "2026-11-01 07:30:02: what the requests reported is the outside's (P104)"), got
 
 
 def test_p100_a_caller_s_pass_keeping_the_row_prints_no_line_with_the_key(tmp_path):

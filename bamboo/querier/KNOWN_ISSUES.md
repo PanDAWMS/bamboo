@@ -1142,7 +1142,7 @@ END (or a K77 stop) names is kept in result.json's `next` as a question of the h
 holding another value; `stuck` where none does, with no *since* in the question (the harness's run.py refuses one on
 a question that is not late) and the stay's start as `stay_from` beside it.  The harness makes a case of each
 distinct question at a round (cases/h, production, on tmaeno's OK), one hop per round: the stay is read there, with
-its own records, not inside this run.
+its own records, not inside this run (P79b, below: read inside it where the harness lays its rows).
 *Changed (P79's third step, 2026-11-22, the investigator's u4 NT-finishing-late 4):* S5's legitimate wait (a
 command's arm kept off while the list of the task's jobs held one not final, `rows`) goes on to the job that emptied
 the list: of the jobs it waited on, the one reaching a final state last (the lowest PandaID of two), its longest
@@ -1163,6 +1163,25 @@ is a pilot's request -- the map holds that -- and its passes, which needs the jo
 from 22:55:16 (was the task's 23:48:12), NT-finishing-late's from 13:08:19 (was 14:12:19), NT-aborting-late's from
 07:36:24 (was 07:47:10), the same jobs, with the line on the rows waited on; NT-scouting-late's goes to a scout job's
 running (11-13 21:10 to 11-14 17:44) and names the merge job as the last; NT-running-late adds the line.
+*Changed (P79b, 2026-11-24, walk w22 on the investigator's u28 P79):* the hop is read when the case's output says the
+waited row's own END, as its case would (the three hop jobs of walk w22 are the measured HJ cases).  Where the rows
+file holds the rows the harness laid for a next question (`hops`: the question as `next` keeps it, `rows` as a case of
+it has them, `records` the files of its records), `Rerun._read_on` walks it in the same process by the same steps --
+its arguments the question's, its records the hop's and the case's, no hand, one level deeper (its own next is kept,
+not read) -- its lines set in under the step, its asks joined to the case's (the recording step answers them for the
+case), what it found kept in the `next` entry's `read` (its rows asks there too) and said after the next
+(`h-next-read`: its END lines, or where it stopped).  A next with no hop laid is said and kept as before: `next` stays
+the harness's ask.  The case's own walks (`asked.made`, the summary) are its own after the hop's.  Not read here: a
+killed job's running (the command's delivery by commandToPilot at the pilot's next report, walk w22's 4th): P79c.
+And P104 on a late value (walk w22's 3rd need): where every pass of the mover before the one that moved the value on
+left by an arm writing it and every way into the mover is a request to an endpoint (`_requests_of_entries`, as P104
+reads a stuck value's), S3's END says the requests and that what they reported is the outside's
+(`ran-in-every-pass-and-wrote-the-by-requests-late`).  Measured (x48, tree-QP79B3 against tree-QP79's runs; the hops
+on copies of the rows with h3d's and h3s's rows and records laid, querier-measure/hops-sim): MT-finishing-late's and
+NT-finishing-late's ENDs read on to their jobs' own ENDs, the hop's lines the HJ case's own run's line for line; the
+four HJ cases' ENDs say v1/pilot/update_job; nothing else moves in the cases whose output says a kept value
+(NJ-holding-late, NJ-starting-late and its rr1 rows, MJ-starting-late, MJ-running-stuck), nor, without hops (tree-QP79B,
+whose walks reach no kept-value END), in the six P79a moved.
 *Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
 against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
 and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,

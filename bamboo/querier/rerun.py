@@ -5699,13 +5699,18 @@ class Rerun:
     #: the columns tested ``IS NULL`` whose reading took a value known only at run time as not None, with those arms
     #: (``_none_premised``), while a reading collects them (P5); None when none does
     _premised_used: dict[str, list[str]] | None = None
+    #: how deep this run is in another run's question (P79b): 0 for the case's own; 1 for the stay an END goes on to,
+    #: read in the same process on the rows the harness laid for it (:meth:`_read_on`) -- its lines are the case's,
+    #: set in, not printed again, and its own next is kept, not read
+    depth: int = 0
 
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace, data: dict | None = None, depth: int = 0) -> None:
         mapdump.require("rerun")  # _investigate's walks and _writers_of ask mapdump.code_map
         A.made.clear()
         self.args = args
+        self.depth = depth
         self.mode, self.decide = args.patterns, args.decide
-        self.data = json.loads(Path(args.rows).read_text())
+        self.data = data if data is not None else json.loads(Path(args.rows).read_text())
         self.hand = json.loads(Path(args.hand).read_text()) if args.hand else {}
         self.hand_used: list[str] = []
         self.logs: Logs = RecordedLogs(args.records) if args.records else FileLogs(args.log)
@@ -5760,7 +5765,8 @@ class Rerun:
     # ------------------------------------------------------------ plumbing
     def say(self, text: str = "") -> None:
         self.lines.append(text)
-        print(text, flush=True)
+        if not self.depth:
+            print(text, flush=True)
 
     def need(self, what: T.Said | str, found, code: str | None = None):
         if found:
@@ -6201,6 +6207,17 @@ class Rerun:
         self.say(f"# rerun: patterns={self.mode}, decide={self.decide}, hand={a.hand or 'none'}")
         self.say(f"# {' '.join(sys.argv)}")
         self.stamp("start")
+        self.walk(self.question_asked())
+
+    def question_asked(self) -> Any:
+        """The question the arguments ask: late, stuck, or what wrote the value."""
+        a = self.args
+        if a.late:
+            return Late(a.subject, a.observed, a.key, a.since)
+        return Stuck(a.subject, a.observed, a.key) if a.stuck else Asked(a.subject, a.observed, a.key)
+
+    def walk(self, q: Any) -> None:
+        """The question *q* walked step by step to its end or its stop (:meth:`run`'s; a hop's, :meth:`_read_on`)."""
         steps: dict[type, Callable[[Any], Any]] = {
             Asked: self.asked, WroteBy: self.wrote_by, ArmsLeft: self.arms_left, Raised: self.raised, Missing: self.missing,
             Branch: self.branch, Settled: self.settled, Pair: self.pair, FalseAtom: self.false_atom,
@@ -6210,11 +6227,6 @@ class Rerun:
             Blocked: self.blocked, Input: self.input, Rows: self.rows,
             Late: self.late, Missed: self.missed, Ordered: self.ordered,
         }
-        q: Any
-        if a.late:
-            q = Late(a.subject, a.observed, a.key, a.since)
-        else:
-            q = Stuck(a.subject, a.observed, a.key) if a.stuck else Asked(a.subject, a.observed, a.key)
         self.steps = steps
         while q is not None:
             q = self.fork(q) if isinstance(q, Fork) else steps[type(q)](q)
@@ -10521,6 +10533,12 @@ class Rerun:
         blocked = self._which_way(fn, rel, func, found, q.arms)
         if q.before is None and q.stay is None and since is not None and (up := self._callers_after(q, found, blocked)) is not None:
             return up
+        # P104 on a late value (walk w22's 3rd need, P79b): every pass before the one that moved it on left by an arm
+        # writing the subject, and every way into the mover a request to an endpoint -- the pilot's reports kept the
+        # value while the payload ran: S3 says the requests, what they reported being the outside's
+        if q.before is not None and blocked.exit_line is not None and any(a.line == blocked.exit_line for a in q.arms) and (
+                routes := _requests_of_entries(q.entries, getattr(mapdump.fragment(), "endpoints", None) or [])):
+            self.__dict__.setdefault("_kept_by_requests_late", {})[q.owner.split("::")[-1].rpartition(".")[2]] = routes
         return blocked
 
     def _callers_after(self, q: Passes, found: list, blocked: Blocked) -> Callers | None:
@@ -10798,15 +10816,17 @@ class Rerun:
                            if via else [])]}))
         return True
 
-    def _note_next(self, subject: str, key: str, history: list[dict], since: str, said: T.Said) -> None:
+    def _note_next(self, subject: str, key: str, history: list[dict], since: str, said: T.Said) -> T.Said:
         """P79's second step (the harness's cases/h, its answer to to-harness-p79-next.txt): the stay an END goes on to
         (``h-next-late``, ``h-next-stuck``) kept in result.json's ``next`` as a case question the harness can make a case
         of at a round -- ``{"question": {"kind": "late", "subject", "observed", "key", "since"}, "until", "site",
         "from"}``, *since* the history row that began the stay to the microsecond; ``stuck`` where no later row holds
-        another value, its start then ``stay_from``, outside the question.  One entry per stay."""
+        another value, its start then ``stay_from``, outside the question.  One entry per stay.  P79b: where the rows
+        file holds the rows the harness laid for that question (``hops``), it is read on here (:meth:`_read_on`) and
+        what it found kept in the entry's ``read``; *said* is returned with it (``h-next-read``), else as it is."""
         found = HOP.next_question(history, since)
         if found is None:
-            return
+            return said
         value, began, ended = found
         question: dict = {"kind": "late" if ended else "stuck", "subject": subject, "observed": value, "key": str(key)}
         entry: dict = {"question": question}
@@ -10822,8 +10842,65 @@ class Rerun:
                                       "observed": getattr(args, "observed", None)},
                          "step": getattr(self, "hop", ""), "why": T.text(said)}
         kept = self.__dict__.setdefault("result", {}).setdefault("next", [])
-        if all(e["question"] != question for e in kept):
+        same = next((e for e in kept if e["question"] == question), None)
+        if same is None:
             kept.append(entry)
+            same = entry
+        hop = None if self.depth else self._hop_entry(question)
+        if hop is None:
+            return said
+        read = self.__dict__.setdefault("_hops_read", {})
+        at = json.dumps(question, sort_keys=True)
+        if at not in read:
+            same["read"], read[at] = self._read_on(question, hop)
+        return T.Said("h-next-read", {"next": said, "read": read[at]})
+
+    def _hop_entry(self, question: dict) -> dict | None:
+        """P79b: the rows file's ``hops`` entry the harness laid for *question* (a ``next`` entry's), or None."""
+        hops = getattr(self, "data", None) or {}
+        return next((h for h in hops.get("hops") or [] if h.get("question") == question), None)
+
+    def _read_on(self, question: dict, hop: dict) -> tuple[dict, T.Said]:
+        """P79b (walk w22, the investigator's u28 P79: the hop is read when the case's output says the waited row's own
+        END, as its case would): the question an END goes on to (*question*, :meth:`_note_next`'s), walked in this
+        process by the same steps, on the rows the harness laid for it (*hop*, the rows file's ``hops`` entry: ``rows``
+        as a case of that question has them, ``records`` the files of its records) and this run's records.  Its lines go
+        in this run's output, set in under the step that went on to it; its asks join this run's, for the recording step
+        to answer for this case; its rows asks stay in what it found.  One hop deep: its own next is kept, not read.
+        What it found (as result.json keeps an outcome) and its sentence: its END lines, or where it stopped."""
+        a = self.args
+        records = [*(hop.get("records") or []), *(a.records or [])]
+        sub_args = argparse.Namespace(**{**vars(a), "subject": question["subject"], "observed": question["observed"],
+                                          "key": question["key"], "since": question.get("since"),
+                                          "late": question["kind"] == "late", "stuck": question["kind"] == "stuck",
+                                          "records": records or None, "rows": "", "hand": ""})
+        made = list(A.made)
+        try:
+            sub = Rerun(sub_args, hop.get("rows") or {}, self.depth + 1)
+            try:
+                sub.walk(sub.question_asked())
+                outcome: dict[str, Any] = {"kind": "end", "step": sub.ends[-1][0] if sub.ends else sub.hop,
+                                           "record": _ends(sub.ends), "code": sub.end_code}
+                read = T.Said("h-read-on-end", {"ends": [said for _, said in sub.ends]})
+            except Stop as stop:
+                outcome = {"kind": "stop", "step": sub.hop, "record": stop.said, "code": stop.code or sub.rows_code()}
+                read = T.Said("h-read-on-stop", {"stop": stop.said})
+        finally:
+            A.made[:] = made
+        self.say(f"== {self.hop} read on: {question['kind']} {question['subject']}={question['observed']} of "
+                 f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} (P79b)")
+        # a said text may hold several lines (a judgement's verdicts): each is set in
+        for line in "\n".join(sub.lines).split("\n"):
+            self.say(f"  | {line}" if line else "  |")
+        for at, ask, why in sub.unanswered:
+            self.unanswered.append((f"{self.hop}>{at}", ask, why))
+        outcome["branches"] = sub.branches or None
+        kept = _records_json(outcome)
+        if sub.unanswered:
+            kept["asks"] = len(sub.unanswered)
+        if sub.rows_asks:
+            kept["rows_asks"] = list(sub.rows_asks.values())
+        return kept, read
 
     def _ask_hop_rows(self, waker: str, key: str, since: str, until: str) -> list[str]:
         """P80 (the investigator's u20 X re-split: NJ-starting-late waits on its harvester worker): the rows of the other
@@ -11161,7 +11238,7 @@ class Rerun:
                     said_next = (T.Said("h-next-stuck", {"status": hist.subject, "cls": cls, "key": first, "value": nxt[0], "since": nxt[1][:23]})
                                  if nxt else T.Said("h-next-none", {"cls": cls, "key": first}))
                     if nxt:
-                        self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
+                        said_next = self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
                     self.need(T.Said("h-rows-it-waits-on", {
                         "where": term.where, "polarity": term.polarity, "inner": ", ".join(inner_cls), "until": until,
                         "n": len(reading.open), "total": len(made) - reading.made_later, "cls": cls, "via": said_via, "values": values,
@@ -11727,7 +11804,7 @@ class Rerun:
                                           if born is not None and born > start else ""})
                    if stay else T.Said("h-next-none", {"cls": other, "key": key}))
             if stay:
-                self._note_next(hist.subject, key, states_by.get(key, []), stay[1], nxt)
+                nxt = self._note_next(hist.subject, key, states_by.get(key, []), stay[1], nxt)
             self.end(T.Said("h-count-turned", {
                 "mover": func, "delta": f"{delta:.1f}", "where": where, "line": line, "test": test, "name": name, "k": k,
                 "less": k - 1, "printed": took.text, "n": total, "cls": other, "via": said_via, "counted": counted_attr,
@@ -14069,7 +14146,7 @@ class Rerun:
                                            "until": stay[2], "site": _stay_site_said(states, stay[1]), "made": ""})
                     if stay else T.Said("h-next-none", {"cls": owner_cls, "key": other}))
             if stay:
-                self._note_next(hist.subject, other, states, stay[1], said)
+                said = self._note_next(hist.subject, other, states, stay[1], said)
             out.append(f"{head}: it is {owner_cls} {other}'s, which held {now[0]} from {now[1]} at the move -- next: "
                        f"{T.text(said)} (P14)")
         if len(others) > 4:
@@ -17737,8 +17814,12 @@ class Rerun:
         self.need(T.Said("arm-wrote-in-the-passes-not-the", {"arm_line": arm.line, "values": values, "observed": self.args.observed}), values == [self.args.observed])
         said = {"fn_name": fn.shown, "arm_line": arm.line, "n_q_passes": len(q.passes), "name": name, "observed": self.args.observed}
         # P104: a stuck value's mover entered by requests alone -- the outside kept asking it to write the value again
-        if (routes := (self.__dict__.get("_kept_by_requests") or {}).get(str(fn.shown).rpartition(".")[2].rpartition("::")[2])):
+        shown = str(fn.shown).rpartition(".")[2].rpartition("::")[2]
+        if (routes := (self.__dict__.get("_kept_by_requests") or {}).get(shown)):
             self.end(T.Said("ran-in-every-pass-and-wrote-the-by-requests", {**said, "routes": routes, "last": q.passes[-1].last[:19]}))
+        elif (routes := (self.__dict__.get("_kept_by_requests_late") or {}).get(shown)):
+            self.end(T.Said("ran-in-every-pass-and-wrote-the-by-requests-late",
+                            {**said, "routes": routes, "last": q.passes[-1].last[:19]}))
         else:
             self.end(T.Said("ran-in-every-pass-and-wrote-the", said))
         return None
@@ -17998,8 +18079,7 @@ class Rerun:
             "made": T.Said("h-made-at", {"at": f"{born_at:%Y-%m-%d %H:%M:%S}"}) if born_at is not None and born_at > start else "",
             "n": len(keys), "values": [f"{n} {v}" for v, n in sorted(held_by.items(), key=lambda x: (-x[1], x[0]))],
             "last": T.Said("h-next-waited-last", {"key": last}) if last and last != key else ""})
-        self._note_next(status, key, history.get(key, []), since, said)
-        return said
+        return self._note_next(status, key, history.get(key, []), since, said)
 
     def _last_waited_next(self, waited: list[str], finals: dict, created: dict, history: dict, last: str) -> T.Said | str:
         """P79 (the investigator's u4 NT-finishing-late 4): S5's legitimate wait goes on to the job that emptied the list

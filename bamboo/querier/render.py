@@ -723,6 +723,10 @@ TEMPLATES: dict[str, str] = {
     "h-next-waited-last": "; the last of them to reach a final state was {key}",
     "h-next-stuck": "why {cls} {key} has not left {value} since {since}, its {status}",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
+    # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)
+    "h-next-read": "{next} -- read on: {read}",
+    "h-read-on-end": "END {ends:join=; END }",
+    "h-read-on-stop": "it stopped: {stop}",
     "h-rows-it-waits-on": "{where}'s {polarity} term on {inner} did not hold up to {until}, the window's end: {n} of the row's {total} {cls} row(s) by {via} not in one of {values:join=, } then ({open:join=, }): it waits on them -- next: {next}; premises: {premises:join=; } (KNOWN_ISSUES.md K77)",
     # P25 (i): a count the selection groups turned (rerun._count_turn)
     "h-count-turned": "{mover} took it {delta} s after {where}'s count at {line} turned: {test} holds at the {name} the take printed ({k}; {printed}) and not at {less}; of the row's {n} {cls} row(s) by {via}, the one that brought it to {k} by getting a status under which {counted}={value!r} is written was {key}, {status} at {at} on {machine}{later} -- next: {next}; premises: {premises:join=; }",
@@ -821,6 +825,8 @@ TEMPLATES: dict[str, str] = {
     "one-other-order-the-statement-can-be": "one other order the statement can be built with",
     "one-thing-is-computed-from": "one thing {expr} is computed from",
     "ran-in-every-pass-and-wrote-the-by-requests": "{fn_name}:{arm_line} ran in every pass ({n_q_passes}) and wrote {name} = {observed!r}, the value observed: the mover kept the value, each pass entered by a request to {routes:join= or } (every way in is an endpoint's), the last at {last}: what the requests reported is the outside's, and none came after it to the window's end (P104)",
+    # P104 on a late value (P79b): the passes before the one that moved it on, each a request
+    "ran-in-every-pass-and-wrote-the-by-requests-late": "{fn_name}:{arm_line} ran in every pass ({n_q_passes}) and wrote {name} = {observed!r}, the value observed: the mover kept the value, each pass entered by a request to {routes:join= or } (every way in is an endpoint's), the last before the move at {last}: what the requests reported is the outside's (P104)",
     "ran-in-every-pass-and-wrote-the": "{fn_name}:{arm_line} ran in every pass ({n_q_passes}) and wrote {name} = {observed!r}, the value observed: the mover kept the value",
     "reading-s-assumption-at-that-moment-no": "reading 2's assumption at that moment: no final job in {at_call}, and none not yet final outside them",
     "reading-to-give-every-count-the-passes": "reading 2 to give every count the passes printed",
