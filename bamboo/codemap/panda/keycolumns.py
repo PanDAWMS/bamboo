@@ -146,6 +146,8 @@ class Reader:
         self._literals: Optional[list[object]] = None
         #: Where the reading in progress keeps the strings made from parts its ways end at (:meth:`read`'s *made*).
         self._made: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = None
+        #: Where the reading in progress keeps the columns the value's elements are (:meth:`read`'s *listed*).
+        self._listed: Optional[list[str]] = None
 
     def _literal(self, node: Optional[ast.AST]) -> None:
         """Keep *node*, a way's end, where it is a constant and the reading keeps them (:meth:`read`)."""
@@ -170,13 +172,17 @@ class Reader:
         states: int = objects.MAX_STATES,
         literals: Optional[list[object]] = None,
         made: Optional[list[MadeString]] = None,
+        listed: Optional[list[str]] = None,
     ) -> tuple[list[str], list[KeyStop]]:
         """``(columns, stops)`` of the value *node* holds in *func*: the columns sorted; the stops where each reading
         ended without a row's column, what the value is bound to first, then its uses, each follow of them reading
         at most *states* states.  With *literals*, the constants the ways a stop says ``a literal`` end at are put
         in it: a caller's, a default, one a name is bound to.  With *made*, each string made from parts a way ends
         at is put in it, part by part, each value part read as a value is here, one level deep
-        (:class:`MadeString`).
+        (:class:`MadeString`).  With *listed*, the columns a use reads the value as a list of are put in it: a
+        statement's ``IN`` list filled with the value, and, where neither the value's bindings nor its uses name a
+        column of a class holding rows, with a list of its elements (:meth:`_elements`), whose columns are then
+        among the columns too -- a list of keys, each a row's.
 
         An attribute of a name declared as a class holding rows is that column
         and nothing else is read: the declaration says it.
@@ -184,11 +190,13 @@ class Reader:
         ended: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = [] if made is not None else None
         held, self._literals = self._literals, literals
         held_made, self._made = self._made, ended
+        held_listed, self._listed = self._listed, listed
         try:
             found = self._read(file, func, node, states)
         finally:
             self._literals = held
             self._made = held_made
+            self._listed = held_listed
         if made is not None and ended:
             seen: set[int] = set()
             for at_file, at_func, string, at in ended:
@@ -230,6 +238,8 @@ class Reader:
                 return sorted(found), []
             used: set[str] = set()
             self._forward(owner, self.paths.of(func, node), used, uses)
+            if self._listed is not None and not any(self.holds_rows(one) for one in found | used):
+                used |= set(self._elements(owner, self.paths.of(func, node)))
             if not any(self.holds_rows(one) for one in used) and not uses:
                 uses.append(_stop("no_use", at=_short(owner)))
             found |= used
@@ -239,12 +249,23 @@ class Reader:
 
     # -- the readings --------------------------------------------------------- #
 
+    def _elements(self, owner: str, held: frozenset[str]) -> list[str]:
+        """The columns of a class holding rows the elements of the list *owner* holds by the paths *held* are, read
+        where they are used: a term whose bind is filled with a list holding them (:meth:`_used`'s *elements*), an
+        ``IN`` list's, a new list among them -- reassignShare's ``jedi_task_ids`` handed to ``create_shards``, whose
+        shards it runs ``jediTaskID IN (...)`` with.  A bind of one element, a write's key, is not read.  Where the
+        walk stops short of a column it names none, and its stops are not kept: the value's own reading says them."""
+        found: set[str] = set()
+        self._forward(owner, frozenset(path + "[]" for path in held), found, [], elements=True)
+        return sorted(one for one in found if self.holds_rows(one))
+
     def _forward(
         self,
         owner: str,
         held: frozenset[str],
         found: set[str],
         stops: list[KeyStop],
+        elements: bool = False,
     ) -> None:
         """The columns the value *owner* holds by the paths *held* is used as, wherever it is followed from there; where the walk stops short, the stop.
 
@@ -254,7 +275,7 @@ class Reader:
             reach = self.follow(owner, path, self._states)
             for at, paths in reach.held.items():
                 if at in self.funcs:
-                    self._used(at, *self.funcs[at], set(paths), found, stops)
+                    self._used(at, *self.funcs[at], set(paths), found, stops, elements)
             for site in reach.holes:
                 kind = "spread" if site.how == objects.NO_PARAMETER else "hole"
                 stops.append(_stop(kind, at=f"{_short(site.owner)}:{site.line}"))
@@ -278,13 +299,19 @@ class Reader:
         held: set[str],
         found: set[str],
         stops: list[KeyStop],
+        elements: bool = False,
     ) -> None:
-        """The columns *func* uses the value held by the paths *held* as -- its writes' keys, its statements' terms -- a path matched part by part (:func:`objects._holds`)."""
+        """The columns *func* uses the value held by the paths *held* as -- its writes' keys, its statements' terms -- a path matched part by part (:func:`objects._holds`).
+
+        With *elements*, *held* holds elements of a list: a term whose bind is filled with a list holding them is
+        read (:meth:`_filled`'s *elements*) -- an ``IN`` list's, the only bind a list fills --, and no write's key.
+        A scalar bind filled with a name whose elements a walk says *held* holds is not: ``nRowDone`` and ``nDiff``,
+        both ``self.cur.rowcount``, summed into a map whose keys a loop binds to ``datasetID`` (ppEventServiceJob)."""
         row = self.rows.get(owner)
         if row is None:
             return
         here = _short(owner)
-        for write in row.writes:
+        for write in row.writes if not elements else []:
             named = [*write.keys, *(write.columns if write.kind == "insert" else [])]
             for value in named:
                 if value.column == MAP_KEY:
@@ -310,20 +337,35 @@ class Reader:
                 if term.scope != sqltext.ROW or term.excluding or not term.decided:
                     continue
                 for key in term.binds:
-                    if self._filled(file, func, run, key, held):
+                    if elements and not key.endswith(sqltext.IN_LIST_SUFFIX):
+                        # Only an IN list's bind is filled with a list.
+                        continue
+                    if self._filled(file, func, run, key, held, elements):
+                        at_term: set[str] = set()
                         self._column(
                             term.table,
                             term.column,
                             f"{here}:{run.call.lineno}",
-                            found,
+                            at_term,
                             stops,
                         )
+                        found |= at_term
+                        if self._listed is not None and (elements or key.endswith(sqltext.IN_LIST_SUFFIX)):
+                            # A list an IN list is filled with: the column is its elements'.
+                            self._listed.extend(sorted(at_term))
 
     def _filled(
-        self, file: str, func: ast.AST, run: sql.Execution, key: str, held: set[str]
+        self,
+        file: str,
+        func: ast.AST,
+        run: sql.Execution,
+        key: str,
+        held: set[str],
+        elements: bool = False,
     ) -> bool:
         """Whether *run* fills its bind *key* with the value *held* names in *func*: the binds read once per
-        statement and bind, as every value read meets the same statements."""
+        statement and bind, as every value read meets the same statements.  With *elements*, whether it fills it
+        with a list whose elements *held* names."""
         if (id(run), key) not in self._binds:
             # A function with executions is a definition.
             binds = sql.bound_values(
@@ -344,7 +386,10 @@ class Reader:
                     func, callfacts.unconverted(self.types, file, func, bind.value)
                 )
             )
-        return any(objects._holds(held, path) for path in self._binds[(id(run), key)])
+        return any(
+            objects._holds(held, path + "[]" if elements else path)
+            for path in self._binds[(id(run), key)]
+        )
 
     def _column(
         self, table: str, column: str, at: str, found: set[str], stops: list[KeyStop]

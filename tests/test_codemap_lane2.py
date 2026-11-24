@@ -741,7 +741,211 @@ def test_a_numbered_in_list_written_out_by_hand_is_read_as_the_helper_s(tmp_path
     (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.sent")]
     (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "panda_ids"]
 
-    assert hole.columns == ["JobSpec.PandaID"]
+    # The list an IN list is filled with prints several of its column's values.
+    assert (hole.columns, hole.listed) == (["JobSpec.PandaID"], True)
+
+
+#: pin s' CoreUtils.create_shards (pandaserver/srvcore/CoreUtils.py 645-667), whole, with what it names.
+_SHARDS = '''\
+from typing import Generator, TypeVar
+
+_ShardElement = TypeVar("_ShardElement")
+
+
+def create_shards(input_list: list[_ShardElement], size: int) -> Generator[list[_ShardElement], None, None]:
+    """
+    Partitions input into shards of a given size for bulk operations.
+    @author: Miguel Branco in DQ2 Site Services code
+
+    Args:
+        input_list (list): list to be partitioned
+        size (int): size of the shards
+
+    Returns:
+        list: list of shards
+
+    """
+    shard, i = [], 0
+    for element in input_list:
+        shard.append(element)
+        i += 1
+        if i == size:
+            yield shard
+            shard, i = [], 0
+
+    if i > 0:
+        yield shard
+'''
+
+#: _NUMBERED_IN run in shards of 100, as reassignShare runs its SELECT at 473 over ``jedi_task_ids``.
+_SHARDED_IN = _NUMBERED_IN.replace(
+    "from pkg.proxy import DBProxy\n", "from pkg.proxy import DBProxy\nfrom pkg.shards import create_shards\n"
+).replace(
+    '''        var_map = {":s": "sent"}
+        taken = set()
+        i = 0
+        for _panda_id in panda_ids:
+            panda_id = int(_panda_id)
+            var_map[f":pid{i}"] = panda_id
+            i += 1
+            taken.add(panda_id)
+        bindings = ",".join(f":pid{i}" for i in range(len(taken)))
+        self.cur.execute(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID IN ({bindings})", var_map)
+''',
+    '''        for shard in create_shards(panda_ids, 100):
+            var_map = {":s": "sent"}
+            taken = set()
+            i = 0
+            for _panda_id in shard:
+                panda_id = int(_panda_id)
+                var_map[f":pid{i}"] = panda_id
+                i += 1
+                taken.add(panda_id)
+            bindings = ",".join(f":pid{i}" for i in range(len(taken)))
+            self.cur.execute(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID IN ({bindings})", var_map)
+''',
+)
+
+
+def test_a_list_whose_shards_fill_an_in_list_prints_that_column_s_values(tmp_path):
+    """BJ-6 (b): reassignShare prints ``Start reassigning {jedi_task_ids}`` and runs its SELECT's ``jediTaskID IN
+    (...)`` with each shard ``create_shards`` cuts the list into -- a new list holding the parameter's elements, so the
+    list itself is used as no key.  Its elements are: the hole prints several of that column's values.  Where the
+    shard's elements are each bound alone (``PandaID=:pid``, the key of the row the run writes), the list is not read
+    so: a bind of one element, a write's key, is not an IN list's."""
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    assert _SHARDED_IN.count("create_shards(panda_ids, 100)") == 1
+    alone = _SHARDED_IN.replace(
+        '''            bindings = ",".join(f":pid{i}" for i in range(len(taken)))
+            self.cur.execute(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID IN ({bindings})", var_map)
+''',
+        '''            for _panda_id in shard:
+                self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:pid", {":s": "sent", ":pid": _panda_id})
+''',
+    )
+    assert alone != _SHARDED_IN
+    for name, rows, expected in (("sharded", _SHARDED_IN, (["JobSpec.PandaID"], True)), ("alone", alone, ([], False))):
+        fragment = _runs_build(tmp_path / name, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=rows, shards=_SHARDS)
+        (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.sent")]
+        (hole,) = [
+            hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "panda_ids"
+        ]
+        assert (hole.columns, hole.listed) == expected, name
+
+
+_ROWCOUNT = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def used(self, panda_ids):
+        tmp_log = LogWrapper(_logger, "<used>")
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE jobStatus=:old", {":s": "done", ":old": "sent"})
+        nRowDone = self.cur.rowcount
+        tmp_log.debug(f"done {nRowDone}")  # R1
+        nUsedMap = {}
+        for panda_id in panda_ids:
+            self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:pid", {":s": "used", ":pid": panda_id})
+            nDiff = self.cur.rowcount
+            if nDiff > 0:
+                nUsedMap.setdefault(panda_id, 0)
+                nUsedMap[panda_id] += nDiff
+        for pandaID in nUsedMap:
+            nDiff = nUsedMap[pandaID]
+            tmp_log.debug(f"{pandaID} {nDiff}")
+            varMap = {":s": "counted", ":PandaID": pandaID}
+            self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:PandaID", varMap)
+"""
+
+
+def test_a_count_whose_walk_reaches_a_scalar_bind_is_no_list_of_its_column(tmp_path):
+    """BJ-6 (b): ppEventServiceJob prints ``nRowDone``, ``self.cur.rowcount``; the walk of its elements goes on
+    through ``nDiff``, the same ``self.cur.rowcount``, summed into a map whose keys a loop binds to ``datasetID``,
+    which fills ``datasetID=:datasetID``.  A scalar bind is filled with no list, so the count is no list of that
+    column: only an IN list's bind is read for a list's elements."""
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    fragment = _runs_build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_ROWCOUNT)
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.used")]
+    (hole,) = [hole for st in node.statements for row in st.rows for hole in row.holes if hole.expression == "nRowDone"]
+    assert (hole.columns, hole.listed) == ([], False)
+
+
+_LAST_COLUMN = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def lock_jobs(self, panda_ids):
+        panda_ids = list(panda_ids)
+        names, var_map = get_sql_IN_bind_variables(panda_ids, prefix=":pid")
+        var_map[":s"] = "locked"
+        self.cur.execute(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID IN ({names})", var_map)
+
+    def getJobs(self, nJobs):
+        tmp_log = LogWrapper(_logger, "<getJobs>")
+        for iJob in range(nJobs):
+            self.cur.execute("SELECT jobStatus,PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "activated"})
+            resIDs = self.cur.fetchall()
+            unchecked = {tmpRes[-1] for tmpRes in resIDs if tmpRes[-1]}
+            if unchecked:
+                self.lock_jobs(unchecked)
+            pandaIDs = []
+            for tmpStatus, tmpPandaID in resIDs:
+                varMapPL = {":s": tmpStatus}
+                tmp_log.debug(str(varMapPL))
+                pandaIDs.append(tmpPandaID)
+            tmp_log.debug(f"{pandaIDs}")
+"""
+
+
+def test_a_negative_index_is_a_position_where_its_function_knows_the_length(tmp_path):
+    """getJobs' ``{tmpRes[-1] for tmpRes in resIDs}`` beside ``for (tmpPandaID, ..., tmpTaskID) in resIDs``: the
+    function unpacks the rows to four, so ``tmpRes[-1]`` is the last column, position 3 -- not "a position not known",
+    which matched position 0 and walked a printed PandaID's bind map into the IN list of jediTaskIDs.  Here the rows
+    are (jobStatus, PandaID): a printed status's bind map is no list of PandaIDs; a printed list of PandaIDs still is.
+    Where the length is not known (a container bound twice, two lengths, no unpacking) a negative index stays no
+    position."""
+    import ast
+
+    from bamboo.codemap import pathcond
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    fragment = _runs_build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_LAST_COLUMN)
+    (node,) = [one for one in fragment.function_prints if one.owner.endswith("Rows.getJobs")]
+    holes = {hole.expression: (hole.columns, hole.listed) for st in node.statements for row in st.rows for hole in row.holes}
+    assert holes["str(varMapPL)"] == ([], False)
+    assert holes["pandaIDs"] == (["JobSpec.PandaID"], True)
+
+    def marked(source: str) -> list[tuple[str, int]]:
+        tree = ast.parse(source)
+        pathcond.attach_parents(tree)
+        pathcond.attach_end_positions(tree)
+        return [
+            (ast.unparse(one), pathcond.literal_position(one.slice))
+            for one in ast.walk(tree)
+            if isinstance(one, ast.Subscript) and pathcond.literal_position(one.slice) is not None
+        ]
+
+    unpacked = "def f(rows):\n    a = {r[-1] for r in rows}\n    for x, y, z in rows:\n        pass\n"
+    assert marked(unpacked) == [("r[-1]", 2)]
+    assert marked("def f(rows):\n    for r in rows:\n        p, q = r\n        s = r[-2]\n") == [("r[-2]", 0)]
+    assert marked(unpacked.replace("def f(rows):\n", "def f(rows):\n    rows = list(rows)\n")) == []
+    assert marked(unpacked + "    for x, y in rows:\n        pass\n") == []
+    assert marked("def f(path):\n    return path.split('/')[-1]\n") == []
+    assert marked(unpacked.replace("r[-1]", "r[-4]")) == []
 
 
 def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():

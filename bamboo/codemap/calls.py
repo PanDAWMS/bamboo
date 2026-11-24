@@ -180,6 +180,7 @@ def parsed(path: Path) -> Optional[tuple[str, ast.Module]]:
             _PARSED[key] = None
         else:
             pathcond.attach_parents(tree)
+            pathcond.attach_end_positions(tree)
             _PARSED[key] = (source, tree)
     return _PARSED[key]
 

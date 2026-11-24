@@ -1503,16 +1503,17 @@ def _attribute(items: list[_Carry], name: str) -> list[_Carry]:
 
 
 def _subscript(key: ast.expr, store: bool = False) -> str:
-    """The part a subscript reads: ``['k']`` for a literal str key, ``[i]`` for a literal int read, else ``[]``.
+    """The part a subscript reads: ``['k']`` for a literal str key, ``[i]`` for a literal int read -- a negative one
+    its function knows the length for too (:func:`pathcond.literal_position`) --, else ``[]``.
 
     An int written to (``x[0] = v``) is ``[]``: no reader needs the position
     a value is written at.
     """
-    if isinstance(key, ast.Constant):
-        if isinstance(key.value, str):
-            return _named(key.value)
-        if type(key.value) is int and key.value >= 0 and not store:
-            return f"[{key.value}]"
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return _named(key.value)
+    position = pathcond.literal_position(key)
+    if position is not None and not store:
+        return f"[{position}]"
     return "[]"
 
 

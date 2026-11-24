@@ -87,6 +87,96 @@ def enclosing_function(node: ast.AST) -> Optional[ast.FunctionDef | ast.AsyncFun
     return None
 
 
+#: The attribute :func:`attach_end_positions` marks a negative index with: the position it names from the start.
+END_POSITION = "end_position"
+
+
+def attach_end_positions(tree: ast.AST) -> None:
+    """Mark each ``x[-k]`` whose length its function knows with the position it names from the start.
+
+    ``x`` is a loop name over a container -- a name bound once in the function -- whose elements the function
+    unpacks to one fixed length *n* (a ``for`` or comprehension target tuple over it, or ``a, b = x`` of a loop name
+    over it), and ``1 <= k <= n``: position ``n - k``.  getJobs' ``{tmpRes[-1] for tmpRes in resIDs}`` beside ``for
+    (tmpPandaID, ..., tmpTaskID) in resIDs`` is position 3, the row's last column -- not "a position not known",
+    which matched the row's PandaID at 0.  Elsewhere a negative index names no position (``path.split("/")[-1]``).
+    """
+    for func in walk(tree):
+        if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _end_positions(func)
+
+
+def literal_position(key: Optional[ast.AST]) -> Optional[int]:
+    """The position a subscript's index names from the start: a non-negative int constant, or a negative index
+    :func:`attach_end_positions` marked; ``None`` for any other."""
+    if isinstance(key, ast.Constant) and type(key.value) is int and key.value >= 0:
+        return key.value
+    return cast(Optional[int], getattr(key, END_POSITION, None))
+
+
+def _own_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """*func*'s nodes, not those of a function, lambda or class inside it."""
+    found: list[ast.AST] = []
+    todo: list[ast.AST] = list(ast.iter_child_nodes(func))
+    while todo:
+        node = todo.pop()
+        found.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            todo.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _negative_index(key: ast.AST) -> Optional[int]:
+    """*k* of a literal ``-k`` index, k >= 1; ``None`` for any other."""
+    if (
+        isinstance(key, ast.UnaryOp)
+        and isinstance(key.op, ast.USub)
+        and isinstance(key.operand, ast.Constant)
+        and type(key.operand.value) is int
+        and key.operand.value >= 1
+    ):
+        return key.operand.value
+    return None
+
+
+def _end_positions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    own = _own_nodes(func)
+    containers: dict[str, set[str]] = {}
+    lengths: dict[str, set[int]] = {}
+    for node in own:
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and isinstance(node.iter, ast.Name):
+            target = node.target
+            if isinstance(target, ast.Name):
+                containers.setdefault(target.id, set()).add(node.iter.id)
+            elif isinstance(target, (ast.Tuple, ast.List)) and not any(isinstance(one, ast.Starred) for one in target.elts):
+                lengths.setdefault(node.iter.id, set()).add(len(target.elts))
+    loop_of = {name: next(iter(over)) for name, over in containers.items() if len(over) == 1}
+    for node in own:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], (ast.Tuple, ast.List))
+            and isinstance(node.value, ast.Name)
+            and node.value.id in loop_of
+            and not any(isinstance(one, ast.Starred) for one in node.targets[0].elts)
+        ):
+            lengths.setdefault(loop_of[node.value.id], set()).add(len(node.targets[0].elts))
+    given = {one.arg for one in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]}
+    once: dict[str, bool] = {}
+    for node in own:
+        if not (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name)):
+            continue
+        k = _negative_index(node.slice)
+        container = loop_of.get(node.value.id)
+        if k is None or container is None or len(lengths.get(container, ())) != 1:
+            continue
+        if container not in once:
+            bound = [one for one in bindings(func, container) if not one.nested]
+            once[container] = len(bound) + (container in given) == 1
+        (n,) = lengths[container]
+        if once[container] and k <= n:
+            setattr(node.slice, END_POSITION, n - k)
+
+
 def declared_names(scope: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
     """The names *scope*'s own statements declare ``global``, and those they declare ``nonlocal`` -- not a nested
     function's or class's.  Held on *scope* (:func:`astwalk.derived`): a name read in a nested function asks it of

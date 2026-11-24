@@ -6566,6 +6566,17 @@ class LoopTarget(BaseModel):
             "callee's run and route."
         ),
     )
+    sure_runs: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's own runs every way of one turn passes, from its first statement to the "
+            "turn's end, for a call that raised nowhere (as :func:`bamboo.codemap.panda.flow.passes_after` reads "
+            "one): getLibForWaitingRunJob_JEDI's 2649 runs 2656 and 2679 each turn.  What the function makes inside "
+            "the turn (its line within the loop) went with those runs: the ``JediFileSpec`` made at 2670 and returned "
+            "goes with the ``modificationTime`` UPDATE of its job group at 2679.  A run under an ``if``, or in a "
+            "nested loop, is in none."
+        ),
+    )
 
 
 class MessageEdge(BaseModel):
@@ -8445,8 +8456,11 @@ class SkeletonHole(BaseModel):
         description=(
             "Whether the hole prints several values of *columns* at once: a list the function makes and only appends "
             "to, or a slice of it (:func:`bamboo.codemap.panda.keycolumns.listed`) -- copyArchive's ``killJobs for "
-            "Pending ({str(jobs[iJob:iJob + nJob])})``, a hundred PandaIDs of the rows its SELECT returned.  A reader "
-            "finds a row's value inside the printed list."
+            "Pending ({str(jobs[iJob:iJob + nJob])})``, a hundred PandaIDs of the rows its SELECT returned.  Or a "
+            "list a statement's ``IN`` list is filled with, or with its elements through a new list "
+            "(:meth:`bamboo.codemap.panda.keycolumns.Reader.read`'s *listed*): reassignShare's ``Start reassigning "
+            "{jedi_task_ids}``, cut by ``create_shards`` into the shards its SELECT's ``jediTaskID IN (...)`` is "
+            "filled with.  A reader finds a row's value inside the printed list."
         ),
     )
     made: list["MadeString"] = Field(

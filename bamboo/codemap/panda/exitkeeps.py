@@ -62,7 +62,7 @@ from bamboo.codemap.models import (
     TurnKeeps,
     TurnRun,
 )
-from bamboo.codemap.panda import flow, mapentries, mustprints
+from bamboo.codemap.panda import flow, mapentries, mustprints, sql
 from bamboo.codemap.reaching import catches_all, reaching
 
 logger = logging.getLogger(__name__)
@@ -990,6 +990,7 @@ def _change_ats(roots: Sequence[BaseModel]) -> set[str]:
 
 def _loop_targets(held: _Function) -> list[LoopTarget]:
     owner = _owner(held)
+    runs = _run_statements(held.func)
     found = []
     for node in own_nodes(held.func):
         if isinstance(node, (ast.For, ast.AsyncFor)):
@@ -1000,11 +1001,50 @@ def _loop_targets(held: _Function) -> list[LoopTarget]:
                     iter=ast.unparse(node.iter),
                     targets=_target_names(node),
                     last=node.end_lineno or node.lineno,
+                    sure_runs=_sure_runs(node, runs),
                 )
             )
         elif isinstance(node, ast.While):
-            found.append(LoopTarget(owner=owner, line=node.lineno, last=node.end_lineno or node.lineno))
+            found.append(
+                LoopTarget(
+                    owner=owner,
+                    line=node.lineno,
+                    last=node.end_lineno or node.lineno,
+                    sure_runs=_sure_runs(node, runs),
+                )
+            )
     return sorted(found, key=lambda one: one.line)
+
+
+def _run_statements(func: ast.AST) -> list[ast.stmt]:
+    """The statements of *func* running its own SQL: :func:`sql.executions`' calls, a stored statement's store."""
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    found: dict[int, ast.stmt] = {}
+    for run in sql.executions(func):
+        statement = mustprints._statement_at(func, run.call.lineno)
+        if statement is not None:
+            found[id(statement)] = statement
+    return list(found.values())
+
+
+def _sure_runs(loop: ast.For | ast.AsyncFor | ast.While, runs: Sequence[ast.stmt]) -> list[int]:
+    """The lines of *runs* every way of one turn of *loop* passes, from the turn's first statement to its end, read as
+    :func:`flow.passes_after` reads a run that entered no handler: a ``raise`` ends a way short, and a ``break``,
+    ``continue`` or ``return`` before a run is a way that misses it.  getLibForWaitingRunJob_JEDI's turn of 2649 runs
+    2656 and 2679 -- the inner loop at 2659 may break -- and not 2667, under that loop's ``if``.  A run of a
+    nested loop is in no turn's every way: that loop may go round none."""
+    if not loop.body:
+        return []
+    first = loop.body[0]
+    start, end = first.lineno, loop.body[-1].end_lineno or loop.body[-1].lineno
+    return sorted(
+        {
+            one.lineno
+            for one in runs
+            if start <= one.lineno <= end and (one is first or flow.passes_after(first, one))
+        }
+    )
 
 
 def _ends(body: list[ast.stmt]) -> list[ast.stmt]:

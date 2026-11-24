@@ -457,3 +457,141 @@ def test_an_exit_says_every_if_holding_it_outermost_first_with_its_side_and_loop
     ]
     (fell,) = [one for one in _fall_offs(built, "command") if (one.loop, one.after) == (LINES["L7"], LINES["G2"])]
     assert said(fell.tests) == [("G2", "stat", True, "L7")]
+
+
+#: BJ-5 (b): pin s' getLibForWaitingRunJob_JEDI (task_standalone_module 2610-2691), whole.
+GETLIB = r'''
+import datetime
+import re
+from typing import Any
+
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+from pandaserver.config import panda_config
+from pandaserver.taskbuffer.JediFileSpec import JediFileSpec
+
+
+class TaskStandaloneModule:
+    def getLibForWaitingRunJob_JEDI(self, vo: str, prodSourceLabel: str, checkInterval: int) -> list[Any]:
+        comment = " /* JediDBProxy.getLibForWaitingRunJob_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel}")
+        tmpLog.debug("start")
+        try:
+            # sql to get the list of user/jobIDs
+            sqlL = "SELECT prodUserName,jobsetID,jobDefinitionID,MAX(PandaID) "
+            sqlL += f"FROM {panda_config.schemaPANDA}.jobsDefined4 "
+            sqlL += "WHERE vo=:vo AND prodSourceLabel=:prodSourceLabel "
+            sqlL += "AND lockedBy=:lockedBy AND modificationTime<:timeLimit "
+            sqlL += "GROUP BY prodUserName,jobsetID,jobDefinitionID "
+            # sql to get data of lib.tgz
+            sqlD = "SELECT lfn,dataset,jediTaskID,datasetID,fileID "
+            sqlD += f"FROM {panda_config.schemaPANDA}.filesTable4 "
+            sqlD += "WHERE PandaID=:PandaID AND type=:type AND status=:status "
+            # sql to read file spec
+            sqlF = f"SELECT {JediFileSpec.columnNames()} "
+            sqlF += f"FROM {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlF += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND fileID=:fileID "
+            # sql to update modificationTime
+            sqlU = f"UPDATE {panda_config.schemaPANDA}.jobsDefined4 "
+            sqlU += "SET modificationTime=CURRENT_DATE "
+            sqlU += "WHERE prodUserName=:prodUserName AND jobsetID=:jobsetID AND jobDefinitionID=:jobDefinitionID "
+            # start transaction
+            self.conn.begin()
+            self.cur.arraysize = 100000
+            retList = []
+            # get the list of waiting user/jobIDs
+            varMap: dict[str, Any] = {}
+            varMap[":vo"] = vo
+            varMap[":prodSourceLabel"] = prodSourceLabel
+            varMap[":lockedBy"] = "jedi"
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=checkInterval)
+            self.cur.execute(sqlL + comment, varMap)  # BJ5_S
+            resL = self.cur.fetchall()
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            # loop over all user/jobIDs
+            for prodUserName, jobsetID, jobDefinitionID, pandaID in resL:  # BJ5_L
+                self.conn.begin()
+                # get data of lib.tgz
+                varMap = {}
+                varMap[":PandaID"] = pandaID
+                varMap[":type"] = "input"
+                varMap[":status"] = "unknown"
+                self.cur.execute(sqlD + comment, varMap)  # BJ5_D
+                resD = self.cur.fetchall()
+                # loop over all files
+                for lfn, datasetName, jediTaskID, datasetID, fileID in resD:  # BJ5_I
+                    if re.search("\.lib\.tgz(\.\d+)*$", lfn) is not None:
+                        # read file spec
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":datasetID"] = datasetID
+                        varMap[":fileID"] = fileID
+                        self.cur.execute(sqlF + comment, varMap)
+                        resF = self.cur.fetchone()  # BJ5_F
+                        # make FileSpec
+                        if resF is not None:
+                            tmpFileSpec = JediFileSpec()
+                            tmpFileSpec.pack(resF)
+                            retList.append((prodUserName, datasetName, tmpFileSpec))
+                            break
+                # update modificationTime
+                varMap = {}
+                varMap[":prodUserName"] = prodUserName
+                varMap[":jobsetID"] = jobsetID
+                varMap[":jobDefinitionID"] = jobDefinitionID
+                self.cur.execute(sqlU + comment, varMap)  # BJ5_U
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+            # return
+            tmpLog.debug(f"done with {len(retList)}")
+            return retList
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return []
+'''
+
+#: A turn whose first statement is a run, a ``continue`` before its second, and a ``while`` of one run.
+TURNS = """
+class Proxy:
+    def f(self, rows):
+        for r in rows:  # T_L
+            self.cur.execute("UPDATE ATLAS_PANDA.t SET a=1 WHERE b=:b", {":b": r})  # T_A
+            if r:
+                continue
+            self.cur.execute("UPDATE ATLAS_PANDA.t SET a=2 WHERE b=:b", {":b": r})  # T_B
+        while rows:  # T_W
+            self.cur.execute("UPDATE ATLAS_PANDA.t SET a=3 WHERE b=:b", {":b": rows[0]})  # T_C
+            rows = rows[1:]
+"""
+
+
+def _sure_runs(text: str, name: str) -> dict[str, list[str]]:
+    from bamboo.codemap.panda import mustprints
+
+    tree = ast.parse(text)
+    mustprints._parented(tree)
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
+    marked = {
+        n: held.rsplit("  # ", 1)[1]
+        for n, held in enumerate(text.splitlines(), 1)
+        if "  # " in held and held.rsplit("  # ", 1)[1].startswith(("BJ5_", "T_"))
+    }
+    return {
+        marked[one.line]: [marked.get(at, str(at)) for at in one.sure_runs]
+        for one in exitkeeps._loop_targets(exitkeeps._Function(func, "pkg/proxy.py"))
+    }
+
+
+def test_a_loop_says_the_runs_every_way_of_its_turn_passes() -> None:
+    """BJ-5 (b): each turn of getLibForWaitingRunJob_JEDI's 2649 runs the lib file's SELECT at 2656 and the job
+    group's ``modificationTime`` UPDATE at 2679 -- the inner loop may break, and no handler is entered -- not the
+    JEDI file's SELECT at 2667, under the inner loop's ``if``; the inner loop's turns run nothing on every way, the
+    SELECT before the loop is no turn's.  A turn's first statement is run by every turn; a run after a ``continue``
+    under a test is not; a ``while``'s turn reads alike."""
+    assert _sure_runs(GETLIB, "getLibForWaitingRunJob_JEDI") == {"BJ5_L": ["BJ5_D", "BJ5_U"], "BJ5_I": []}
+    assert _sure_runs(TURNS, "f") == {"T_L": ["T_A"], "T_W": ["T_C"]}

@@ -800,14 +800,17 @@ class _Reader:
         func: ast.AST,
         states: int = objects.MAX_STATES,
         literals: Optional[list[object]] = None,
+        listed: Optional[list[str]] = None,
     ) -> RunKey:
         """The columns one hole of a mark holds: ``JediTaskSpec.jediTaskID`` for ``taskSpec.jediTaskID`` declared so,
         else what the value's uses and bindings say (:mod:`bamboo.codemap.panda.keycolumns`), its uses followed
         through at most *states* states; and where each reading stopped, whether a column is named or not.  With
         *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`).  The strings made
-        from parts the ways end at are read part by part (:attr:`RunKey.made`)."""
+        from parts the ways end at are read part by part (:attr:`RunKey.made`).  With *listed*, the columns a use
+        reads the value as a list of are put in it, its elements read where the value names no column (a printed
+        list's: :attr:`FunctionHole.listed`; a mark's hole asks none)."""
         made: list[MadeString] = []
-        columns, stops = self.keys.read(file, func, expression, states, literals, made)
+        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed)
         return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops, made=made)
 
     # -- the columns of the messages' holes -------------------------------------- #
@@ -822,21 +825,24 @@ class _Reader:
             if held is None:
                 continue
             file, func = held
-            read: dict[tuple[int, str], tuple[RunKey, list[str]]] = {}
+            read: dict[tuple[int, str], tuple[RunKey, list[str], bool]] = {}
             for statement in node.statements:
                 for row in statement.rows:
                     for hole in row.holes:
                         at = (hole.line or statement.line, hole.expression)
                         if at not in read:
                             ended: list[object] = []
-                            key = self._hole_key(node.owner, file, func, *at, literals=ended)
-                            read[at] = (key, _literal_class(key, ended))
+                            listing: list[str] = []
+                            key = self._hole_key(node.owner, file, func, *at, literals=ended, listed=listing)
+                            read[at] = (key, _literal_class(key, ended), bool(listing))
                         hole.columns = list(read[at][0].columns)
                         hole.stops = list(read[at][0].stops)
                         hole.literals = list(read[at][1])
                         hole.made = list(read[at][0].made)
-                        hole.listed = bool(hole.columns) and self._hole_listed(
-                            file, func, *at
+                        # A list an IN list is filled with, or with its elements (reassignShare's ``jedi_task_ids``),
+                        # or one the function makes and appends to.
+                        hole.listed = bool(hole.columns) and (
+                            read[at][2] or self._hole_listed(file, func, *at)
                         )
                         aggregates = {
                             stop.aggregate.model_dump_json(): stop.aggregate
@@ -879,6 +885,7 @@ class _Reader:
         line: int,
         expression: str,
         literals: Optional[list[object]] = None,
+        listed: Optional[list[str]] = None,
     ) -> RunKey:
         """:meth:`_key` of the expression spelled *expression* in a statement of *func* starting at *line*."""
         for site in walk(func):
@@ -892,7 +899,7 @@ class _Reader:
                     None,
                 )
                 if found is not None:
-                    return self._key(found, file, func, HOLE_STATES, literals)
+                    return self._key(found, file, func, HOLE_STATES, literals, listed)
         stop = KeyStop(
             kind="not_found",
             name=expression,
