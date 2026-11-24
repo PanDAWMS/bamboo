@@ -1493,11 +1493,26 @@ class _Reader:
                 if level == 0 and owner == arm.owner
                 else []
             )
+            # The bindings making a new object (each callee a class's ``__init__``, as the reach row says):
+            # resetDefinedJob's ``job = JobSpec()`` on the side of its count test saying the UPDATE changed a row.
+            built = (
+                frozenset(
+                    id(statement)
+                    for one in row.bindings
+                    if one.how == BIND_RESULT
+                    and one.to
+                    and all(callee.rsplit(".", 1)[-1] == "__init__" for callee in one.to)
+                    and (statement := mustprints._statement_at(func, one.line)) is not None
+                )
+                if landed and after
+                else frozenset()
+            )
             taken_if_landed = taken or bool(
                 landed
                 and after
                 and all(
-                    self._after(func, one, site) and _runs_on_every_way(func, one, site, landed) for one in landed
+                    self._after(func, one, site) and _runs_on_every_way(func, one, site, landed, built)
+                    for one in landed
                 )
             )
             writing = [self._call_writes(func, call, line) for call in through]
@@ -3598,13 +3613,28 @@ def _in_block(node: ast.AST, block: Sequence[ast.stmt]) -> bool:
     return any(node is one or _under(node, one) for one in block)
 
 
-def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt) -> bool:
+def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = False) -> bool:
     """Whether every way of the pass from *first* passes *then*: before the turn of a loop holding both ends
-    (:func:`flow.passes_after`); else before the function ends, by a ``return``, a ``raise`` or its end -- killJob's
-    arm in a turn of its table loop reaches the ``if updatedFlag:`` after the loop by its ``break``."""
-    if any(_under(then, loop) for loop in flow.loops_around(first)):
+    (:func:`flow.passes_after` where the innermost loop around *first* is one; else one turn of each loop holding both,
+    those around *first* alone going round as often as they may); else before the function ends, by a ``return``, a
+    ``raise`` or its end -- killJob's
+    arm in a turn of its table loop reaches the ``if updatedFlag:`` after the loop by its ``break``.  *standing*:
+    the ways on which *first*'s write stands -- not one ending in a ``raise`` a handler of the function rolls back
+    (:func:`transactions.rolled_back_raises`)."""
+    loops = flow.loops_around(first)
+    undone = transactions.rolled_back_raises(func) if standing else frozenset()
+    ends = [
+        node for node in C.own_nodes(func) if isinstance(node, (ast.Return, ast.Raise)) and id(node) not in undone
+    ]
+    if loops and (then is loops[0] or _under(then, loops[0])):
         return _passes(flow.passes_after, first, then)
-    ends = [node for node in C.own_nodes(func) if isinstance(node, (ast.Return, ast.Raise))]
+    holding = flow.turn_loops(first, then)
+    if holding:
+        # *first* in a loop that does not hold *then* (keepJob's file loop, inside the retry loop holding its ``if
+        # updatedFlag:``): one turn of each loop holding both, the inner ones round as often as they go.
+        if any(reaching_each(ends, [first], [then], entered=[first], once=holding, raised=())):
+            return False
+        return not reaching_end(func, [first], [then], entered=[first], once=holding, raised=())
     if any(reaching_each(ends, [first], [then], entered=[first], raised=())):
         return False
     return not reaching_end(func, [first], [then], entered=[first], raised=())
@@ -3644,13 +3674,19 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
 
 
 def _runs_on_every_way(
-    func: ast.AST, point: ast.stmt, call: ast.stmt, landed: Sequence[ast.stmt] = ()
+    func: ast.AST,
+    point: ast.stmt,
+    call: ast.stmt,
+    landed: Sequence[ast.stmt] = (),
+    built: frozenset[int] = frozenset(),
 ) -> bool:
     """Whether every way of the pass from *point* runs *call* (:func:`_every_way`), an ``if`` holding *call* that
     the literals every way from *point* binds decide toward it (:func:`_decided_from`) skipping nothing: the way is
     read to the outermost such ``if``, and from each one's arm to what it holds.  With *landed*, the statements the
     arm hands its value to, an ``if`` testing one's row count holds *call* on the side saying it changed a row
-    (:func:`_changed_side`): every way where the arm's write landed."""
+    (:func:`_changed_side`), and so does one whose test what the ways from that side bind decide toward *call*
+    (:func:`_landed_decides`; *built*, the bindings making a new object): every way where the arm's write landed
+    and stands (a ``raise`` a handler rolls back ends none)."""
     target: ast.stmt = call
     inner: list[tuple[list[ast.stmt], ast.stmt]] = []
     for node in pathcond.ancestors(call):
@@ -3658,13 +3694,18 @@ def _runs_on_every_way(
             break
         arm = node.body if _in_block(target, node.body) else node.orelse
         on_body = arm is node.body
-        if _decided_from(func, point, node) is not on_body and not _changed_side(func, node, on_body, landed):
+        if (
+            _decided_from(func, point, node) is not on_body
+            and not _changed_side(func, node, on_body, landed)
+            and not _landed_decides(func, node, on_body, landed, built)
+        ):
             break
         inner.append((arm, target))
         target = node
-    if not _every_way(func, point, target):
+    standing = bool(landed)
+    if not _every_way(func, point, target, standing):
         return False
-    return all(arm[0] is held or _every_way(func, arm[0], held) for arm, held in inner)
+    return all(arm[0] is held or _every_way(func, arm[0], held, standing) for arm, held in inner)
 
 
 def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt]) -> bool:
@@ -3676,6 +3717,46 @@ def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[a
             if node is test:
                 return (body if on_body else other) in (ROWS_SOME, ROWS_ONE)
     return False
+
+
+def _landed_decides(
+    func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt], built: frozenset[int]
+) -> bool:
+    """Whether, on every way from each side of a row-count test of *landed* saying the statement changed a row
+    (:func:`rowcounts.tests_of`) -- or from the statement itself where nothing tests its count --, the names *test*
+    reads hold values deciding it toward its body (*on_body*) or its
+    ``else`` -- each walked from the side's first statement to the head of a loop holding both, one turn
+    (:func:`pathcond.flag_values`, a binding in *built* holding a new object).  activateJob's ``if updatedFlag:``, the flag set to ``True`` on the side of ``if n == 0:``
+    that changed a row; resetDefinedJob's ``if job is not None:``, ``job = None`` before it and ``job = JobSpec()`` on
+    that side (its other way raises)."""
+    names = sorted({one.id for one in walk(test.test) if isinstance(one, ast.Name)})
+    if not names or not landed:
+        return False
+    # Each count test's side saying the statement changed a row; a statement nothing tests the count of lands where it
+    # runs (activateJob's INSERT, run only on the side of the DELETE's test that moved the row): walked from itself.
+    starts: list[ast.stmt] = []
+    for statement in landed:
+        sides = [
+            arm[0]
+            for node, body, other in rowcounts.tests_of(func, statement)
+            for arm, side in ((node.body, body), (node.orelse, other))
+            if arm and side in (ROWS_SOME, ROWS_ONE)
+        ]
+        starts += sides or [statement]
+    if not starts:
+        return False
+    for start in starts:
+        # One turn of a loop holding both (activateJob's retry loop resets the flag at its top, and a later turn may
+        # reach the test by the side that changed nothing): the walk stops at that loop's head, as _every_way reads
+        # one turn.
+        stops = [loop for loop in flow.loops_around(start) if _under(test, loop)]
+        state = pathcond.flag_values(func, start, {}, stops=stops, tracked=names, built=built).get(id(test.test))
+        if state is None:
+            return False
+        held = {name: value for name, value in state.items() if name in names and value is not pathcond.FLAG_UNKNOWN}
+        if len(held) != len(names) or pathcond.decided(test.test, held) is not on_body:
+            return False
+    return True
 
 
 #: The configuration objects PanDA reads its settings off; a test reading nothing else is a premise of a reading,
@@ -3989,14 +4070,18 @@ def _saves(func: ast.AST, arm: Optional[ast.stmt], paths: Iterable[str]) -> set[
                 arm is not None and (statement is arm or not pathcond.leads_to(arm, statement))
             ):
                 continue
-            # The call's text and binds, and the values of the bindings of the names they read that reach the call.
+            # The call's text and binds, and the values of the bindings of the names they read that reach the call:
+            # held there (:func:`pathcond.held_at`), not any one that may run before it -- activateJob's retry loop
+            # binds ``varMap = job.valuesMap(onlyChanged=True)`` in one turn and ``varMap = {}`` before the next
+            # turn's SELECT of the job's files, which writes nothing.
             parts: list[ast.expr] = list(call.args[:2])
             for part in list(parts):
                 for name in (node for node in ast.walk(part) if isinstance(node, ast.Name)):
+                    held = {id(site) for site in pathcond.held_at(func, name.id, statement).sites}
                     parts.extend(
                         one.value
                         for one in pathcond.bindings(func, name.id)
-                        if one.value is not None and not one.nested and pathcond.leads_to(one.site, statement)
+                        if one.value is not None and not one.nested and id(one.site) in held
                     )
             if any(
                 isinstance(node, ast.Call) and ast.unparse(node.func) in writing for part in parts for node in ast.walk(part)

@@ -152,6 +152,44 @@ def lock_of(text: str) -> tuple[str, list[str], str, Optional[int]]:
     return "select", tables, LOCK_WAIT, int(seconds.group(1)) if seconds else None
 
 
+#: The handler types catching every exception a ``raise`` of the function's own may throw.
+_CATCH_ALL = frozenset({"Exception", "BaseException"})
+
+
+def rolled_back_raises(func: ast.AST) -> frozenset[int]:
+    """The ``id`` of each ``raise`` of *func*'s own whose exception the innermost ``try`` holding it in its body
+    catches with a handler catching every exception -- its first handler -- that rolls the transaction back and
+    commits nothing, nor does the ``try``'s ``finally``: a way ending there leaves no write of the transaction
+    standing.  resetDefinedJob's ``raise RuntimeError("Not found for SELECT")`` after its UPDATE, caught by ``except
+    Exception:`` running ``self._rollback()``."""
+    _begins, commits, rollbacks = _ends_of(func)
+    found: set[int] = set()
+    for node in walk(func):
+        if not isinstance(node, ast.Raise) or pathcond.enclosing_function(node) is not func:
+            continue
+        child: ast.AST = node
+        holder: Optional[ast.Try] = None
+        for up in pathcond.ancestors(node):
+            if up is func:
+                break
+            if isinstance(up, ast.Try) and any(one is child for one in up.body):
+                holder = up
+                break
+            child = up
+        if holder is None or not holder.handlers:
+            continue
+        first = holder.handlers[0]
+        if first.type is not None and not (isinstance(first.type, ast.Name) and first.type.id in _CATCH_ALL):
+            continue
+        handled = {id(one) for one in walk(first)}
+        closing = {id(one) for part in holder.finalbody for one in walk(part)}
+        if any(id(one) in handled for one in rollbacks) and not any(
+            id(one) in handled or id(one) in closing for one in commits
+        ):
+            found.add(id(node))
+    return frozenset(found)
+
+
 def _ends_of(func: ast.AST) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt]]:
     """The statements of *func*'s own body calling ``begin()`` on a connection, a commit, and a rollback."""
     begins: list[ast.stmt] = []

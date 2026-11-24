@@ -846,8 +846,12 @@ class HistoryPair(BaseModel):
             "(:mod:`~bamboo.codemap.panda.rowcounts`) skipping nothing on the side saying it changed a row.  "
             "``kickExhaustedTasks_JEDI``'s arms and their ``record_task_status_change`` at 1989, under ``if nRow > "
             "0:`` after 1983's ``UPDATE``: not taken, taken where the ``UPDATE`` landed -- the status binds in the "
-            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  The same "
-            "as *taken* above level 0 and for an arm handing its value to no statement of its own function."
+            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  An ``if`` "
+            "whose test what the ways from that side bind decide toward the call holds it there too: activateJob's "
+            "``if updatedFlag:``, the flag set on the side saying the row changed; resetDefinedJob's ``if job is not "
+            "None:``, ``job = JobSpec()`` on that side -- a ``raise`` there that a handler of the function rolls "
+            "back ends no way the write stands on.  The same as *taken* above level 0 and for an arm handing its "
+            "value to no statement of its own function."
         ),
     )
     writes_taken: bool = Field(

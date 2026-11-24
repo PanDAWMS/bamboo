@@ -65,6 +65,16 @@ SPEC = """\
 class JobSpec:
     _attributes = ("PandaID", "jobStatus")
 
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            attr = self._attributes[i]
+            val = values[i]
+            object.__setattr__(self, attr, val)
+
     def set_failed(self):
         self.jobStatus = "failed"
 
@@ -202,6 +212,315 @@ class DBProxy:
         nRow = self.cur.rowcount
         if nRow > 0:
             self.note_change(panda_id, "holding")  # TK_H7
+
+    def activate(self, panda_id):
+        for iTry in range(3):
+            updatedFlag = False
+            try:
+                sqlJ = "UPDATE ATLAS_PANDA.jobsDefined4 SET jobStatus=:newStatus WHERE PandaID=:PandaID AND jobStatus=:oldStatus"
+                varMap = {}
+                varMap[":PandaID"] = panda_id
+                varMap[":oldStatus"] = "assigned"
+                varMap[":newStatus"] = "activated"  # TK_ARM_BJ1
+                self.cur.execute(sqlJ, varMap)
+                n = self.cur.rowcount
+                if n == 0:
+                    pass
+                else:
+                    updatedFlag = True
+                if updatedFlag:
+                    self.note_change(panda_id, "activated")  # TK_H_BJ1
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                return True
+            except Exception:
+                self._rollback()
+                if iTry + 1 < 3:
+                    continue
+                return False
+
+    def activate_moved(self, job: JobSpec, allOK):
+        for iTry in range(3):
+            updatedFlag = False
+            try:
+                if allOK:
+                    job.jobStatus = "activated"  # TK_ARM_BJ3
+                    sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus1"
+                    varMap = {}
+                    varMap[":PandaID"] = job.PandaID
+                    varMap[":oldJobStatus1"] = "assigned"
+                    self.cur.execute(sql1, varMap)
+                    n = self.cur.rowcount
+                    if n == 0:
+                        pass
+                    else:
+                        sql2 = f"INSERT INTO ATLAS_PANDA.jobsActive4 ({JobSpec.columnNames()}) {JobSpec.bindValuesExpression()}"
+                        self.cur.execute(sql2, job.valuesMap())
+                        updatedFlag = True
+                else:
+                    sqlJ = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} " + "WHERE PandaID=:PandaID"
+                    varMap = job.valuesMap(onlyChanged=True)
+                    varMap[":PandaID"] = job.PandaID
+                    self.cur.execute(sqlJ, varMap)
+                    n = self.cur.rowcount
+                    if n == 0:
+                        pass
+                    else:
+                        updatedFlag = True
+                if updatedFlag:
+                    self.note_change(job.PandaID, job.jobStatus)  # TK_H_BJ3
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                return True
+            except Exception:
+                self._rollback()
+                if iTry + 1 < 3:
+                    continue
+                return False
+
+    def keepJob(self, job: JobSpec) -> bool:
+        comment = " /* DBProxy.keepJob */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={job.PandaID}")
+        tmp_log.debug("start")
+        # set status
+        job.jobStatus = "waiting"  # TK_ARM_BJ5
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) AND commandToPilot IS NULL"
+        # time information
+        job.modificationTime = naive_utcnow()
+        job.stateChangeTime = job.modificationTime
+        nTry = 3
+        for iTry in range(nTry):
+            # reset for each attempt since a failed attempt is rolled back
+            updatedFlag = False
+            try:
+                # begin transaction
+                self.conn.begin()
+                # update
+                varMap = job.valuesMap(onlyChanged=True)
+                varMap[":PandaID"] = job.PandaID
+                varMap[":oldJobStatus1"] = "assigned"
+                varMap[":oldJobStatus2"] = "defined"
+                self.cur.execute(sql1 + comment, varMap)
+                n = self.cur.rowcount
+                if n == 0:
+                    # already killed
+                    tmp_log.debug("Not found")
+                else:
+                    # update files
+                    for file in job.Files:
+                        sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()}" + "WHERE row_ID=:row_ID"
+                        varMap = file.valuesMap(onlyChanged=True)
+                        if varMap != {}:
+                            varMap[":row_ID"] = file.row_ID
+                            self.cur.execute(sqlF + comment, varMap)
+                    # update parameters
+                    sqlJob = "UPDATE ATLAS_PANDA.jobParamsTable SET jobParameters=:param WHERE PandaID=:PandaID"
+                    varMap = {}
+                    varMap[":PandaID"] = job.PandaID
+                    varMap[":param"] = job.jobParameters
+                    self.cur.execute(sqlJob + comment, varMap)
+                    updatedFlag = True
+                # record status change in the same transaction as the update
+                if updatedFlag:
+                    self.note_change(job.PandaID, job.jobStatus)  # TK_H_BJ5
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                # push status change after the commit
+                try:
+                    if updatedFlag:
+                        self.push_job_status_message(job, job.PandaID, job.jobStatus)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                except Exception:
+                    tmp_log.error("push_job_status_message in keepJob")
+                return True
+            except Exception:
+                # roll back
+                self._rollback()
+                if iTry + 1 < nTry:
+                    tmp_log.debug(f"retry : {iTry}")
+                    time.sleep(random.randint(10, 20))
+                    continue
+                # dump error
+                self.dump_error_message(tmp_log)
+                return False
+        # the retry above only continues while another attempt is left, so the last one
+        # returns and this is not reached
+        raise RuntimeError("keepJob reached the end of its retry loop without a result")
+
+    # reset job in jobsActive
+
+    def activateJob(self, job: JobSpec) -> bool:
+        comment = " /* DBProxy.activateJob */"
+        if job is None:
+            tmp_id = None
+        else:
+            tmp_id = job.PandaID
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={tmp_id}")
+        if job is None:
+            tmp_log.debug("skip job=None")
+            return True
+        tmp_log.debug("start")
+        sql0 = "SELECT row_ID FROM ATLAS_PANDA.filesTable4 WHERE PandaID=:PandaID AND type=:type AND NOT status IN (:status1,:status2) "
+        sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 "
+        sql1 += "WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) AND commandToPilot IS NULL"
+        sql2 = f"INSERT INTO ATLAS_PANDA.jobsActive4 ({JobSpec.columnNames()}) "
+        sql2 += JobSpec.bindValuesExpression()
+        # host and time information
+        job.modificationTime = naive_utcnow()
+        # set stateChangeTime for defined->activated but not for assigned->activated
+        if job.jobStatus in ["defined"]:
+            job.stateChangeTime = job.modificationTime
+        nTry = 3
+        to_push = False
+        for iTry in range(nTry):
+            # reset for each attempt since a failed attempt is rolled back
+            updatedFlag = False
+            try:
+                # check if all files are ready
+                allOK = True
+                for file in job.Files:
+                    if file.type == "input" and file.status not in ["ready", "cached"]:
+                        allOK = False
+                        break
+                # begin transaction
+                self.conn.begin()
+                # check all inputs are ready
+                varMap: dict[str, Any] = {}
+                varMap[":type"] = "input"
+                varMap[":status1"] = "ready"
+                varMap[":status2"] = "cached"
+                varMap[":PandaID"] = job.PandaID
+                self.cur.arraysize = 100
+                self.cur.execute(sql0 + comment, varMap)
+                res = self.cur.fetchall()
+                if len(res) == 0 or allOK:
+                    # check resource share
+                    job.jobStatus = "activated"  # TK_ARM_BJ6
+
+                    # delete
+                    varMap = {}
+                    varMap[":PandaID"] = job.PandaID
+                    varMap[":oldJobStatus1"] = "assigned"
+                    varMap[":oldJobStatus2"] = "defined"
+                    self.cur.execute(sql1 + comment, varMap)
+                    n = self.cur.rowcount
+                    if n == 0:
+                        # already killed or activated
+                        tmp_log.debug("Job not found to activate")
+                    else:
+                        # insert
+                        self.cur.execute(sql2 + comment, job.valuesMap())
+                        # update files
+                        for file in job.Files:
+                            sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()}" + "WHERE row_ID=:row_ID"
+                            varMap = file.valuesMap(onlyChanged=True)
+                            if varMap != {}:
+                                varMap[":row_ID"] = file.row_ID
+                                tmp_log.debug(sqlF + comment + str(varMap))
+                                self.cur.execute(sqlF + comment, varMap)
+                        # job parameters
+                        sqlJob = "UPDATE ATLAS_PANDA.jobParamsTable SET jobParameters=:param WHERE PandaID=:PandaID"
+                        varMap = {}
+                        varMap[":PandaID"] = job.PandaID
+                        varMap[":param"] = job.jobParameters
+                        self.cur.execute(sqlJob + comment, varMap)
+                        updatedFlag = True
+                        to_push = job.is_push_job()
+                else:
+                    # update job
+                    sqlJ = (
+                        f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+                    ) + "WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+                    varMap = job.valuesMap(onlyChanged=True)
+                    varMap[":PandaID"] = job.PandaID
+                    varMap[":oldJobStatus1"] = "assigned"
+                    varMap[":oldJobStatus2"] = "defined"
+                    tmp_log.debug(sqlJ + comment + str(varMap))
+                    self.cur.execute(sqlJ + comment, varMap)
+                    n = self.cur.rowcount
+                    if n == 0:
+                        # already killed or activated
+                        tmp_log.debug("Job not found to update")
+                    else:
+                        # update files
+                        for file in job.Files:
+                            sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()}" + "WHERE row_ID=:row_ID"
+                            varMap = file.valuesMap(onlyChanged=True)
+                            if varMap != {}:
+                                varMap[":row_ID"] = file.row_ID
+                                tmp_log.debug(sqlF + comment + str(varMap))
+                                self.cur.execute(sqlF + comment, varMap)
+                        # job parameters
+                        sqlJob = "UPDATE ATLAS_PANDA.jobParamsTable SET jobParameters=:param WHERE PandaID=:PandaID"
+                        varMap = {}
+                        varMap[":PandaID"] = job.PandaID
+                        varMap[":param"] = job.jobParameters
+                        self.cur.execute(sqlJob + comment, varMap)
+                        updatedFlag = True
+                # record status change in the same transaction as the move or update
+                if updatedFlag:
+                    self.note_change(job.PandaID, job.jobStatus)  # TK_H_BJ6
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                self.push_job_status_message(job, job.PandaID, job.jobStatus)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                # push job
+                if to_push:
+                    mb_proxy_queue = self.get_mb_proxy("panda_pilot_queue")
+                    mb_proxy_topic = self.get_mb_proxy("panda_pilot_topic")
+                    if mb_proxy_queue and mb_proxy_topic:
+                        tmp_log.debug("push job")
+                        srv_msg_utils.send_job_message(mb_proxy_queue, mb_proxy_topic, job.jediTaskID, job.PandaID)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    else:
+                        tmp_log.debug("message queue/topic not configured")
+                tmp_log.debug("done")
+                return True
+            except Exception:
+                # roll back
+                self._rollback()
+                if iTry + 1 < nTry:
+                    tmp_log.debug(f"retry: {iTry}")
+                    time.sleep(random.randint(10, 20))
+                    continue
+                self.dump_error_message(tmp_log)
+                return False
+        # the retry above only continues while another attempt is left, so the last one
+        # returns and this is not reached
+        raise RuntimeError("activateJob reached the end of its retry loop without a result")
+
+    # send job to jobsWaiting
+
+    def reset_defined(self, panda_id):
+        try:
+            sql1 = "UPDATE ATLAS_PANDA.jobsDefined4 SET jobStatus=:newStatus WHERE PandaID=:PandaID AND jobStatus=:oldStatus"
+            varMap = {}
+            varMap[":PandaID"] = panda_id
+            varMap[":oldStatus"] = "assigned"
+            varMap[":newStatus"] = "defined"  # TK_ARM_BJ2
+            self.cur.execute(sql1, varMap)
+            retU = self.cur.rowcount
+            job = None
+            if retU == 0:
+                pass
+            else:
+                sql2 = "SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
+                varMap = {}
+                varMap[":PandaID"] = panda_id
+                self.cur.execute(sql2, varMap)
+                res = self.cur.fetchone()
+                if res is None:
+                    raise RuntimeError("Not found for SELECT")
+                job = JobSpec()
+                job.pack(res)
+            if job is not None:
+                self.note_change(job.PandaID, job.jobStatus)  # TK_H_BJ2
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            return job
+        except Exception:
+            self._rollback()
+            return None
 
     def kick_all(self, panda_ids):
         sql = "UPDATE ATLAS_PANDA.jobsActive4 "
@@ -742,6 +1061,51 @@ def test_a_pair_under_a_test_of_its_arm_s_statement_s_row_count_is_taken_where_t
     fragment = _proxy(tmp_path, ("DBProxy.kick", "TK_ARM6"))
     (pair,) = _branch(fragment, "TK_ARM6").history or []
     assert (pair.call, pair.taken, pair.taken_if_landed, pair.writes_taken) == (_line(PROXY, "TK_H7"), False, True, True)
+
+
+def test_a_pair_under_a_flag_or_a_value_set_where_the_row_changed_is_taken_where_the_write_landed(
+    tmp_path: Path,
+) -> None:
+    """BJ-1, activateJob's and keepJob's shape (pin s, job_standalone_module 136 / 211): the history call under ``if
+    updatedFlag:``, the flag set only on the side of ``if n == 0:`` saying the UPDATE changed a row, in a retry loop
+    resetting the flag at its top whose handler rolls back and goes on to the next turn; resetDefinedJob's
+    (452): under ``if job is not None:``, ``job = None`` before and ``job = JobSpec()`` only on that side, whose other
+    way raises.  Not taken, but taken where the UPDATE landed."""
+    fragment = _proxy(
+        tmp_path,
+        ("DBProxy.activate", "TK_ARM_BJ1"),
+        ("DBProxy.reset_defined", "TK_ARM_BJ2"),
+        ("DBProxy.activate_moved", "TK_ARM_BJ3"),
+    )
+    (flagged,) = _branch(fragment, "TK_ARM_BJ1").history or []
+    assert (flagged.call, flagged.taken, flagged.taken_if_landed) == (_line(PROXY, "TK_H_BJ1"), False, True)
+    # activateJob's moving branch: the INSERT the arm hands its value to runs only on the side of the DELETE's count
+    # test that moved the row, and nothing tests the INSERT's own count: read from the INSERT itself.
+    (moved,) = _branch(fragment, "TK_ARM_BJ3").history or []
+    assert (moved.call, moved.taken, moved.taken_if_landed) == (_line(PROXY, "TK_H_BJ3"), False, True)
+    (made,) = _branch(fragment, "TK_ARM_BJ2").history or []
+    assert (made.call, made.taken, made.taken_if_landed) == (_line(PROXY, "TK_H_BJ2"), False, True)
+
+
+def test_keep_job_s_pair_is_taken_where_its_update_landed_through_its_file_loop(tmp_path: Path) -> None:
+    """BJ-1, keepJob as pin s writes it (job_standalone_module 165-233): the arm hands its object to the UPDATE, to
+    the files' UPDATE in a loop over job.Files on the changed side, and to the job parameters' UPDATE, the flag set
+    after them, the history call under ``if updatedFlag:`` in the retry loop.  From the files' UPDATE every way passes
+    the test within the retry loop's turn, its own loop going round as often as it may."""
+    fragment = _proxy(tmp_path, ("DBProxy.keepJob", "TK_ARM_BJ5"))
+    (pair,) = _branch(fragment, "TK_ARM_BJ5").history or []
+    assert (pair.call, pair.taken, pair.taken_if_landed) == (_line(PROXY, "TK_H_BJ5"), False, True)
+
+
+def test_activate_job_s_pair_is_taken_where_its_save_landed_not_after_its_files_select(tmp_path: Path) -> None:
+    """BJ-1, activateJob as pin s writes it (job_standalone_module 26-163): the retry loop's SELECT of the job's files
+    runs with ``varMap`` bound to ``{}`` just before it; ``varMap = job.valuesMap(onlyChanged=True)`` of an earlier
+    turn's update does not reach it, so it is not a save of the job's row.  From the saves -- the INSERT under the
+    DELETE's count test, the UPDATE under its own, the files' UPDATEs in their loops -- every way runs the history
+    call under ``if updatedFlag:``."""
+    fragment = _proxy(tmp_path, ("DBProxy.activateJob", "TK_ARM_BJ6"))
+    (pair,) = _branch(fragment, "TK_ARM_BJ6").history or []
+    assert (pair.call, pair.taken, pair.taken_if_landed) == (_line(PROXY, "TK_H_BJ6"), False, True)
 
 
 def test_an_object_arm_s_pair_is_taken_where_the_save_of_its_row_landed(tmp_path: Path) -> None:

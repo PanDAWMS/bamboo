@@ -2598,6 +2598,42 @@ def test_a_test_naming_no_row_on_a_column_the_statement_does_not_write_is_a_filt
     assert branch.row_filter == ["lockedBy IS NULL", "oldStatus<>paused"]
 
 
+def test_a_key_term_the_function_fills_with_its_own_value_is_a_filter_too():
+    """BJ-3, updateJobStatus 283 on pin s: ``sqlIF`` writes ``modificationTime`` where ``jediTaskID=:jediTaskID AND
+    eventService=:eventService AND jobStatus=:jobStatus``, its varMap a display filling ``:jobStatus`` with
+    ``'waiting'``.  The status names no row: a filter, settled, as a negated term is; ``jediTaskID``, filled by the
+    function's parameter, stays a key alone, and so does a constant on a column of the table's key."""
+    source = (
+        "class M:\n"
+        "    def f(self, jediTaskID, flag):\n"
+        "        sqlIF = ('UPDATE ATLAS_PANDA.jobsDefined4 SET modificationTime=CURRENT_DATE '\n"
+        "                 'WHERE jediTaskID=:jediTaskID AND eventService=:eventService AND jobStatus=:jobStatus ')\n"
+        "        varMap = {':jediTaskID': jediTaskID, ':eventService': flag, ':jobStatus': 'waiting'}\n"
+        "        self.cur.execute(sqlIF + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches]
+
+    assert branch.row_precondition == []
+    assert branch.row_filter == ["jobStatus=waiting"]
+
+    # updateJobStatus 386: siteData's key is (site, hours, flag) -- ``hours=:hours`` <- 3 picks the row, a key alone.
+    source = (
+        "class M:\n"
+        "    def f(self, computingSite):\n"
+        "        sqlLS = 'UPDATE ATLAS_PANDAMETA.siteData SET lastStart=CURRENT_DATE WHERE site=:site AND hours=:hours "
+        "AND flag IN (:flag1,:flag2) '\n"
+        "        varMap = {':site': computingSite, ':hours': 3, ':flag1': 'production', ':flag2': 'analysis'}\n"
+        "        self.cur.execute(sqlLS + comment, varMap)\n"
+    )
+    with sqltext.with_schema(None, {"sitedata": frozenset({"site", "hours", "flag"})}, {}):
+        _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches]
+
+    # The IN list stays the filter it was before; the key's constant is not one.
+    assert branch.row_filter == ["flag IN (analysis,production)"]
+
+
 def test_a_guard_testing_two_written_columns_is_one_term():
     """``request_lock`` takes the lock where nobody holds it or the holder's time is up -- ``(locked_by IS NULL OR
     locked_by=:locked_by OR lock_time < :min_lock_time)`` -- and the statement files that one test under each

@@ -1541,11 +1541,28 @@ def extract(
                     # filed under both.
                     terms = sorted(set(statement.preconditions.values()))
                     # The tests naming no row on columns it does not write, settled as the preconditions are; one
-                    # whose bind stays keeps it, as a precondition does, with no stop: it is no race to settle.
+                    # whose bind stays keeps it, as a precondition does, with no stop: it is no race to settle.  A key
+                    # term whose bind the function fills with values of its own names no row either -- updateJobStatus
+                    # 283's sqlIF, ``jobStatus=:jobStatus`` <- 'waiting' --: a filter too, settled; one filled from a
+                    # row, a parameter or a call stays a key alone, and so does one on a column of the table's
+                    # identity (:func:`sqltext.table_identity`: siteData's ``hours=:hours`` <- 3 picks a row).
                     filters = sorted(
                         {
                             sql.settled_precondition(term, func, run.varmap, run.window, guard_settle, at=run)[0]
                             for term in statement.filters.values()
+                        }
+                        | {
+                            settled
+                            for column, bind in statement.keys.items()
+                            if bind.startswith(":")
+                            and column not in statement.columns
+                            and column.lower() not in sqltext.table_identity(statement.table.rpartition(".")[2])
+                            for settled, done in [
+                                sql.settled_precondition(
+                                    f"{column}={bind}", func, run.varmap, run.window, guard_settle, at=run
+                                )
+                            ]
+                            if done
                         }
                     )
                     preconditions = []

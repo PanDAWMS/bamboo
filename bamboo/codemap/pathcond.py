@@ -3290,6 +3290,16 @@ def enclosing_class(node: ast.AST) -> Optional[str]:
 
 #: A name's value :func:`flag_values` does not know.
 FLAG_UNKNOWN: object = object()
+
+
+class _Built:
+    """A new object: what a name holds where :func:`flag_values` is told its binding makes one -- not ``None``,
+    true, and nothing more."""
+
+
+#: What a name holds after a binding :func:`flag_values` is told makes a new object (resetDefinedJob's ``job =
+#: JobSpec()``): ``job is not None`` is true there.
+FLAG_BUILT: object = _Built()
 #: How many states :func:`flag_values` keeps apart at one statement before it joins them.
 _FLAG_STATES = 32
 _FLAG_RAISED = ("raised", None)
@@ -3428,21 +3438,26 @@ def flag_values(
     values: dict[str, object],
     known: Optional[dict[str, object]] = None,
     stops: Sequence[ast.AST] = (),
+    tracked: Sequence[str] = (),
+    built: frozenset[int] = frozenset(),
 ) -> dict[int, dict[str, object]]:
     """Each test of *func* a walk from *start* reaches, by the ``id`` of the test, with what the names of *values*
-    and *func*'s flags (:func:`flags_of`) hold there, joined over every way in (:data:`FLAG_UNKNOWN` where they
-    differ or it is not known).
+    and *tracked* and *func*'s flags (:func:`flags_of`) hold there, joined over every way in (:data:`FLAG_UNKNOWN`
+    where they differ or it is not known).
 
     The names of *values* start with their values -- what holds once *start* ran: a run that raised in *start*
-    is none of the walk's --, each flag with the literal its bindings reaching *start* agree on.  An ``=`` of a flag
-    to its literal sets it; any other binding of one of the names makes it unknown.  A test decided by the state and
+    is none of the walk's --, each flag and each of *tracked* with what its bindings reaching *start* agree on.  An
+    ``=`` of a flag or of one of *tracked* to a literal sets it to the literal, a binding whose statement's ``id`` is
+    in *built* (one making a new object: resetDefinedJob's ``job = JobSpec()``) to :data:`FLAG_BUILT`; any other
+    binding of one of the names makes it unknown.  A test decided by the state and
     *known* (constants by their texts, as :func:`ruled_out_on` reads them) walks its arm alone, another both.  A loop
     is walked to a fixpoint; each statement of a ``try`` body may go to its handlers; ``return`` and ``raise`` end a
     way, and so do *start* reached again and *stops* -- what binds again the value the walk is asked for.  Ways are
     kept apart up to :data:`_FLAG_STATES` at a statement, then joined: a test decided in each way but not in their
     join is still decided."""
     flags = flags_of(func)
-    names = set(values) | set(flags)
+    followed = set(flags) | set(tracked)
+    names = set(values) | followed
     binders: dict[int, set[str]] = {}
     for name in names:
         for one in bindings(func, name):
@@ -3466,14 +3481,21 @@ def flag_values(
             else None
         )
         for name in bound:
-            out[name] = literal.value if literal is not None and name in flags else FLAG_UNKNOWN
+            if name not in followed:
+                out[name] = FLAG_UNKNOWN
+            elif literal is not None:
+                out[name] = literal.value
+            else:
+                out[name] = FLAG_BUILT if id(node) in built else FLAG_UNKNOWN
         return out
 
     state: dict[str, object] = dict.fromkeys(names, FLAG_UNKNOWN)
-    for name in flags:
+    for name in followed:
         reaching = {
             ("literal", site.value.value)
             if isinstance(site, (ast.Assign, ast.AnnAssign)) and isinstance(site.value, ast.Constant)
+            else ("built", None)
+            if id(site) in built
             else ("other", id(site))
             for site in held_at(func, name, start).sites  # type: ignore[arg-type]
         }
@@ -3481,6 +3503,8 @@ def flag_values(
             kind, value = next(iter(reaching))
             if kind == "literal":
                 state[name] = value
+            elif kind == "built":
+                state[name] = FLAG_BUILT
     state.update(values)
     graph = _FlagGraph(func)
     arrived: dict[int, list[dict[str, object]]] = {}
