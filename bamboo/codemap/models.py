@@ -9802,7 +9802,13 @@ class ReachCall(BaseModel):
             "Empty in a dump built before they were recorded, where :attr:`line` is one of the calls only."
         ),
     )
-    callee: str = Field(..., description="The called or handed expression, as source, cut at 80 characters.")
+    callee: str = Field(
+        ...,
+        description=(
+            "The called or handed expression, as source, cut at 80 characters; for ``sent``, the route "
+            "(``v1 job/kill``)."
+        ),
+    )
     to: str = Field(..., description="The :attr:`ReachNode.owner` it goes into.")
     how: str = Field(
         default="call",
@@ -9812,7 +9818,11 @@ class ReachCall(BaseModel):
             "as called; ``lambda``, a call in a lambda's body, taken as made "
             "by the function holding the lambda; ``setattr``, an attribute "
             "store running its object's ``__setattr__`` -- ``job.jobStatus = "
-            "'closed'`` -- or ``setattr(x, name, v)``."
+            "'closed'`` -- or ``setattr(x, name, v)``; ``sent``, a request the "
+            "corpus's HTTP client sends, running the server's handler of its "
+            "route (``Client.kill_jobs`` posting to ``job/kill`` runs "
+            "``job_api.kill``) -- the client waits for the reply, so the "
+            "handler runs within the sender's pass."
         ),
     )
     for_classes: list[str] = Field(

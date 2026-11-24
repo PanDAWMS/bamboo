@@ -32,7 +32,7 @@ from bamboo.codemap.models import (
     ParameterFrom,
     SourceModule,
 )
-from bamboo.codemap.panda import attribution, heldfrom, sql, sqltext
+from bamboo.codemap.panda import attribution, endpoints, heldfrom, sql, sqltext
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1002,6 +1002,49 @@ def test_an_endpoint_s_parameter_is_also_what_the_corpus_s_client_sends_its_rout
         (one.kind, one.name, one.sent)
         for one in record(f"{CLIENT}::kill_jobs", "code").sources
     } == {("constant", "10", False)}
+
+
+def test_a_send_of_the_corpus_s_client_is_a_way_into_its_route_s_handler(tmp_path: Path) -> None:
+    """``Client.kill_jobs`` posts to ``f"{api_url_ssl_v1}/job/kill"`` and returns the reply: the server's
+    ``job_api.kill`` runs within its pass.  No call of the corpus names the handler -- the server's routing table runs
+    it --, so copyArchive's ``main``, which kills jobs through the client, reached nothing the kill writes (walk w14,
+    W14-a's third).  The send is an edge into the handler (``sent``, its callee the route), beside the call into
+    ``HttpClient.post`` at the same line, and a closure from ``main`` goes on into the handler.  Placed once: the same
+    sends again add nothing."""
+    modules = []
+    for rel, text in SENT.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package=rel.split("/", 1)[0],
+                rel_path=rel,
+                tree=parsed[1],
+                source=textwrap.dedent(text),
+                blob_sha=blob_sha(text),
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    rows = reach.graph(calls, "m", "v", _DatabaseLeaves())
+    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 1
+    (client,) = [row for row in rows if row.owner == f"{CLIENT}::kill_jobs"]
+    send = _line(CLIENT, "P1", SENT)
+    assert [
+        (one.how, one.callee, one.to, one.lines, one.conditions)
+        for one in client.calls
+        if one.line == send
+    ] == [
+        ("call", "http_client.post", "pandaserver/api/v1/http_client.py::HttpClient.post", [send], []),
+        (reach.HOW_SENT, "v1 job/kill", f"{API}::kill", [send], []),
+    ]
+    came = reach.ReachGraph(rows).closure(["pandaserver/daemons/scripts/copyArchive.py::main"])
+    assert (f"{API}::kill", "") in came
+    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 0
 
 
 CHOSEN = {

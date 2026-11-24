@@ -173,6 +173,9 @@ HOW_SETATTR = "setattr"
 HOW_OPERATOR = "operator"
 #: How a reach edge says a ``with`` runs its manager's ``__enter__`` or ``__exit__`` (:func:`_withs_in`).
 HOW_WITH = "with"
+#: How a reach edge says a request the corpus's HTTP client sends runs the server's handler of its route
+#: (:func:`add_sent`): the client waits for the reply, so the handler runs within the sender's pass.
+HOW_SENT = "sent"
 #: The operators' dunders, whose edges the record reads: one no edge enters is run by no operation.
 OPERATOR_DUNDER_NAMES = frozenset(name for names in _OPERATORS.values() for name in names)
 
@@ -2878,6 +2881,34 @@ def graph(
             )
         )
     return nodes
+
+
+def add_sent(rows: list[ReachNode], sends: Iterable[tuple[str, int, str, str]]) -> int:
+    """Add to *rows* an edge (:data:`HOW_SENT`) for each send ``(sender, line, route, handler)``, the functions
+    spelled as :attr:`ReachNode.named_as`: the request the corpus's HTTP client sends at *line* of *sender* runs
+    *handler*, the server's function of *route* (``v1 job/kill``, the edge's callee).  ``Client.kill_jobs`` posts
+    to ``job/kill`` at 273, and ``job_api.kill`` runs, which kills the jobs through ``TaskBuffer.killJobs``.  The
+    call into the client's method stays as it is, and the edge takes its tests at the line.  A send whose sender or
+    handler is no row adds nothing.  Returns the sends placed."""
+    by_name = {row.named_as: row for row in rows}
+    placed = 0
+    for sender, line, route, handler in sends:
+        row, entered = by_name.get(sender), by_name.get(handler)
+        if row is None or entered is None:
+            continue
+        held = next((one for one in row.calls if one.how == HOW_SENT and one.to == entered.owner), None)
+        if held is None:
+            held = ReachCall(line=line, lines=[], callee=route, to=entered.owner, how=HOW_SENT)
+            row.calls.append(held)
+        if line in held.lines:
+            continue
+        placed += 1
+        held.lines = sorted({*held.lines, line})
+        tests = next((way for one in row.calls for way in one.conditions if way.line == line and one is not held), None)
+        if tests is not None:
+            held.conditions = sorted([*held.conditions, tests], key=lambda one: one.line)
+        row.calls.sort(key=lambda one: (one.line, one.to, one.how, one.for_classes))
+    return placed
 
 
 def _anchor(file: str, func: ast.AST, shas: Optional[dict[str, str]]) -> Anchor:

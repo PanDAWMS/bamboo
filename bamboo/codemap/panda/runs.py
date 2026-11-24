@@ -524,11 +524,11 @@ class _Reader:
         self._executions: dict[int, list[sql.Execution]] = {}
         self._targets: dict[str, C.Target] = {}
         self._callers: dict[str, list[C.CallSite]] = {}
-        # Plain calls only, as one pass follows them.
+        # The calls one pass follows (:func:`_in_pass`): plain calls and the client's sends.
         self.callers: dict[str, dict[str, list[int]]] = defaultdict(dict)
         for row in fragment.reach_graph:
             for call in row.calls:
-                if call.how == "call" and not call.thread:
+                if _in_pass(call):
                     lines = self.callers[call.to].setdefault(row.owner, [])
                     for line in call.lines or [call.line]:
                         if line not in lines:
@@ -990,7 +990,7 @@ class _Reader:
             row.history = []
             lines: dict[int, str] = {}
             for call in row.calls:
-                if call.how == "call" and not call.thread and call.to in self.writers:
+                if _in_pass(call) and call.to in self.writers:
                     for line in call.lines or [call.line]:
                         lines.setdefault(line, self.writers[call.to])
             if not lines or row.owner not in self.funcs:
@@ -1014,7 +1014,7 @@ class _Reader:
         for row in self.fragment.reach_graph:
             for cls in row.classes or [""]:
                 for call in row.calls:
-                    if call.how != "call" or call.thread:
+                    if not _in_pass(call):
                         continue
                     if call.for_classes and cls not in call.for_classes:
                         continue
@@ -1090,7 +1090,7 @@ class _Reader:
                         sites.append(site)
         row = self.rows.get(owner)
         for call in row.calls if row is not None else []:
-            if call.how != "call" or call.thread or (call.for_classes and cls not in call.for_classes):
+            if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
                 writes, premises = self._call_writes(func, call, line)
@@ -1159,7 +1159,7 @@ class _Reader:
         ]
         row = self.rows.get(owner)
         for call in row.calls if row is not None else []:
-            if call.how != "call" or call.thread or (call.for_classes and cls not in call.for_classes):
+            if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
                 writes, premises = self._call_writes(func, call, line)
@@ -1244,7 +1244,7 @@ class _Reader:
         self._rows_changed[key] = any(
             self._call_changes_rows(call, attributes)
             for call in (row.calls if row is not None else [])
-            if call.how == "call" and not call.thread and not (call.for_classes and cls not in call.for_classes)
+            if _in_pass(call) and not (call.for_classes and cls not in call.for_classes)
         )
         return self._rows_changed[key]
 
@@ -1466,7 +1466,7 @@ class _Reader:
             return []
         candidates: dict[int, list[ReachCall]] = {}
         for call in row.calls:
-            if call.how != "call" or call.thread:
+            if not _in_pass(call):
                 continue
             if call.to in self.writers or self._below(call):
                 for line in call.lines or [call.line]:
@@ -3839,6 +3839,13 @@ def _excused(
             given.append(f"{file}:{node.lineno} {ast.unparse(node.test)} is {not on_body}")
             return True
     return False
+
+
+def _in_pass(call: ReachCall) -> bool:
+    """Whether *call* runs within the pass making it: a plain call, or a request the corpus's client sends, whose
+    handler runs before the reply comes (:data:`reach.HOW_SENT`: ``Client.kill_jobs`` posting to ``job/kill``); not a
+    thread started, a function handed, nor a dunder Python runs unasked."""
+    return call.how in ("call", reach.HOW_SENT) and not call.thread
 
 
 def _raises_after(func: ast.AST, statement: ast.stmt) -> bool:

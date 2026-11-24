@@ -4555,38 +4555,15 @@ class _Reader:
         return found
 
     def _client_sends(self) -> list[tuple[CallSite, Target, str, str, ast.expr]]:
-        """``(site, the method's target, its name, route, request)`` for each call of the corpus's client's sending
-        methods (:data:`endpoints.SENDS`) whose URL names a route (:func:`endpoints.sent_route`) and that hands a
-        request (``data``), read once."""
+        """:func:`endpoints.client_sends` that hand a request (``data``), read once."""
         from bamboo.codemap.panda import endpoints
 
-        if self._sends is not None:
-            return self._sends
-        self._sends = []
-        tree = self.trees.get(endpoints.HTTP_CLIENT)
-        cls = next(
-            (
-                node
-                for node in getattr(tree, "body", [])
-                if isinstance(node, ast.ClassDef) and node.name == endpoints.HTTP_CLIENT_CLASS
-            ),
-            None,
-        )
-        if cls is None:
-            return self._sends
-        for node in cls.body:
-            if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in endpoints.SENDS):
-                continue
-            target = Target(endpoints.HTTP_CLIENT, node, cls)
-            for site in self.calls.callers(target):
-                try:
-                    handed = self.calls.handed(site, target)
-                except Exception:  # noqa: BLE001 -- a send not read is no route, as _safely
-                    continue
-                route = endpoints.sent_route(handed.get("url"), site.func)
-                data = handed.get("data")
-                if route is not None and data is not None:
-                    self._sends.append((site, target, node.name, route, data))
+        if self._sends is None:
+            self._sends = [
+                (site, target, method, route, data)
+                for site, target, method, route, data in endpoints.client_sends(self.calls, self.trees)
+                if data is not None
+            ]
         return self._sends
 
 

@@ -140,6 +140,47 @@ def sent_route(url: Optional[ast.expr], func: ast.AST) -> Optional[str]:
     return f"{tail.group(1)}/{tail.group(2)}" if tail else None
 
 
+def client_sends(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[C.CallSite, C.Target, str, str, Optional[ast.expr]]]:
+    """``(site, the method's target, its name, route, request)`` for each call of the corpus's client's sending
+    methods (:data:`SENDS`) whose URL names a route (:func:`sent_route`); the request (``data``) ``None`` where the
+    call hands none.  ``Client.kill_jobs`` posts ``{"job_ids": job_ids}`` to ``f"{api_url_ssl_v1}/job/kill"``."""
+    tree = trees.get(HTTP_CLIENT)
+    cls = next(
+        (node for node in getattr(tree, "body", []) if isinstance(node, ast.ClassDef) and node.name == HTTP_CLIENT_CLASS),
+        None,
+    )
+    if cls is None:
+        return []
+    found = []
+    for node in cls.body:
+        if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in SENDS):
+            continue
+        target = C.Target(HTTP_CLIENT, node, cls)
+        for site in calls.callers(target):
+            try:
+                handed = calls.handed(site, target)
+            except Exception:  # noqa: BLE001 -- a send not read names no route
+                continue
+            route = sent_route(handed.get("url"), site.func)
+            if route is not None:
+                found.append((site, target, node.name, route, handed.get("data")))
+    return found
+
+
+def sent_ways(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[str, int, str, str]]:
+    """``(sender, line, "<version> <route>", handler)`` for each send of :func:`client_sends` and each function of the
+    server's routing table for its route (:func:`routes_in`), the functions spelled ``<file>::<def name>``: the ways
+    :func:`reach.add_sent` adds.  A route no handler of the table holds -- a server outside the corpus -- has none."""
+    handlers: dict[str, list[tuple[str, str]]] = {}
+    for version, route, owner in routes_in(trees):
+        handlers.setdefault(route, []).append((version, owner))
+    return [
+        (f"{site.file}::{C.def_name(site.func)}", site.call.lineno, f"{version} {route}", owner)
+        for site, _target, _method, route, _data in client_sends(calls, trees)
+        for version, owner in handlers.get(route, ())
+    ]
+
+
 def _imported(tree: ast.Module) -> dict[str, str]:
     """``{name: file}`` for each module the file imports by name: ``from a.b import c as d`` gives ``d: a/b/c.py``."""
     found = {}

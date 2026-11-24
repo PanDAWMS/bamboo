@@ -556,6 +556,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     {module.rel_path: module.blob_sha for module in self._modules},
                 )
             )
+            # A request the corpus's client sends runs the server's handler of its route (BA-3): copyArchive's main
+            # calls Client.kill_jobs, which posts to job/kill, and job_api.kill kills the jobs.
+            client_sends = reach.add_sent(
+                fragment.reach_graph,
+                endpoints.sent_ways(self._calls, {module.rel_path: module.tree for module in self._modules}),
+            )
+            logger.info("PandaCodeMapPlugin: %d send(s) of the corpus's client into a route's handler", client_sends)
             # Where each function puts the objects it names and which of their
             # columns it assigns: what bamboo.codemap.objects.follow answers
             # from, and what a history pair's row below is read with.  On the
