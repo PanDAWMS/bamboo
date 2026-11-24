@@ -220,7 +220,7 @@ from bamboo.codemap.panda import (
     transactions,
 )
 from bamboo.codemap.panda.recognizers import logfile
-from bamboo.codemap.reaching import reaching, reaching_each, reaching_end
+from bamboo.codemap.reaching import reaching, reaching_each, reaching_end, reaching_from
 
 #: The tables PanDA keeps a subject's past values in, lower-cased, each with
 #: the subject it records: one row per change, stamped when it is written.
@@ -501,6 +501,9 @@ class _Reader:
         #: (owner, class, the values its parameters hold) -> whether every way through the function writes a history
         #: row, and the tests of configuration that rests on (:meth:`_always_writes`).
         self._always: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[bool, tuple[str, ...]]] = {}
+        #: The pairs above level 0 whose *taken_if_landed* is read from the caller's own statements writing the arm's
+        #: value (:meth:`_landed_above`), by (level, caller, point, call): a raise below leaves before those run.
+        self._landed_up: set[tuple[int, str, int, int]] = set()
         self._if_changed: dict[
             tuple[str, str, tuple[tuple[str, str], ...], frozenset[str]], tuple[bool, tuple[str, ...]]
         ] = {}
@@ -1438,10 +1441,19 @@ class _Reader:
             )
             for pair in found:
                 pair.taken = pair.taken and below
-                pair.taken_if_landed = pair.taken_if_landed and below
+                # Read from the caller's own write of the arm's value: a raise below never reaches that write.
+                pair.taken_if_landed = pair.taken_if_landed and (
+                    below or (pair.level, pair.caller, pair.point, pair.call) in self._landed_up
+                )
+                pair.taken_if_changed = pair.taken_if_changed and below
                 held = pairs.setdefault((pair.level, pair.caller, pair.point, pair.call), pair)
                 held.taken = held.taken and pair.taken
                 held.taken_if_landed = held.taken_if_landed and pair.taken_if_landed
+                held.taken_if_changed = held.taken_if_changed and pair.taken_if_changed
+                if held is not pair:
+                    held.taken_tests = sorted(set(held.taken_tests) | set(pair.taken_tests))
+                if held.taken or not (held.taken_if_landed or held.taken_if_changed):
+                    held.taken_tests = []
             return True
         for call in self._unplaced_at(step.owner, step.func, step.point):
             if call not in unplaced:
@@ -1481,6 +1493,7 @@ class _Reader:
             after, before = self._ordered(func, point, site)
             if not (after or before):
                 continue
+            file = self.funcs[owner][0] if owner in self.funcs else ""
             taken = (after and _runs_on_every_way(func, point, site)) or (
                 before and _passes(flow.passes_before, point, [site])
             )
@@ -1491,6 +1504,8 @@ class _Reader:
             landed = (
                 [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
                 if level == 0 and owner == arm.owner
+                else self._landed_above(func, point, arm, step, subject)
+                if level and step is not None
                 else []
             )
             # The bindings making a new object (each callee a class's ``__init__``, as the reach row says):
@@ -1507,14 +1522,50 @@ class _Reader:
                 if landed and after
                 else frozenset()
             )
+            said: list[str] = []
             taken_if_landed = taken or bool(
                 landed
                 and after
                 and all(
-                    self._after(func, one, site) and _runs_on_every_way(func, one, site, landed, built)
+                    self._after(func, one, site)
+                    and _runs_on_every_way(func, one, site, landed, built, said=said, file=file)
                     for one in landed
                 )
             )
+            if level and landed and taken_if_landed and not taken:
+                self._landed_up.add((level, owner, point.lineno, line))
+            # Where the arm's statement changed the value too: a test holding the call only where the value it
+            # writes differs from the row's (updateJobStatus' ``oldJobStatus != jobStatus``) is passed as well.
+            history_of = frozenset(
+                self.subject_of[write].rpartition(".")[2]
+                for call in through
+                for write in ({f"{owner}:{line}"} if call.to in self.writers else self._below(call))
+                if write in self.subject_of
+            )
+            said_changed: list[str] = []
+            taken_if_changed = taken_if_landed or bool(
+                landed
+                and after
+                and level == 0
+                and all(
+                    self._after(func, one, site)
+                    and _runs_on_every_way(
+                        func,
+                        one,
+                        site,
+                        landed,
+                        built,
+                        said=said_changed,
+                        file=file,
+                        changing=_Changing(point, history_of),
+                    )
+                    for one in landed
+                )
+            )
+            if taken or not (taken_if_landed or taken_if_changed):
+                said = []
+            elif not taken_if_landed:
+                said = said_changed
             writing = [self._call_writes(func, call, line) for call in through]
             writes_taken = all(writes for writes, _given in writing)
             began, ended = (
@@ -1597,6 +1648,8 @@ class _Reader:
                     run_hole=run_hole,
                     taken=taken,
                     taken_if_landed=taken_if_landed,
+                    taken_if_changed=taken_if_changed,
+                    taken_tests=sorted(set(said)),
                     writes_taken=writes_taken,
                     writes_given=sorted({one for _writes, given in writing for one in given}) if writes_taken else [],
                     writes_taken_if_changed=writes_taken_if_changed,
@@ -1608,6 +1661,53 @@ class _Reader:
                 )
             )
         return pairs
+
+    def _landed_above(self, func: ast.AST, point: ast.stmt, arm: "_Arm", step: _Step, subject: str) -> list[ast.stmt]:
+        """Above level 0, the statements of the caller after *point* -- its call on the way to the arm -- running a
+        text with a bind filled by the attribute the arm wrote, read off the object handed down (:meth:`_handed_up`),
+        neither bound again nor written between: where the arm's value lands in its row.
+        setScoutJobDataToTasks_JEDI's UPDATE at 3605 with ``varMap[":newStatus"] = taskSpec.status``, after
+        setScoutJobData_JEDI's ``taskSpec.status = "exhausted"``."""
+        top, why = self._handed_up(arm, step)
+        if why or not top or not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return []
+        chain = f"{top}.{subject.rpartition('.')[2]}"
+        root = objects.root_name(chain)
+        fills = [
+            node
+            for node in C.own_nodes(func)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Subscript)
+            and isinstance(node.targets[0].value, ast.Name)
+            and isinstance(node.targets[0].slice, ast.Constant)
+            and isinstance(node.targets[0].slice.value, str)
+            and ast.unparse(node.value) == chain
+        ]
+        if not fills:
+            return []
+        changes: list[ast.AST] = [
+            *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+            *_chain_assigned(func, chain),
+        ]
+        found: list[ast.stmt] = []
+        for run in sql.executions(func):
+            statement = mustprints._statement_at(func, run.call.lineno)
+            if statement is None or not run.varmap or not self._after(func, point, statement):
+                continue
+            for fill in fills:
+                target = fill.targets[0]
+                assert isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+                assert isinstance(target.slice, ast.Constant)
+                if target.value.id != run.varmap:
+                    continue
+                binds = sql.bound_values(func, run.varmap, str(target.slice.value), run.window, across=True, at=run)
+                if any(bind.value is fill.value for bind in binds) and not [
+                    one for one in reaching_from(point, fill, changes) if one is not point
+                ]:
+                    found.append(statement)
+                    break
+        return found
 
     def _ordered(
         self, func: ast.AST, point: ast.stmt, site: ast.stmt
@@ -1755,7 +1855,9 @@ class _Reader:
         way (:meth:`_handed_up`); the caller binds the path the way starts by again on no way between the point and
         the call, in either order (as :meth:`_in_place`), nor writes it where it is an attribute chain; each step
         down hands the parameter itself, bound again on no way from the callee's entry to its next step -- an alias
-        only where it has one binding --; and the writer is keyed by the held name's key attribute, or by the held
+        only where it has one binding; an alias stepped back, the held object's key set from a value (archiveJob's
+        ``dJob.PandaID`` from ``downID`` at 1371), where neither is bound again before the call --; and the writer is
+        keyed by the held name's key attribute, or by the held
         key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
         ``updateTask_JEDI`` at 949, which hands it on to the one that records ``taskSpec.jediTaskID`` at
         task_complex_module.py:1570.  A returned object, an element, a fill, an alias bound otherwise
@@ -1816,6 +1918,28 @@ class _Reader:
                 if one.owner == owner and self._changed_between(func, held, firsts, site):
                     return f"{held} bound again between"
                 held = name
+                continue
+            if one.kind == f"{BIND_ALIAS} back" and one.owner == owner:
+                # The object's key set from a value -- archiveJob's ``dJob.pack(resJob[0])``, the row its SELECT
+                # read by ``downID``: ``dJob.PandaID`` holds ``downID`` -- is that value where neither the object
+                # nor the value is bound again, nor the key written, between the alias and the call.
+                value = _unversioned(one.path)
+                row = self.rows.get(owner)
+                names = {
+                    _unversioned(binding.name)
+                    for binding in (row.bindings if row is not None else [])
+                    if binding.line == one.line and binding.how == BIND_ALIAS and _unversioned(binding.path) == value
+                }
+                alias = mustprints._statement_at(func, one.line)
+                # The way holds the object's key itself (``dJob.PandaID``) or the object (``dJob``).
+                keyed = held if held.endswith(f".{key}") else f"{held}.{key}"
+                if not key or names != {keyed} or alias is None:
+                    return f"{one.kind} {value} at {one.owner}:{one.line}"
+                if self._changed_between(func, keyed, [alias], site) or self._changed_between(
+                    func, value, [alias], site
+                ):
+                    return f"{keyed} or {value} bound again after {one.owner}:{one.line}"
+                held = value
                 continue
             return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
         return f"no key at {here}"
@@ -3642,11 +3766,18 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
 
 def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:
     """Which way *test* goes on every way from *point*: its names hold one literal each there -- bound to it after
-    *point* on every way, or held at *point* where a way binds nothing between (:func:`pathcond.held_at`) -- and
-    those decide it (:func:`pathcond.decided`); ``None`` where they do not.  ``updatedFlag = True`` on every way
-    from killJob's arms decides ``if updatedFlag:``."""
+    *point* on every way, or held at *point* where a way binds nothing between (:func:`pathcond.held_at`), the
+    arm's own literal where *point* binds the name -- and those decide it (:func:`pathcond.decided`); ``None`` where
+    they do not.  The ways are read within one turn of each loop holding both (:func:`reaching_from`).
+    ``updatedFlag = True`` on every way from killJob's arms decides ``if updatedFlag:``."""
+    return _literals_decide(func, point, test.test, test)
+
+
+def _literals_decide(func: ast.AST, point: ast.stmt, test_expr: ast.expr, test: ast.AST) -> Optional[bool]:
+    """:func:`_decided_from` of the expression *test_expr* read at the statement *test*: an ``if``'s test, or an
+    ``a if t else b``'s *t* in an assignment."""
     values: dict[str, object] = {}
-    for name in sorted({node.id for node in ast.walk(test.test) if isinstance(node, ast.Name)}):
+    for name in sorted({node.id for node in ast.walk(test_expr) if isinstance(node, ast.Name)}):
         literal: dict[int, object] = {}
         sites: list[ast.AST] = []
         for binding in pathcond.bindings(func, name):
@@ -3656,21 +3787,35 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
                 if isinstance(binding.value, ast.Constant) and binding.slot is None:
                     literal[id(site)] = binding.value.value
         found: list[object] = []
-        for one in reaching(test, [point, *sites]):
-            if one is point:
+        # One turn of the loops holding both, as the pass is read: a binding of the next turn is another pass's
+        # (getTasksToExecCommand_JEDI's ``newTaskStatus = "scouting"`` for the next command).
+        for one in reaching_from(point, test, sites):
+            if one is point and id(point) in literal:
+                # The arm binds the name itself: what it holds after the arm is the arm's literal
+                # (getTasksToExecCommand_JEDI's ``newTaskStatus = "running"``), not what the arm reads.
+                found.append(literal[id(point)])
+            elif one is point:
                 held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
                 if held.kind != pathcond.HELD_CONSTANT:
                     return None
                 found.append(held.value)
-            elif reaching(one, [point], entered=[point]):
+            else:
                 if id(one) not in literal:
                     return None
                 found.append(literal[id(one)])
         if not found or any(one != found[0] for one in found):
             return None
         values[name] = found[0]
-    side = pathcond.decided(test.test, values)
+    side = pathcond.decided(test_expr, values)
     return side if isinstance(side, bool) else None
+
+
+class _Changing(NamedTuple):
+    """An arm whose value-change tests :func:`_runs_on_every_way` passes (:attr:`HistoryPair.taken_if_changed`): its
+    statement, and the attributes the history is of."""
+
+    point: ast.stmt
+    attributes: frozenset[str]
 
 
 def _runs_on_every_way(
@@ -3679,6 +3824,10 @@ def _runs_on_every_way(
     call: ast.stmt,
     landed: Sequence[ast.stmt] = (),
     built: frozenset[int] = frozenset(),
+    *,
+    said: Optional[list[str]] = None,
+    file: str = "",
+    changing: Optional[_Changing] = None,
 ) -> bool:
     """Whether every way of the pass from *point* runs *call* (:func:`_every_way`), an ``if`` holding *call* that
     the literals every way from *point* binds decide toward it (:func:`_decided_from`) skipping nothing: the way is
@@ -3686,7 +3835,9 @@ def _runs_on_every_way(
     arm hands its value to, an ``if`` testing one's row count holds *call* on the side saying it changed a row
     (:func:`_changed_side`), and so does one whose test what the ways from that side bind decide toward *call*
     (:func:`_landed_decides`; *built*, the bindings making a new object): every way where the arm's write landed
-    and stands (a ``raise`` a handler rolls back ends none)."""
+    and stands (a ``raise`` a handler rolls back ends none) -- those ``if`` tests spelled into *said* as
+    :attr:`HistoryPair.writes_given` spells its tests.  With *changing*, an ``if`` whose test holds where the arm's
+    statement changed the value holds *call* too (:func:`_change_decides`)."""
     target: ast.stmt = call
     inner: list[tuple[list[ast.stmt], ast.stmt]] = []
     for node in pathcond.ancestors(call):
@@ -3694,11 +3845,16 @@ def _runs_on_every_way(
             break
         arm = node.body if _in_block(target, node.body) else node.orelse
         on_body = arm is node.body
-        if (
-            _decided_from(func, point, node) is not on_body
-            and not _changed_side(func, node, on_body, landed)
-            and not _landed_decides(func, node, on_body, landed, built)
-        ):
+        spelled = f"{file}:{node.lineno} {ast.unparse(node.test)} is {on_body}"
+        if _decided_from(func, point, node) is on_body:
+            pass
+        elif _changed_side(func, node, on_body, landed) or _landed_decides(func, node, on_body, landed, built):
+            if said is not None:
+                said.append(spelled)
+        elif changing is not None and _change_decides(func, node, on_body, landed, built, changing):
+            if said is not None:
+                said.append(spelled)
+        else:
             break
         inner.append((arm, target))
         target = node
@@ -3713,14 +3869,19 @@ def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[a
     or its ``else`` is the side saying the statement changed a row: ``if nRow > 0:`` after ``nRow =
     self.cur.rowcount``."""
     for statement in landed:
-        for node, body, other in rowcounts.tests_of(func, statement):
+        for node, body, other in rowcounts.tests_from(func, statement):
             if node is test:
                 return (body if on_body else other) in (ROWS_SOME, ROWS_ONE)
     return False
 
 
 def _landed_decides(
-    func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt], built: frozenset[int]
+    func: ast.AST,
+    test: ast.If,
+    on_body: bool,
+    landed: Sequence[ast.stmt],
+    built: frozenset[int],
+    expr: Optional[ast.expr] = None,
 ) -> bool:
     """Whether, on every way from each side of a row-count test of *landed* saying the statement changed a row
     (:func:`rowcounts.tests_of`) -- or from the statement itself where nothing tests its count --, the names *test*
@@ -3728,8 +3889,9 @@ def _landed_decides(
     ``else`` -- each walked from the side's first statement to the head of a loop holding both, one turn
     (:func:`pathcond.flag_values`, a binding in *built* holding a new object).  activateJob's ``if updatedFlag:``, the flag set to ``True`` on the side of ``if n == 0:``
     that changed a row; resetDefinedJob's ``if job is not None:``, ``job = None`` before it and ``job = JobSpec()`` on
-    that side (its other way raises)."""
-    names = sorted({one.id for one in walk(test.test) if isinstance(one, ast.Name)})
+    that side (its other way raises).  *expr*, the test as read in its place (:func:`_change_decides`)."""
+    checked = test.test if expr is None else expr
+    names = sorted({one.id for one in walk(checked) if isinstance(one, ast.Name)})
     if not names or not landed:
         return False
     # Each count test's side saying the statement changed a row; a statement nothing tests the count of lands where it
@@ -3738,7 +3900,7 @@ def _landed_decides(
     for statement in landed:
         sides = [
             arm[0]
-            for node, body, other in rowcounts.tests_of(func, statement)
+            for node, body, other in rowcounts.tests_from(func, statement)
             for arm, side in ((node.body, body), (node.orelse, other))
             if arm and side in (ROWS_SOME, ROWS_ONE)
         ]
@@ -3754,7 +3916,127 @@ def _landed_decides(
         if state is None:
             return False
         held = {name: value for name, value in state.items() if name in names and value is not pathcond.FLAG_UNKNOWN}
-        if len(held) != len(names) or pathcond.decided(test.test, held) is not on_body:
+        if len(held) != len(names) or pathcond.decided(checked, held) is not on_body:
+            return False
+    return True
+
+
+def _change_decides(
+    func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt], built: frozenset[int], changing: _Changing
+) -> bool:
+    """Whether *test* goes toward its body (*on_body*) or its ``else`` on every way the arm's statement changed the
+    value -- its value-change tests (:func:`_change_atoms`) read as holding there, the rest decided by its literals or
+    as :func:`_landed_decides` decides it.  updateJobStatus' ``updatedFlag and oldJobStatus is not None and
+    oldJobStatus != jobStatus``; retryTask_JEDI's ``newTaskStatus == "exhausted" or newTaskStatus != taskStatus``."""
+    atoms = _change_atoms(func, test, changing)
+    if not atoms:
+        return False
+
+    class _Put(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            said = ast.unparse(node)
+            if said in atoms:
+                return ast.copy_location(ast.Constant(value=atoms[said]), node)
+            return self.generic_visit(node)
+
+    # Parsed again from its text, as pathcond's chain copies are: the test's nodes carry ``parent`` up the module.
+    read = _Put().visit(ast.parse(ast.unparse(test.test), mode="eval").body)
+    side = pathcond.decided(read, {})
+    if isinstance(side, bool):
+        return side is on_body
+    return _landed_decides(func, test, on_body, landed, built, read)
+
+
+def _change_atoms(func: ast.AST, test: ast.If, changing: _Changing) -> dict[str, bool]:
+    """The comparisons in *test* holding one way wherever the arm's statement changed the value, each with that way:
+    ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_arm_value` reads it at
+    *test*, the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
+    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False."""
+    found: dict[str, bool] = {}
+    rows: set[str] = set()
+    compares = [node for node in walk(test.test) if isinstance(node, ast.Compare) and len(node.ops) == 1]
+    for node in compares:
+        if not isinstance(node.ops[0], (ast.NotEq, ast.Eq)):
+            continue
+        sides = (node.left, node.comparators[0])
+        for value, read in (sides, sides[::-1]):
+            if (
+                isinstance(read, ast.Name)
+                and _fetched(func, read.id)
+                and _holds_arm_value(func, changing, test, value)
+            ):
+                found[ast.unparse(node)] = isinstance(node.ops[0], ast.NotEq)
+                rows.add(read.id)
+                break
+    for node in compares:
+        if (
+            isinstance(node.ops[0], (ast.IsNot, ast.Is))
+            and isinstance(node.left, ast.Name)
+            and node.left.id in rows
+            and isinstance(node.comparators[0], ast.Constant)
+            and node.comparators[0].value is None
+        ):
+            found[ast.unparse(node)] = isinstance(node.ops[0], ast.IsNot)
+    return found
+
+
+def _arm_names(point: ast.stmt) -> tuple[Optional[str], Optional[str]]:
+    """The name an arm binds (``jobStatus = oldJobStatus``) or hands (``varMap[":jobStatus"] = jobStatus``), and the
+    attribute chain it assigns (``job.jobStatus = "failed"``), as source."""
+    if isinstance(point, ast.Assign) and len(point.targets) == 1:
+        target = point.targets[0]
+        if isinstance(target, ast.Name):
+            return target.id, None
+        if isinstance(target, ast.Subscript) and isinstance(point.value, ast.Name):
+            return point.value.id, None
+        if isinstance(target, ast.Attribute) and pathcond.chain_root(target) is not None:
+            return None, ast.unparse(target)
+    if isinstance(point, ast.AnnAssign) and point.value is not None and isinstance(point.target, ast.Name):
+        return point.target.id, None
+    return None, None
+
+
+def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: ast.expr, depth: int = 0) -> bool:
+    """Whether *value*, read at *at*, holds what the arm at *changing.point* writes, on every way from the arm within
+    one turn of the loops holding both: the name it binds or hands, or the attribute chain it assigns -- one of the
+    attributes the history is of --, none bound again between (:func:`reaching_from`); or a name every way
+    binds after the arm, each binding an ``a if t else b`` whose test the literals held from the arm decide toward
+    such a value, or such a value itself (getTasksToExecCommand_JEDI's ``actualNewStatus = taskOldStatus if
+    newTaskStatus == "dummy" else newTaskStatus`` after ``newTaskStatus = "running"``)."""
+    if depth > 3:
+        return False
+    point = changing.point
+    name, chain = _arm_names(point)
+    if isinstance(value, ast.Attribute) and chain is not None and value.attr in changing.attributes:
+        root = pathcond.chain_root(value)
+        if ast.unparse(value) != chain or root is None:
+            return False
+        sites = [
+            *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+            *pathcond.chain_writes(func, chain),
+        ]
+        return not [one for one in reaching_from(point, at, sites) if one is not point]
+    if not isinstance(value, ast.Name):
+        return False
+    sites = [one.site for one in pathcond.bindings(func, value.id) if not one.nested]
+    reached = reaching_from(point, at, sites)
+    after = [one for one in reached if one is not point]
+    if value.id == name:
+        return not after
+    # Bound after the arm on every way: no way from the arm reaches *at* with the name bound before it.
+    if not after or any(one is point for one in reached):
+        return False
+    for site in after:
+        bound = [one for one in pathcond.bindings(func, value.id) if one.site is site and not one.nested]
+        if len(bound) != 1 or bound[0].value is None or bound[0].unpacked:
+            return False
+        held = bound[0].value
+        if isinstance(held, ast.IfExp):
+            side = _literals_decide(func, point, held.test, site)
+            if not isinstance(side, bool):
+                return False
+            held = held.body if side else held.orelse
+        if not isinstance(site, ast.stmt) or not _holds_arm_value(func, changing, site, held, depth + 1):
             return False
     return True
 

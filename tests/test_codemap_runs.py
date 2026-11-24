@@ -4542,3 +4542,1541 @@ def test_a_way_the_object_must_take_to_the_writer_is_the_arms_row(tmp_path: Path
         f"held in {module}::Refiner.refresh by no parameter",
     )
     assert history_pairs_resolve(fragment).passed
+
+
+COMMANDS = r'''
+from pandaserver.config import panda_config
+
+from pkg.proxy import DBProxy
+from pkg.spec import JobSpec
+
+
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status")
+
+
+class Commands(DBProxy):
+    def record_job_status_change(self, pandaID, jobStatus, infoMap=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": None})
+
+    def updateJobStatus(
+        self, pandaID: int, jobStatus: str, param: dict[str, Any], updateStateChange: bool = False, attemptNr: int | None = None
+    ) -> tuple[Any, Any]:
+        comment = " /* DBProxy.updateJobStatus */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={pandaID}")
+        tmp_log.debug(f"attemptNr={attemptNr} status={jobStatus}")
+        sql0 = (
+            "SELECT commandToPilot, endTime, specialHandling, jobStatus, computingSite, cloud, prodSourceLabel, lockedby, jediTaskID, "
+            "jobsetID, jobDispatcherErrorDiag, supErrorCode, eventService, batchID "
+            "FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+        )
+        varMap0 = {":PandaID": pandaID}
+        sql1 = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus"
+        varMap: dict[str, Any] = {}
+        presetEndTime = False
+        for key in list(param):
+            if key in ["corruptedFiles"]:
+                continue
+            if param[key] is not None or key in ["jobDispatcherErrorDiag"]:
+                param[key] = JobSpec.truncateStringAttr(key, param[key])
+                sql1 += f",{key}=:{key}"
+                varMap[f":{key}"] = param[key]
+                if key == "endTime":
+                    presetEndTime = True
+                try:
+                    # store positive error code even for pilot retry
+                    if key == "pilotErrorCode" and param[key].startswith("-"):
+                        varMap[f":{key}"] = param[key][1:]
+                except Exception:
+                    pass
+            if key == "jobMetrics":
+                # extract the memory leak from the pilot jobMetrics
+                try:
+                    tmpM = re.search("leak=(-?\d+\.*\d+)", param[key])
+                    if tmpM is not None:
+                        # keep measurement under 11 digits because of DB declaration
+                        memoryLeak = min(int(float(tmpM.group(1))), 10**11 - 1)
+                        tmpKey = "memory_leak"
+                        sql1 += ",{0}=:{0}".format(tmpKey)
+                        varMap[f":{tmpKey}"] = memoryLeak
+                except Exception:
+                    pass
+
+                # extract the chi2 measurement for the memory leak fitting
+                try:
+                    tmpM = re.search("chi2=(-?\d+\.*\d+)", param[key])
+                    if tmpM is not None:
+                        # keep measurement under 11 digits because of DB declaration
+                        memory_leak_x2 = min(float(tmpM.group(1)), 10**11 - 1)
+                        tmpKey = "memory_leak_x2"
+                        sql1 += ",{0}=:{0}".format(tmpKey)
+                        varMap[f":{tmpKey}"] = memory_leak_x2
+                except Exception:
+                    pass
+        sql1W = " WHERE PandaID=:PandaID "
+        varMap[":PandaID"] = pandaID
+        if attemptNr is not None:
+            sql0 += "AND attemptNr=:attemptNr "
+            sql1W += "AND attemptNr=:attemptNr "
+            varMap[":attemptNr"] = attemptNr
+            varMap0[":attemptNr"] = attemptNr
+        # prevent change from holding to transferring which doesn't register files to sub/tid
+        if jobStatus == "transferring":
+            sql1W += "AND NOT jobStatus=:ngStatus "
+            varMap[":ngStatus"] = "holding"
+        updatedFlag = False
+        action_in_downstream = None
+        nTry = 1
+        for iTry in range(nTry):
+            try:
+                # begin transaction
+                self.conn.begin()
+                # select
+                self.cur.arraysize = 10
+                self.cur.execute(sql0 + comment, varMap0)
+                res = self.cur.fetchone()
+                if res is not None:
+                    ret = ""
+                    (
+                        commandToPilot,
+                        endTime,
+                        specialHandling,
+                        oldJobStatus,
+                        computingSite,
+                        cloud,
+                        prodSourceLabel,
+                        lockedby,
+                        jediTaskID,
+                        jobsetID,
+                        jobDispatcherErrorDiag,
+                        supErrorCode,
+                        eventService,
+                        batchID,
+                    ) = res
+                    # check debug mode and job cloning with runonce
+                    is_job_cloning = False
+                    if specialHandling:
+                        tmpJobSpec = JobSpec()
+                        tmpJobSpec.specialHandling = specialHandling
+                        if tmpJobSpec.is_debug_mode():
+                            ret += "debug,"
+                        if EventServiceUtils.getJobCloningType(tmpJobSpec) == "runonce":
+                            is_job_cloning = True
+                    # FIXME
+                    # else:
+                    #    ret += 'debugoff,'
+                    # kill command
+                    if commandToPilot not in [None, ""]:
+                        # soft kill
+                        if supErrorCode in [ErrorCode.EC_EventServicePreemption]:
+                            # commandToPilot = 'softkill'
+                            pass
+                        ret += f"{commandToPilot},"
+                    ret = ret[:-1]
+                    # convert empty to NULL
+                    if ret == "":
+                        ret = "NULL"
+                    if oldJobStatus == "failed" and jobStatus in [
+                        "holding",
+                        "transferring",
+                        "starting",
+                        "running",
+                    ]:
+                        tmp_log.debug(f"skip to set {jobStatus} since it is already {oldJobStatus}")
+                        ret = "alreadydone"
+                    elif oldJobStatus == "transferring" and jobStatus == "holding" and jobDispatcherErrorDiag in [None, ""]:
+                        # skip transferring -> holding
+                        tmp_log.debug("skip to set holding since it is alredy in transferring")
+                        ret = "alreadydone"
+                    elif (
+                        oldJobStatus == "holding"
+                        and jobStatus == "holding"
+                        and ("jobDispatcherErrorDiag" not in param or param["jobDispatcherErrorDiag"] not in [None, ""])
+                    ):
+                        # just ignore heartbeats for job recovery
+                        tmp_log.debug("skip to reset holding")
+                    elif (
+                        oldJobStatus == "holding"
+                        and jobStatus == "holding"
+                        and jobDispatcherErrorDiag in [None, ""]
+                        and "jobDispatcherErrorDiag" in param
+                        and param["jobDispatcherErrorDiag"] in [None, ""]
+                    ):
+                        # special return to avoid duplicated XMLs
+                        tmp_log.debug("skip to set holding since it was already set to holding by the final heartbeat")
+                        ret = "alreadydone"
+                    elif oldJobStatus == "merging":
+                        # don't update merging
+                        tmp_log.debug("skip to change from merging")
+                    elif oldJobStatus in ["holding", "transferring"] and jobStatus in ["running", "starting"]:
+                        # don't update post-processing state
+                        tmp_log.debug(f"skip to change {oldJobStatus} to {jobStatus} to avoid inconsistency")
+                    elif (
+                        batchID not in ["", None]
+                        and "batchID" in param
+                        and param["batchID"] not in ["", None]
+                        and batchID != param["batchID"]
+                        and re.search("^\d+\.*\d+$", batchID) is None
+                        and re.search("^\d+\.*\d+$", param["batchID"]) is None
+                    ):
+                        # invalid batchID
+                        tmp_log.debug(
+                            "to be killed since batchID mismatch old {} in {} vs new {} in {}".format(
+                                batchID.replace("\n", ""),
+                                oldJobStatus,
+                                param["batchID"].replace("\n", ""),
+                                jobStatus,
+                            )
+                        )
+                        ret = "tobekilled"
+                        # set supErrorCode and supErrorDiag
+                        varMap = {":PandaID": pandaID, ":code": SupErrors.error_codes["INVALID_BATCH_ID"]}
+                        clean_batch_id = param["batchID"].replace("\n", "")
+                        varMap[":diag"] = f"got an update request with invalid batchID={clean_batch_id}"
+                        varMap[":diag"] = JobSpec.truncateStringAttr("supErrorDiag", varMap[":diag"])
+                        sqlSUP = "UPDATE ATLAS_PANDA.jobsActive4 SET supErrorCode=:code,supErrorDiag=:diag WHERE PandaID=:PandaID "
+                        self.cur.execute(sqlSUP + comment, varMap)
+                    else:
+                        # change starting to running
+                        if oldJobStatus == "running" and jobStatus == "starting":
+                            tmp_log.debug(f"changed to {oldJobStatus} from {jobStatus} to avoid inconsistent update")
+                            jobStatus = oldJobStatus  # BL_A2
+                        # update stateChangeTime
+                        if updateStateChange or (jobStatus != oldJobStatus):
+                            sql1 += ",stateChangeTime=CURRENT_DATE"
+                        # set endTime if undefined for holding
+                        if (jobStatus == "holding" or (jobStatus == "transferring" and oldJobStatus == "running")) and endTime is None and not presetEndTime:
+                            sql1 += ",endTime=CURRENT_DATE "
+                        # update startTime
+                        if oldJobStatus in ["sent", "starting"] and jobStatus == "running" and ":startTime" not in varMap:
+                            sql1 += ",startTime=CURRENT_DATE"
+                        # update modification time
+                        sql1 += ",modificationTime=CURRENT_DATE"
+                        # update
+                        varMap[":jobStatus"] = jobStatus  # BL_A1
+                        self.cur.execute(sql1 + sql1W + comment, varMap)
+                        nUp = self.cur.rowcount
+                        tmp_log.debug(f"attemptNr={attemptNr} nUp={nUp} old={oldJobStatus} new={jobStatus}")
+                        if nUp == 1:
+                            updatedFlag = True
+                        if nUp == 0 and jobStatus == "transferring":
+                            tmp_log.debug("ignore to update for transferring")
+                        # update waiting ES jobs not to get reassigned
+                        if updatedFlag and EventServiceUtils.isEventServiceSH(specialHandling):
+                            # sql to update ES jobs
+                            sqlUEA = "SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jediTaskID=:jediTaskID AND jobsetID=:jobsetID AND jobStatus=:jobStatus "
+
+                            sqlUEL = "SELECT modificationTime FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID FOR UPDATE NOWAIT "
+
+                            sqlUE = "UPDATE ATLAS_PANDA.jobsActive4 SET modificationTime=CURRENT_DATE WHERE PandaID=:PandaID "
+
+                            varMap = {":jediTaskID": jediTaskID, ":jobsetID": jobsetID, ":jobStatus": "activated"}
+                            self.cur.execute(sqlUEA + comment, varMap)
+                            resUEA = self.cur.fetchall()
+                            nUE = 0
+                            for (ueaPandaID,) in resUEA:
+                                varMap = {":PandaID": ueaPandaID}
+                                try:
+                                    # lock with NOWAIT
+                                    self.cur.execute(sqlUEL + comment, varMap)
+                                    resUEL = self.cur.fetchone()
+                                    if resUEL is None:
+                                        continue
+                                except Exception:
+                                    tmp_log.debug(f"skip to update associated ES={ueaPandaID}")
+                                    continue
+                                self.cur.execute(sqlUE + comment, varMap)
+                                nUE += self.cur.rowcount
+                            tmp_log.debug(f"updated {nUE} ES jobs")
+                        # update fake co-jumbo jobs
+                        if updatedFlag and eventService == EventServiceUtils.jumboJobFlagNumber:
+                            # sql to update fake co-jumbo
+                            sqlIFL = (
+                                "SELECT PandaID FROM ATLAS_PANDA.jobsDefined4 "
+                                "WHERE jediTaskID=:jediTaskID AND eventService=:eventService AND jobStatus=:jobStatus "
+                                "FOR UPDATE NOWAIT "
+                            )
+                            sqlIF = (
+                                "UPDATE ATLAS_PANDA.jobsDefined4 SET modificationTime=CURRENT_DATE "
+                                "WHERE jediTaskID=:jediTaskID AND eventService=:eventService AND jobStatus=:jobStatus "
+                            )
+                            varMap = {":jediTaskID": jediTaskID, ":eventService": EventServiceUtils.coJumboJobFlagNumber, ":jobStatus": "waiting"}
+                            try:
+                                # lock with NOWAIT
+                                self.cur.execute(sqlIFL + comment, varMap)
+                                self.cur.fetchall()
+                                self.cur.execute(sqlIF + comment, varMap)
+                                nUE = self.cur.rowcount
+                                tmp_log.debug(f"updated {nUE} fake co-jumbo jobs")
+                            except Exception:
+                                tmp_log.debug("skip to update fake co-jumbo jobs")
+                        # update nFilesOnHold for JEDI RW calculation
+                        if (
+                            updatedFlag
+                            and jobStatus == "transferring"
+                            and oldJobStatus == "holding"
+                            and hasattr(panda_config, "useJEDI")
+                            and panda_config.useJEDI is True
+                            and lockedby == "jedi"
+                            and get_task_event_module(self).checkTaskStatusJEDI(jediTaskID, self.cur)
+                        ):
+                            # SQL to get file list from Panda
+                            sqlJediFP = (
+                                "SELECT datasetID, fileID, attemptNr FROM ATLAS_PANDA.filesTable4 "
+                                "WHERE PandaID=:pandaID AND type IN (:type1,:type2) ORDER BY datasetID, fileID "
+                            )
+                            # SQL to check JEDI files
+                            sqlJediFJ = (
+                                "SELECT /*+ INDEX_RS_ASC(JEDI_DATASET_CONTENTS (JEDI_DATASET_CONTENTS.JEDITASKID JEDI_DATASET_CONTENTS.DATASETID JEDI_DATASET_CONTENTS.FILEID)) */ 1 FROM ATLAS_PANDA.JEDI_Dataset_Contents "
+                                "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND fileID=:fileID "
+                                "AND attemptNr=:attemptNr AND status=:status AND keepTrack=:keepTrack "
+                            )
+                            # get file list
+                            varMap = {":pandaID": pandaID, ":type1": "input", ":type2": "pseudo_input"}
+                            self.cur.arraysize = 100000
+                            self.cur.execute(sqlJediFP + comment, varMap)
+                            resJediFile = self.cur.fetchall()
+                            datasetContentsStat = {}
+                            # loop over all files
+                            for tmpDatasetID, tmpFileID, tmpAttemptNr in resJediFile:
+                                # check file in JEDI
+                                varMap = {
+                                    ":jediTaskID": jediTaskID,
+                                    ":datasetID": tmpDatasetID,
+                                    ":fileID": tmpFileID,
+                                    ":attemptNr": tmpAttemptNr,
+                                    ":status": "running",
+                                    ":keepTrack": 1,
+                                }
+                                self.cur.execute(sqlJediFJ + comment, varMap)
+                                res = self.cur.fetchone()
+                                if res is not None:
+                                    if tmpDatasetID not in datasetContentsStat:
+                                        datasetContentsStat[tmpDatasetID] = 0
+                                    if jobStatus == "transferring":
+                                        # increment nOnHold
+                                        datasetContentsStat[tmpDatasetID] += 1
+                                    else:
+                                        # decrement nOnHold
+                                        datasetContentsStat[tmpDatasetID] -= 1
+                            # loop over all datasets
+                            tmpDatasetIDs = sorted(datasetContentsStat)
+                            for tmpDatasetID in tmpDatasetIDs:
+                                diffNum = datasetContentsStat[tmpDatasetID]
+                                # no difference
+                                if diffNum == 0:
+                                    continue
+                                # SQL to lock
+                                sqlJediDL = (
+                                    "SELECT nFilesOnHold FROM ATLAS_PANDA.JEDI_Datasets "
+                                    "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+                                    "FOR UPDATE NOWAIT "
+                                )
+                                varMap = {":jediTaskID": jediTaskID, ":datasetID": tmpDatasetID}
+                                tmp_log.debug(sqlJediDL + comment + str(varMap))
+                                self.cur.execute(sqlJediDL + comment, varMap)
+                                # SQL to update
+                                sqlJediDU = "UPDATE ATLAS_PANDA.JEDI_Datasets SET "
+                                if diffNum > 0:
+                                    sqlJediDU += "nFilesOnHold=nFilesOnHold+:diffNum "
+                                else:
+                                    sqlJediDU += "nFilesOnHold=nFilesOnHold-:diffNum "
+                                sqlJediDU += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND NOT type IN (:ngType1,:ngType2) "
+                                varMap = {
+                                    ":jediTaskID": jediTaskID,
+                                    ":datasetID": tmpDatasetID,
+                                    ":diffNum": abs(diffNum),
+                                    ":ngType1": "trn_log",
+                                    ":ngType2": "trn_output",
+                                }
+                                tmp_log.debug(sqlJediDU + comment + str(varMap))
+                                self.cur.execute(sqlJediDU + comment, varMap)
+                        # first transition to running
+                        if oldJobStatus in ("starting", "sent") and jobStatus == "running":
+                            # update lastStart
+                            sql_last_start_lock = (
+                                "SELECT lastStart FROM ATLAS_PANDAMETA.siteData "
+                                "WHERE site=:site AND hours=:hours AND flag IN (:flag1,:flag2) "
+                                "FOR UPDATE NOWAIT "
+                            )
+                            sqlLS = "UPDATE ATLAS_PANDAMETA.siteData SET lastStart=CURRENT_DATE WHERE site=:site AND hours=:hours AND flag IN (:flag1,:flag2) "
+                            varMap = {":site": computingSite, ":hours": 3, ":flag1": "production", ":flag2": "analysis"}
+                            try:
+                                self.cur.execute(sql_last_start_lock + comment, varMap)
+                                self.cur.execute(sqlLS + comment, varMap)
+                                tmp_log.debug("updated lastStart")
+                            except Exception:
+                                tmp_log.debug("skip to update lastStart")
+                            # record queuing period
+                            if jediTaskID and get_task_queued_time(specialHandling):
+                                tmp_success = get_metrics_module(self).record_job_queuing_period(pandaID)
+                                if tmp_success is True:
+                                    tmp_log.debug("recorded queuing period")
+                        # update input
+                        if updatedFlag and jediTaskID is not None and jobStatus == "running" and oldJobStatus != jobStatus:
+                            get_task_event_module(self).updateInputStatusJedi(jediTaskID, pandaID, jobStatus)
+                        # register corrupted zip files
+                        if updatedFlag and "corruptedFiles" in param and eventService == EventServiceUtils.esMergeJobFlagNumber:
+                            # get exiting files
+                            sqlCorF = "SELECT lfn FROM ATLAS_PANDA.filesTable4 WHERE PandaID=:PandaID AND type=:type "
+                            varMap = {":PandaID": pandaID, ":type": "zipinput"}
+                            self.cur.execute(sqlCorF + comment, varMap)
+                            resCorF = self.cur.fetchall()
+                            exCorFiles = set()
+                            for (tmpLFN,) in resCorF:
+                                exCorFiles.add(tmpLFN)
+                            # register files
+                            tmpJobSpec = JobSpec()
+                            tmpJobSpec.PandaID = pandaID
+                            sqlCorIN = f"INSERT INTO ATLAS_PANDA.filesTable4 ({FileSpec.columnNames()}) "
+                            sqlCorIN += FileSpec.bindValuesExpression(useSeq=True)
+                            for tmpLFN in param["corruptedFiles"].split(","):
+                                tmpLFN = tmpLFN.strip()
+                                if tmpLFN in exCorFiles or tmpLFN == "":
+                                    continue
+                                tmpFileSpec = FileSpec()
+                                tmpFileSpec.jediTaskID = jediTaskID
+                                tmpFileSpec.fsize = 0
+                                tmpFileSpec.lfn = tmpLFN
+                                tmpFileSpec.type = "zipinput"
+                                tmpFileSpec.status = "corrupted"
+                                tmpJobSpec.addFile(tmpFileSpec)
+                                varMap = tmpFileSpec.valuesMap(useSeq=True)
+                                self.cur.execute(sqlCorIN + comment, varMap)
+                        # add params to execute getEventRanges later
+                        if updatedFlag and is_job_cloning and jobStatus == "running" and oldJobStatus in ["sent", "starting"]:
+                            action_in_downstream = {"action": "get_event", "pandaID": pandaID, "jobsetID": jobsetID, "jediTaskID": jediTaskID}
+                            tmp_log.debug(f"take action={action_in_downstream['action']} in downstream")
+                        # try to update the lastupdate column in the harvester_rel_job_worker table to propagate
+                        # changes to ElasticSearch
+                        sqlJWU = "UPDATE ATLAS_PANDA.Harvester_Rel_Jobs_Workers SET lastUpdate=:lastUpdate WHERE PandaID=:PandaID "
+                        varMap = {
+                            ":PandaID": pandaID,
+                            ":lastUpdate": naive_utcnow(),
+                        }
+                        self.cur.execute(sqlJWU + comment, varMap)
+                        nRow = self.cur.rowcount
+                        tmp_log.debug(f"{nRow} workers updated")
+
+                        try:
+                            # try to update the computing element from the harvester worker table
+                            sql_ce = """
+                                     UPDATE ATLAS_PANDA.jobsActive4
+                                     SET computingelement = (SELECT * FROM (
+                                       SELECT computingelement FROM ATLAS_PANDA.harvester_workers hw, ATLAS_PANDA.Harvester_Rel_Jobs_Workers hrjw
+                                       WHERE hw.workerid = hrjw.workerid AND hw.harvesterid = hrjw.harvesterid AND hrjw.pandaid = :PandaID ORDER BY hw.workerid DESC
+                                       ) WHERE rownum=1)
+                                     WHERE PandaID=:PandaID
+                                     """
+                            varMap = {":PandaID": pandaID}
+                            self.cur.execute(sql_ce + comment, varMap)
+                            nRow = self.cur.rowcount
+                            tmp_log.debug(f"succeeded to update CE from harvester table (rowcount={nRow})")
+                        except Exception:
+                            tmp_log.error(f"updateJobStatus : failed to update CE from harvester table with {traceback.format_exc()}")
+                    # push status change
+                    self.push_job_status_message(None, pandaID, jobStatus, jediTaskID, specialHandling, extra_data={"computingsite": computingSite})
+                else:
+                    tmp_log.debug("not found")
+                    # already deleted or bad attempt number
+                    ret = "tobekilled"
+                # record status change in the same transaction as the update
+                if updatedFlag and oldJobStatus is not None and oldJobStatus != jobStatus:  # BL_T1
+                    self.record_job_status_change(  # BL_H1
+                        pandaID,
+                        jobStatus,
+                        infoMap={
+                            "computingSite": computingSite,
+                            "cloud": cloud,
+                            "prodSourceLabel": prodSourceLabel,
+                        },
+                    )
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                tmp_log.debug("done")
+                return ret, action_in_downstream
+            except Exception:
+                # roll back
+                self._rollback(True)
+                if iTry + 1 < nTry:
+                    tmp_log.debug(f"retry : {iTry}")
+                    time.sleep(random.randint(10, 20))
+                    continue
+                # dump error
+                self.dump_error_message(tmp_log)
+                return False, None
+        # the retry above only continues while another attempt is left, so the last one
+        # returns and this is not reached
+        raise RuntimeError("updateJobStatus reached the end of its retry loop without a result")
+
+    def setCloudToTasks_JEDI(self, taskCloudMap: dict[int, Any]) -> bool:
+        comment = " /* JediDBProxy.setCloudToTasks_JEDI */"
+        tmpLog = self.create_tagged_logger(comment)
+        tmpLog.debug("start")
+        try:
+            if taskCloudMap != {}:
+                for jediTaskID, tmpVal in taskCloudMap.items():
+                    # begin transaction
+                    self.conn.begin()
+                    if isinstance(tmpVal, str):
+                        # sql to set cloud
+                        sql = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+                        sql += "SET cloud=:cloud,status=:status,oldStatus=NULL,stateChangeTime=CURRENT_DATE "
+                        sql += "WHERE jediTaskID=:jediTaskID AND cloud IS NULL "
+                        varMap: dict[str, Any] = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":status"] = "ready"  # BL_A3
+                        varMap[":cloud"] = tmpVal
+                        # set cloud
+                        self.cur.execute(sql + comment, varMap)
+                        nRow = self.cur.rowcount
+                        tmpLog.debug(f"set cloud={tmpVal} for jediTaskID={jediTaskID} with {nRow}")
+                    else:
+                        # sql to set destinations for WORLD cloud
+                        sql = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+                        sql += "SET storageToken=:token,destination=:destination "
+                        sql += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+                        for tmpItem in tmpVal["datasets"]:
+                            varMap = {}
+                            varMap[":jediTaskID"] = jediTaskID
+                            varMap[":datasetID"] = tmpItem["datasetID"]
+                            varMap[":token"] = tmpItem["token"]
+                            varMap[":destination"] = tmpItem["destination"]
+                            self.cur.execute(sql + comment, varMap)
+                            tmpLog.debug(f"set token={tmpItem['token']} for jediTaskID={jediTaskID} datasetID={tmpItem['datasetID']}")
+                        # sql to set ready
+                        sql = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+                        sql += "SET nucleus=:nucleus,status=:newStatus,oldStatus=NULL,stateChangeTime=CURRENT_DATE,modificationTime=CURRENT_DATE-1/24 "
+                        sql += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":nucleus"] = tmpVal["nucleus"]
+                        varMap[":newStatus"] = "ready"  # BL_A4
+                        varMap[":oldStatus"] = "assigning"
+                        self.cur.execute(sql + comment, varMap)
+                        nRow = self.cur.rowcount
+                        tmpLog.debug(f"set nucleus={tmpVal['nucleus']} for jediTaskID={jediTaskID} with {nRow}")
+                        newStatus = varMap[":newStatus"]
+                    # update DEFT
+                    if nRow > 0:  # BL_T3
+                        deftStatus = "ready"
+                        self.setDeftStatus_JEDI(jediTaskID, deftStatus)
+                        self.setSuperStatus_JEDI(jediTaskID, deftStatus)
+                        # get parameters to enable jumbo
+                        sqlRT = f"SELECT eventService,site,useJumbo,splitRule FROM {panda_config.schemaJEDI}.JEDI_Tasks "
+                        sqlRT += "WHERE jediTaskID=:jediTaskID "
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        self.cur.execute(sqlRT + comment, varMap)
+                        resRT = self.cur.fetchone()
+                        if resRT is not None:
+                            eventService, site, useJumbo, splitRule = resRT
+                            # enable jumbo
+                            get_task_utils_module(self).enableJumboInTask_JEDI(jediTaskID, eventService, site, useJumbo, splitRule)
+                        # task status logging
+                        self.record_task_status_change(jediTaskID)  # BL_H3
+                        try:
+                            (newStatus, splitRule)
+                        except NameError:
+                            pass
+                        else:
+                            self.push_task_status_message(None, jediTaskID, newStatus, splitRule)
+                    # set queued time
+                    get_metrics_module(self).update_task_queued_activated_times(jediTaskID)
+                    # commit
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+            # return
+            tmpLog.debug("done")
+            return True
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return False
+
+    def getTasksToExecCommand_JEDI(self, vo: str | None, prodSourceLabel: str | None) -> list[tuple[int, dict[str, Any]]] | None:
+        comment = " /* JediDBProxy.getTasksToExecCommand_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel}")
+        tmpLog.debug("start")
+        retTaskIDs = {}
+        commandStatusMap = JediTaskSpec.commandStatusMap()
+        try:
+            # sql to get jediTaskIDs to exec a command from the command table. Internal commands are
+            # never taken from there; their tasks are picked up below as orphans in the doing status
+            external_commands = [c for c in commandStatusMap if c not in JediTaskSpec.internal_commands()]
+            comm_var_names_str, comm_var_map = get_sql_IN_bind_variables(external_commands, prefix=":comm_cmd_", value_as_suffix=True)
+            sqlC = (
+                f"SELECT comm_task,comm_cmd,comm_comment FROM {panda_config.schemaDEFT}.PRODSYS_COMM "
+                f"WHERE comm_owner=:comm_owner AND comm_cmd IN ({comm_var_names_str}) "
+                "ORDER BY comm_ts "
+            )
+            varMap = {":comm_owner": "DEFT", **comm_var_map}
+
+            # start transaction
+            self.conn.begin()
+            self.cur.arraysize = 10000
+            tmpLog.debug(sqlC + comment + str(varMap))
+            self.cur.execute(sqlC + comment, varMap)
+            resList = self.cur.fetchall()
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            tmpLog.debug(f"got {len(resList)} tasks")
+            for jediTaskID, commandStr, comComment in resList:
+                tmpLog.debug(f"start jediTaskID={jediTaskID} command={commandStr}")
+                # start transaction
+                self.conn.begin()
+                # lock
+                varMap = {":comm_task": jediTaskID}
+                sqlLock = f"SELECT comm_cmd FROM {panda_config.schemaDEFT}.PRODSYS_COMM WHERE comm_task=:comm_task FOR UPDATE "
+                toSkip = False
+                sync_action_only = False
+                resetFrozenTime = False
+                try:
+                    tmpLog.debug(sqlLock + comment + str(varMap))
+                    self.cur.execute(sqlLock + comment, varMap)
+                except Exception as e:
+                    if self.is_no_wait_exception(e):
+                        # resource busy and acquire with NOWAIT specified
+                        toSkip = True
+                        tmpLog.debug(f"skip locked+nowauit jediTaskID={jediTaskID}")
+                    else:
+                        # failed with something else
+                        raise
+                isOK = True
+                update_task = True
+                if not toSkip:
+                    if isOK:
+                        # check task status
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        sqlTC = f"SELECT status,oldStatus,wallTimeUnit,splitRule FROM {panda_config.schemaJEDI}.JEDI_Tasks "
+                        sqlTC += "WHERE jediTaskID=:jediTaskID FOR UPDATE "
+                        self.cur.execute(sqlTC + comment, varMap)
+                        resTC = self.cur.fetchone()
+                        if resTC is None or resTC[0] is None:
+                            tmpLog.warning(f"jediTaskID={jediTaskID} is not found in JEDI_Tasks")
+                            isOK = False
+                        else:
+                            taskStatus, taskOldStatus, wallTimeUnit, splitRule = resTC
+                            tmpLog.debug(f"jediTaskID={jediTaskID} in status:{taskStatus} old:{taskOldStatus} com:{commandStr}")
+                            if commandStr == "retry":
+                                if taskStatus not in JediTaskSpec.statusToRetry():
+                                    # task is in a status which rejects retry
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for retry")
+                                    isOK = False
+                            elif commandStr == "incexec":
+                                if taskStatus not in JediTaskSpec.statusToIncexec():
+                                    # task is in a status which rejects retry
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for incexec")
+                                    isOK = False
+                            elif commandStr == "pause":
+                                if taskStatus in JediTaskSpec.statusNotToPause():
+                                    # task is in a status which rejects pause
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for pause")
+                                    isOK = False
+                            elif commandStr == "resume":
+                                if taskStatus not in ["paused", "throttled", "staging"]:
+                                    # task is in a status which rejects resume
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for resume")
+                                    isOK = False
+                            elif commandStr == "avalanche":
+                                if taskStatus not in ["scouting"]:
+                                    # task is in a status which rejects avalanche
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for avalanche")
+                                    isOK = False
+                            elif commandStr == "release":
+                                if taskStatus not in ["scouting", "pending", "running", "ready", "assigning", "defined"]:
+                                    # task is in a status which rejects avalanche
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not applicable")
+                                    isOK = False
+                                update_task = False
+                                sync_action_only = True
+                            elif commandStr == "reassign":
+                                if taskStatus in ["failed", "aborted", "broken"]:
+                                    # task is in a status which rejects reassign
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr}. status={taskStatus} is not for reassign")
+                                    isOK = False
+                            elif taskStatus in JediTaskSpec.statusToRejectExtChange():
+                                # task is in a status which rejects external changes
+                                tmpLog.warning(f"jediTaskID={jediTaskID} rejected command={commandStr} (due to status={taskStatus})")
+                                isOK = False
+                            if isOK:
+                                # set new task status
+                                if commandStr == "retry" and taskStatus == "exhausted" and taskOldStatus in ["running", "scouting"]:
+                                    # change task status only since retryTask increments attemptNrs for existing jobs
+                                    if taskOldStatus == "scouting" and wallTimeUnit:
+                                        # go to running since scouting passed, to avoid being prepared again
+                                        newTaskStatus = "running"  # BL_A5
+                                    else:
+                                        newTaskStatus = taskOldStatus
+                                    sync_action_only = True
+                                    resetFrozenTime = True
+                                elif commandStr in ["avalanche"]:
+                                    newTaskStatus = "scouting"
+                                    sync_action_only = True
+                                elif commandStr == "resume" and taskStatus == "staging":
+                                    newTaskStatus = "staged"
+                                    sync_action_only = True
+                                elif commandStr in commandStatusMap:
+                                    newTaskStatus = commandStatusMap[commandStr]["doing"]
+                                else:
+                                    tmpLog.warning(f"jediTaskID={jediTaskID} new status is undefined for command={commandStr}")
+                                    isOK = False
+                    if isOK:
+                        # actions in transaction
+                        if commandStr == "release":
+                            get_task_utils_module(self).updateInputDatasetsStaged_JEDI(jediTaskID, None, use_commit=False, by="release")
+                    if isOK and update_task:
+                        # update task status
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":taskStatus"] = taskStatus
+                        if newTaskStatus != "dummy":
+                            varMap[":status"] = newTaskStatus
+                        varMap[":errDiag"] = comComment
+                        sqlTU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+                        if newTaskStatus != "dummy":
+                            sqlTU += "SET status=:status,"
+                        else:
+                            if taskOldStatus is None:
+                                tmpLog.error(f"jediTaskID={jediTaskID} has oldStatus=None and status={taskStatus} for {commandStr}")
+                                isOK = False
+                            sqlTU += "SET status=oldStatus,"  # BL_A6
+                        if taskStatus in ["paused"] or sync_action_only:
+                            sqlTU += "oldStatus=NULL,"
+                        elif taskStatus in ["throttled"] and commandStr in ["pause", "reassign"]:
+                            # unchange oldStatus when throttled->paused/toreassign
+                            pass
+                        elif taskStatus not in ["pending"]:
+                            sqlTU += "oldStatus=status,"
+                        if commandStr in ["avalanche"]:
+                            # set dummy wallTimeUnit to trigger avalanche
+                            sqlTU += "wallTimeUnit=:wallTimeUnit,"
+                            varMap[":wallTimeUnit"] = "ava"
+                        if resetFrozenTime:
+                            sqlTU += "frozenTime=NULL,"
+                        sqlTU += "modificationTime=CURRENT_DATE,errorDialog=:errDiag,stateChangeTime=CURRENT_DATE "
+                        sqlTU += "WHERE jediTaskID=:jediTaskID AND status=:taskStatus "
+                        if isOK:
+                            tmpLog.debug(sqlTU + comment + str(varMap))
+                            self.cur.execute(sqlTU + comment, varMap)
+                            nRow = self.cur.rowcount
+                        else:
+                            nRow = 0
+                        if nRow != 1:  # BL_T5
+                            tmpLog.debug(f"skip updated jediTaskID={jediTaskID}")
+                            toSkip = True
+                        else:
+                            # dummy means the task went back to oldStatus (resume)
+                            actualNewStatus = taskOldStatus if newTaskStatus == "dummy" else newTaskStatus
+                            # update T_TASK, judged on the status the task lands in, so a resume
+                            # (dummy) clears the paused superStatus and DEFT status
+                            if (
+                                actualNewStatus in ["paused"]
+                                or (actualNewStatus in ["running", "ready", "scouting"] and taskStatus in ["paused", "exhausted"])
+                                or actualNewStatus in ["staged"]
+                            ):
+                                if actualNewStatus == "scouting":
+                                    deftStatus = "submitting"
+                                elif actualNewStatus == "staged":
+                                    deftStatus = "registered"
+                                else:
+                                    deftStatus = actualNewStatus
+                                self.setDeftStatus_JEDI(jediTaskID, deftStatus)
+                                self.setSuperStatus_JEDI(jediTaskID, deftStatus)
+                            # task status logging
+                            if actualNewStatus != taskStatus:  # BL_T6
+                                self.record_task_status_change(jediTaskID)  # BL_H5
+                                self.push_task_status_message(None, jediTaskID, actualNewStatus, splitRule)
+                    # update command table
+                    if not toSkip:
+                        varMap = {}
+                        varMap[":comm_task"] = jediTaskID
+                        if isOK:
+                            varMap[":comm_cmd"] = commandStr + "ing"
+                        else:
+                            varMap[":comm_cmd"] = commandStr + " failed"
+                        sqlUC = f"UPDATE {panda_config.schemaDEFT}.PRODSYS_COMM SET comm_cmd=:comm_cmd WHERE comm_task=:comm_task "
+                        self.cur.execute(sqlUC + comment, varMap)
+                        # append
+                        if isOK:
+                            if commandStr not in ["pause", "resume"] and not sync_action_only:
+                                retTaskIDs[jediTaskID] = {"command": commandStr, "comment": comComment, "oldStatus": taskStatus}
+                                # use old status if pending or throttled
+                                if taskStatus in ["pending", "throttled"]:
+                                    retTaskIDs[jediTaskID]["oldStatus"] = taskOldStatus
+                            # update job table
+                            if commandStr in ["pause", "resume"]:
+                                if commandStr == "resume":
+                                    newJobStatus = "activated"
+                                    oldJobStatus = "throttled"
+                                else:
+                                    newJobStatus = "throttled"
+                                    oldJobStatus = "activated"
+                                # get jobs, then update them one by one to record each status change
+                                sqlJS = f"SELECT PandaID,cloud,computingSite,prodSourceLabel FROM {panda_config.schemaPANDA}.jobsActive4 "
+                                sqlJS += "WHERE jediTaskID=:jediTaskID AND jobStatus=:oldJobStatus "
+                                sqlJT = f"UPDATE {panda_config.schemaPANDA}.jobsActive4 "
+                                sqlJT += "SET jobStatus=:newJobStatus "
+                                sqlJT += "WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus "
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":oldJobStatus"] = oldJobStatus
+                                self.cur.arraysize = 100000
+                                self.cur.execute(sqlJS + comment, varMap)
+                                resJS = self.cur.fetchall()
+                                for jobPandaID, jobCloud, jobComputingSite, jobProdSourceLabel in resJS:
+                                    varMap = {}
+                                    varMap[":PandaID"] = jobPandaID
+                                    varMap[":newJobStatus"] = newJobStatus
+                                    varMap[":oldJobStatus"] = oldJobStatus
+                                    self.cur.execute(sqlJT + comment, varMap)
+                                    if self.cur.rowcount > 0:
+                                        self.record_job_status_change(
+                                            jobPandaID,
+                                            newJobStatus,
+                                            infoMap={"computingSite": jobComputingSite, "cloud": jobCloud, "prodSourceLabel": jobProdSourceLabel},
+                                        )
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+            # find orphaned tasks to rescue
+            for commandStr, taskStatusMap in commandStatusMap.items():
+                varMap = {}
+                varMap[":status"] = taskStatusMap["doing"]
+                # skip dummy status
+                if varMap[":status"] in ["dummy", "paused"]:
+                    continue
+                self.conn.begin()
+                varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=5)
+                sqlOrpS = "SELECT jediTaskID,errorDialog,oldStatus "
+                sqlOrpS += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+                sqlOrpS += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+                sqlOrpS += "AND tabT.status=:status AND tabT.modificationtime<:timeLimit "
+                if vo not in [None, "any"]:
+                    sqlOrpS += "AND vo=:vo "
+                    varMap[":vo"] = vo
+                if prodSourceLabel not in [None, "any"]:
+                    sqlOrpS += "AND prodSourceLabel=:prodSourceLabel "
+                    varMap[":prodSourceLabel"] = prodSourceLabel
+                tmpLog.debug(sqlOrpS + comment + str(varMap))
+                self.cur.execute(sqlOrpS + comment, varMap)
+                resList = self.cur.fetchall()
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                # update modtime to avoid immediate reattempts
+                sql_orphaned_lock = f"SELECT modificationtime FROM {panda_config.schemaJEDI}.JEDI_Tasks WHERE jediTaskID=:jediTaskID FOR UPDATE NOWAIT "
+                sqlOrpU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET modificationtime=CURRENT_DATE "
+                sqlOrpU += "WHERE jediTaskID=:jediTaskID "
+                for jediTaskID, comComment, oldStatus in resList:
+                    self.conn.begin()
+                    # lock
+                    try:
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        self.cur.execute(sql_orphaned_lock + comment, varMap)
+                    except Exception as e:
+                        tmpLog.debug(f"skip locked jediTaskID={jediTaskID} due to {str(e)}")
+                        # commit
+                        if not self._commit():
+                            raise RuntimeError("Commit error")
+                        continue
+                    # update
+                    tmpLog.debug(sqlOrpU + comment + str(varMap))
+                    self.cur.execute(sqlOrpU + comment, varMap)
+                    nRow = self.cur.rowcount
+                    if nRow == 1 and jediTaskID not in retTaskIDs:
+                        retTaskIDs[jediTaskID] = {"command": commandStr, "comment": comComment, "oldStatus": oldStatus}
+                    # commit
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+            # read clob
+            sqlCC = f"SELECT comm_parameters FROM {panda_config.schemaDEFT}.PRODSYS_COMM WHERE comm_task=:comm_task "
+            for jediTaskID in retTaskIDs.keys():
+                if retTaskIDs[jediTaskID]["command"] in ["incexec"]:
+                    # start transaction
+                    self.conn.begin()
+                    varMap = {}
+                    varMap[":comm_task"] = jediTaskID
+                    self.cur.execute(sqlCC + comment, varMap)
+                    tmpComComment = None
+                    for (clobCC,) in self.cur:
+                        if clobCC is not None:
+                            tmpComComment = clobCC
+                        break
+                    if tmpComComment not in ["", None]:
+                        retTaskIDs[jediTaskID]["comment"] = tmpComComment
+                    # commit
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+            # convert to list
+            retTaskList = []
+            for jediTaskID, varMap in retTaskIDs.items():
+                retTaskList.append((jediTaskID, varMap))
+            # return
+            tmpLog.debug(f"return {len(retTaskList)} tasks")
+            return retTaskList
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None
+'''
+
+
+def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_writes_them(tmp_path: Path) -> None:
+    """BL T (P90), updateJobStatus, setCloudToTasks_JEDI and getTasksToExecCommand_JEDI pasted whole from pin s.
+    setCloudToTasks_JEDI records under ``if nRow > 0:``, ``nRow`` bound after the UPDATE of each arm's side: read
+    from each UPDATE, it is that one's count -- taken where it landed.  getTasksToExecCommand_JEDI's ``nRow`` is ``0``
+    where nothing ran, and its record is under ``if actualNewStatus != taskStatus:``, ``actualNewStatus`` the arm's
+    ``newTaskStatus`` for any status but ``"dummy"`` against the status the row was read with: taken where the UPDATE
+    landed and changed the value.  updateJobStatus' ``if updatedFlag and oldJobStatus is not None and oldJobStatus !=
+    jobStatus:``, the flag set where the UPDATE changed a row, the row's status read before: the same.  The dummy
+    way's ``SET status=oldStatus`` (4469) writes the row's own old status, which ``actualNewStatus`` holds as
+    ``taskOldStatus``: not read as the arm's value."""
+    fragment = _build(
+        tmp_path,
+        [
+            ("commands", "Commands.updateJobStatus", "BL_A1", "JobSpec.jobStatus"),
+            ("commands", "Commands.updateJobStatus", "BL_A2", "JobSpec.jobStatus"),
+            ("commands", "Commands.setCloudToTasks_JEDI", "BL_A3", "JediTaskSpec.status"),
+            ("commands", "Commands.setCloudToTasks_JEDI", "BL_A4", "JediTaskSpec.status"),
+            ("commands", "Commands.getTasksToExecCommand_JEDI", "BL_A5", "JediTaskSpec.status"),
+            ("commands", "Commands.getTasksToExecCommand_JEDI", "BL_A6", "JediTaskSpec.status"),
+        ],
+        spec=SPEC,
+        proxy=PROXY,
+        commands=COMMANDS,
+    )
+
+    def read(marker: str, call: str) -> tuple[bool, bool, bool, list[str]]:
+        (pair,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(COMMANDS, call)]
+        lines = [int(one.split(" ", 1)[0].rpartition(":")[2]) for one in pair.taken_tests]
+        return pair.taken, pair.taken_if_landed, pair.taken_if_changed, [
+            f"{line} {one.rpartition(' is ')[2]}" for line, one in zip(lines, pair.taken_tests, strict=True)
+        ]
+
+    t1 = f"{_line(COMMANDS, 'BL_T1')} True"
+    assert read("BL_A1", "BL_H1") == (False, False, True, [t1])
+    assert read("BL_A2", "BL_H1") == (False, False, True, [t1])
+    t3 = f"{_line(COMMANDS, 'BL_T3')} True"
+    assert read("BL_A3", "BL_H3") == (False, True, True, [t3])
+    assert read("BL_A4", "BL_H3") == (False, True, True, [t3])
+    assert read("BL_A5", "BL_H5") == (
+        False,
+        False,
+        True,
+        sorted([f"{_line(COMMANDS, 'BL_T5')} False", f"{_line(COMMANDS, 'BL_T6')} True"], key=lambda one: int(one.split()[0])),
+    )
+    assert read("BL_A6", "BL_H5") == (False, False, False, [])
+
+
+DOWNSTREAM = r'''
+from pkg.proxy import DBProxy
+from pkg.spec import JobSpec
+
+
+class Downstream(DBProxy):
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def archive_downstream(self, job, useCommit, useJEDI):
+        comment = " /* DBProxy.archiveJob */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={job.PandaID}")
+        updatedJobList = []
+        if job.prodSourceLabel == "panda" and job.jobStatus == "failed":
+            # look for outputs
+            upOutputs = []
+            for file in job.Files:
+                if file.type == "output":
+                    upOutputs.append(file.lfn)
+            toBeClosedSubList: dict[Any, Any] = {}
+            topUserDsList = []
+            # look for downstream jobs
+            sqlD = "SELECT PandaID FROM ATLAS_PANDA.filesTable4 WHERE type=:type AND lfn=:lfn GROUP BY PandaID"
+
+            sqlDJS = f"SELECT {JobSpec.columnNames()} FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
+
+            sqlDJD = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
+
+            sqlDJI = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) "
+            sqlDJI += JobSpec.bindValuesExpression()
+
+            sqlDFup = "UPDATE ATLAS_PANDA.filesTable4 SET status=:status WHERE PandaID=:PandaID AND type IN (:type1,:type2)"
+
+            sqlFMod = "UPDATE ATLAS_PANDA.filesTable4 SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+            sqlMMod = "UPDATE ATLAS_PANDA.metaTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+            sqlPMod = "UPDATE ATLAS_PANDA.jobParamsTable SET modificationTime=:modificationTime WHERE PandaID=:PandaID"
+
+            sqlGetSub = "SELECT DISTINCT destinationDBlock FROM ATLAS_PANDA.filesTable4 WHERE type=:type AND PandaID=:PandaID"
+
+            sqlCloseSub = (
+                'UPDATE /*+ INDEX_RS_ASC(TAB("DATASETS"."NAME")) */ ATLAS_PANDA.Datasets tab '
+                "SET status=:status,modificationDate=CURRENT_DATE WHERE name=:name"
+            )
+
+            sqlDFile = f"SELECT {FileSpec.columnNames()} FROM ATLAS_PANDA.filesTable4 WHERE PandaID=:PandaID"
+
+            for upFile in upOutputs:
+                tmp_log.debug(f"look for downstream jobs for {upFile}")
+                if useCommit:
+                    self.conn.begin()
+                # select PandaID
+                varMap: dict[str, Any] = {":lfn": upFile, ":type": "input"}
+                self.cur.arraysize = 100000
+                self.cur.execute(sqlD + comment, varMap)
+                res = self.cur.fetchall()
+                if useCommit:
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+                iDownJobs = 0
+                nDownJobs = len(res)
+                nDownChunk = 20
+                inTransaction = False
+                tmp_log.debug(f"found {nDownJobs} downstream jobs for {upFile}")
+                # loop over all downstream IDs
+                for (downID,) in res:
+                    if useCommit:
+                        if not inTransaction:
+                            self.conn.begin()
+                            inTransaction = True
+                    tmp_log.debug(f"delete : {downID} ({iDownJobs}/{nDownJobs})")
+                    iDownJobs += 1
+                    # select jobs
+                    varMap = {":PandaID": downID}
+                    self.cur.arraysize = 10
+                    self.cur.execute(sqlDJS + comment, varMap)
+                    resJob = self.cur.fetchall()
+                    if len(resJob) == 0:
+                        if useCommit and (iDownJobs % nDownChunk) == 0:
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+                            inTransaction = False
+                        continue
+                    # instantiate JobSpec
+                    dJob = JobSpec()
+                    dJob.pack(resJob[0])
+                    # delete
+                    varMap = {":PandaID": downID}
+                    self.cur.execute(sqlDJD + comment, varMap)
+                    retD = self.cur.rowcount
+                    if retD == 0:
+                        if useCommit and (iDownJobs % nDownChunk) == 0:
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+                            inTransaction = False
+                        continue
+                    # error code
+                    dJob.jobStatus = "cancelled"  # BL_A7
+                    dJob.endTime = naive_utcnow()
+                    dJob.taskBufferErrorCode = ErrorCode.EC_Kill
+                    dJob.taskBufferErrorDiag = "killed by Panda server : upstream job failed"
+                    dJob.modificationTime = dJob.endTime
+                    dJob.stateChangeTime = dJob.endTime
+                    # insert
+                    self.cur.execute(sqlDJI + comment, dJob.valuesMap())
+                    # record status change in the same transaction as the move
+                    self.record_job_status_change(downID, dJob.jobStatus, jobInfo=dJob)  # BL_H7
+                    # update file status
+                    varMap = {":PandaID": downID, ":status": "failed", ":type1": "output", ":type2": "log"}
+                    self.cur.execute(sqlDFup + comment, varMap)
+                    # update files,metadata,parameters
+                    varMap = {":PandaID": downID, ":modificationTime": dJob.modificationTime}
+                    self.cur.execute(sqlFMod + comment, varMap)
+                    self.cur.execute(sqlMMod + comment, varMap)
+                    self.cur.execute(sqlPMod + comment, varMap)
+                    # collect to push state change
+                    updatedJobList.append(dJob)
+'''
+
+
+def test_a_downstream_job_packed_from_the_row_its_key_selected_is_the_row_its_record_is_keyed_by(tmp_path: Path) -> None:
+    """BL R3, archiveJob's downstream jobs as pin s writes them (job_complex_module 1300-1402): ``dJob`` packed from
+    the row the SELECT read by ``downID``, so ``dJob.PandaID`` holds ``downID`` (an alias the way steps back along);
+    the arm sets ``dJob.jobStatus`` and the record is keyed by ``downID``, neither bound again between: the arm's
+    row."""
+    # jobsDefined4 holds JobSpec rows as jobsActive4 does: the SELECT's rows are the spec's.
+    defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
+    fragment = _build(
+        tmp_path,
+        [("downstream", "Downstream.archive_downstream", "BL_A7", "JobSpec.jobStatus")],
+        [*ENTITIES, defined],
+        spec=SPEC,
+        proxy=PROXY,
+        downstream=DOWNSTREAM,
+    )
+    (pair,) = [one for one in _branch(fragment, "BL_A7").history or [] if one.call == _line(DOWNSTREAM, "BL_H7")]
+    assert (pair.row, pair.same_why, pair.taken, pair.writes_taken) == (HISTORY_ROW_SAME, "", True, True)
+    # The key the record takes bound again after the pack: not the packed row's key.
+    moved = DOWNSTREAM.replace(
+        "                    # record status change in the same transaction as the move\n",
+        "                    # record status change in the same transaction as the move\n                    downID = job.PandaID\n",
+    )
+    assert moved != DOWNSTREAM
+    fragment = _build(
+        tmp_path / "moved",
+        [("downstream", "Downstream.archive_downstream", "BL_A7", "JobSpec.jobStatus")],
+        [*ENTITIES, defined],
+        spec=SPEC,
+        proxy=PROXY,
+        downstream=moved,
+    )
+    (pair,) = [one for one in _branch(fragment, "BL_A7").history or [] if one.call == _line(moved, "BL_H7")]
+    assert pair.row != HISTORY_ROW_SAME
+
+
+SCOUT = r'''
+from pandaserver.config import panda_config
+
+from pkg.proxy import DBProxy
+
+
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status")
+
+
+class Scout(DBProxy):
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": None})
+
+    def setScoutJobData_JEDI(self, taskSpec: JediTaskSpec, useCommit: bool, useExhausted: bool, site_mapper: "SiteMapper | None") -> tuple[bool, bool | None]:
+        comment = " /* JediDBProxy.setScoutJobData_JEDI */"
+        jediTaskID = taskSpec.jediTaskID
+        tmpLog = self.create_tagged_logger(comment, f"jediTaskID={jediTaskID} label={taskSpec.prodSourceLabel}")
+        tmpLog.debug("start")
+        # get thresholds for exhausted
+        ramThr = self.getConfigValue("dbproxy", "RAM_THR_EXAUSTED", "jedi")
+        if ramThr is None:
+            ramThr = 4
+        ramThr *= 1000
+        # send tasks to exhausted when task.successRate > rate >= thr
+        minNumOkScoutsForExhausted = self.getConfigValue("dbproxy", f"SCOUT_MIN_OK_RATE_EXHAUSTED_{taskSpec.prodSourceLabel}", "jedi")
+        scoutSuccessRate = taskSpec.getScoutSuccessRate()
+        if scoutSuccessRate and minNumOkScoutsForExhausted:
+            if scoutSuccessRate > minNumOkScoutsForExhausted * 10:
+                scoutSuccessRate = minNumOkScoutsForExhausted * 10
+            else:
+                minNumOkScoutsForExhausted = None
+        if useCommit:
+            # begin transaction
+            self.conn.begin()
+        # provided by TaskStandaloneModule, a sibling module of the same DBProxy
+        task_params_str = self.getTaskParamsWithID_JEDI(jediTaskID, use_commit=False)  # type: ignore[attr-defined]
+        task_params_map = json.loads(task_params_str)
+        # set average job data
+        scoutSucceeded, scoutData, extraInfo = self.getScoutJobData_JEDI(
+            jediTaskID,
+            scoutSuccessRate=scoutSuccessRate,
+            flagJob=True,
+            site_mapper=site_mapper,
+            task_spec=taskSpec,
+            task_params_map=task_params_map,
+        )
+        # sql to update task data
+        if scoutData != {}:
+            varMap: dict[str, Any] = {}
+            varMap[":jediTaskID"] = jediTaskID
+            sqlTSD = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET "
+            for scoutKey, scoutVal in scoutData.items():
+                # skip new NG
+                if scoutKey in ["newNG"]:
+                    continue
+                tmpScoutKey = f":{scoutKey}"
+                varMap[tmpScoutKey] = scoutVal
+                sqlTSD += f"{scoutKey}={tmpScoutKey},"
+            sqlTSD = sqlTSD[:-1]
+            sqlTSD += " WHERE jediTaskID=:jediTaskID "
+            tmpLog.debug(sqlTSD + comment + str(varMap))
+            self.cur.execute(sqlTSD + comment, varMap)
+            # update NG
+            if "newNG" in scoutData:
+                taskSpec.setSplitRule("nGBPerJob", str(scoutData["newNG"]))
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":splitRule"] = taskSpec.splitRule
+                sqlTSL = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET splitRule=:splitRule "
+                sqlTSL += " WHERE jediTaskID=:jediTaskID "
+                tmpLog.debug(sqlTSL + comment + str(varMap))
+                self.cur.execute(sqlTSL + comment, varMap)
+
+        # set average merge job data
+        mergeScoutSucceeded = None
+        if taskSpec.mergeOutput():
+            mergeScoutSucceeded, mergeScoutData, mergeExtraInfo = self.getScoutJobData_JEDI(jediTaskID, mergeScout=True, task_params_map=task_params_map)
+            if mergeScoutData != {}:
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                sqlTSD = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET "
+                for mergeScoutKey, mergeScoutVal in mergeScoutData.items():
+                    # only walltime and ramCount
+                    if not mergeScoutKey.startswith("walltime") and not mergeScoutKey.startswith("ram"):
+                        continue
+                    tmpScoutKey = f":{mergeScoutKey}"
+                    varMap[tmpScoutKey] = mergeScoutVal
+                    sqlTSD += f"merge{mergeScoutKey}={tmpScoutKey},"
+                sqlTSD = sqlTSD[:-1]
+                sqlTSD += " WHERE jediTaskID=:jediTaskID "
+                tmpLog.debug(sqlTSD + comment + str(varMap))
+                self.cur.execute(sqlTSD + comment, varMap)
+
+        # go to exhausted if necessary
+        nNewJobsCutoff = 20
+        if useExhausted and scoutSucceeded and extraInfo["nNewJobs"] > nNewJobsCutoff:
+            # check cpuTime
+            if taskSpec.useHS06() and "cpuTime" in scoutData and "execTime" in extraInfo:
+                minExecTime = 24
+                wrong_cputime_thr = self.getConfigValue("dbproxy", "SCOUT_WRONG_CPUTIME_THRESHOLD", "jedi")
+                if wrong_cputime_thr is None:
+                    wrong_cputime_thr = 2
+                if (
+                    wrong_cputime_thr > 0
+                    and extraInfo["oldCpuTime"] not in [0, None]
+                    and scoutData["cpuTime"] > wrong_cputime_thr * extraInfo["oldCpuTime"]
+                    and extraInfo["execTime"] > datetime.timedelta(hours=minExecTime)
+                ):
+                    errMsg = f"""#KV #ATM action=set_exhausted reason=scout_cpuTime scout cpuTime ({scoutData["cpuTime"]}) is larger than {wrong_cputime_thr}*task_cpuTime ({extraInfo["oldCpuTime"]}) and execTime ({extraInfo["execTime"]}) > {minExecTime} hours"""
+                    tmpLog.info(errMsg)
+                    taskSpec.setErrDiag(errMsg)
+                    taskSpec.status = "exhausted"  # BL_A8
+
+            # check ramCount
+            if taskSpec.status != "exhausted":
+                if (
+                    taskSpec.ramPerCore()
+                    and "ramCount" in scoutData
+                    and extraInfo["oldRamCount"] is not None
+                    and extraInfo["oldRamCount"] < ramThr < scoutData["ramCount"]
+                ):
+                    errMsg = f"#KV #ATM action=set_exhausted reason=scout_ramCount scout ramCount {scoutData['ramCount']} MB is larger than {ramThr} MB "
+                    errMsg += f"while requested task_ramCount {extraInfo['oldRamCount']} MB is less than {ramThr} MB"
+                    tmpLog.info(errMsg)
+                    taskSpec.setErrDiag(errMsg)
+                    taskSpec.status = "exhausted"
+
+            # check memory leak
+            if taskSpec.status != "exhausted":
+                memory_leak_core_max = self.getConfigValue("dbproxy", f"SCOUT_MEM_LEAK_PER_CORE_{taskSpec.prodSourceLabel}", "jedi")
+                memory_leak_core = scoutData.get("memory_leak_core")
+                # TODO: decide what to do with scoutData's memory_leak_x2, which nothing reads
+                if memory_leak_core and memory_leak_core_max and memory_leak_core > memory_leak_core_max:
+                    errMsg = f"#ATM #KV action=set_exhausted reason=scout_memory_leak scout memory leak per core {memory_leak_core} is larger than {memory_leak_core_max}"
+                    tmpLog.info(errMsg)
+                    taskSpec.setErrDiag(errMsg)
+                    # taskSpec.status = 'exhausted'
+
+            # short job check
+            sl_changed = False
+            if taskSpec.status != "exhausted":
+                # get exectime threshold for exhausted
+                maxShortJobs = self.getConfigValue("dbproxy", f"SCOUT_NUM_SHORT_{taskSpec.prodSourceLabel}", "jedi")
+                shortJobCutoff = self.getConfigValue("dbproxy", f"SCOUT_THR_SHORT_{taskSpec.prodSourceLabel}", "jedi")
+                if maxShortJobs and shortJobCutoff:
+                    # many short jobs w/o copy-to-scratch
+                    had_many_short_jobs = (
+                        extraInfo["total_jobs_including_short_jobs"] > 0
+                        and extraInfo["n_all_short_jobs"] / extraInfo["total_jobs_including_short_jobs"] >= maxShortJobs / 10
+                    )
+                    if had_many_short_jobs:
+                        toExhausted = True
+                        # check expected number of jobs
+                        if shortJobCutoff and min(extraInfo["expectedNumJobs"], extraInfo["expectedNumJobsWithEvent"]) < shortJobCutoff:
+                            tmpLog.debug(
+                                "not to set exhausted or change split rule since expect num of jobs min({} file-based, {} event-based) is less than {}".format(
+                                    extraInfo["expectedNumJobs"], extraInfo["expectedNumJobsWithEvent"], shortJobCutoff
+                                )
+                            )
+                            toExhausted = False
+                        # remove wrong rules
+                        if toExhausted and self.getConfigValue("dbproxy", f"SCOUT_CHANGE_SR_{taskSpec.prodSourceLabel}", "jedi"):
+                            updateSL = []
+                            removeSL = []
+                            if taskSpec.getNumFilesPerJob() is not None:
+                                taskSpec.removeNumFilesPerJob()
+                                removeSL.append("nFilesPerJob")
+                            if taskSpec.getMaxSizePerJob() is not None:
+                                taskSpec.removeMaxSizePerJob()
+                                removeSL.append("nGBPerJob")
+                            MAX_NUM_FILES = 200
+                            max_num_files_per_job = taskSpec.getMaxNumFilesPerJob()
+                            if max_num_files_per_job is not None and max_num_files_per_job < MAX_NUM_FILES:
+                                taskSpec.setMaxNumFilesPerJob(str(MAX_NUM_FILES))
+                                updateSL.append("MF")
+                            if updateSL or removeSL:
+                                sl_changed = True
+                                tmpMsg = "#KV #ATM action=change_split_rule reason=many_shorter_jobs"
+                                if removeSL:
+                                    tmpMsg += f" removed {','.join(removeSL)},"
+                                if updateSL:
+                                    tmpMsg += f" changed {','.join(updateSL)},"
+                                tmpMsg = tmpMsg[:-1]
+                                tmpLog.info(tmpMsg)
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":splitRule"] = taskSpec.splitRule
+                                sqlTSL = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET splitRule=:splitRule "
+                                sqlTSL += " WHERE jediTaskID=:jediTaskID "
+                                tmpLog.debug(sqlTSL + comment + str(varMap))
+                                self.cur.execute(sqlTSL + comment, varMap)
+                                toExhausted = False
+                        # check scaled walltime
+                        if toExhausted and taskSpec.getNumEventsPerJob() is None:
+                            scMsg = ""
+                            if taskSpec.useScout():
+                                scaled_max_walltime = extraInfo["longestShortExecTime"]
+                                scaled_max_walltime *= InputChunk.maxInputSizeAvalanche / InputChunk.maxInputSizeScouts
+                                scaled_max_walltime = int(scaled_max_walltime / 60)
+                                if scaled_max_walltime > extraInfo["shortExecTime"]:
+                                    tmpLog.debug(
+                                        "not to set exhausted since estimated execution time scaled with avalanced job size / scout job size ({} min) is longer "
+                                        "than {} min".format(scaled_max_walltime, extraInfo["shortExecTime"])
+                                    )
+                                    toExhausted = False
+                                else:
+                                    scMsg = " and estimated execution time scaled with avalanced job size / scout job size ({} = walltime * {}/{}) less than {} min".format(
+                                        scaled_max_walltime, InputChunk.maxInputSizeAvalanche, InputChunk.maxInputSizeScouts, extraInfo["shortExecTime"]
+                                    )
+                        # check if copy-to-scratch was imposed
+                        if toExhausted:
+                            if (
+                                extraInfo["total_jobs_including_short_jobs"] > 0
+                                and (extraInfo["n_all_short_jobs"] - extraInfo["n_short_jobs_with_copy_to_scratch"])
+                                / extraInfo["total_jobs_including_short_jobs"]
+                                < maxShortJobs / 10
+                            ):
+                                tmpLog.debug(
+                                    "not to set exhausted since {}/{} scout jobs were enforced to run with copy-to-scratch".format(
+                                        extraInfo["n_short_jobs_with_copy_to_scratch"], extraInfo["total_jobs_including_short_jobs"]
+                                    )
+                                )
+                            toExhausted = False
+                        # go to exhausted
+                        if toExhausted:
+                            errMsg = "#ATM #KV action=set_exhausted since reason=many_shorter_jobs "
+                            errMsg += (
+                                "{}/{} jobs (greater than {}0%, excluding {} jobs forced "
+                                "to run with copy-to-scratch) ran faster than {} min, "
+                                "and the expected num of jobs min({} file-based, {} event-based) exceeds {} {}".format(
+                                    (extraInfo["n_all_short_jobs"] - extraInfo["n_short_jobs_with_copy_to_scratch"]),
+                                    extraInfo["total_jobs_including_short_jobs"],
+                                    maxShortJobs,
+                                    extraInfo["n_short_jobs_with_copy_to_scratch"],
+                                    extraInfo["shortExecTime"],
+                                    extraInfo["expectedNumJobs"],
+                                    extraInfo["expectedNumJobsWithEvent"],
+                                    shortJobCutoff,
+                                    scMsg,
+                                )
+                            )
+                            tmpLog.info(errMsg)
+                            taskSpec.setErrDiag(errMsg)
+                            taskSpec.status = "exhausted"
+
+            # CPU efficiency
+            if taskSpec.status != "exhausted" and not sl_changed:
+                # OK if minCpuEfficiency is satisfied
+                min_cpu_efficiency = taskSpec.getMinCpuEfficiency()
+                if min_cpu_efficiency and extraInfo["minCpuEfficiency"] >= min_cpu_efficiency:
+                    pass
+                else:
+                    # get inefficiency threshold for exhausted
+                    maxIneffJobs = self.getConfigValue("dbproxy", f"SCOUT_NUM_CPU_INEFFICIENT_{taskSpec.prodSourceLabel}", "jedi")
+                    ineffJobCutoff = self.getConfigValue("dbproxy", f"SCOUT_THR_CPU_INEFFICIENT_{taskSpec.prodSourceLabel}", "jedi")
+                    tmp_skip = False
+                    # check if low CPU efficiency is due to high IO intensity, and if so, allow more inefficient jobs
+                    max_io_intensity_for_exhausted = self.getConfigValue("dbproxy", f"SCOUT_MAX_IO_INTENSITY_FOR_EXHAUSTED_{taskSpec.prodSourceLabel}", "jedi")
+                    io_intensity = scoutData.get("ioIntensity", 0)
+                    if max_io_intensity_for_exhausted is not None and max_io_intensity_for_exhausted < io_intensity:
+                        high_io_intensity = True
+                        errMsg = (
+                            f"not to set exhausted since high IO intensity ({io_intensity} kBPerS) is greater than {max_io_intensity_for_exhausted}, although "
+                        )
+                    else:
+                        high_io_intensity = False
+                        errMsg = "#ATM #KV action=set_exhausted reason=low_efficiency "
+                    if taskSpec.getMinCpuEfficiency() and extraInfo["minCpuEfficiency"] < taskSpec.getMinCpuEfficiency():
+                        tmp_skip = True
+                        errMsg += f"lowest CPU efficiency {extraInfo['minCpuEfficiency']} is less than getMinCpuEfficiency={taskSpec.getMinCpuEfficiency()}"
+                    elif (
+                        maxIneffJobs
+                        and extraInfo["nTotalForIneff"] > 0
+                        and extraInfo["nInefficientJobs"] / extraInfo["nTotalForIneff"] >= maxIneffJobs / 10
+                        and ineffJobCutoff
+                        and max(extraInfo["expectedNumJobs"], extraInfo["expectedNumJobsWithEvent"]) > ineffJobCutoff
+                    ):
+                        tmp_skip = True
+                        errMsg += (
+                            "{}/{} jobs (greater than {}/10) had lower CPU efficiencies than {} "
+                            "and expected num of jobs max({} file-based est, {} event-based est) is larger than {}".format(
+                                extraInfo["nInefficientJobs"],
+                                extraInfo["nTotalForIneff"],
+                                maxIneffJobs,
+                                extraInfo["cpuEfficiencyCap"],
+                                extraInfo["expectedNumJobs"],
+                                extraInfo["expectedNumJobsWithEvent"],
+                                ineffJobCutoff,
+                            )
+                        )
+                    if tmp_skip:
+                        tmpLog.info(errMsg)
+                        # set exhausted if not due to high IO intensity, continue otherwise
+                        if not high_io_intensity:
+                            taskSpec.setErrDiag(errMsg)
+                            taskSpec.status = "exhausted"  # BL_A9
+
+            # cpu abuse
+            if taskSpec.status != "exhausted":
+                try:
+                    abuseOffset = 2
+                    if extraInfo["maxCpuConsumptionTime"] > extraInfo["maxExecTime"].total_seconds() * extraInfo["defCoreCount"] * abuseOffset:
+                        errMsg = f"#ATM #KV action=set_exhausted reason=over_cpu_consumption CPU consumption time {extraInfo['maxCpuConsumptionTime']} sec "
+                        errMsg += "is larger than jobDuration*coreCount*safety ({0}*{1}*{2}). ".format(
+                            extraInfo["maxExecTime"].total_seconds(), extraInfo["defCoreCount"], abuseOffset
+                        )
+                        errMsg += "Running multi-core payload on single core queues? #ATM"
+                        tmpLog.info(errMsg)
+                        taskSpec.setErrDiag(errMsg)
+                        taskSpec.status = "exhausted"
+                except Exception:
+                    tmpLog.error("failed to check CPU abuse")
+                    pass
+
+            # low success rate
+            if taskSpec.status != "exhausted" and minNumOkScoutsForExhausted:
+                scout_success_rate = taskSpec.getScoutSuccessRate()
+                if scout_success_rate and "successRate" in extraInfo and extraInfo["successRate"] < scout_success_rate / 10:
+                    errMsg = f"#ATM #KV action=set_exhausted reason=low_success_rate job success rate {scout_success_rate / 10} is lower than {minNumOkScoutsForExhausted} "
+                    tmpLog.info(errMsg)
+                    taskSpec.setErrDiag(errMsg)
+                    taskSpec.status = "exhausted"
+
+        if useCommit:
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+        # reset the task resource type
+        try:
+            # provided by EntityModule, a sibling module of the same DBProxy
+            self.reset_resource_type_task(jediTaskID, useCommit)  # type: ignore[attr-defined]
+        except Exception:
+            tmpLog.error(f"reset_resource_type_task excepted with: {traceback.format_exc()}")
+
+        return scoutSucceeded, mergeScoutSucceeded
+
+    def setScoutJobDataToTasks_JEDI(self, vo: str | None, prodSourceLabel: str | None, site_mapper: "SiteMapper") -> bool | None:
+        comment = " /* JediDBProxy.setScoutJobDataToTasks_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel}")
+        tmpLog.debug("start")
+        try:
+            # sql to get tasks to set scout job data
+            varMap: dict[str, Any] = {}
+            varMap[":status"] = "running"
+            varMap[":minJobs"] = 5
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(hours=24)
+            sqlSCF = "SELECT tabT.jediTaskID "
+            sqlSCF += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA,{1}.T_TASK tabD ".format(panda_config.schemaJEDI, panda_config.schemaDEFT)
+            sqlSCF += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+            sqlSCF += "AND tabT.jediTaskID=tabD.taskID AND tabT.modificationTime>:timeLimit "
+            sqlSCF += "AND tabT.status=:status AND tabT.walltimeUnit IS NULL "
+            sqlSCF += "AND tabD.total_done_jobs>=:minJobs "
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+                sqlSCF += "AND tabT.vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+                sqlSCF += "AND tabT.prodSourceLabel=:prodSourceLabel "
+            # sql to update task status
+            sqlTU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTU += "SET status=:newStatus,modificationTime=CURRENT_DATE,"
+            sqlTU += "errorDialog=:errorDialog,stateChangeTime=CURRENT_DATE "
+            sqlTU += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+            # begin transaction
+            self.conn.begin()
+            # get tasks
+            tmpLog.debug(sqlSCF + comment + str(varMap))
+            self.cur.execute(sqlSCF + comment, varMap)
+            resList = self.cur.fetchall()
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            nTasks = 0
+            for (jediTaskID,) in resList:
+                # get task
+                tmpStat, taskSpec = self.getTaskWithID_JEDI(jediTaskID, False)
+                if tmpStat and taskSpec is not None:
+                    tmpLog.debug(f"set jediTaskID={jediTaskID}")
+                    try:
+                        self.setScoutJobData_JEDI(taskSpec, True, True, site_mapper)
+                    except Exception as e:
+                        if self.is_deadlock_exception(e):
+                            tmpLog.warning(f"skip jediTaskID={jediTaskID} due to deadlock")
+                            self._rollback()
+                            continue
+                        raise
+                    # update exhausted task status
+                    if taskSpec.status == "exhausted":
+                        # begin transaction
+                        self.conn.begin()
+                        # update task status
+                        varMap = {}
+                        varMap[":jediTaskID"] = taskSpec.jediTaskID
+                        varMap[":newStatus"] = taskSpec.status
+                        varMap[":oldStatus"] = "running"
+                        varMap[":errorDialog"] = taskSpec.errorDialog
+                        self.cur.execute(sqlTU + comment, varMap)  # BL_L8
+                        nRow = self.cur.rowcount
+                        # update DEFT task
+                        if nRow > 0:  # BL_T8
+                            self.setDeftStatus_JEDI(taskSpec.jediTaskID, taskSpec.status)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                            self.setSuperStatus_JEDI(taskSpec.jediTaskID, taskSpec.status)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                            self.record_task_status_change(taskSpec.jediTaskID)  # type: ignore[arg-type]  # the id is a column, which is declared optional  # BL_H8
+                            self.push_task_status_message(taskSpec, taskSpec.jediTaskID, taskSpec.status)
+                        # commit
+                        if not self._commit():
+                            raise RuntimeError("Commit error")
+                        tmpLog.debug(f"set status={taskSpec.status} to jediTaskID={taskSpec.jediTaskID} with {nRow} since {taskSpec.errorDialog}")
+                    nTasks += 1
+            # return
+            tmpLog.debug(f"done with {nTasks} tasks")
+            return True
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None
+'''
+
+
+def test_a_pair_above_the_arm_is_taken_where_the_caller_s_write_of_the_arm_s_value_landed(tmp_path: Path) -> None:
+    """BL T4, setScoutJobDataToTasks_JEDI and setScoutJobData_JEDI as pin d writes them (task_complex_module
+    3545-3626, task_utils_module 1144-1465; ``get_task_utils_module(self).`` read as ``self.``, both in one class).
+    The callee's arms set ``taskSpec.status = "exhausted"``; the caller fills ``varMap[":newStatus"]`` with
+    ``taskSpec.status`` for its UPDATE and records under ``if nRow > 0:``.  Not taken on every way from the call, but
+    taken where the caller's UPDATE of the arm's value landed."""
+    fragment = _build(
+        tmp_path,
+        [
+            ("scout", "Scout.setScoutJobData_JEDI", "BL_A8", "JediTaskSpec.status"),
+            ("scout", "Scout.setScoutJobData_JEDI", "BL_A9", "JediTaskSpec.status"),
+        ],
+        spec=SPEC,
+        proxy=PROXY,
+        scout=SCOUT,
+    )
+    for marker in ("BL_A8", "BL_A9"):
+        (pair,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(SCOUT, "BL_H8")]
+        assert (pair.level, pair.row, pair.taken, pair.taken_if_landed) == (1, HISTORY_ROW_SAME, False, True)
+        assert [one.split(" ", 1)[0].rpartition(":")[2] for one in pair.taken_tests] == [str(_line(SCOUT, "BL_T8"))]

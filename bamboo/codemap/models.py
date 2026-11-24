@@ -846,12 +846,42 @@ class HistoryPair(BaseModel):
             "(:mod:`~bamboo.codemap.panda.rowcounts`) skipping nothing on the side saying it changed a row.  "
             "``kickExhaustedTasks_JEDI``'s arms and their ``record_task_status_change`` at 1989, under ``if nRow > "
             "0:`` after 1983's ``UPDATE``: not taken, taken where the ``UPDATE`` landed -- the status binds in the "
-            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  An ``if`` "
+            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  The count is "
+            "read on the ways from the statement, one turn (:func:`~bamboo.codemap.panda.rowcounts.tests_from`): "
+            "setCloudToTasks_JEDI's ``nRow`` is another ``UPDATE``'s on the other arm, getTasksToExecCommand_JEDI's "
+            "``nRow = 0`` where nothing ran.  An ``if`` "
             "whose test what the ways from that side bind decide toward the call holds it there too: activateJob's "
             "``if updatedFlag:``, the flag set on the side saying the row changed; resetDefinedJob's ``if job is not "
             "None:``, ``job = JobSpec()`` on that side -- a ``raise`` there that a handler of the function rolls "
-            "back ends no way the write stands on.  The same as *taken* above level 0 and for an arm handing its "
-            "value to no statement of its own function."
+            "back ends no way the write stands on.  Above level 0, read from the caller's statements running a text "
+            "with a bind filled by the attribute the arm wrote, off the object handed down: "
+            "setScoutJobDataToTasks_JEDI's ``UPDATE`` at 3605 with ``varMap[\":newStatus\"] = taskSpec.status`` "
+            "after setScoutJobData_JEDI's arms, its record under ``if nRow > 0:``.  The same as *taken* where there "
+            "is none, and for an arm handing its value to no statement of its own function."
+        ),
+    )
+    taken_if_changed: bool = Field(
+        default=False,
+        description=(
+            "*taken_if_landed* where the arm's statement also changed the value: an ``if`` holding the call is passed "
+            "too where its test holds on every way the value changed -- a comparison of the arm's value with a "
+            "value of a row the function fetched (``oldJobStatus != jobStatus``; which column the row's value is of "
+            "is not read, as :attr:`writes_taken_if_changed` reads its callee), or that row value ``is not None`` "
+            "(the row held a value), the rest of the test decided as *taken_if_landed* decides it: updateJobStatus' "
+            "``if updatedFlag and oldJobStatus is not None and oldJobStatus != jobStatus:``.  The arm's value is the "
+            "name it binds, the name an ``x[...] = name`` arm hands, a name bound after it to an ``a if t else b`` "
+            "whose test the arm's literals decide toward such a value (getTasksToExecCommand_JEDI's "
+            "``actualNewStatus``), or an attribute chain ending in the attribute the history is of, none bound again "
+            "on the way.  The same as *taken_if_landed* above level 0."
+        ),
+    )
+    taken_tests: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests *taken_if_landed* and *taken_if_changed* take as going the way to the call -- a row-count "
+            "test's side saying the statement changed a row, a test the ways from that side decide, a value-change "
+            "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``.  Empty where "
+            "both are False or *taken* is."
         ),
     )
     writes_taken: bool = Field(
