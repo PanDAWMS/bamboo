@@ -1993,6 +1993,124 @@ def test_a_call_s_value_the_turn_binds_is_the_turn_s_where_its_ways_end_at_the_t
     assert turns.refused["a binding from another turn"] == 1  # prev
 
 
+_REBOUND = """
+class Spec:
+    def __init__(self):
+        self.jediTaskID = None
+
+    def copy(self):
+        return Spec()
+
+
+class Lock:
+    def __enter__(self):
+        return Spec()
+
+    def __exit__(self, *args):
+        return False
+
+
+class Proxy:
+    def update(self, jedi_task_id):
+        pass
+
+    def locked(self, jedi_task_id):
+        return Lock()
+
+
+proxy = Proxy()
+
+
+def locking(specs):
+    for spec in specs:
+        with proxy.locked(spec.jediTaskID) as locked:  # L0
+            proxy.update(spec.jediTaskID)  # L1
+            spec = locked  # LR
+            orig = spec.jediTaskID
+            proxy.update(spec.jediTaskID)  # L2
+            proxy.update(orig)  # L3
+
+
+def tested(specs, flag):
+    for spec in specs:
+        proxy.update(spec.jediTaskID)  # T1
+        if flag:
+            spec = spec.copy()  # TR
+        proxy.update(spec.jediTaskID)  # T2
+
+
+def nested(specs):
+    for spec in specs:
+        def inner():
+            spec = None
+            return spec
+        others = [spec for spec in specs]
+        proxy.update(spec.jediTaskID)  # N1
+
+
+def held_as(specs):
+    for spec in specs:
+        with proxy.locked(spec.jediTaskID) as spec:  # W0
+            proxy.update(spec.jediTaskID)  # W1
+"""
+
+
+def test_a_target_bound_again_otherwise_in_the_turn_is_not_the_turn_s_where_that_may_come_first(tmp_path):
+    """process_active_workflows 3440's shape: ``workflow_spec = locked_workflow_spec`` under the turn's ``with
+    self.workflow_lock(workflow_spec.workflow_id) as locked_workflow_spec``, the calls after it handing the locked
+    copy.  A call before the binding again, or the ``with``'s own, hands the turn's value; one it may come first to --
+    under a test too (a method's value of the target, ``spec.copy()``), a ``with ... as`` of the target itself -- does
+    not, nor a name bound from the target after it.  A binding in a nested function or a comprehension's is not the
+    turn's name's.  Each binding again is said in kept_out."""
+    import textwrap
+
+    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.panda import exitkeeps
+    from bamboo.codemap.setters import Setters
+
+    rel = "pandaserver/taskbuffer/rebound.py"
+    modules, calls, _record = _keyed_corpus(tmp_path, {rel: _REBOUND})
+    tree = next(module.tree for module in modules if module.rel_path == rel)
+    attach_parents(tree)
+    proxies = next(node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "Proxy")
+    at = {node.name: node.lineno for node in proxies.body if isinstance(node, ast.FunctionDef)}
+    keyed = {
+        (rel, at[name]): (
+            f"{rel}::Proxy.{name}",
+            [
+                RunStart(
+                    line=at[name] + 1, at=f"{rel}::Proxy.{name}", logger="tmp_log", builder="create_tagged_logger",
+                    mark="jediTaskID={}", key=[RunKey(expression="jedi_task_id", parameter=f"{name}.jedi_task_id")],
+                )
+            ],
+        )
+        for name in ("update", "locked")
+    }
+    turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {rel: tree})
+    said = {}
+    for name in ("locking", "tested", "nested", "held_as"):
+        func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
+        loop = next(node for node in ast.walk(func) if isinstance(node, ast.For))
+        names = exitkeeps._turn_names(loop, func, set(_target_names(loop)), turns.kept_out)
+        for one in exitkeeps._turn_runs(loop, names, rel, func, turns):
+            said[(name, one.callee.rpartition(".")[2])] = one.lines
+    lines = {
+        mark: number
+        for number, text in enumerate(textwrap.dedent(_REBOUND).splitlines(), 1)
+        for mark in ("L0", "L1", "LR", "T1", "TR", "N1", "W0")
+        if f"# {mark}" in text
+    }
+
+    assert said == {
+        ("locking", "locked"): [lines["L0"]],
+        ("locking", "update"): [lines["L1"]],
+        ("tested", "update"): [lines["T1"]],
+        ("nested", "update"): [lines["N1"]],
+        ("held_as", "locked"): [lines["W0"]],
+    }
+    assert sorted(turns.kept_out) == sorted(f"spec@{lines[mark]}" for mark in ("LR", "TR", "W0"))
+
+
 def test_a_field_of_an_object_is_read_through_the_last_change_touching_it(tmp_path):
     """JobGenerator 1233's ``jobSpec.jediTaskID = taskSpec.jediTaskID``, read at 845 through doGenerate's return: the
     store's value, taken out through the call as a return is -- the caller's argument.  A store under a test of its

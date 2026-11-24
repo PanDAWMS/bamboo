@@ -159,8 +159,8 @@ def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], cal
         target.keyed_runs = _turn_runs(loop, _turn_names(loop, func, set(target.targets), turns.kept_out), file, func, turns)
         found += bool(target.keyed_runs)
     # Where the walk stops while the value is still handed on -- the cap, a function already on the way, a value that
-    # may change on the way -- and the names a turn binds that hold another value too: limits said, not dropped
-    # silently.
+    # may change on the way -- and the names a turn binds that hold another value too, a target bound again otherwise:
+    # limits said, not dropped silently.
     for said, stops in (
         (f"still handed on at {_HANDED_HOPS} functions", turns.cut),
         ("handing on to a function already on the way", turns.looped),
@@ -168,7 +168,8 @@ def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], cal
     ):
         logger.info("exitkeeps: %d turn chain(s) %s: %s", len(stops), said, "; ".join(stops[:10]))
     logger.info(
-        "exitkeeps: %d name(s) a turn binds from its value also bound otherwise, not the turn's: %s",
+        "exitkeeps: %d name(s) a turn binds from its value also bound otherwise, or a target it binds again otherwise,"
+        " not the turn's where that may come first: %s",
         len(turns.kept_out),
         "; ".join(turns.kept_out[:10]),
     )
@@ -277,11 +278,67 @@ def _chain_root(node: Optional[ast.AST]) -> Optional[str]:
     return node.id if isinstance(node, ast.Name) else None
 
 
+class _TurnHeld:
+    """Which of a turn's names (:func:`_turn_names`) hold the turn's value where a statement of *loop*'s body runs.  A
+    target the body binds again otherwise (:func:`_from_turn` false: ``workflow_spec = locked_workflow_spec``, a
+    call's value, ``+=``, a ``for`` or ``with ... as`` of it) does not where such a binding may come first within the
+    turn (:func:`pathcond.leads_to`, not through the loop's top); a name bound from a turn name does not where a
+    binding of it whose root did not hold there may.  *kept_out* says each such binding of a target (``name@line``)."""
+
+    def __init__(self, loop: ast.AST, func: ast.AST, names: set[str], kept_out: Optional[list[str]] = None):
+        self.loop = loop
+        self.func = func
+        self.names = names
+        self.targets = set(_target_names(loop)) & names
+        self.inside = {id(one) for one in walk(loop)}
+        self.rebound: dict[str, list[ast.AST]] = {}
+        for name in sorted(self.targets):
+            for one in pathcond.bindings(func, name):
+                if one.nested or one.site is loop or id(one.site) not in self.inside or _from_turn(one.site, names):
+                    continue
+                self.rebound.setdefault(name, []).append(one.site)
+                said = f"{name}@{getattr(one.site, 'lineno', 0)}"
+                if kept_out is not None and said not in kept_out:
+                    kept_out.append(said)
+        self._holds: dict[tuple[str, int], bool] = {}
+
+    def at(self, node: ast.AST) -> set[str]:
+        """The turn's names holding its value where *node* (a statement, or an expression in one) runs."""
+        statement = _statement_of(node)
+        if not self.rebound or statement is None:
+            return self.names
+        return {name for name in self.names if self._held(name, statement, ())}
+
+    def _held(self, name: str, statement: ast.AST, seen: tuple[tuple[str, int], ...]) -> bool:
+        key = (name, id(statement))
+        if key in self._holds:
+            return self._holds[key]
+        if key in seen:
+            return True
+        holds = not any(pathcond.leads_to(site, statement, (self.loop,)) for site in self.rebound.get(name, ()))
+        if holds and name not in self.targets:
+            for one in pathcond.bindings(self.func, name):
+                if one.nested or id(one.site) not in self.inside:
+                    continue
+                value = one.site.iter if isinstance(one.site, (ast.For, ast.AsyncFor)) else one.value
+                root = _chain_root(value)
+                if (
+                    root in self.names
+                    and pathcond.leads_to(one.site, statement, (self.loop,))
+                    and not self._held(root, one.site, (*seen, key))
+                ):
+                    holds = False
+                    break
+        self._holds[key] = holds
+        return holds
+
+
 def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: _TurnWalk) -> list[TurnRun]:
     """The keyed runs the calls in *loop*'s body start, each callee's run once per route with every call's line --
     the callee's own, or one a function of the corpus the call enters starts with the turn's value handed on
-    (:func:`_handed_on`).  *names*: the turn's (:func:`_turn_names`); a value of another name the body binds by a call
-    is the turn's where its ways say so (:func:`_admitted`)."""
+    (:func:`_handed_on`).  *names*: the turn's (:func:`_turn_names`), each where it holds the turn's value at the call
+    (:class:`_TurnHeld`); a value of another name the body binds by a call is the turn's where its ways say so
+    (:func:`_admitted`)."""
     from bamboo.codemap.calls import bind
 
     inside = {id(one) for one in walk(loop)}
@@ -290,6 +347,7 @@ def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: 
         for name in {one.id for one in walk(loop) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)}
         if name not in names and any(id(site.site) in inside for site in pathcond.bindings(func, name) if not site.nested)
     }
+    turn = _TurnHeld(loop, func, names, turns.kept_out)
     # By route too: a run reached directly and through a wrapper is two rows, each saying its own way.
     held: dict[tuple[str, int, tuple[str, ...]], TurnRun] = {}
     for node in (one for statement in loop.body for one in [statement, *own_nodes(statement)]):  # type: ignore[attr-defined]
@@ -299,6 +357,7 @@ def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: 
             placed = turns.calls.callees(file, func, node)
         except Exception:  # noqa: BLE001 -- a call not placed starts no run read here
             continue
+        holding = turn.at(node)
         for callee_target in placed.targets:
             try:
                 handed = bind(node, callee_target, placed.on_class)
@@ -310,22 +369,22 @@ def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: 
                     continue
                 mentioned = {one.id for one in ast.walk(value) if isinstance(one, ast.Name)}
                 text = ast.unparse(value)
-                if mentioned & names:
-                    given[parameter] = _Held(text, text if _chain_root(value) in names else None)
+                if mentioned & holding:
+                    given[parameter] = _Held(text, text if _chain_root(value) in holding else None)
                 elif mentioned & bound:
-                    same = _admitted(value, node, file, func, loop, names, turns)
+                    same = _admitted(value, node, file, func, loop, turn, turns)
                     if same is not None:
                         given[parameter] = _Held(text, same)
             # A one-element list of the turn's value: its element, where the callee walks it (killJobs([pandaID])).
             listed = {
                 parameter: _Held(
                     ast.unparse(value.elts[0]),
-                    ast.unparse(value.elts[0]) if _chain_root(value.elts[0]) in names else None,
+                    ast.unparse(value.elts[0]) if _chain_root(value.elts[0]) in holding else None,
                 )
                 for parameter, value in handed.items()
                 if isinstance(value, ast.List)
                 and len(value.elts) == 1
-                and any(isinstance(one, ast.Name) and one.id in names for one in ast.walk(value.elts[0]))
+                and any(isinstance(one, ast.Name) and one.id in holding for one in ast.walk(value.elts[0]))
             }
             _handed_on(
                 callee_target, given, listed, [f"{file}:{node.lineno}"], node.lineno, _every_turn(loop, node), turns,
@@ -340,11 +399,12 @@ def _admitted(
     file: str,
     func: ast.AST,
     loop: ast.AST,
-    names: set[str],
+    turn: _TurnHeld,
     turns: _TurnWalk,
 ) -> Optional[str]:
     """The turn's expression *value* equals, where *value* is a chain of a name the body binds by a call handed a
-    turn's name (*names*: a target, a name :func:`_turn_names` gives): ``first = pick(group)`` handed on as ``first``.
+    turn's name holding the turn's value there (*turn*: a target, a name :func:`_turn_names` gives):
+    ``first = pick(group)`` handed on as ``first``.
     Only where every binding of the name reaching the call reaches it within the turn (none over the loop's back
     edge: a value carried from the turn before is another turn's), each is such a call, and every way of *value* read
     at the call ends where a way of a turn name that call is handed ends, with that way's steps first and one same rest
@@ -368,7 +428,8 @@ def _admitted(
     for site in reached:
         call = getattr(site, "value", None)
         arguments = [*call.args, *(one.value for one in call.keywords)] if isinstance(call, ast.Call) else []
-        given = [one for one in arguments if isinstance(one, ast.Name) and one.id in names]
+        holding = turn.at(site)
+        given = [one for one in arguments if isinstance(one, ast.Name) and one.id in holding]
         if not given:
             turns.refused["a binding not a call handed a turn's name"] += 1
             return None
