@@ -1019,8 +1019,19 @@ class SpecAttributor:
         belongs to a class only if that class holds database columns, so a name
         outside the declaration table says nothing here even when it is a
         perfectly good class.
+
+        A name the corpus imports a spec under is that spec, as
+        :meth:`_is_spec_class` reads it (:meth:`learn_import_aliases`):
+        ``convertToJobFileSpec`` is annotated ``-> JobFileSpec``, which
+        ``JediFileSpec.py`` imports as ``FileSpec as JobFileSpec``, so the
+        object it returns is a ``FileSpec``.
         """
-        return annotated_class(annotation, self._declarations)
+        named = annotated_class(annotation, self._declarations)
+        if named is not None:
+            return named
+        spelled = annotated_class(annotation, self._aliases)
+        aliased = self._aliases.get(spelled) if spelled is not None else None
+        return aliased if aliased in self._declarations else None
 
     def _annotated_element(self, annotation: ast.expr) -> Optional[str]:
         """The spec class a container annotation says it holds.

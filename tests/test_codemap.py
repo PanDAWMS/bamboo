@@ -10382,6 +10382,59 @@ def test_a_stated_return_type_settles_the_local_it_is_assigned_to():
     assert [(j.subject, j.attribution) for j in written] == [("FileSpec.status", "certain")]
 
 
+#: JediFileSpec.py's alias and convertToJobFileSpec as on pin g (lines 10, 205), and a module aliasing a class that
+#: holds no columns.
+_ALIASED_RETURN = """
+from pandaserver.taskbuffer.FileSpec import FileSpec as JobFileSpec
+from pandaserver.taskbuffer.Helper import Helper as JobHelper
+
+
+class JediFileSpec(object):
+    def convertToJobFileSpec(self, datasetSpec: "JediDatasetSpec", setType: str | None = None, useEventService: bool = False) -> JobFileSpec:
+        jobFileSpec = JobFileSpec()
+        return jobFileSpec
+
+    def helper(self) -> JobHelper:
+        return JobHelper()
+"""
+
+
+def test_a_stated_return_type_naming_a_spec_by_its_import_alias_settles_the_local():
+    """``convertToJobFileSpec`` is annotated ``-> JobFileSpec``, and ``JediFileSpec.py`` imports ``FileSpec as
+    JobFileSpec``: the object it returns is a ``FileSpec``.  doGenerate's shape (pin g 1367-1376): ``status`` alone is
+    declared by three classes here, so without the alias the writes are left to inference.  An alias of a class that
+    holds no columns names no spec (``stated_annotation``, which the annotation audit reads)."""
+    source = (
+        "class JobGeneratorThread:\n"
+        "    def doGenerate(self, inputChunk, inSubChunk):\n"
+        "        for tmpDatasetSpec, tmpFileSpecList in inSubChunk:\n"
+        "            for tmpFileSpec in tmpFileSpecList:\n"
+        "                if inputChunk.isMerging:\n"
+        "                    tmpInFileSpec = tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec, setType=\"input\")\n"
+        "                else:\n"
+        "                    tmpInFileSpec = tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)\n"
+        "                # set status\n"
+        "                if tmpFileSpec.locality in [\"localdisk\", \"remote\"]:\n"
+        "                    tmpInFileSpec.status = \"ready\"\n"
+        "                elif tmpFileSpec.locality == \"cache\":\n"
+        "                    tmpInFileSpec.status = \"cached\"\n"
+        "                helped = self.helper()\n"
+        "                helped.status = \"done\"\n"
+    )
+    _subjects, junctions, _cov = _progress_multi(
+        (_ALIASED_RETURN, "pandaserver/taskbuffer/JediFileSpec.py"),
+        (source, "pandajedi/jediorder/JobGenerator.py"),
+    )
+    written = sorted((j.subject, j.attribution) for j in junctions if "JobGenerator" in j.owner)
+
+    assert ("FileSpec.status", "certain") in written
+    assert [one for one in written if one[1] == "certain"] == [("FileSpec.status", "certain")]
+    modules = [_module(_SPECS, "pandaserver/taskbuffer/Specs.py"), _module(_ALIASED_RETURN, "pandaserver/taskbuffer/JediFileSpec.py")]
+    attributor = progress.equipped_attributor(modules, progress.spec_attributes(modules))
+    assert attributor.stated_annotation(ast.parse("JobFileSpec | None", mode="eval").body) == "FileSpec"
+    assert attributor.stated_annotation(ast.parse("JobHelper", mode="eval").body) is None
+
+
 def test_a_stated_return_type_is_read_at_the_position_the_assignment_names():
     """``tmpStat, taskSpec = f()`` against ``-> tuple[bool, JediTaskSpec | None]``.
 
