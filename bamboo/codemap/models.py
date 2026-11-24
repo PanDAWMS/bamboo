@@ -5095,7 +5095,10 @@ class HeldChange(BaseModel):
         description=(
             "What a store stores or a method puts, read as a way is -- ``xs.append(v)``'s ``v``, ``xs.extend(vs)``'s "
             "elements (``vs`` with ``[*]``) --; empty for the other kinds, a computed store (``+=``) and a put whose "
-            "value is not read (a ``*`` argument, a merge, several)."
+            "value is not read (a ``*`` argument, a merge, several).  On a container kept beside its read elements (a "
+            "mapping's ``[*]``, a put not read) a change carries its value only where the value is constants: a "
+            "constant has no source to follow, so the literal is the store's own fact; a value with ways is its "
+            "sources' fact, read on the element ways beside the container, and said there only."
         ),
     )
     value_stops: list["KeyStop"] = Field(default_factory=list, description="Where reading *value* stopped.")

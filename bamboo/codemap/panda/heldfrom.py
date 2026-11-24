@@ -990,9 +990,10 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
         found = [placed for path in way.paths for placed in (found if path == "()" else _at(path, found))]
     if any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]"):
         # The container stays a way too -- a put not read, a mapping's key --, its puts' values said by the ways
-        # beside it: the record keeps where and how each put was made, not the values again.  A value stored in it
-        # may be a container made empty keeping its own puts (:func:`_holds_puts`): a broker's map of candidate
-        # lists left beside its read elements held each list's every tuple again.
+        # beside it: the record keeps where and how each put was made, not the values again, but for a constant
+        # (:func:`_valueless`).  A value stored in it may be a container made empty keeping its own puts
+        # (:func:`_holds_puts`): a broker's map of candidate lists left beside its read elements held each list's
+        # every tuple again.
         found.append(way._replace(changes=tuple(_valueless(one) for one in way.changes)))
     return found
 
@@ -1053,11 +1054,22 @@ def _keys_joined(way: _Way) -> list[_Way]:
 
 
 def _valueless(change: "_Change") -> "_Change":
-    """*change*, a put whose value the ways beside its container already say, with its value left out (unread, where
-    it is a pending one)."""
+    """*change*, a put on a container kept beside its read elements: its value left out where it has ways -- a fact
+    of its sources, read on the element ways beside the container --, kept where it is constants only, the store's
+    own fact with no source to follow (:func:`_constants_only`).  A pending value is left unread."""
     if change.kind in (CHANGE_METHOD, CHANGE_STORE) and (change.value or change.pending is not None):
+        if change.pending is None and _constants_only(change.value):
+            return change
         return change._replace(value=(), pending=None)
     return change
+
+
+def _constants_only(ways: tuple["_Way", ...]) -> bool:
+    """Whether *ways*, a put's value, are constants and nothing else: no step, path, call or change on the way."""
+    return bool(ways) and all(
+        way.kind == KEY_CONSTANT and not way.steps and not way.paths and not way.through and not way.changes
+        for way in ways
+    )
 
 
 def held_elements(source: HeldSource, step: str) -> tuple[list[HeldSource], bool]:

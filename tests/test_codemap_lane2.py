@@ -6444,3 +6444,42 @@ def test_a_dump_naming_its_values_is_no_fragment_to_a_reader_without_its_puts():
     with pytest.raises(ValueError, match="the dump's puts hold no value"):
         store.resolve_puts(json.loads(json.dumps(lost)))
     assert store.resolve_puts(_br_fragment().model_dump(mode="json")) == json.loads(_br_fragment().model_dump_json())
+
+
+_KEPT_PROXY = """
+class TaskModule:
+    def statuses(self, jediTaskID, given):
+        statusMap = {}
+        statusMap[jediTaskID] = "failed"
+        statusMap[given] = given.lower()
+        for key, status in statusMap.items():
+            self.note(key, status)
+
+    def note(self, key, status):
+        pass
+"""
+
+
+def test_a_map_kept_beside_its_values_says_a_constant_put_s_value_only(tmp_path):
+    """A loop over a map's items reads each put's value on an element way, and keeps the map beside them (a mapping's
+    ``[*]``).  On the map's way a put says its value only where it is constants -- ``"failed"``, the store's own fact
+    -- and not ``given.lower()``, whose source the element way beside follows."""
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy: _KEPT_PROXY})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+    target = next(node for node in ast.walk(trees[proxy]) if isinstance(node, ast.FunctionDef) and node.name == "note")
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=[(proxy, target, "status")])
+    (found,) = [one for one in parameters if one.parameter == "status"]
+    (kept,) = [one for one in found.sources if one.made_empty]
+
+    assert sorted((one.kind, one.name) for one in found.sources if not one.made_empty) == [
+        ("call", "given.lower"),
+        ("constant", "'failed'"),
+    ]
+    assert [(one.value_text, [(v.kind, v.name) for v in one.value]) for one in kept.changes] == [
+        ("'failed'", [("constant", "'failed'")]),
+        ("given.lower()", []),
+    ]
