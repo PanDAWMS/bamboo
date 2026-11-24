@@ -3615,6 +3615,13 @@ def _text_reading(
     return cached
 
 
+def text_statements(func: ast.FunctionDef | ast.AsyncFunctionDef, run: Execution) -> list[ast.AST]:
+    """The statements every way of building *run*'s text runs (:func:`_text_reading`): ``updateJob``'s jobsActive4
+    text, the ``else:`` binding ``sql1 = f"UPDATE ATLAS_PANDA.jobsActive4 SET ..."`` and the ``WHERE`` added after
+    both arms."""
+    return list(_text_reading(func, run)[1])
+
+
 #: How many ways of building one text are read; past them, the ways are not all known.
 TEXT_WAYS_CAP = 16
 

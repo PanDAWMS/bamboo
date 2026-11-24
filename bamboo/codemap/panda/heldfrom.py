@@ -2281,6 +2281,41 @@ class _Reader:
         ways = [self._item_read(one) for one in _placed_in(self._ways_of(expr, at, file, func, selves=selves), file, func)]
         return _without_empty_elements([field for one in ways for field in self._field_end(one)])
 
+    def changed_values(
+        self, file: str, func: ast.AST, at: ast.AST, chain: ast.expr
+    ) -> tuple[Optional[list[object]], str]:
+        """The values an only-changed write of the object puts for the attribute *chain* (``job.jobStatus``) read at
+        *at*, and why not where they are not read.  Each way as :meth:`_field_end` leaves the field's end: an assigned
+        constant puts itself; the field as its row filled it (the rows' column, the last change touching it the fill)
+        or untouched since the object was made or filled puts nothing -- it is not among the changed attributes
+        (``peekJob`` packs the row, then sets ``jobParameters`` and adds files, not ``jobStatus``); a ``None`` the
+        attribute is read off raises there, so its way reaches no write.  None where a way is none of these
+        (:meth:`bamboo.codemap.excluded.Excluder.by_own_text`)."""
+        if not isinstance(chain, ast.Attribute):
+            return None, "not an attribute"
+        ways = self._safely(chain, at, file, func)
+        if not ways:
+            return None, "no way"
+        found: list[object] = []
+        for way in ways:
+            if way.untouched in (UNTOUCHED_MADE, UNTOUCHED_FILLED):
+                continue
+            if way.kind == KEY_ROWS and not way.steps and not way.paths:
+                continue
+            if way.kind == KEY_CONSTANT and not way.paths:
+                try:
+                    held = ast.literal_eval(way.name)
+                except (ValueError, SyntaxError):
+                    return None, f"a constant not read: {way.name}"
+                if way.steps:
+                    if held is None:
+                        continue
+                    return None, f"a step of a constant: {way.name}{''.join(way.steps)}"
+                found.append(held)
+                continue
+            return None, f"a way ending at {way.kind} {way.name}{''.join(way.steps)}".strip()
+        return found, ""
+
     def binding_rows(self, expr: ast.Name, site: ast.AST, file: str, func: ast.AST) -> tuple[list[RowItem], bool]:
         """What the binding *site* of *func*, reaching the read *expr*, gives it, read as a statement's rows: a
         :class:`RowItem` for each way ending at rows, and whether every way does.  A reader naming the column a

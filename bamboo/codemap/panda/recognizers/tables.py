@@ -270,14 +270,44 @@ def _excludes(
 
 
 def _text_excludes(one: SetFrom, file: str, func: ast.AST, value: str, excluder: "Excluder") -> bool:
-    """:meth:`Excluder.by_text` for *one*: its object's attribute chain (``jobSpec.jobStatus``) for an object write."""
+    """:meth:`Excluder.by_text` for *one*: its object's attribute chain (``jobSpec.jobStatus``) for an object write;
+    else :meth:`Excluder.by_own_text` on the statements only its text's ways run (:func:`_own_text_statements`)."""
     if one.value != SET_OBJECT:
         return False
     try:
         written = ast.parse(one.text, mode="eval").body
     except SyntaxError:
         return False
-    return excluder.by_text(file, func, one._call, one.table, [written], value)
+    if excluder.by_text(file, func, one._call, one.table, [written], value):
+        return True
+    return excluder.by_own_text(
+        file, func, one._call, _own_text_statements(one, func), [written], value, one.only_changed
+    )
+
+
+def _own_text_statements(one: SetFrom, func: ast.AST) -> list[ast.stmt]:
+    """The statements only the texts naming *one*'s table run at its call: those every way of building each such
+    text runs (the call's runs read as writing that table), less any a text naming another table runs --
+    ``updateJob``'s ``sql1 = f"UPDATE ATLAS_PANDA.jobsActive4 SET ..."`` under ``else:``, not the ``WHERE`` both add.
+    A run whose text reads as writing no table (its hole rendered empty) is neither.  None where no other table's
+    text runs at the call."""
+    if one._call is None or not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    wanted = one.table.rpartition(".")[2].lower()
+    mine: list[list[ast.AST]] = []
+    others: list[list[ast.AST]] = []
+    for run in sql.executions(func):
+        if not any(call is one._call for call in run.run_at):
+            continue
+        named = {write.table.rpartition(".")[2].lower() for write in sqltext.writes(run.sql)}
+        if not named:
+            continue
+        (mine if wanted in named else others).append(sql.text_statements(func, run))
+    if not mine or not others:
+        return []
+    common = [statement for statement in mine[0] if all(any(statement is one for one in way) for way in mine[1:])]
+    theirs = {id(statement) for statements in others for statement in statements}
+    return [statement for statement in common if isinstance(statement, ast.stmt) and id(statement) not in theirs]
 
 
 def _written(one: SetFrom) -> tuple[list[str], list[str]]:
