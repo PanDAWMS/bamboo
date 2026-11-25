@@ -460,8 +460,13 @@ class Reader:
                 item = callfacts.unconverted(self.types, file, func, item)
                 self._backward(file, func, owner, item, found, stops, seen, up)
             return
+        # One a comprehension makes holds its elements: copyArchive's ``jediJobs[iJob:iJob + nJob]`` of
+        # ``jediJobs = [p for (p,) in res]``.
+        if isinstance(node, ast.Subscript) and isinstance(listed, ast.Name) and comprehension_list(func, listed):
+            self._backward(file, func, owner, listed, found, stops, seen, up)
+            return
         # A text joined of a list's elements, a sorted copy, a difference: the elements of the list read.
-        inner = joined(node) or _copied(node) or _operand(node, func, self.calls, file)
+        inner = joined(node) or _copied(node) or _operand(node, func, self.calls, file) or comprehended(node)
         if inner is not None:
             inner = callfacts.unconverted(self.types, file, func, inner)
             self._backward(file, func, owner, inner, found, stops, seen, up)
@@ -474,6 +479,14 @@ class Reader:
         if (owner, f"{node.id}@{id(node)}") in seen:
             return
         seen.add((owner, f"{node.id}@{id(node)}"))
+        clause = pathcond.comprehension_clause(func, node.id, node)
+        if clause is not None:
+            # A name a comprehension's own ``for`` binds is an element of the clause's iterable, read as a loop's
+            # (``p`` of copyArchive's ``[p for (p,) in res]``); the function's bindings of the name are not it.
+            over = callfacts.unconverted(self.types, file, func, clause.iter)
+            stop = _stop("element", name=node.id, what=_kind(over), at=f"{_short(owner)}:{getattr(node, 'lineno', '?')}")
+            self._at_binding(file, func, node, clause, stop, found, stops)
+            return
         entry, bindings = self._reaching(func, node.id, node)
         if entry:
             self._handed(file, func, owner, node.id, found, stops, seen, up)
@@ -544,7 +557,7 @@ class Reader:
         (:meth:`_backward`), else the binding read as a statement's rows (:meth:`_at_binding`)."""
         value = callfacts.unconverted(self.types, file, func, value)
         if isinstance(value, (ast.Name, ast.Attribute)) or (
-            joined(value) or _copied(value) or _operand(value, func, self.calls, file)
+            joined(value) or _copied(value) or _operand(value, func, self.calls, file) or comprehended(value)
         ):
             self._backward(file, func, owner, value, found, stops, seen, up)
             return
@@ -978,17 +991,57 @@ def _empty_list(binding: pathcond.Binding) -> bool:
 
 
 def listed(types, file: str, func: ast.AST, node: ast.expr, calls: Optional["C.Calls"] = None) -> bool:
-    """Whether *node* prints several values of a list :func:`appended` reads (with the corpus's *calls*) -- the list,
-    a slice of it, a sorted copy, a text joined of its elements (:func:`joined`), or a difference of it and another."""
+    """Whether *node* prints several values of a list :func:`appended` reads (with the corpus's *calls*) or a
+    comprehension makes (:func:`comprehended`, :func:`comprehension_list`) -- the list, a slice of it, a sorted copy,
+    a text joined of its elements (:func:`joined`), or a difference of it and another."""
     node = callfacts.unconverted(types, file, func, node)
     if isinstance(node, ast.Subscript):
         if not isinstance(node.slice, ast.Slice):
             return False
         node = node.value
+    if comprehended(node) is not None:
+        return True
     inner = joined(node) or _copied(node) or _operand(node, func, calls, file)
     if inner is not None:
         return listed(types, file, func, inner, calls)
-    return isinstance(node, ast.Name) and appended(func, node, calls, file) is not None
+    return isinstance(node, ast.Name) and (
+        appended(func, node, calls, file) is not None or comprehension_list(func, node)
+    )
+
+
+def comprehended(node: ast.AST) -> Optional[ast.Name]:
+    """The element of a list or set comprehension that is, converted or not, a name: each of the value's elements is
+    that name's value, the one its own ``for`` binds or the function's (copyArchive's ``[p for (p,) in res]``).
+    ``None`` for anything else -- a generator, whose ``str()`` prints no value (:func:`joined` reads one a join
+    consumes), an element made of a name (``row[0]``)."""
+    if not isinstance(node, (ast.ListComp, ast.SetComp)):
+        return None
+    element = node.elt
+    while isinstance(element, ast.Call) and isinstance(element.func, ast.Name) and element.func.id in _CONVERTERS:
+        if len(element.args) != 1 or element.keywords:
+            return None
+        element = element.args[0]
+    return element if isinstance(element, ast.Name) else None
+
+
+def comprehension_list(func: ast.AST, name: ast.Name) -> bool:
+    """Whether every binding of the name *name* reads in *func* that reaches the read is an ``=`` of a comprehension
+    :func:`comprehended` reads: a list the function makes, its elements the comprehension's (copyArchive's
+    ``jediJobs = [p for (p,) in res]`` at 627, read at 633).  The name's other bindings are other values and are not
+    asked, as :func:`appended` does not ask them (``jediJobs`` made again and appended to at 697 and after).  Not a
+    parameter, whose callers hand it on the ways no binding is taken."""
+    if is_parameter(func, name.id):
+        return False
+    own = [one for one in pathcond.bindings(func, name.id) if not one.nested]
+    sites = [one.site for one in own]
+    made = {id(site) for site in reaching(pathcond.site_of(name), sites)} if sites else set()
+    return bool(made) and all(
+        one.kind == pathcond.BIND_ASSIGN
+        and one.value is not None
+        and comprehended(one.value) is not None
+        for one in own
+        if id(one.site) in made
+    )
 
 
 def joined(node: ast.AST) -> Optional[ast.expr]:

@@ -7601,6 +7601,58 @@ class Shown(DBProxy):
             tmp_log.debug(f"own {own}")  # R_OWN
 """
 
+_KEY_COMPREHENSIONS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+def kill_jobs(ids, code, keep_unmerged=False):
+    return [str(one) for one in ids], code
+
+
+class Overshoot(DBProxy):
+    def overshoot(self, computingSite: str, excess: int):
+        tmp_log = LogWrapper(_logger, "<overshoot>")
+        jediJobs = "none yet"
+        tmp_log.debug(f"before {jediJobs}")
+        sql = "SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE computingSite=:computingSite AND rownum<=:nRows"
+        self.cur.execute(sql, {":computingSite": computingSite, ":nRows": excess})
+        res = self.cur.fetchall()
+        jediJobs = [p for (p,) in res]
+        tmp_log.debug(f"got {len(jediJobs)} jobs to kill excess={excess}")
+        if jediJobs:
+            nJob = 100
+            iJob = 0
+            while iJob < len(jediJobs):
+                tmp_log.debug(f"reassignJobs at Nq/Nr overshoot site {computingSite} ({str(jediJobs[iJob : iJob + nJob])})")  # C_SLICE
+                kill_jobs(jediJobs[iJob : iJob + nJob], 10, keep_unmerged=True)
+                iJob += nJob
+        first = jediJobs[0]
+        tmp_log.debug(f"first {first}")  # C_ITEM
+        texts = {str(p) for (p,) in res}  # C_SET
+        tmp_log.debug(f"texts {texts}")
+        tmp_log.debug(f"inline {str([p for (p,) in res])}")  # C_INLINE
+        gen = (p for (p,) in res)
+        tmp_log.debug(f"gen {str(gen)}")  # C_GEN
+        if excess:
+            mixed = [p for (p,) in res]
+        else:
+            mixed = str(res)
+        tmp_log.debug(f"mixed {str(mixed[:3])}")  # C_MIXED
+
+    def given(self, ids=None):
+        tmp_log = LogWrapper(_logger, "<given>")
+        self.cur.execute("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "defined"})
+        res = self.cur.fetchall()
+        if ids is None:
+            ids = [p for (p,) in res]
+        tmp_log.debug(f"given {str(ids[:3])}")  # C_PARAM
+"""
+
+
 _KEY_LISTS_SPEC = SPEC + """
 
 class FileSpec:
@@ -7639,3 +7691,33 @@ def test_a_list_of_keys_is_read_through_its_return_a_call_reading_it_and_what_th
     # What tidy returns is what each call hands it: a request's DN here, not the PandaIDs its other callers hand.
     assert said("user_clean", "R_OTHER") == ([], False)
     assert said("own", "R_OWN") == (["JobSpec.PandaID"], False)
+
+
+def test_a_list_a_comprehension_makes_of_a_loops_element_is_read_as_the_elements_and_so_is_a_slice_of_it(tmp_path):
+    """copyArchive prints a slice of ``jediJobs = [p for (p,) in res]``, a select's PandaIDs: the comprehension's
+    element is the name its own ``for`` binds, read as a loop's element is, and a slice of a list that only such a
+    comprehension makes holds its elements -- several of them, an item one -- whatever the name is bound to on ways
+    that do not reach the read.  A set comprehension of the values
+    converted is the same, and so is one printed where it is made.  A generator prints no value; a slice of a name
+    that is a text on another way is a part of that text, and one of a parameter the callers' value on the way no
+    binding is taken: neither is a list of keys."""
+    fragment = _build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_KEY_COMPREHENSIONS)
+    holes = {
+        (hole.expression, hole.line or statement.line): hole
+        for node in fragment.function_prints
+        for statement in node.statements
+        for row in statement.rows
+        for hole in row.holes
+    }
+
+    def said(expression: str, marker: str) -> tuple[list[str], bool]:
+        hole = holes[(expression, _line(_KEY_COMPREHENSIONS, marker))]
+        return hole.columns, hole.listed
+
+    assert said("str(jediJobs[iJob:iJob + nJob])", "C_SLICE") == (["JobSpec.PandaID"], True)
+    assert said("first", "C_ITEM") == (["JobSpec.PandaID"], False)
+    assert said("{str(p) for p, in res}", "C_SET") == (["JobSpec.PandaID"], True)
+    assert said("str([p for p, in res])", "C_INLINE") == (["JobSpec.PandaID"], True)
+    assert said("str(gen)", "C_GEN") == ([], False)
+    assert said("str(mixed[:3])", "C_MIXED") == ([], False)
+    assert said("str(ids[:3])", "C_PARAM") == ([], False)
