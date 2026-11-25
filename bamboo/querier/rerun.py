@@ -13975,7 +13975,11 @@ class Rerun:
     def _printed_parameters(self, mover: str, run) -> dict[str, str]:
         """G-5: the mover's parameters its moving *run* printed as handed -- a bare parameter name in a hole of a row
         no binding of that name in the function precedes -- each with the one value its records there hold.  A name
-        printed with two values, or bound before the print, is left out."""
+        printed with two values, or bound before the print, is left out.  P130 (the investigator's u31 HT-pending-late
+        2): the run's mark is printed too -- a hole of it the map names a parameter of the function
+        (``RunKey.parameter``), read off the run's token: reactivatePendingTasks_JEDI's 'vo={} label={} limit={} min
+        timeout={}hours minPrio={}' printing limit=20 and minPrio=None, where doActionForHighPrioPending hands (950,
+        10) and (900, 30)."""
         rel, _, func = _bare(mover).partition("::")
         try:
             fn = R.function(rel, func, [])
@@ -13995,6 +13999,16 @@ class Rerun:
                 for expr, text in row.capture(run.records[i]).items():
                     if expr in params and text is not None and row.line < bound.get(expr, row.line + 1):
                         values.setdefault(expr, set()).add(str(text).strip())
+        own = f"{func.rpartition('.')[2]}."
+        for r in getattr(R._prints_of(mover, []), "runs", None) or []:
+            vs = mark_values(getattr(run, "token", "") or "", r.mark)
+            if vs is None or len(vs) != len(r.key or []):
+                continue
+            for k, v in zip(r.key, vs, strict=True):
+                name = str(getattr(k, "parameter", "") or "")
+                name = name[len(own):] if name.startswith(own) else ""
+                if name in params and v is not None and r.line < bound.get(name, r.line + 1):
+                    values.setdefault(name, set()).add(str(v).strip())
         return {p: v.pop() for p, v in values.items() if len(v) == 1}
 
     def caller(self, q: CallerPasses):

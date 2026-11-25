@@ -3664,6 +3664,18 @@ of them too) are none of the call (`_calls_printing_key`): copyArchive's 707 're
 ... ([PandaIDs])' before its call at 708.  The prints at 739, 779, 810 and 842 list the same PandaIDs, but the map names
 no column for their holes (a list appended from a select's rows: stops `element`, `row_item`), so NJ-defined-late's
 call is said at [740, 780, 811, 843, 1179], not the rebrokerage's 1179 alone -- the map's part.
+*Changed (P130, 2026-11-25, the investigator's u31 HT-pending-late 2, delegated design):* G-5's printed parameters
+(`Rerun._printed_parameters`) were read from the function's print rows alone; a mark built once for the run (a tagged
+logger's, `create_tagged_logger`) was not, so reactivatePendingTasks_JEDI's 'vo={} label={} limit={} min timeout={}hours
+minPrio={}' printing limit=20 and minPrio=None ruled out neither of its callers, and U2 stopped on
+doActionForHighPrioPending (K55) beside pre_action.  Now a hole of the run's mark the map names a parameter of the
+function by (`RunKey.parameter`) is a printed parameter too, read off the run's token (`mark_values`), where no binding
+of the name precedes the mark's line; a name printed with two values is still left out.  G-5 then drops
+doActionForHighPrioPending, whose calls hand timeLimit 10 and 30, and P20's ways in read the same values.  A map before
+RunKey.parameter adds nothing.  Measured (x65, tree-QP130 against e5c8f99's runs, qf against qe, 72 runs, rc 0):
+HT-pending-late alone moves -- U1 drops doActionForHighPrioPending ("its calls hand timeLimit ['10', '30'], none the
+value the run printed for it (G-5)"), and U2 reads pre_action alone, stopping at its one log ask; its 26 asks stay.  No
+other line moves (G-5 and P20 elsewhere read no mark's parameter).
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

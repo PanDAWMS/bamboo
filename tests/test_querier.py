@@ -22030,7 +22030,19 @@ def test_g1_g4_g5_a_bare_key_hole_printing_other_keys_a_key_marked_writer_and_ca
             RR.R.function = lambda rel, func, lines: N(node=m2.body[0], rows=rows)
             RR.R.seen = lambda fn, run, mode: N(hits={2: [(0, None, None)], 5: [(1, None, None)]})
             r.mode = None
+            RR.R._prints_of = lambda owner, lines: N(runs=[])
             got["printed"] = RR.Rerun._printed_parameters(r, "j.py::killJob", N(records=[N(), N()]))
+            # P130: the run's mark holds the parameters the map names its holes by (RunKey.parameter): prodManager
+            # printed in the mark too, code bound at 4 after the mark at 1 is still the handed one; a hole of another
+            # function's parameter, or a token with no such mark, adds nothing
+            key = lambda p: N(parameter=p)
+            RR.R._prints_of = lambda owner, lines: N(runs=[N(line=1, mark="code={} role={} other={}",
+                                                             key=[key("killJob.code"), key("killJob.prodManager"),
+                                                                  key("Other.prodManager")])])
+            got["mark"] = RR.Rerun._printed_parameters(r, "j.py::killJob", N(records=[N(), N()],
+                                                                               token="<code=51 role=False other=x>"))
+            got["mark, other token"] = RR.Rerun._printed_parameters(r, "j.py::killJob", N(records=[N(), N()],
+                                                                                            token="<z=1>"))
             print(json.dumps(got))
             """,
         )
@@ -22043,6 +22055,9 @@ def test_g1_g4_g5_a_bare_key_hole_printing_other_keys_a_key_marked_writer_and_ca
     assert got["g5"] == [[1197], [228]] and got["g5 all"] == 2, got
     assert got["p9"] == [[1197]] and got["p9 outer"] == [[["y.py:2", 1197]]], got
     assert got["printed"] == {"code": "51", "prodManager": "True"}, got
+    # P130: the mark's prodManager False beside the row's True: two values, left out; code 51 in both
+    assert got["mark"] == {"code": "51"}, got
+    assert got["mark, other token"] == {"code": "51", "prodManager": "True"}, got
 
 
 def test_g3_a_writer_taking_the_row_by_its_key_is_asked_at_the_stay_s_start_too(tmp_path):
