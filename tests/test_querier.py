@@ -28169,6 +28169,81 @@ def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path
     assert got["no run of it"] is None and got["too many"] is None and got["no value"] is None, got
 
 
+def test_p92b_a_caller_with_no_run_is_asked_by_a_print_holding_its_route_key(tmp_path):
+    """P92b (the investigator's u25a / u29 NJ-defined-stuck 4): process_file_callback has no run of its own, but its
+    print at 123 holds FileSpec.lfn in a hole (the map's hole columns), the column its own call at 125 hands
+    update_input_files_at_sites_and_get_panda_ids@1504 its rows by.  The linked files read inside the window are
+    sifted by the site's terms (status IN defined / pending / unknown, type=input): one value, the input not ready.
+    Its log is asked by it, and the records of that print holding it in the window are counted.  Read after the
+    window, the files are not sifted (five values: no stop); a key whose call is not the caller's: no stop."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/cb.py::Plugin.process_file_callback"
+        TERMS = ["FileSpec.status=defined", "FileSpec.status=pending", "FileSpec.status=unknown", "FileSpec.type=input"]
+        key = lambda at: N(column="FileSpec.lfn", runs=[], at=at)
+        site = lambda at: N(name="panda:p/msm.py::update_input_files_at_sites_and_get_panda_ids@1504",
+                            restricts=TERMS, refuses=[], call_readings=[N(keys=[key(at)], restricts=[], refuses=[])])
+        frag = {"f": N(read_sites=[site("p/cb.py:125")])}
+        RR.mapdump.fragment = lambda: frag["f"]
+        hole = lambda expr, cols: N(expression=expr, columns=cols, listed=False)
+        RR.R._prints_of = lambda owner, lines: N(statements=[N(line=123, log_files=["panda-cb.log"], rows=[
+            N(holes=[hole("event_type", []), hole("filename", ["FileSpec.lfn"])])])])
+        lfn = lambda rec: {"filename": rec.message.partition("lfn=")[2].split(" ")[0]}
+        RR.R.function = lambda rel, name, lines: N(node=N(lineno=104, end_lineno=130), rows=[N(line=123, capture=lfn)])
+        RR.R.seen = lambda fn, run, mode: N(hits={123: [(i, "", "") for i in range(len(run.records))]})
+        files = [{"lfn": f"F{i}", "type": t, "status": s} for i, (t, s) in enumerate(
+            [("input", "ready"), ("input", "unknown"), ("log", "unknown"), ("input", "ready"), ("input", "ready")])]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], "U2"
+        r.mode = "m"
+        r.data = {"linked": [{"class": "FileSpec", "via": {"from": "JobSpec.PandaID", "to": "FileSpec.PandaID"},
+                              "asked": ["5"], "as_of": "2026-11-15 10:17:38", "rows": files}]}
+        r._row_values = lambda subject: {"JobSpec.PandaID": "5"}
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda names: list(names))
+        asked = []
+        rec = lambda stamp, f: N(stamp=stamp, message=f"file start for lfn={f} activity=x")
+        answer = {"a": ({"panda-cb.log": [N(records=[rec("2026-11-15 01:00:00,100", "F1"), rec("2026-11-14 20:00:00,000", "F1"),
+                                                     rec("2026-11-15 02:00:00,000", "F9")])]}, [], {})}
+        r._ask = lambda value, names, asking: (asked.append([value, names, list(asking.window), list(asking.strings)]),
+                                               answer["a"])[1]
+        r._keep_unanswered = lambda missed: None
+        c = N(owner=OWN, lines=[128], how="none")
+        up = N(subject="JobSpec.jobStatus", key="5", window=("2026-11-14 22:00:15", "2026-11-15 10:17:38"))
+        def stop():
+            try:
+                r._caller_by_route_key(c, up, "process_file_callback")
+            except RR.Stop as e:
+                return T.text(e.args[0])
+            return None
+        got = {"found": stop(), "asks": list(asked)}
+        answer["a"] = ({"panda-cb.log": []}, [], {"panda-cb.log": ["m1"]})
+        got["none"] = stop()
+        r.data["linked"][0]["as_of"] = "2026-11-16 00:00:00"
+        got["read after"] = stop()
+        r.data["linked"][0]["as_of"] = "2026-11-15 10:17:38"
+        frag["f"] = N(read_sites=[site("p/other.py:125")])
+        got["not its call"] = stop()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("U2: a run of process_file_callback (calling at [128]) printing the key: no mark of it holds the key, but its "
+            "print at 123 holds FileSpec.lfn in a hole (the map's hole columns), the column its call at 125 hands "
+            "msm.py::update_input_files_at_sites_and_get_panda_ids@1504 its rows by, and the row holds 1 value(s) of it "
+            "(of its linked rows read at 2026-11-15 10:17:38, in the window, those the site takes then)")
+    # F1 is the one input not ready: of its three records, one is in the window and one holds another file
+    assert got["asks"] == [["F1", ["panda-cb.log"], ["2026-11-14 22:00:15", "2026-11-15 10:17:38"], ["F1"]]], got
+    assert got["found"] == head + ("; by one, 1 record(s) of that print holding it in the window, from 2026-11-15 "
+                                   "01:00:00,100 to 2026-11-15 01:00:00,100 (P99)"), got
+    assert got["none"] == head + "; by one, no record of that print holding it in the window (not searched whole) (P99)", got
+    assert "F1" not in got["found"] + got["none"], got
+    assert got["read after"] is None and got["not its call"] is None, got
+
+
 def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp_path):
     """P40 (b) (the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 and MI): reassignShare's 441
     ``Start reassigning {jedi_task_ids} ...`` lists, on every way to the jobs UPDATE, the jediTaskIDs it keys the rows

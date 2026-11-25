@@ -478,7 +478,16 @@ TEMPLATES: dict[str, str] = {
                                         "key, but {keys:join=; }{asked} (P99)"),
     "caller-run-by-the-route-key": ("its run at {run} holds, as its mark's key {key}, what the route hands {site} for "
                                     "{column} (the map's RouteKey.runs), and the row holds {n} value(s) of it"
-                                    "{read:join=}"),
+                                    "{taken}{read:join=}"),
+    # P92b: a print of the caller holding the column the caller's own call hands a read site its rows by
+    "caller-print-by-the-route-key": ("its print at {line} holds {column} in a hole (the map's hole columns), the column "
+                                      "its call at {at} hands {site} its rows by, and the row holds {n} value(s) of it"
+                                      "{taken}{read:join=}"),
+    "route-key-taken": " (of its linked rows read at {as_of}, in the window, those the site takes then)",
+    "route-key-prints": "; by one, {n} record(s) of that print holding it in the window, from {first} to {last}",
+    "route-key-no-print": "; by one, no record of that print holding it in the window{holes}",
+    "by-the-route-key-print": ("for the records of {caller}'s print at {line} by the row's {column}, from {start} to "
+                               "{end} (P92b)"),
     "route-key-passes": "; by one, {n} pass(es) in the window, from {first} to {last}, which of them took the row not read",
     "route-key-no-pass": "; by one, no pass in the window{holes}",
     "route-key-not-searched-whole": " (not searched whole)",

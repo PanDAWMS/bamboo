@@ -3731,6 +3731,23 @@ value is not said.  Measured on x65 (the map's 10b479f; 40 s cases, 17 d cases a
 NJ-assigned-stuck and MJ-defined-stuck, Activator.run asked by their files' dispatchDBlock (1, 2 and 1 ask(s)); the
 other eight cases stopping at a caller's K55 do not move (the map names no run of theirs, or the row holds no value).
 
+*Changed (P92b, 2026-11-25, the investigator's u25a / u29 NJ-defined-stuck 4):* process_file_callback, the message
+processor's way into activateJobs, has no run of its own (its prints go under its caller's run, keyed by a process id),
+so P99 named none and it stopped at K55.  The map holds what the step needs: its 125 call hands
+update_input_files_at_sites_and_get_panda_ids@1504 the rows' FileSpec.lfn (`RouteKey`, no runs), and its print at 123
+holds that column in a hole (`lfn={filename}`, the hole's `columns`).  Where no run of the caller is named but the
+route's last call is the caller's own and a print of it holds the column in a hole (not a listed one), the logs are
+asked by the row's values the same way, and the records of that print whose hole holds the value in the window are
+counted.  The values, for both forms: linked rows read inside the window (their `as_of` in it) are taken only where
+they then held what the site and its route restrict their class's columns to and none they refuse -- the rows the
+site would still take while the stay held (`Rerun._route_key_values`); rows read after the window are all taken, their
+values in it not known.  Measured on x65 against bbaa1ab (40 s, 17 d and the side sets): NJ-defined-stuck and
+MJ-defined-stuck gain process_file_callback's ask by their one input not ready (of 103 files; status unknown, the
+site taking defined, pending and unknown inputs), and their Activator.run asks stay (the same file's dispatchDBlock);
+NJ-assigned-stuck's Activator.run asks go from 2 to 1 (a ready input's dispatchDBlock refused by the site), and its
+process_file_callback still stops at K55 (16 inputs pending, more than ROUTE_KEY_VALUES).  Not read yet: as for P99,
+which record took the row, and "none" as the caller's absence.
+
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
 A status's arm its run shows ran (H2's positive, K54) with no guard of its own ran because a call of its function's

@@ -13541,50 +13541,96 @@ class Rerun:
         the branch stops there (P99): the runs found by it in the window, or none, or the asks kept for a records
         round.  Which of the runs found took the row is not read here, nor is "none" read as its absence yet.  The value
         is not said (a dataset name may hold a person's).  Returns where the map names no such run of *c*, the row
-        holds no value of the column, it holds more than ROUTE_KEY_VALUES, or no log of *c* is to hand."""
+        holds no value of the column, it holds more than ROUTE_KEY_VALUES, or no log of *c* is to hand.
+
+        P92b (the investigator's u25a / u29 NJ-defined-stuck 4): where no run of *c* is named but the route's last call
+        is *c*'s own and a print of *c* holds the column in a hole (the map's hole ``columns``) -- process_file_callback's
+        123 ``lfn={filename}``, its call at 125 handing update_input_files_at_sites_and_get_panda_ids@1504 the rows'
+        FileSpec.lfn, its prints under its caller's run, keyed by no file -- its logs are asked by the row's values the
+        same way, and the records of that print whose hole holds the value in the window are counted.  The values are
+        :meth:`_route_key_values`'s."""
         fragment = mapdump.fragment()
         if fragment is None:
             return
         here = _plain(c.owner)
         cls = up.subject.partition(".")[0]
         own = self._row_values(up.subject)
+        prints = R._prints_of(c.owner, c.lines)
+        # P92b: the columns a print of c holds in a hole (the map's hole columns), each with the print's line and the
+        # hole's expression; a listed hole prints many values and is left out
+        held: dict[str, list[tuple[int, str]]] = {}
+        for st in getattr(prints, "statements", None) or []:
+            for prow in getattr(st, "rows", None) or []:
+                for h in getattr(prow, "holes", None) or []:
+                    if not getattr(h, "expression", "") or getattr(h, "listed", False):
+                        continue
+                    for col in getattr(h, "columns", None) or []:
+                        if (st.line, h.expression) not in held.setdefault(str(col), []):
+                            held[str(col)].append((st.line, h.expression))
+        rel, name = c.owner.split("::", 1)
+        fns: list = []
+
+        def own_call(at: str) -> int | None:
+            """The line of *at* (``file:line``) where it is in *c*'s function, else None."""
+            file, _, line = at.rpartition(":")
+            if not line.isdigit() or not (file == rel or file.endswith("/" + rel) or rel.endswith("/" + file)):
+                return None
+            if not fns:
+                try:
+                    fns.append(R.function(rel, name, c.lines))
+                except (LookupError, ValueError, SyntaxError):
+                    fns.append(None)
+            node = getattr(fns[0], "node", None)
+            first, last = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+            return int(line) if first is not None and last is not None and first <= int(line) <= last else None
+
         by: dict[tuple[str, str, int, int], set[str]] = {}
+        printed: dict[tuple[str, str, int, str, int], set[str]] = {}
+        taken: dict[tuple, str] = {}
         for rs in getattr(fragment, "read_sites", None) or []:
             for cr in getattr(rs, "call_readings", None) or []:
+                restricts = [*(getattr(rs, "restricts", None) or []), *(getattr(cr, "restricts", None) or [])]
+                refuses = [*(getattr(rs, "refuses", None) or []), *(getattr(cr, "refuses", None) or [])]
                 for k in getattr(cr, "keys", None) or []:
-                    kc, _, x = str(getattr(k, "column", "")).partition(".")
-                    if not x:
+                    column = str(getattr(k, "column", ""))
+                    if not column.partition(".")[2]:
                         continue
-                    for run in getattr(k, "runs", None) or []:
-                        if _plain(run.owner) != here:
-                            continue
-                        values = {own[k.column]} if kc == cls and own.get(k.column) else set()
-                        for entry in self.data.get("linked") or [] if kc != cls else []:
-                            mine = str((entry.get("via") or {}).get("from", ""))
-                            if (entry.get("class") != kc or mine.partition(".")[0] != cls
-                                    or own.get(mine) not in {str(a) for a in entry.get("asked") or []}):
-                                continue
-                            for row in entry.get("rows") or []:
-                                v = {str(a).lower(): b for a, b in row.items()}.get(x.lower())
-                                if v not in (None, "", "NULL"):
-                                    values.add(str(v))
-                        if values:
-                            by.setdefault((str(rs.name), str(k.column), run.run, run.key), set()).update(values)
-        if not by or any(len(v) > self.ROUTE_KEY_VALUES for v in by.values()):
+                    mine = [run for run in getattr(k, "runs", None) or [] if _plain(run.owner) == here]
+                    at = None if mine or column not in held else own_call(str(getattr(k, "at", "") or ""))
+                    if not mine and at is None:
+                        continue
+                    values, when = self._route_key_values(column, cls, own, restricts, refuses, up.window)
+                    if not values:
+                        continue
+                    for run in mine:
+                        rk = (str(rs.name), column, run.run, run.key)
+                        by.setdefault(rk, set()).update(values)
+                        taken[rk] = taken.get(rk) or when
+                    if at is None:
+                        continue
+                    for line, expr in held[column]:
+                        pk = (str(rs.name), column, line, expr, at)
+                        printed.setdefault(pk, set()).update(values)
+                        taken[pk] = taken.get(pk) or when
+        if not (by or printed) or any(len(v) > self.ROUTE_KEY_VALUES for v in (*by.values(), *printed.values())):
             return
-        prints = R._prints_of(c.owner, c.lines)
         files = self.files_of(c.owner, sorted({f for st in prints.statements for f in st.log_files}) if prints else [], c.lines)
         names = self.logs.names(files)
         if not names:
             return
-        rel, name = c.owner.split("::", 1)
         try:
-            fn = R.function(rel, name, c.lines)
+            fn = fns[0] if fns else R.function(rel, name, c.lines)
         except (LookupError, ValueError, SyntaxError):
+            return
+        if fn is None:
             return
         start, end = up.window
         keys: list = []
         unanswered: list = []
+
+        def took(k: tuple) -> T.Said | str:
+            return T.Said("route-key-taken", {"as_of": taken[k]}) if taken.get(k) else ""
+
         for (site, column, run_line, key_at), values in sorted(by.items()):
             read: list = []
             for value in sorted(values):
@@ -13604,12 +13650,75 @@ class Rerun:
                                                               if holes else ""}))
             keys.append(T.Said("caller-run-by-the-route-key", {
                 "run": run_line, "key": key_at, "site": site.rpartition("/")[2], "column": column, "n": len(values),
-                "read": read}))
+                "taken": took((site, column, run_line, key_at)), "read": read}))
+        for (site, column, line, expr, at), values in sorted(printed.items()):
+            read = []
+            rows_at = [prow for prow in getattr(fn, "rows", None) or [] if prow.line == line]
+            for value in sorted(values):
+                asking = W.Asking(up.window, None, T.Said("by-the-route-key-print", {"caller": func, "line": line,
+                                                                                      "column": column, "start": start,
+                                                                                      "end": end}), (value,))
+                runs, missed, holes = self._ask(value, names, asking)
+                if missed:
+                    unanswered += missed
+                    continue
+                found: dict[tuple[str, int, int], str] = {}
+                for n in names:
+                    for r in runs.get(n, []):
+                        for i, _, _ in R.seen(fn, r, self.mode).hits.get(line, ()):
+                            rec = r.records[i]
+                            if (start <= rec.stamp[:19] <= end
+                                    and any(str(prow.capture(rec).get(expr) or "").strip() == value for prow in rows_at)):
+                                found[(n, id(r), i)] = rec.stamp
+                stamps = sorted(found.values())
+                read.append(T.Said("route-key-prints", {"n": len(stamps), "first": stamps[0][:23], "last": stamps[-1][:23]})
+                            if stamps else
+                            T.Said("route-key-no-print", {"holes": T.Said("route-key-not-searched-whole") if holes else ""}))
+            keys.append(T.Said("caller-print-by-the-route-key", {
+                "line": line, "column": column, "at": at, "site": site.rpartition("/")[2], "n": len(values),
+                "taken": took((site, column, line, expr, at)), "read": read}))
         if unanswered:
             self._keep_unanswered(unanswered)
         self.need(T.Said("a-caller-s-run-by-the-route-key", {
             "caller": func, "lines": c.lines, "keys": keys,
             "asked": T.Said("route-key-asked", {"n": len(unanswered)}) if unanswered else ""}), False, "P99")
+
+    def _route_key_values(self, column: str, cls: str, own: dict[str, str], restricts: list, refuses: list,
+                          window: tuple[str, str]) -> tuple[set[str], str]:
+        """P99 / P92b: the values of *column* a run or a print of the caller would show for the row -- the row's own, or
+        its linked rows' of that class -- and when the linked rows were read where they were sifted ('' where not).
+
+        Linked rows read inside *window* (their ``as_of`` in it) are taken only where they then held one of the values
+        the site and its route restrict their class's columns to and none they refuse: the rows the site would take
+        while the stay held (NJ-defined-stuck: of the job's 103 files, the one input not ready, for
+        update_input_files_at_sites_and_get_panda_ids's ``status IN (defined, pending, unknown)`` and ``type=input``).
+        Rows read after the window are all taken: what they held in it is not known."""
+        kc, _, x = column.partition(".")
+        if kc == cls:
+            return ({own[column]} if own.get(column) else set()), ""
+        rules = {s.partition(".")[2].lower(): v for s, v in _by_subject(restricts).items() if s.partition(".")[0] == kc}
+        refused = [(s.partition(".")[2].lower(), v) for s, _, v in (str(p).partition("=") for p in refuses)
+                   if s.partition(".")[0] == kc and v != "{}"]
+        start, end = (str(t)[:19] for t in window)
+        values: set[str] = set()
+        when = ""
+        for entry in self.data.get("linked") or []:
+            mine = str((entry.get("via") or {}).get("from", ""))
+            if (entry.get("class") != kc or mine.partition(".")[0] != cls
+                    or own.get(mine) not in {str(a) for a in entry.get("asked") or []}):
+                continue
+            read = str(entry.get("as_of") or "")[:19]
+            inside = bool(read) and start <= read <= end and bool(rules or refused)
+            when = read if inside else when
+            for row in entry.get("rows") or []:
+                low = {str(a).lower(): b for a, b in row.items()}
+                if inside and (any(a in low and "{}" not in v and str(low[a]) not in v for a, v in rules.items())
+                               or any(a in low and str(low[a]) == v for a, v in refused)):
+                    continue
+                v = low.get(x.lower())
+                if v not in (None, "", "NULL"):
+                    values.add(str(v))
+        return values, when
 
     def _printed_parameters(self, mover: str, run) -> dict[str, str]:
         """G-5: the mover's parameters its moving *run* printed as handed -- a bare parameter name in a hole of a row
