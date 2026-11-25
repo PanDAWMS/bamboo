@@ -220,10 +220,13 @@ def _joined(
     way: str = DEFAULT_VIA,
 ) -> Plan:
     """The rows of *element* a statement's joins name from the row: where the joins' ``to`` columns hold the row's
-    values (the ask's ``where``), each join named in ``via`` from the row's class to *element*."""
+    values (the ask's ``where``), each join named in ``via`` from the row's class to *element*.  The ``where`` may
+    hold more columns than the joins': the ask's own constants, which narrow the rows read to the ones it reads
+    (the querier's P14b: a producer's row by the constant its write sets, ``type: 'output'``), as equality terms
+    beside the joins'."""
     where = ask["where"]
     ends = {(p["from"].partition(".")[0], p["to"].partition(".")[0]) for p in via}
-    if ends != {(cls, element)} or {p["to"].partition(".")[2] for p in via} != set(
+    if ends != {(cls, element)} or not {p["to"].partition(".")[2] for p in via} <= set(
         where
     ):
         return Plan(

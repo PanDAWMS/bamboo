@@ -494,6 +494,40 @@ def test_a_class_of_two_tables_is_read_one_query_per_table_the_live_one_first():
     ]
 
 
+async def test_a_joined_asks_own_constants_narrow_its_read_beside_the_joins_columns():
+    # P14b: the producer's row alone, by the constant its write sets
+    narrowed = {**PRODUCER, "where": {"dataset": "lib.D", "type": "output"}}
+    line = _line(narrowed)
+    got = RA.plan(line, TWO, SITES, "db_read")
+    where = [["dataset", "=", "lib.D"], ["type", "=", "output"]]
+    assert [c.request for c in got.calls] == [
+        {"tables": ["filesTable4"], "where": where},
+        {"tables": ["filesTable_ARCH"], "where": where},
+    ]
+    answer = await RA.answer(
+        line,
+        got,
+        FE.Parts(
+            db_read=_per_table(
+                {"filesTable4": [_file(9, 70, "output")], "filesTable_ARCH": []}
+            )
+        ),
+        TWO,
+    )
+    sections, left_out = RB.answered(
+        [_doc(answer)], "JobSpec", str(PID), FILE_SPELLINGS, TWO
+    )
+    (entry,) = sections["linked"]
+    assert left_out == [] and entry["asked"] == ["lib.D"]
+    assert [r["row_ID"] for r in entry["rows"]] == [9]
+    assert "'type': 'output'" in entry["source"]
+    # a where without the joins' column still says why
+    off = RA.plan(
+        _line({**PRODUCER, "where": {"type": "output"}}), TWO, SITES, "db_read"
+    )
+    assert not off.calls and "does not join" in off.why
+
+
 async def test_two_tables_read_are_one_entry_and_a_row_both_hold_is_the_live_tables_once():
     sections, left_out = await _producer(
         {
