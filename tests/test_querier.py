@@ -13309,6 +13309,45 @@ def test_p87_saves_the_map_marks_ruled_out_on_their_way_are_said_apart_not_as_th
         "ruled out by the constants its way hands)): the write that saved it is not read (P87)"), got
 
 
+def test_p87a_a_stored_statement_is_said_with_its_runner_apart_from_the_one_run_in_place(tmp_path):
+    """P87a (the map's X; walk w24, u25a NR-J-7425287514-VO 3): insertNewJob's 3200 runs its INSERT in place and its 3202
+    stores it in extracted_sqls['job'] for bulk_insert_new_jobs' executemany at 3732 (RowSave.deferred / run_by): two
+    candidates, said apart, the stored one with its runner; which one the run took is not read.  A stored save alone
+    is the row's writer said with its runner; one whose runner the map does not read says so."""
+    out = _ok(_run(tmp_path, """
+        import json, sys
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+
+        def save(statement, deferred="", run_by=()):
+            return N(kind="own", owner="p/jcm.py::insertNewJob", statement=statement, tables=("jobsDefined4",), takes="all",
+                     dropped=False, way="", via=(), ruled_out=False, ruled_out_at="", deferred=deferred, run_by=run_by)
+
+        runner = ("p/jcm.py::JobComplexModule.bulk_insert_new_jobs:3732",)
+        saves = {"J.VO": [save(3200), save(3202, "extracted_sqls['job']", runner)],
+                 "J.cloud": [save(3202, "extracted_sqls['job']", runner)],
+                 "J.gshare": [save(3202, "extracted_sqls['job']")]}
+        sys.modules["bamboo.codemap.saves"] = N(row_saves=lambda fragment, subject, owner, line: (saves[subject], []))
+        junctions = [N(subject=a, owner="p/jcm.py::insertNewJob", branches=[N(line=3088, rewrites_open=[N(why="row_key")])])
+                     for a in saves]
+        mapdump._FRAGMENT[:] = [N(junctions=junctions, key_froms=[])]
+        rerun.key_froms = lambda: []
+        said = lambda subject: rerun.T.text(rerun._store_unread(subject, "p/jcm.py::insertNewJob", 3088, None, None, None))
+        print(json.dumps({a: said(a) for a in saves}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["J.VO"] == (
+        "; its row is written by one of jcm.py::insertNewJob:3200 (jobsDefined4); jcm.py::insertNewJob:3202 (jobsDefined4; "
+        "the statement stored in extracted_sqls['job'], run by jcm.py::bulk_insert_new_jobs:3732) (which one this run "
+        "took is not read)"), got
+    assert got["J.cloud"] == (
+        "; its row is written by jcm.py::insertNewJob:3202 (jobsDefined4; the statement stored in extracted_sqls['job'], "
+        "run by jcm.py::bulk_insert_new_jobs:3732)"), got
+    assert got["J.gshare"] == (
+        "; its row is written by jcm.py::insertNewJob:3202 (jobsDefined4; the statement stored in extracted_sqls['job'], "
+        "its runner not read)"), got
+
+
 def test_a_kept_arm_binding_a_local_to_the_value_a_row_of_the_keys_turn_printed_is_positive_where_only_it_gives_it(tmp_path):
     # prepareTasksToBeFinished_JEDI's batched run (MT-running-late): the turn of the question's task printed "start"
     # (3854), the mutable datasets (4025) and "done new status=prepared" (4074).  Every way from 4025 to 4074 binds
@@ -26481,6 +26520,55 @@ def test_p98_a_value_no_reading_wrote_came_in_with_the_object_the_row_was_made_f
         "part, a literal through an operator at p/JobSpec.py:1085; no reading of the map writes it on the way (P98)"), got
     assert got["db"] is None, got
     assert got["entered"] == [["p/JobSpec.py:1085"], ["p/JobSpec.py:1085"]], got
+
+
+def test_p98b_one_object_coming_in_by_two_ways_is_one_reading_with_both_ways(tmp_path):
+    """P98b (x65, the map's BB-3): insertNewJob's ``job`` from job_api.submit comes by two ways of the map's -- straight
+    (TaskBuffer 455) and through the bulk insert's spread call (TaskBuffer 510 -> 3678) -- to the same object, filled by
+    the same store from the same outside: one reading, both ways said, which one the run took not read.  Two ways
+    to objects built at different places stay two readings, and nothing is said."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import sources as SR
+
+        INS, SET = "p/jcm.py::insertNewJob", "p/JobSpec.py::__setstate__"
+        RR._row_makers = lambda cls: {INS: [3180]}
+        RR.key_froms = lambda: [N(owner=INS, new_row=True, object="job")]
+        RR.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus")
+        store = lambda at, *values: N(kind="store", key="*", at=at, via=["p/JobUtils.py:237", "p/JobSpec.py:1085"], value=list(values))
+        api = lambda built, *route: N(kind="object", why="object", route=("p/job_api.py:710", "p/job_api.py:757", *route),
+                                      end_at=built, held=(store("p/JobSpec.py:475", N(kind="parameter", name="state", site_owner=SET)),))
+        way = lambda end, why, route, sent="": N(end=end, why=why, route=tuple(route), sent=sent, end_at="")
+        ways = {"two": [api("p/JobUtils.py:236", "p/TaskBuffer.py:455"), api("p/JobUtils.py:236", "p/TaskBuffer.py:510", "p/jcm.py:3678")],
+                "apart": [api("p/JobUtils.py:236", "p/TaskBuffer.py:455"), api("p/JobUtils.py:240", "p/TaskBuffer.py:510", "p/jcm.py:3678")]}
+        pick = {"ins": "two"}
+        def param_ways(owner, param, entered_=(), **kw):
+            if owner == SET:
+                return [way(SR.STOP, "missed,no_caller", ["p/job_api.py:681", "p/job_api.py:710", "p/JobUtils.py:237", "p/JobSpec.py:1085"])]
+            return ways[pick["ins"]] if owner == INS else []
+        SR.param_ways = param_ways
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [{"status": "defined", "time": "2026-10-29 02:22:10", "host": "srv1.cern.ch"}]}}
+        r.logs = N(service_of=lambda h: "server")
+        r._row_writers = lambda subject, row: ({(INS, 3060)}, "defined", "", subject)
+        got = {"two": T.text(r._came_in("JobSpec.destinationDBlock", "hc_value"))}
+        pick["ins"] = "apart"
+        got["apart"] = r._came_in("JobSpec.destinationDBlock", "hc_value")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["two"] == (
+        "destinationDBlock came in from outside the corpus: insertNewJob made the row (its first status row 'defined' at "
+        "2026-10-29 02:22:10 on srv1) from its job, the object built at p/JobUtils.py:236 and handed on by "
+        "p/job_api.py:710 -> p/job_api.py:757 -> p/TaskBuffer.py:455 or by p/job_api.py:710 -> p/job_api.py:757 -> "
+        "p/TaskBuffer.py:510 -> p/jcm.py:3678 (which way the run took is not read), which p/JobSpec.py:475 (*) filled "
+        "with every attribute (by p/JobUtils.py:237 -> p/JobSpec.py:1085) from what came in by p/job_api.py:681 -> "
+        "p/job_api.py:710 -> p/JobUtils.py:237 -> p/JobSpec.py:1085; no reading of the map writes it on the way (P98)"), got
+    assert got["apart"] is None, got
+
 
 def test_p93_a_caller_handing_only_rows_a_select_could_not_pick_is_not_the_caller(tmp_path):
     """P93 (u25a NJ-defined-stuck 5, walk w9's W9-b): activateJob's arm takes its key from its parameter ``job``, which

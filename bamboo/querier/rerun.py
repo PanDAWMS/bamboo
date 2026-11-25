@@ -2861,17 +2861,31 @@ def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tupl
         hops = sorted((save for save in group if save.kind == "hop"), key=lambda save: len(save.via))
         via = " -> ".join(Path(site.rpartition(":")[0]).name + ":" + site.rpartition(":")[2] for site in hops[0].via) if hops else ""
         tables = tuple(sorted({t for save in group for t in save.tables}))
-        alike.setdefault((o, tables, takes, len(hops), hops[0].way if hops else "", via), []).append(statement)
+        # P87a (the map's X, RowSave.deferred / run_by): a statement the function stores to run later is run by its
+        # runner's call, not where it is stored -- insertNewJob's 3202 into extracted_sqls['job'], run by
+        # bulk_insert_new_jobs' executemany at 3732 -- and is said apart from the same function's statement run in place
+        stored = (next((d for save in group if (d := getattr(save, "deferred", "") or "")), ""),
+                  tuple(sorted({r for save in group for r in getattr(save, "run_by", None) or ()})))
+        alike.setdefault((o, tables, takes, len(hops), hops[0].way if hops else "", via, stored), []).append(statement)
     kept: list[T.Said] = []
-    for (o, tables, takes, n, way, via), statements in alike.items():
+    for (o, tables, takes, n, way, via, stored), statements in alike.items():
         how: T.Said | str = ("" if takes == {"all"} else T.Said("save-takes-changed") if takes == {"changed"}
                              else T.Said("save-takes-unread") if "" in takes else T.Said("save-takes-either"))
         ways: T.Said | str = ("" if not n else T.Said("save-by-a-way", {"way": way, "via": via}) if n == 1
                               else T.Said("save-by-ways", {"n": n, "way": way, "via": via}))
+        facts = {"func": shown(o), "lines": [str(s) for s in sorted(statements)], "tables": list(tables), "takes": how,
+                 "ways": ways}
+        if stored[0]:
+            # the runner as the saves' functions are said (file::function:line), its class dropped
+            runners = [f"{Path(site.partition('::')[0]).name}::{site.partition('::')[2].rpartition('.')[2]}:{line}"
+                       for site, _, line in (r.rpartition(":") for r in stored[1])]
+            kept.append(T.Said("a-row-save-stored", {
+                **facts, "deferred": stored[0],
+                "run": T.Said("save-run-by", {"runners": runners}) if runners else T.Said("save-run-by-not-read"),
+                "passed": T.Said("save-lines-not-read") if len(statements) > 1 else ""}))
+            continue
         # several lines of one function: the run passed one or more of them, which is not read (each is a way out of it)
-        kept.append(T.Said("a-row-save" if len(statements) == 1 else "a-row-save-lines",
-                           {"func": shown(o), "lines": [str(s) for s in sorted(statements)], "tables": list(tables),
-                            "takes": how, "ways": ways}))
+        kept.append(T.Said("a-row-save" if len(statements) == 1 else "a-row-save-lines", facts))
     if not kept:
         return T.Said("saves-all-drop", {"saves": dropping})
     return T.Said("row-saved-by", {
@@ -8303,6 +8317,13 @@ class Rerun:
                     "via": list(getattr(kept[0], "via", None) or []), "outside": sorted(set(outside)),
                     "off": T.Said("came-in-off", {"stores": [f"{c.at} ({_store_literal(c)!r})" for c in off]}) if off else "",
                     "parts": T.Said("came-in-parts", {"parts": sorted(set(parts))}) if parts else ""}))
+        # P98b (x65, the map's BB-3): one object coming in by several ways -- job_api's jobs handed to insertNewJob
+        # straight (TaskBuffer 455) and through the bulk insert's spread call (TaskBuffer 510 -> 3678) -- is one reading,
+        # its ways said together; which of them the run took is not read
+        if len(found) > 1 and len({repr(sorted((k, repr(v)) for k, v in s.facts.items() if k != "route")) for s in found}) == 1:
+            return T.Said("came-in-from-outside-by-ways", {
+                **{k: v for k, v in found[0].facts.items() if k != "route"},
+                "routes": list(dict.fromkeys(" -> ".join(s.facts["route"]) for s in found))})
         return found[0] if len(found) == 1 else None
 
     def _store_value_ways(self, store: Any, route: list[str]) -> tuple[list[str], list[str]] | None:

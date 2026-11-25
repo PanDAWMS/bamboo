@@ -850,6 +850,11 @@ TEMPLATES: dict[str, str] = {
     "saves-several": "one of {saves:join=; } (which one this run took is not read)",
     "a-row-save": "{func}:{lines:join=, } ({tables:join=, }){takes}{ways}",
     "a-row-save-lines": "{func}:{lines:join=, } ({tables:join=, }; the lines this run passed are not read){takes}{ways}",
+    # P87a: a statement stored to run later (the map's X)
+    "a-row-save-stored": "{func}:{lines:join=, } ({tables:join=, }; the statement stored in {deferred}, {run}{passed}){takes}{ways}",
+    "save-run-by": "run by {runners:join= or }",
+    "save-run-by-not-read": "its runner not read",
+    "save-lines-not-read": "; the lines this run passed are not read",
     "save-takes-changed": ", where the arm's value changed the column (it writes the changed fields)",
     "save-takes-either": ", all the fields or the changed ones by run",
     "save-takes-unread": ", which fields it takes not read",
@@ -903,6 +908,12 @@ TEMPLATES: dict[str, str] = {
                              "built at {built} and handed on by {route:join= -> }, which {stores:join=, } filled with "
                              "every attribute (by {via:join= -> }) from what came in by {outside:join=; }{off}{parts}; "
                              "no reading of the map writes it on the way (P98)"),
+    # P98b: the object came in by several ways of the map's, said together
+    "came-in-from-outside-by-ways": ("{attr} came in from outside the corpus: {maker} made the row{birth} from its {param}, "
+                                     "the object built at {built} and handed on by {routes:join= or by } (which way the "
+                                     "run took is not read), which {stores:join=, } filled with every attribute (by "
+                                     "{via:join= -> }) from what came in by {outside:join=; }{off}{parts}; no reading of the "
+                                     "map writes it on the way (P98)"),
     "came-in-birth": " (its first status row {status!r} at {time} on {host})",
     "came-in-off": "; not by {stores:join=, }, a literal other than the row's value",
     "came-in-parts": "; with the fill's own part, a literal through an operator at {parts:join=, }",

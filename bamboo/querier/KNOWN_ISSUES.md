@@ -2290,6 +2290,19 @@ statement stays where any of its ways stands.  Where every save is ruled out, th
 saved the row is not read.  The bulk way's executemany at 3732, the write that ran, is the map's X (KeyFrom.deferred),
 not built yet.
 
+*Changed (P87a, 2026-11-25, the map's X, RowSave.deferred / run_by; walk w24, the investigator's u25a
+NR-J-7425287514-VO 3):* a statement the function stores to run later is said with where it is stored and its runner --
+insertNewJob's 3202 into extracted_sqls['job'], run by bulk_insert_new_jobs' executemany at 3732 -- apart from the
+same function's statement run in place (3200): an END whose saves hold both names both, "which one this run took is
+not read"; one holding the stored save alone (NR-J cloud's bulk way) names the runner that wrote the row.  *Not read:*
+which of 3200 / 3202 a pass took.  The map holds KeyFrom.out_on (3200 out on bulk_insert_new_jobs' call 3697, 3202 on
+storeJobs' 455), but keeps the way TaskBuffer 455 <- JobGenerator 845, which JobGenerator's bulk_job_insert=True
+(855) rules out, so both stand for a JobGenerator pass (walk w24); and the pass's own prints (3564 printed, 3560
+under `if no_late_bulk_exec:` not) need the tests enclosing a print, which the map does not record.  Both are asks
+of the map, held while only the querier and the investigator work.  Measured on x65 (the map's 10b479f; 40 s cases, 17
+d cases and the side sets): three ENDs move, NR-J-7423807701-cloud, NR-J-7425287514-VO and
+NR-J-7424719827-prodUserName, each now naming 3202's store and its runner; no other line moves.
+
 *Shows:* H2's verdicts: P's reason, and "read with the other verdicts: a call reaching no writer of '<value>' left
 standing does not write it" for a positive of the second P; an attribute's END, the writes saving its row or what it
 leaves unread of it.
@@ -2914,6 +2927,15 @@ Client.py:200.  A way handed in from pandajedi on a row recorded on another serv
 pickle copy goes through the same 475, W11-a).  Any value way ending elsewhere (a database copy) says nothing.  Said
 as H2's stop sentence: the value is the client's; an END from inside H2's window step is not built.  Measured (q4e vs q4d):
 MR-J-7390438721-destinationDBlock only: its stop says the value came in from outside the corpus.
+
+*Changed (P98b, 2026-11-25, x65's MR-J-7390438721-destinationDBlock):* the map's BB-3 hands a spread call's
+parameter its item, so insertNewJob's `job` from job_api.submit now comes by two ways -- straight (TaskBuffer 455) and
+through the bulk insert (TaskBuffer 510 -> 3678) -- to the same object, filled by the same store from the same
+outside.  `_came_in` said a value only where one way read, so on x65 the case's stop lost the sentence.  Readings
+equal but for their route are one now, said with every route ("handed on by A or by B (which way the run took is
+not read)", came-in-from-outside-by-ways); readings that differ otherwise still say nothing.  Measured on x65 (the
+map's 10b479f; 40 s cases, 17 d cases and the side sets): only MR-J-7390438721-destinationDBlock moves, its stop
+saying P98's sentence again with both ways.
 
 *Changed (S-3 and P95, 2026-11-23, q4d's NT-pending-stuck):* a callee's print read as the value of a tested name must
 print that value, whole or as its text: getTaskParamsWithID_JEDI's 1421 prints `len(retStr)`, and P95 read the length as
