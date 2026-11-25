@@ -956,7 +956,9 @@ TEMPLATES: dict[str, str] = {
     # P80: the rows of the object a stay waited on, as answered (rerun.Rerun._hop_rows_said)
     "hop-row-read": ("{cls}{ident} ({table}), the object it waited on, as last written: {times:join=, }; "
                      "{states:join=, }; in the stay ({since} .. {until}) the longest wait was from {from} to {to} "
-                     "({wait}){unread} (P80)"),
+                     "({wait}){outside}{unread} (P80)"),
+    # P80's rest: both ends of that wait written by requests alone (rerun._outside_wait)
+    "hop-wait-outside": ": both its ends are written only by requests ({routes:join=, }), so the wait is the outside's",
     "hop-no-row-read": "no {cls} row holds it in {tables:join=, }{unread} (P80)",
     "hop-tables-not-read": "; of its tables, {tables}",
     # P55's shape (walk w6's W6-a): a pass whose turn of a loop did not end (rerun.Rerun._turn_unended)

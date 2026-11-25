@@ -7103,6 +7103,63 @@ def test_p80_the_object_a_waker_s_pass_ran_on_is_asked_by_the_question_s_key_thr
     assert got["code"] is None and got["no other class"] == [], got
 
 
+def test_p80_the_longest_wait_whose_two_ends_only_requests_write_is_the_outside_s(tmp_path):
+    """P80's rest (the investigator's u30 question 2, NJ-starting-late 4): the worker's longest wait, submitTime to
+    pilotStartTime, is the outside's where every function the map says may write either column -- a KeyFrom naming
+    it, or a whole save into the class's table -- is entered by requests alone, up the reach graph to endpoints'
+    functions.  Not said where an end is the stay's own, a writer comes up from a function no edge goes into (a
+    daemon's), a hole of its name may call it, or a write on the table has no KeyFrom telling its columns."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        W, J, TB = "w.py::WorkerModule", "j.py::JobModule", "tb.py::TaskBuffer"
+        kfs = [N(owner="w.py::updateWorkers", table="Harvester_Workers", takes="all", writes={"WorkerSpec.status": [866]}),
+               N(owner="w.py::updateWorkerPilotStatus", table="harvester_workers", takes="",
+                 writes={"harvester_workers.pilotStartTime": [1071], "WorkerSpec.nodeID": [1058]}),
+               N(owner="w.py::get_workers_to_synchronize", table="harvester_workers", takes="",
+                 writes={"harvester_workers.pilotStatusSyncTime": [1558]})]
+        txs = [N(owner=f"{W}.updateWorkers", runs=[N(verb="insert", tables=[]), N(verb="update", tables=["Harvester_Workers"])]),
+               N(owner=f"{W}.get_workers_to_synchronize", runs=[N(verb="update", tables=["harvester_workers"])])]
+        eps = [N(function="h.py::update_workers", version="v1", route="harvester/update_workers"),
+               N(function="p.py::acquire_jobs", version="v1", route="pilot/acquire_jobs"),
+               N(function="p.py::update_worker_status", version="v1", route="pilot/update_worker_status")]
+        # each function's callers by the reach edges (callee -> callers); s.py::main has none and is no endpoint's
+        callers = {f"{W}.updateWorkers": [f"{TB}.updateWorkers", f"{J}.getJobs"], f"{TB}.updateWorkers": ["h.py::update_workers"],
+                   f"{J}.getJobs": [f"{TB}.getJobs"], f"{TB}.getJobs": ["p.py::acquire_jobs"],
+                   f"{W}.updateWorkerPilotStatus": [f"{TB}.updateWorkerPilotStatus"],
+                   f"{TB}.updateWorkerPilotStatus": ["p.py::update_worker_status"],
+                   f"{W}.get_workers_to_synchronize": ["s.py::main"]}
+        holes = set()
+        owners = set(callers) | {c for cs in callers.values() for c in cs}
+        graph = N(rows={o: N(function=o.rpartition(".")[2].rpartition("::")[2]) for o in owners},
+                  holes_spelled=lambda name: [("x.py::f", 1, f"x.{name}")] if name in holes else [],
+                  named=lambda o: [f"{W}.{o.rpartition('::')[2]}"])
+        rows = ["the reach rows"]
+        fragment = N(key_froms=kfs, tables=[N(name="harvester_workers", rows_of="WorkerSpec")], transactions=txs,
+                     endpoints=eps, reach_graph=rows)
+        RR.mapdump.fragment = lambda: fragment
+        RR._bare = lambda o: o.rpartition("::")[0] + "::" + o.rpartition(".")[2].rpartition("::")[2]
+        RR._REACH_UP[id(rows)] = (rows, graph, callers)
+        say = lambda s: T.text(s) if s else ""
+        got = {"outside": say(RR._outside_wait("WorkerSpec", ("submitTime", "pilotStartTime"))),
+               "the move": say(RR._outside_wait("WorkerSpec", ("submitTime", "the move"))),
+               "a daemon's": say(RR._outside_wait("WorkerSpec", ("pilotStatusSyncTime", "pilotStartTime")))}
+        holes.add("updateWorkerPilotStatus")
+        got["a hole"] = say(RR._outside_wait("WorkerSpec", ("submitTime", "pilotStartTime")))
+        holes.clear()
+        txs.append(N(owner="z.py::Z.sweep", runs=[N(verb="update", tables=["HARVESTER_WORKERS"])]))
+        got["untold"] = say(RR._outside_wait("WorkerSpec", ("submitTime", "pilotStartTime")))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["outside"] == (": both its ends are written only by requests (v1/harvester/update_workers, v1/pilot/acquire_jobs, "
+                              "v1/pilot/update_worker_status), so the wait is the outside's"), got
+    assert got["the move"] == got["a daemon's"] == got["a hole"] == got["untold"] == "", got
+
+
 def test_p42_a_key_marked_clock_writer_with_no_run_in_the_records_at_the_values_time_did_not_write(tmp_path):
     """updateTaskLock_JEDI's 142 (NR-T-53653480-lockedTime) writes CURRENT_DATE, its runs marked by the task's key:
     panda-JediDBProxy.log over 00:55:11..01:15:11, already in the records and searched whole, holds no run of it.  Asked

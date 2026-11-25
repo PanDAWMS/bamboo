@@ -2912,6 +2912,19 @@ eight seconds before the job's move.  The longest wait, 23 h 43 m from submitTim
 queue's.  PanDA keeps no history of a worker's status, so the row is read as last written.  An empty answer, and
 tables not read or read in part, are said.  *Not read:* why the batch system held the pilot, which is outside PanDA,
 and the diag text.  The column names (Status, Code) are a reading of the answer's own columns, not a map fact.
+*Changed (P80's rest, 2026-11-25, the investigator's u30 question 2, NJ-starting-late 4, delegated design):* the
+output said the worker's longest wait (submitTime to pilotStartTime, 23:43:19) but not whose it is; the hand reads it
+as the site's batch queue, outside PanDA's code, as P104 says what requests reported is the outside's.  Now, where both
+ends of that wait are columns of the object, each column's writers by the map -- a KeyFrom naming it (by the class or
+one of its tables: updateWorkerPilotStatus' harvester_workers.pilotStartTime), or one saving a whole object into the
+class's table (`takes` all or changed: updateWorkers' 874 and 883) -- are each entered by requests alone, up the dump's
+reach graph to endpoints' functions (`_request_routes_of`: updateWorkers by harvester_api's update_workers and by
+getJobs under pilot_api's acquire_jobs), the line adds "both its ends are written only by requests (...), so the wait
+is the outside's" (`_outside_wait`, `hop-wait-outside`).  Not said where an end is the stay's own (its start or the
+move), a writer comes up from a function no reach edge goes into that is no endpoint's (worker_synchronization's
+daemon, the one writer of pilotStatusSyncTime), a hole of its name may call it (`ReachGraph.holes_spelled`), or a write
+statement on the table (the map's transactions) has no KeyFrom telling its columns.  The reach graph has no edge for a
+call no reading placed; the hole check stands in for those.
 
 *Changed (P25 (i)'s rest, 2026-11-18, out/gm/qk-design.md, the section on P25 (i)'s rest, delegated design; the investigator's u11
 NT-scouting-late u3:4):* where F-4 reads a pass that took the row by the row's time-column value and that pass printed

@@ -2660,6 +2660,103 @@ def _entry_requests(entries: list[str], endpoints: list) -> list[str]:
     return out
 
 
+#: P80: the dump's reach_graph read for :func:`_request_routes_of` -- ``(its rows, the ReachGraph, callers by owner)``
+_REACH_UP: dict[int, tuple] = {}
+
+
+def _request_routes_of(owner: str, fragment, endpoints: list) -> list[str] | None:
+    """P80: the routes of the map's *endpoints* by which every way into *owner* (a junction's or a KeyFrom's owner)
+    comes in, up the dump's reach_graph -- each caller of each function (``ReachCall.to``) in turn, to a function an
+    endpoint's is (worker_module's updateWorkers: harvester_api's update_workers, and getJobs under pilot_api's
+    acquire_jobs).  None where a way comes in by none or is not known: a function no reach edge goes into that is no
+    endpoint's (a daemon's main), one a hole of its name may call (``ReachGraph.holes_spelled``: a call no reading
+    placed, as DataCarousel's sendCommandTaskPanda), a loop, or more than eight callers up."""
+    rows = getattr(fragment, "reach_graph", None)
+    if not rows:
+        return None
+    if id(rows) not in _REACH_UP:
+        from bamboo.codemap import reach as RE
+
+        up: dict[str, list[str]] = {}
+        for row in rows:
+            for call in row.calls:
+                up.setdefault(call.to, []).append(row.owner)
+        _REACH_UP.clear()
+        _REACH_UP[id(rows)] = (rows, RE.ReachGraph(rows), up)
+    _, graph, up = _REACH_UP[id(rows)]
+    routes_of = {str(e.function): f"{e.version}/{e.route}" for e in endpoints}
+
+    def climb(at: str, seen: frozenset[str]) -> list[str] | None:
+        if at in routes_of:
+            return [routes_of[at]]
+        node = graph.rows.get(at)
+        if node is None or len(seen) >= 8 or at in seen or graph.holes_spelled(node.function) or not up.get(at):
+            return None
+        found: list[str] = []
+        for caller in dict.fromkeys(up[at]):
+            got = climb(caller, seen | {at})
+            if got is None:
+                return None
+            found += got
+        return found
+
+    starts = graph.named(owner) if owner not in graph.rows else [owner]
+    routes: list[str] = []
+    for start in starts or [None]:
+        got = climb(start, frozenset()) if start is not None else None
+        if got is None:
+            return None
+        routes += got
+    return sorted(set(routes))
+
+
+def _column_writers(cls: str, column: str, fragment) -> list[str] | None:
+    """P80: the functions the map says may write *cls*'s *column*: a KeyFrom whose writes name it (by the class or one
+    of its tables: updateWorkerPilotStatus' harvester_workers.pilotStartTime), or one saving a whole object into the
+    class's table (``takes`` all or changed: any field, updateWorkers' 874 and 883).  None where a write statement on
+    the table (the map's transactions) is one no KeyFrom of its function on the table tells the columns of."""
+    tables = {str(t.name).lower() for t in getattr(fragment, "tables", None) or [] if getattr(t, "rows_of", "") == cls}
+    heads = tables | {cls.lower()}
+    col = column.lower()
+    keyed: set[str] = set()
+    out: list[str] = []
+    for kf in getattr(fragment, "key_froms", None) or []:
+        if str(getattr(kf, "table", "")).lower() in tables:
+            keyed.add(_bare(kf.owner))
+        named = any(h.lower() in heads and a.lower() == col for h, _, a in (c.partition(".") for c in kf.writes or {}))
+        whole = getattr(kf, "takes", "") in ("all", "changed") and str(getattr(kf, "table", "")).lower() in tables
+        if named or whole:
+            out.append(kf.owner)
+    for tx in getattr(fragment, "transactions", None) or []:
+        if any(str(r.verb) in ("insert", "update", "merge") and {str(t).lower() for t in r.tables} & tables
+               for r in tx.runs) and _bare(tx.owner) not in keyed:
+            return None
+    return list(dict.fromkeys(out))
+
+
+def _outside_wait(cls: str, ends: tuple[str, str]) -> T.Said | str:
+    """P80's rest (the investigator's u30 question 2, NJ-starting-late 4): the longest wait of an object a stay waited on
+    is the outside's where both its ends are columns of the object every function the map says may write is entered by
+    requests alone (:func:`_column_writers`, :func:`_request_routes_of`) -- the worker's submitTime and pilotStartTime,
+    written by harvester's and the pilot's requests, the time between them the site's batch queue's, as P104 says what
+    requests reported is the outside's.  "" where an end is the stay's own, or a writer comes in by another way."""
+    fragment = mapdump.fragment()
+    if fragment is None or any(c in ("the stay's start", "the move") for c in ends):
+        return ""
+    endpoints = getattr(fragment, "endpoints", None) or []
+    routes: list[str] = []
+    for column in ends:
+        writers = _column_writers(cls, column, fragment)
+        if not writers:
+            return ""
+        for owner in writers:
+            got = _request_routes_of(owner, fragment, endpoints)
+            if got is None:
+                return ""
+            routes += got
+    return T.Said("hop-wait-outside", {"routes": sorted(set(routes))})
+
+
 # P124: the kinds of a way in the map's EnteredFrom leaves open (``models.EnteredOpen.kind``), each worded by render's
 # ``open-kind-<kind>``; another kind is said as it is
 _OPEN_KINDS = frozenset({"hole", "open_call", "taken", "named_at_run_time", "endpoint", "handler"})
@@ -11400,7 +11497,8 @@ class Rerun:
                 "cls": cls, "ident": ident, "table": str(row.get("table", "")),
                 "times": [f"{c} {t:%Y-%m-%d %H:%M:%S}" for t, c in times], "states": states,
                 "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}", "until": f"{stay[1]:%Y-%m-%d %H:%M:%S}",
-                "from": c0, "to": c1, "wait": str(t1 - t0).split(".")[0], "unread": part}))
+                "from": c0, "to": c1, "wait": str(t1 - t0).split(".")[0], "outside": _outside_wait(cls, (c0, c1)),
+                "unread": part}))
         return out
 
     def _waker_by_row_values(self, wakers: list) -> tuple[str, int, str, int, str, list[str]] | None:
