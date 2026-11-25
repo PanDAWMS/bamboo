@@ -25770,6 +25770,40 @@ def test_p78b_a_caller_handing_the_mover_rows_its_select_picks_is_read_by_the_se
     assert got["by the key"] is None and got["a parameter"] is None, got
 
 
+def test_p14b_a_stuck_mover_taken_by_its_key_gets_the_producer_reading(tmp_path):
+    """P14b (the investigator's u25a NJ-defined-stuck 2, walk w23's B): M2's stuck reading at as_of says a mover with no
+    selecting statement "taken by its key, not read here"; where it has arms on the row, late's S1 producer reading
+    (:meth:`Rerun._producer_reads`) is said after it -- activateJob's key on the Activator's route -- and nothing for a
+    mover with no arm."""
+    out = _ok(
+        _run(
+            tmp_path,
+            _M2_SETUP + """
+    r.data["statuslog"] = {"as_of": "2026-01-05 00:00:00", "states": [{"status": "defined", "time": "2026-01-01 00:00:00"}]}
+    r.rows_asks = {}
+    r._reading_moment = lambda subject, as_of: (t1, "at as_of", "the movers at as_of:")
+    rerun.paths_of = lambda follow, writers, subject, observed: {}
+    rerun.arms_of = lambda writers, owner, subject, observed: {113: None} if owner.endswith("activateJob") else {}
+    seen = []
+    def producer(mq, owner, arms):
+        seen.append([type(mq).__name__, mq.subject, mq.observed, owner, sorted(arms)])
+        return [f"its key comes through the rows of another class (P14)"]
+    r._producer_reads = producer
+    q = rerun.Stuck("JobSpec.jobStatus", "defined", "1")
+    out = r._read_at_as_of(q, N(reader_statements=[]), [], {"p/js.py::activateJob": "its write requires the value",
+                                                          "p/su.py::update_jobs": "its write requires the value"})
+    print(json.dumps([out, seen, r.lines]))
+    """,
+        )
+    )
+    out, seen, lines = json.loads(out.splitlines()[-1])
+    assert out == [["p/js.py::activateJob", "", "by key"], ["p/su.py::update_jobs", "", "by key"]]
+    assert seen == [["Missed", "JobSpec.jobStatus", "defined", "p/js.py::activateJob", [113]]]
+    assert lines[-3:] == ["  js.py::activateJob: its write requires the value: taken by its key, not read here",
+                          "  js.py::activateJob: its key comes through the rows of another class (P14)",
+                          "  su.py::update_jobs: its write requires the value: taken by its key, not read here"]
+
+
 def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_linked_row_s_value_is(tmp_path):
     """P14 (the investigator's u21 NJ-defined-late 10): activateJob keys the job by peekJob@511's rows, whose PandaID
     comes from updateInFilesReturnPandaIDs@1448's rows by FileSpec.dispatchDBlock on the Activator's route; the
@@ -25877,7 +25911,7 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
             "writes as another FileSpec's dataset -- if it wrote this one: 1 other arm(s) write dispatchDBlock too")
     assert got["asked"] == [f"{came}: the FileSpec rows holding it asked (P14)"], got
     assert got["asks"] == [{"kind": "collection", "row": {"entity": "FileSpec", "key": {"row_ID": 11}}, "attr": None,
-                            "entity": "FileSpec", "where": {"dataset": "D1"},
+                            "entity": "FileSpec", "where": {"dataset": "D1", "type": "output"},
                             "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}]}], got
     copies = " (of the other JobSpecs' 2 row(s), 1 not holding type 'output': copies)"
     assert got["read"] == [f"{came}{copies}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move -- next: why "

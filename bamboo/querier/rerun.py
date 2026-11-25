@@ -14171,8 +14171,11 @@ class Rerun:
             answer = next((e for e in self.data.get("linked") or [] if e.get("class") == kc and e.get("via") in pairs
                            and str(value) in {str(a) for a in e.get("asked") or []}), None)
             if answer is None:
+                # the producer's rows alone: the constants that tell its object apart from the waiting rows' copies,
+                # equality terms beside the field -- a dataset every consumer's input names holds a row per consumer, and
+                # the harness's fetch is cut at a cap (rr1's 1000 rows; the harness on P14b)
                 self.ask_rows({"kind": "collection", "row": {"entity": kc, "key": key}, "attr": None, "entity": kc,
-                               "where": {field: value}, "via": pairs},
+                               "where": {field: value, **told}, "via": pairs},
                               f"{came}: the {kc} rows whose {field} is the row's {x} (P14)", "producer")
                 out.append(f"{head}: the {kc} rows holding it asked (P14)")
                 continue
@@ -18398,6 +18401,12 @@ class Rerun:
             name = f"{Path(rel).name}::{func}"
             if not paths.get(owner):
                 self.say(f"  {name}: {why}: taken by its key, not read here")
+                # P14b (the investigator's u25a NJ-defined-stuck 2, walk w23's B): where its key comes through another
+                # class's rows whose linked row holds another object's field, the row waits on that object -- as late's
+                # S1 reads a mover by key (one rule, the window apart)
+                if armed := arms_of(writers, owner, q.subject, q.observed):
+                    for line in self._producer_reads(mq, owner, armed):
+                        self.say(f"  {name}: {line}")
                 out.append((owner, "", "by key"))
                 continue
             for st in paths[owner]:

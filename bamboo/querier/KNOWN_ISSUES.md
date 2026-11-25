@@ -1028,7 +1028,7 @@ run found" and went no further.  Two parts, read from the map's records alone.
 - `Rerun._producer_reads`: the site picks its rows by a column of another class (FileSpec.dispatchDBlock).  A linked
   row of that class holds a value the map writes as another object's field: doGenerateBuild 2132 writes
   `lib_file_spec.dataset`.  The rows holding that value are then asked as a collection (place `producer`, no stop).
-  The where names that field alone.  When the answer is in `linked`, the other owners' rows are read, and of them only
+  The where names that field (and, since P14b, the producer's constants).  When the answer is in `linked`, the other owners' rows are read, and of them only
   those holding the constants that tell the producer's object apart from the waiting row's copy (`_told_apart`: the
   same function writes type 'output' on lib_file_spec at 2071 and 'input' on runFileSpec at 2134).  The others are the
   other waiting jobs' copies and are counted.  For each owner (by the linked pair, FileSpec.PandaID -> JobSpec.PandaID), its state at the
@@ -1054,6 +1054,19 @@ change; the querier's ask does not change.  The harness's other way in, through 
 built.  It rests on facts the querier reads from no map record today (the job file's JEDI ids copied from the lib
 file, and insertNewJob setting outPandaID to the inserting job), and the dataset tie is expected to reach the same
 build job.  It stays a second way if the dataset tie's answer is refused or holds no producer's row.
+*Changed (P14b, 2026-11-24, the investigator's u25a NJ-defined-stuck 2, walk w23's B, delegated design):* the
+producer reading ran only where late's S1 reads a mover by its key; a stuck stay's M2 reading at as_of said such a mover
+"taken by its key, not read here" and went on, so NJ-defined-stuck, waiting at defined on its lib input, never came to
+the build that writes it.  The same reading is said there now (one rule, the window apart): activateJob's key comes on
+the Activator's route from updateInFilesReturnPandaIDs@1448's rows by FileSpec.dispatchDBlock, and the lib input's row
+-- the one linked FileSpec row holding a dispatchDBlock -- holds the value doGenerateBuild writes as another FileSpec's
+dataset.  The walk found the lib row's jediTaskID is not the job's: the ask is by the value, as it was, never by the
+task.  The ask also names, as equality terms, the constants that tell the producer's row apart from the waiting rows'
+copies (`_told_apart`: type 'output'): a dataset every consumer's input names holds a row per consumer, and the
+harness's fetch is cut at a cap (rr1's 1000 rows of NJ-defined-late, the producer's row among them by chance).  Only
+the producer's rows are read; on a narrowed answer the copies' count is not said.  Measured (x48, the 9 stuck cases whose M2 reading has a by-key
+mover): NJ-defined-stuck and MJ-defined-stuck each gain the line and one producer rows ask (where dataset and type
+'output'); the other 7 keep every line; no END or STOP moved.
 
 *Changed (P13, 2026-11-22, the investigator's u1 NJ-defined-late 9, walk w1's W1-a; the map's B2,
 `CallReading.keys`):* the writer that would have activated the job is the Activator a Closer makes when the build job
