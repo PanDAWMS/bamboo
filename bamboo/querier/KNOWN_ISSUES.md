@@ -1312,6 +1312,16 @@ the next day), asked; HT-scouting-late's @3696 term names its rows asked (the as
 JediTaskSpec.jediTaskID -> JediDatasetSpec.jediTaskID, so its rows asks stay one). NJ-defined-late's next is a stay at
 finished (its build job's, finished four days before the job was made), as before: its ask is one the harness may
 decline. No other line moves.
+*Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
+on to the producer row's longest stay over the question's span even where the producer held the value it had at the
+move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
+why it "held finished" from the job's stay's start -- an empty question, with a rows ask (u32 Q3).  Now a producer
+whose stay at the move began before the row was made (its creation, `_made_at`, to the second) is said "since before
+the row was made (...): not what the row waited on (P131)", with no next and no ask; one whose stay began in the
+second the row was made, or later, is read as before (MJ-defined-stuck's build job, activated 08:37:23.328).  What
+the row did wait on there (its own lib.tgz input row's status as the job was made) is not read.  Measured (x65,
+tree-QP131 against a1296df's runs on the three cases with a producer line, q131-*): NJ-defined-late's line says so and
+loses its rows ask; MJ-defined-stuck and NJ-defined-stuck do not move.
 *Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
 against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
 and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,

@@ -26477,12 +26477,15 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
             {"row_ID": 12, "PandaID": 7, "type": "input", "dispatchDBlock": None, "dataset": "x", "destinationDBlock": ""}]}
         pairs = [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}]
 
+        made = [None]
+
         def rerun(linked, statuslogs=None):
             r = object.__new__(RR.Rerun)
             r.hop, r.result, r.rows_asks = "L2", {}, {}
             r.data = {"linked": linked, "statuslogs": statuslogs or {}}
             r._row_value = lambda subject, q=None: 7 if subject == "JobSpec.PandaID" else None
             r._key_sites = lambda q, owner, arms: {S2: ("p/activator.py:70", "p/activator.py:74")}
+            r._made_at = lambda cls: made[0] if cls == "JobSpec" else None
             return r
 
         got = {}
@@ -26505,6 +26508,14 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
             r = rerun([mine, answer], {"JobSpec": history})
             got[name] = [r._producer_reads(N(subject=q.subject, since=t(at), moved=t(at)), "p/js.py::activateJob", {72: None}),
                          [e["question"] for e in r.result.get("next", [])]]
+        # P131 (u32, NJ-defined-late 10): the producer held its value at the move since before the row was made: no
+        # next, no ask; made after the stay began only by the second it began in, it is still a next
+        for name, when in (("made_after", "2026-11-14 21:00:00"), ("made_same_second", "2026-11-14 20:00:00")):
+            made[0] = when
+            r = rerun([mine, answer], {"JobSpec": history})
+            got[name] = [r._producer_reads(q, "p/js.py::activateJob", {72: None}), len(r.result.get("next", [])),
+                         len(r.rows_asks)]
+        made[0] = None
         r = rerun([mine, answer])
         got["owner_asked"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
         got["owner_asks"] = [a["rows"] for a in r.rows_asks.values()]
@@ -26563,6 +26574,10 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
                                     "-- next: why JobSpec 9 has not left failed since 2026-11-14 20:00:00.000, its "
                                     f"JobSpec.jobStatus{asked} (P14)"],
                                    [{"kind": "stuck", "subject": "JobSpec.jobStatus", "observed": "failed", "key": "9"}]], got
+    assert got["made_after"] == [[f"{came}{copies}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the "
+                                  "move, since before the row was made (2026-11-14 21:00:00): not what the row waited on "
+                                  "(P131)"], 0, 0], got
+    assert got["made_same_second"][1:] == [1, 1], got
     assert got["owner_asked"] == [f"{came}{copies}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["owner_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}}], got
     assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's holding type 'output'"], got

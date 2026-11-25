@@ -14972,6 +14972,14 @@ class Rerun:
             if now is None:
                 out.append(f"{head}: it is {owner_cls} {other}'s, which has no {hist.subject} row by {q.moved} (P14)")
                 continue
+            # P131 (the investigator's u32, NJ-defined-late 10): the producer held the value it had at the move since
+            # before the row was made -- the build job finished four days before the job -- so the row never waited on
+            # it moving: no next, said
+            made = self._made_at(q.subject.partition(".")[0])
+            if made is not None and W.when(now[1]) < W.when(made):
+                out.append(f"{head}: it is {owner_cls} {other}'s, which held {now[0]} from {now[1]} at the move, since "
+                           f"before the row was made ({made}): not what the row waited on (P131)")
+                continue
             # as O1 reads a row the stay waited on: the longest of its stays over the window is where the question goes on
             stay = HOP.longest_stay(states, q.since, q.moved)
             said = (T.Said("h-next-late", {"status": hist.subject, "cls": owner_cls, "key": other, "held": stay[0], "since": stay[1],
