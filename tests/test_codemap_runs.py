@@ -7486,3 +7486,156 @@ def test_a_way_up_goes_past_a_level_whose_pairs_record_other_rows(tmp_path: Path
         (2, _line(OTHER_ROW, "N_H8")),
     ]
     assert not {row for _level, _call, row in said4} & {"same", "can"}
+
+
+#: AZ-5 / AO-1: lists of keys printed through a list appended to and through what a call returns.  The shapes of pin s'
+#: misc_standalone_module.updateInFilesReturnPandaIDs (1429-1463, the retry loop and the update cut), TaskBuffer's
+#: (1232-1237, its proxy a field here), activator.Activator.run (68-71) and copyArchive main (750-761).
+_KEY_LISTS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Files(DBProxy):
+    def updateInFilesReturnPandaIDs(self, dataset: str, status: str, fileLFN: str = "") -> list[int]:
+        tmp_log = LogWrapper(_logger, f"dataset={dataset}")
+        sql0 = "SELECT row_ID,PandaID FROM ATLAS_PANDA.filesTable4 tab WHERE status<>:status AND dispatchDBlock=:dispatchDBlock"
+        varMap = {}
+        varMap[":status"] = status
+        varMap[":dispatchDBlock"] = dataset
+        self.cur.execute(sql0, varMap)
+        resS = self.cur.fetchall()
+        # collect PandaIDs
+        retList = []
+        for tmpRowID, tmpPandaID in resS:
+            # append
+            if tmpPandaID not in retList:
+                retList.append(tmpPandaID)
+        # return
+        tmp_log.debug(f"ret={str(retList)}")  # AO_RET
+        return retList
+
+    def nothing(self):
+        return []
+
+
+class TaskBuffer:
+    def __init__(self, proxy: Files):
+        self.proxy = proxy
+
+    def updateInFilesReturnPandaIDs(self, dataset: str, status: str, fileLFN: str = "") -> list[int]:
+        proxy = self.proxy
+        retList = []
+        # query PandaID
+        retList = proxy.updateInFilesReturnPandaIDs(dataset, status, fileLFN)
+        return retList
+
+
+class Activator:
+    def __init__(self, taskBuffer: TaskBuffer, dataset: str, files: Files):
+        self.task_buffer = taskBuffer
+        self.dataset = dataset
+        self.files = files
+
+    def run(self) -> None:
+        tmp_log = LogWrapper(_logger, f"run-{self.dataset}")
+        # update input files
+        panda_ids = self.task_buffer.updateInFilesReturnPandaIDs(self.dataset, "ready")
+        tmp_log.debug(f"IDs: {panda_ids}")  # AO_IDS
+        none = self.files.nothing()
+        tmp_log.debug(f"none: {none}")  # AO_NONE
+
+
+def kill_jobs(ids, code):
+    return [str(one) for one in ids], code
+
+
+def keep(ids):
+    ids.append(0)
+
+
+class Stalled(DBProxy):
+    def stalled(self):
+        tmp_log = LogWrapper(_logger, "<stalled>")
+        self.cur.execute("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "defined"})
+        res = self.cur.fetchall()
+        jobs = []
+        if res is not None:
+            for (id,) in res:
+                jobs.append(id)
+        # kill
+        if len(jobs):
+            kill_jobs(jobs, 2)
+            tmp_log.debug(f"reassign stalled defined jobs ({str(jobs)})")  # AZ_JOBS
+        kept = []
+        for (id,) in res:
+            kept.append(id)
+        keep(kept)
+        tmp_log.debug(f"kept ({str(kept)})")  # AZ_KEPT
+
+
+def tidy(dn):
+    name = dn
+    return name
+
+
+class Shown(DBProxy):
+    def ids(self):
+        self.cur.execute("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "defined"})
+        res = self.cur.fetchall()
+        for (pandaID,) in res:
+            tidy(pandaID)
+
+    def shown(self, req):
+        tmp_log = LogWrapper(_logger, "<shown>")
+        user_raw = req.subprocess_env["SSL_CLIENT_S_DN"]
+        user_clean = tidy(user_raw)
+        tmp_log.debug(f"user {user_clean}")  # R_OTHER
+        self.cur.execute("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 WHERE jobStatus=:s", {":s": "running"})
+        res = self.cur.fetchall()
+        for (pandaID,) in res:
+            own = tidy(pandaID)
+            tmp_log.debug(f"own {own}")  # R_OWN
+"""
+
+_KEY_LISTS_SPEC = SPEC + """
+
+class FileSpec:
+    _attributes = ("row_ID", "PandaID", "status", "dispatchDBlock")
+"""
+
+
+def test_a_list_of_keys_is_read_through_its_return_a_call_reading_it_and_what_the_call_hands_back(tmp_path):
+    """updateInFilesReturnPandaIDs prints ``str(retList)`` and returns it: what a caller does with it runs after the
+    print, so the list it appends each row's PandaID to is read.  Activator.run prints what the facade returns, the
+    proxy's ``retList``: a list of those keys.  copyArchive prints ``str(jobs)`` after handing it to a call that
+    changes nothing of it.  A list a call appends to is not read; a call returning only a literal names nothing.  A
+    callee's parameter read through its return is what the call read hands it, not what its other callers hand."""
+    entities = [
+        *ENTITIES,
+        EntityNode(name="filestable4", map_id="m", derived_from="v", spec_class="FileSpec", tables=["filesTable4"]),
+    ]
+    fragment = _build(tmp_path, [], entities=entities, read_rows=True, spec=_KEY_LISTS_SPEC, proxy=PROXY, rows=_KEY_LISTS)
+    holes = {
+        (hole.expression, hole.line or statement.line): hole
+        for node in fragment.function_prints
+        for statement in node.statements
+        for row in statement.rows
+        for hole in row.holes
+    }
+
+    def said(expression: str, marker: str) -> tuple[list[str], bool]:
+        hole = holes[(expression, _line(_KEY_LISTS, marker))]
+        return hole.columns, hole.listed
+
+    assert said("str(retList)", "AO_RET") == (["FileSpec.PandaID"], True)
+    assert said("panda_ids", "AO_IDS") == (["FileSpec.PandaID"], True)
+    assert said("str(jobs)", "AZ_JOBS") == (["JobSpec.PandaID"], True)
+    assert said("str(kept)", "AZ_KEPT") == ([], False)
+    assert said("none", "AO_NONE") == ([], False)
+    # What tidy returns is what each call hands it: a request's DN here, not the PandaIDs its other callers hand.
+    assert said("user_clean", "R_OTHER") == ([], False)
+    assert said("own", "R_OWN") == (["JobSpec.PandaID"], False)

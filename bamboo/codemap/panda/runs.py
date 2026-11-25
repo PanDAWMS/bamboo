@@ -881,7 +881,7 @@ class _Reader:
                     None,
                 )
                 if found is not None:
-                    return keycolumns.listed(self.keys.types, file, func, found)
+                    return keycolumns.listed(self.keys.types, file, func, found, self.keys.calls)
         return False
 
     def _hole_key(

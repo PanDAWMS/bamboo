@@ -87,8 +87,8 @@ from bamboo.codemap.models import (
     SourceModule,
     StringPart,
 )
+from bamboo.codemap.panda import changes, sql, sqltext
 from bamboo.codemap.panda import objects as panda_objects
-from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.objects import is_parameter
 from bamboo.codemap.panda.recognizers import progress
 from bamboo.codemap.reaching import reaching
@@ -148,6 +148,10 @@ class Reader:
         self._made: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = None
         #: Where the reading in progress keeps the columns the value's elements are (:meth:`read`'s *listed*).
         self._listed: Optional[list[str]] = None
+        #: How many calls' returns the reading in progress is inside (:meth:`_returned`).
+        self._down = 0
+        #: The calls :meth:`_returned` reads down from, innermost last: each callee placed, the call, the caller's *up*.
+        self._entered: list[tuple[C.Target, C.CallSite, int]] = []
 
     def _literal(self, node: Optional[ast.AST]) -> None:
         """Keep *node*, a way's end, where it is a constant and the reading keeps them (:meth:`read`)."""
@@ -450,14 +454,14 @@ class Reader:
         # An item or a slice of a list the function makes and only appends to holds what it appended:
         # copyArchive's ``str(jobs[iJob:iJob + nJob])``, ``jobs.append(id)`` for each row's PandaID.
         listed = node.value if isinstance(node, ast.Subscript) else node
-        items = appended(func, listed) if isinstance(listed, ast.Name) else None
+        items = appended(func, listed, self.calls, file) if isinstance(listed, ast.Name) else None
         if items is not None:
             for item in items:
                 item = callfacts.unconverted(self.types, file, func, item)
                 self._backward(file, func, owner, item, found, stops, seen, up)
             return
         # A text joined of a list's elements, a sorted copy, a difference: the elements of the list read.
-        inner = joined(node) or _copied(node) or _operand(node, func)
+        inner = joined(node) or _copied(node) or _operand(node, func, self.calls, file)
         if inner is not None:
             inner = callfacts.unconverted(self.types, file, func, inner)
             self._backward(file, func, owner, inner, found, stops, seen, up)
@@ -539,14 +543,77 @@ class Reader:
         """What *value*, bound to *node*'s name at *site* of *func*, gives it: a name or an attribute read back
         (:meth:`_backward`), else the binding read as a statement's rows (:meth:`_at_binding`)."""
         value = callfacts.unconverted(self.types, file, func, value)
-        if isinstance(value, (ast.Name, ast.Attribute)) or (joined(value) or _copied(value) or _operand(value, func)):
+        if isinstance(value, (ast.Name, ast.Attribute)) or (
+            joined(value) or _copied(value) or _operand(value, func, self.calls, file)
+        ):
             self._backward(file, func, owner, value, found, stops, seen, up)
             return
         at = f"{_short(owner)}:{getattr(value, 'lineno', '?')}"
         stop = _stop("bound", name=node.id, what=_kind(value), at=at)
         self._at_binding(file, func, node, site, stop, found, stops)
+        if any(one is stop for one in stops) and isinstance(value, ast.Call):
+            if self._returned(file, func, value, found, stops, seen, up):
+                stops[:] = [one for one in stops if one is not stop]
         if any(one is stop for one in stops):
             self._made_at(file, func, value, at)
+
+    def _returned(
+        self,
+        file: str,
+        func: ast.AST,
+        call: ast.Call,
+        found: set[str],
+        stops: list[KeyStop],
+        seen: set[tuple[str, str]],
+        up: int,
+    ) -> bool:
+        """What *call*, made in *func*, hands back: each value its placed definitions return, read in each as a value
+        here is (:meth:`_backward`), at most :data:`RETURN_HOPS` calls deep -- activator.py 71's ``panda_ids``, what
+        ``TaskBuffer.updateInFilesReturnPandaIDs`` returns, the proxy's, its ``retList`` of each row's PandaID.  The
+        columns of classes holding rows found are the value's; their readings' stops are kept beside them.  ``True``
+        where every value returned names such a column (the binding's own stop then says nothing more); nothing is
+        read where the call starts a thread or forwards to a function, whose returns do not come back through it.  A
+        returned list the definition appends to (:func:`listed`) makes the value a list of those columns' values
+        (:meth:`read`'s *listed*)."""
+        if self._down >= RETURN_HOPS:
+            return False
+        placed = self.calls.callees(file, func, call)
+        if placed.thread or placed.forwarded or not placed.targets:
+            return False
+        named: set[str] = set()
+        ended: list[KeyStop] = []
+        every = True
+        self._down += 1
+        try:
+            for target in placed.targets:
+                callee = self.names.of(target.func) or ""
+                # A parameter of the callee is what this call hands it (:meth:`_handed`), not its other callers'.
+                self._entered.append((target, C.CallSite(file, func, call), up))
+                try:
+                    for value in C.returns(target.func):
+                        got: set[str] = set()
+                        value = callfacts.unconverted(self.types, target.file, target.func, value)
+                        if isinstance(value, ast.Call):
+                            every = self._returned(target.file, target.func, value, got, ended, seen, up) and every
+                        elif isinstance(value, (ast.Name, ast.Attribute)):
+                            self._backward(target.file, target.func, callee, value, got, ended, seen, up)
+                            # A list the definition appends to and returns: the call hands back several of its values.
+                            if self._listed is not None and listed(self.types, target.file, target.func, value, self.calls):
+                                self._listed.extend(sorted(one for one in got if self.holds_rows(one)))
+                        else:
+                            ended.append(_stop("value", what=_kind(value), at=f"{_short(callee)}:{getattr(value, 'lineno', '?')}"))
+                        rows = {one for one in got if self.holds_rows(one)}
+                        every = every and bool(rows)
+                        named |= rows
+                finally:
+                    self._entered.pop()
+        finally:
+            self._down -= 1
+        if not named:
+            return False
+        found |= named
+        stops.extend(ended)
+        return every
 
     def _at_binding(
         self,
@@ -639,7 +706,15 @@ class Reader:
         up: int,
     ) -> None:
         """What each call placed at *func* hands its parameter *name*, read backward at the caller (:meth:`_backward`),
-        up to :data:`CALLERS_UP` calls; where a call says nothing of it, the stop."""
+        up to :data:`CALLERS_UP` calls; where a call says nothing of it, the stop.  Where *func* is a callee read down
+        from a call's value (:meth:`_returned`), what that call hands it alone, at the caller's own *up*: api/v1
+        get_user_attributes' ``clean_user_id(user_raw)`` returns a value of its ``user_raw``, not of the names
+        clean_user_id's other callers hand it."""
+        entered = next((one for one in reversed(self._entered) if one[0].func is func), None)
+        if entered is not None:
+            callee, site, at_up = entered
+            self._hand(file, func, owner, name, callee, site, found, stops, seen, at_up)
+            return
         if (owner, f"{name}@parameter") in seen:
             return
         seen.add((owner, f"{name}@parameter"))
@@ -662,23 +737,38 @@ class Reader:
         if not sites:
             stops.append(_stop("no_caller", name=name, at=_short(owner)))
         for site in sites:
-            handed = self.calls.handed(site, target).get(name)
-            caller = self.names.of(site.func) or ""
-            if handed is None:
-                at = f"{_short(caller) or site.file}:{site.call.lineno}"
-                stops.append(_stop("handed_spread", name=name, at=at))
-                continue
-            if name not in self.calls.filled(site, target):
-                # Left to its default: written in the function's own signature, not at the call.
-                at = f"{_short(owner)}:{getattr(handed, 'lineno', '?')}"
-                stops.append(_stop("value", what=_kind(handed), at=at))
-                self._literal(handed)
-                self._made_at(file, func, handed, at)
-                continue
-            value = callfacts.unconverted(self.types, site.file, site.func, handed)
-            self._backward(
-                site.file, site.func, caller, value, found, stops, seen, up + 1
-            )
+            self._hand(file, func, owner, name, target, site, found, stops, seen, up + 1)
+
+    def _hand(
+        self,
+        file: str,
+        func: ast.AST,
+        owner: str,
+        name: str,
+        target: C.Target,
+        site: C.CallSite,
+        found: set[str],
+        stops: list[KeyStop],
+        seen: set[tuple[str, str]],
+        up: int,
+    ) -> None:
+        """What the call *site* hands *func*'s parameter *name*, read backward at the caller, *up* calls up
+        (:meth:`_handed`)."""
+        handed = self.calls.handed(site, target).get(name)
+        caller = self.names.of(site.func) or ""
+        if handed is None:
+            at = f"{_short(caller) or site.file}:{site.call.lineno}"
+            stops.append(_stop("handed_spread", name=name, at=at))
+            return
+        if name not in self.calls.filled(site, target):
+            # Left to its default: written in the function's own signature, not at the call.
+            at = f"{_short(owner)}:{getattr(handed, 'lineno', '?')}"
+            stops.append(_stop("value", what=_kind(handed), at=at))
+            self._literal(handed)
+            self._made_at(file, func, handed, at)
+            return
+        value = callfacts.unconverted(self.types, site.file, site.func, handed)
+        self._backward(site.file, site.func, caller, value, found, stops, seen, up)
 
     def _bound(
         self,
@@ -774,22 +864,30 @@ _CAPPED = objects.PARTS_SPENT.format(path="")
 _READS_A_LIST = frozenset({"len", "str", "repr", "sorted", "list", "tuple", "set"})
 #: The methods filling a list or a set made empty, one value each (:func:`appended`).
 _FILLERS = frozenset({"append", "add"})
+#: How many calls deep :meth:`Reader._returned` reads what a call hands back: the facade's, the proxy module's, and
+#: one helper more.
+RETURN_HOPS = 3
 #: The calls that hand on the elements of what they are handed, as another container.
 _COPIES = frozenset({"sorted", "list", "tuple", "set"})
 #: The conversions a joined element may go through: ``str(i)`` of each i.
 _CONVERTERS = frozenset({"str", "int", "repr"})
 
 
-def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
+def appended(
+    func: ast.AST, read: ast.Name, calls: Optional["C.Calls"] = None, file: str = ""
+) -> Optional[list[ast.expr]]:
     """What the local list *read* reads in *func* holds, where every binding of the name reaching *read* binds it to
     an empty list and the uses of the name those bindings reach only append to it: each value appended --
     copyArchive's ``jobs = []`` at 875 and ``jobs.append(id)`` at 878, read at 885.  A set made ``set()`` and filled by
     ``add`` likewise: reassignShare's ``good_taskid_set``.  The name's other bindings are other lists and are not
-    asked: the same ``jobs`` made again for other queries at 754, 857 and 924, handed whole to ``Client.kill_jobs`` at
-    760, or bound to ``jobsMap[site]`` at 907.  Read where it is sliced, indexed, iterated (by a loop or a
-    comprehension), tested, measured, copied, printed or an operand (``shard_taskid_set - good_taskid_set``); ``None`` where
-    anything else is done with it -- handed to a call, extended, put into, returned, bound to another name -- or
-    nothing is appended."""
+    asked: the same ``jobs`` made again for other queries at 754, 857 and 924, or bound to ``jobsMap[site]`` at 907.
+    Read where it is sliced, indexed, iterated (by a loop or a comprehension), tested, measured, copied, printed or an
+    operand (``shard_taskid_set - good_taskid_set``), and where it is returned: what a caller does with it runs after
+    every read here (updateInFilesReturnPandaIDs' ``retList``, printed at 1462 and returned at 1463).  Handed whole to
+    a call that changes nothing of it (:func:`changes.call_changes`, with the corpus's *calls*, the call made in *file*):
+    ``Client.kill_jobs(jobs, 2)`` at 760 before 761 prints ``str(jobs)``.  ``None`` where anything else is done with
+    it -- handed to a call that may change it, or to any call without *calls*, extended, put into, yielded, bound to
+    another name -- or nothing is appended."""
     own = [one for one in pathcond.bindings(func, read.id) if not one.nested]
     sites = [one.site for one in own]
     made = (
@@ -831,8 +929,12 @@ def appended(func: ast.AST, read: ast.Name) -> Optional[list[ast.expr]]:
         elif isinstance(parent, ast.Call) and node in parent.args:
             if not (
                 isinstance(parent.func, ast.Name) and parent.func.id in _READS_A_LIST
+            ) and (
+                calls is None or changes.call_changes(calls, file, func, parent, read.id)
             ):
                 return None
+        elif isinstance(parent, ast.Return):
+            continue
         elif isinstance(parent, ast.comprehension):
             if parent.iter is not node:
                 return None
@@ -875,18 +977,18 @@ def _empty_list(binding: pathcond.Binding) -> bool:
     )
 
 
-def listed(types, file: str, func: ast.AST, node: ast.expr) -> bool:
-    """Whether *node* prints several values of a list :func:`appended` reads -- the list, a slice of it, a sorted
-    copy, a text joined of its elements (:func:`joined`), or a difference of it and another."""
+def listed(types, file: str, func: ast.AST, node: ast.expr, calls: Optional["C.Calls"] = None) -> bool:
+    """Whether *node* prints several values of a list :func:`appended` reads (with the corpus's *calls*) -- the list,
+    a slice of it, a sorted copy, a text joined of its elements (:func:`joined`), or a difference of it and another."""
     node = callfacts.unconverted(types, file, func, node)
     if isinstance(node, ast.Subscript):
         if not isinstance(node.slice, ast.Slice):
             return False
         node = node.value
-    inner = joined(node) or _copied(node) or _operand(node, func)
+    inner = joined(node) or _copied(node) or _operand(node, func, calls, file)
     if inner is not None:
-        return listed(types, file, func, inner)
-    return isinstance(node, ast.Name) and appended(func, node) is not None
+        return listed(types, file, func, inner, calls)
+    return isinstance(node, ast.Name) and appended(func, node, calls, file) is not None
 
 
 def joined(node: ast.AST) -> Optional[ast.expr]:
@@ -931,7 +1033,9 @@ def _copied(node: ast.AST) -> Optional[ast.expr]:
     return None
 
 
-def _operand(node: ast.AST, func: ast.AST) -> Optional[ast.expr]:
+def _operand(
+    node: ast.AST, func: ast.AST, calls: Optional["C.Calls"] = None, file: str = ""
+) -> Optional[ast.expr]:
     """A of ``A - B`` and ``A & B`` where A is a list or set :func:`appended` reads -- what the value's elements are
     among (reassignShare's ``shard_taskid_set - good_taskid_set``); ``None`` otherwise, a number's difference among
     them (``max_task - 1`` is no value of max_task's column)."""
@@ -939,7 +1043,7 @@ def _operand(node: ast.AST, func: ast.AST) -> Optional[ast.expr]:
         isinstance(node, ast.BinOp)
         and isinstance(node.op, (ast.Sub, ast.BitAnd))
         and isinstance(node.left, ast.Name)
-        and appended(func, node.left) is not None
+        and appended(func, node.left, calls, file) is not None
     ):
         return node.left
     return None
