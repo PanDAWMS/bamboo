@@ -774,8 +774,11 @@ TEMPLATES: dict[str, str] = {
     "h-made-at": " (made at {at}, after the stay began)",
     # P79a: the waited row whose own stay overlapped the wait longest, with the rows waited on
     "h-next-waited": ("why {cls} {key}{made} held {held} from {since} to {until}{site}, its own stay overlapping the wait "
-                      "longest of the {n} {cls} row(s) waited on ({values:join=, }, by their longest such stays){last}"),
+                      "longest of the {n} {cls} row(s) waited on ({values:join=, }, {how}){last}"),
     "h-next-waited-last": "; the last of them to reach a final state was {key}",
+    # P79d: the same where that stay goes on still (a stuck stay's rows not moved on by the window's end)
+    "h-next-waited-stuck": ("why {cls} {key}{made} has not left {held} since {since}{site}, its own stay overlapping the "
+                            "wait longest of the {n} {cls} row(s) waited on ({values:join=, }, {how}){last}"),
     "h-next-stuck": "why {cls} {key} has not left {value} since {since}, its {status}",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)

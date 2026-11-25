@@ -11536,12 +11536,19 @@ class Rerun:
                                  f"{said_via} in {values}) and the value has not moved on: why {func} did not take it is not read here")
                         return False
                     shown = [f"{k} {v or 'no row'}" for k, v in reading.open[:6]] + (["..."] if len(reading.open) > 6 else [])
-                    first = reading.open[0][0]
-                    nxt = HOP.current_stay(history.get(first, []), end)
-                    said_next = (T.Said("h-next-stuck", {"status": hist.subject, "cls": cls, "key": first, "value": nxt[0], "since": nxt[1][:23]})
-                                 if nxt else T.Said("h-next-none", {"cls": cls, "key": first}))
-                    if nxt:
-                        said_next = self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
+                    # P79d (walk w22's 2nd): of the rows not moved on by the window's end, the one whose own stay
+                    # overlapped the stay longest (a scouting task's running scout jobs, not the merging ones), as P79a
+                    # reads a late stay's; the first open row where no history overlaps
+                    said_next = self._waited_row(cls, [k for k, _ in reading.open], history, start, end, "", made, {},
+                                                 standing=True)
+                    if not isinstance(said_next, T.Said):
+                        first = reading.open[0][0]
+                        nxt = HOP.current_stay(history.get(first, []), end)
+                        said_next = (T.Said("h-next-stuck", {"status": hist.subject, "cls": cls, "key": first, "value": nxt[0],
+                                                             "since": nxt[1][:23]})
+                                     if nxt else T.Said("h-next-none", {"cls": cls, "key": first}))
+                        if nxt:
+                            said_next = self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
                     self.need(T.Said("h-rows-it-waits-on", {
                         "where": term.where, "polarity": term.polarity, "inner": ", ".join(inner_cls), "until": until,
                         "n": len(reading.open), "total": len(made) - reading.made_later, "cls": cls, "via": said_via, "values": values,
@@ -12098,13 +12105,21 @@ class Rerun:
                         T.Said("h-rows-stand-for-the-count", {"cls": other, "via": said_via, "counted": counted_attr})]
             if open_:
                 premises.append(T.Said("h-count-ways-not-read", {"atoms": open_}))
-            # P79: the row that brought the count, hopped into -- its longest stay before it got there, and where
-            stay = HOP.longest_stay(states_by.get(key, []), start, at)
+            # P123 (the investigator's u29; walk w22's 2nd): of the rows the count is over, the one whose own stay
+            # overlapped the wait longest, with the line on them (MT-scouting-late's eight scouts activated), as P79a
+            # reads a NOT EXISTS term's; a row's wait ends where it got a counted status.  The row that brought the
+            # count is the END's own (a counted status need not be final: no "last" here)
+            waited = self._waited_row(other, list(states_by), states_by, start, at, "", births,
+                                      {r_[1]: r_[0] for r_ in reached})
+            # P79: else the row that brought the count, hopped into -- its longest stay before it got there, and where
+            stay = None if isinstance(waited, T.Said) else HOP.longest_stay(states_by.get(key, []), start, at)
             born = births.get(key)
-            nxt = (T.Said("h-next-late", {"status": hist.subject, "cls": other, "key": key, "held": stay[0], "since": stay[1],
-                                          "until": stay[2], "site": _stay_site_said(states_by.get(key, []), stay[1]),
-                                          "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
-                                          if born is not None and born > start else ""})
+            nxt = (waited if isinstance(waited, T.Said)
+                   else T.Said("h-next-late", {"status": hist.subject, "cls": other, "key": key, "held": stay[0],
+                                               "since": stay[1], "until": stay[2],
+                                               "site": _stay_site_said(states_by.get(key, []), stay[1]),
+                                               "made": T.Said("h-made-at", {"at": f"{born:%Y-%m-%d %H:%M:%S}"})
+                                               if born is not None and born > start else ""})
                    if stay else T.Said("h-next-none", {"cls": other, "key": key}))
             if stay:
                 nxt = self._note_next(hist.subject, key, states_by.get(key, []), stay[1], nxt)
@@ -18593,15 +18608,19 @@ class Rerun:
         return None
 
     def _waited_row(self, cls: str, keys: list[str], history: dict, start: datetime.datetime, at: datetime.datetime,
-                    last: str, made: dict, ends: dict | None = None) -> T.Said | str:
+                    last: str, made: dict, ends: dict | None = None, standing: bool = False) -> T.Said | str:
         """P79a (walk w22, the investigator's u28 P79): where a stay waited on rows of *cls* (*keys*), the question goes
         on to the one whose own stay overlapped the wait (*start* .. *at*) longest -- a task's finishing on its running
         jobs, its scouting on its scout jobs' running rather than the merge job made at the end -- said with its own
         since and until from its history (not cut to the wait), its site, and a line on the rows waited on (how many,
         and the values their longest overlapping stays held); the row that reached a final state last (*last*) is named
         too where it is another.  A row's wait ends where it reached what the stay waited for (*ends*: a job's final
-        state), so a stay after it is no wait.  Kept in result.json's ``next`` (:meth:`_note_next`).  "" where no
-        row's history overlaps the wait."""
+        state), so a stay after it is no wait.  P79d: a row not in *ends* whose stay holds no later row goes on still
+        (a stuck stay's rows not moved on by the window's end), said as a stuck question (``h-next-waited-stuck``);
+        *standing* (a stuck stay's rows, waited on still): the line counts the values the rows hold at *at* -- what
+        holds the wait -- not their longest stays (MT-scouting-stuck's 2 running and 8 merging, the merging ones long
+        running before).  Kept in result.json's ``next`` (:meth:`_note_next`).  "" where no row's history overlaps
+        the wait."""
         found = {k: o for k in keys if (o := HOP.longest_overlap(
             history.get(k, []), start, min(at, (ends or {}).get(k, at)))) is not None}
         if not found:
@@ -18612,12 +18631,16 @@ class Rerun:
         status = hist.subject if hist is not None else f"{cls}.status"
         born = made.get(key)
         born_at = W.when(str(born).replace("T", " ")) if born is not None and not isinstance(born, datetime.datetime) else born
-        held_by = Counter(o[1] for o in found.values())
-        said = T.Said("h-next-waited", {
+        held_by = (Counter(str(c[0]) if (c := HOP.current_stay(history.get(k, []), at)) else "no row" for k in keys)
+                   if standing else Counter(o[1] for o in found.values()))
+        stay = HOP.next_question(history.get(key, []), since)
+        still = key not in (ends or {}) and stay is not None and stay[2] is None
+        said = T.Said("h-next-waited-stuck" if still else "h-next-waited", {
             "status": status, "cls": cls, "key": key, "held": held, "since": since, "until": until,
             "site": _stay_site_said(history.get(key, []), since),
             "made": T.Said("h-made-at", {"at": f"{born_at:%Y-%m-%d %H:%M:%S}"}) if born_at is not None and born_at > start else "",
             "n": len(keys), "values": [f"{n} {v}" for v, n in sorted(held_by.items(), key=lambda x: (-x[1], x[0]))],
+            "how": "as they stood at the window's end" if standing else "by their longest such stays",
             "last": T.Said("h-next-waited-last", {"key": last}) if last and last != key else ""})
         return self._note_next(status, key, history.get(key, []), since, said)
 
@@ -20624,6 +20647,7 @@ class Rerun:
         # P1 (walk w19's gap 3; the map's BJ-8): an arm whose object comes only from rows a select picks by a status the
         # row's history never held before the stay did not begin it
         off_rows = self._begun_off_by_rows(q, before, begun)
+        gone: set[str] = set()
         if off_rows:
             gone = {n for n, _ in off_rows}
             all_starts = [s for s in all_starts if s.partition(" with ")[0] not in gone]
@@ -20634,6 +20658,8 @@ class Rerun:
         # P3: which kind of arm began the stay matters only where both may have
         if starts and lacking:
             absent_b, unread_b = self._stay_begun_by(q, before, begun, began_rt)
+            # P121 (the investigator's u29): an arm said not to have begun it by its rows is not one that may have
+            absent_b, unread_b = absent_b - gone, unread_b - gone
 
             def left(out: set[str]) -> tuple[list[str], list[str]]:
                 return ([s for s in all_starts if s.partition(" with ")[0] not in out],

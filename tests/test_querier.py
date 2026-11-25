@@ -17548,6 +17548,17 @@ def test_timeline_reads_a_columns_writes_from_must_prints_under_any_mark(tmp_pat
             # one whose logs there are not in the records is not named: its ask stays
             r = rerun({**hits, **begin, 742: ([], False)}, missed=(742,))
             got["p3_asked"] = list(RR.Rerun._timeline(r, C, q3).begun_assumed)
+            # P121: an arm said not to have begun it by its rows (P1's _begun_off_by_rows) is not named as one that may
+            # have, where another arm writing the value alone is left (shown not to write it then)
+            r = rerun({**hits, **begin, 742: ([], False), 800: ([], True)})
+            before5 = SV.Before(False, ("prep:3971 with 3839",), ("feed:742", "other:800"), (),
+                                ("lock:2099", "upd:1441", "upd:1443", "err:767", "staged:5710"), ())
+            r._before = lambda subject, q_, nulls=False: (before5, "2026-11-13 20:29:16")
+            r._begun_off_by_rows = lambda q_, before_, begun_: [("feed:742", "x")]
+            q5 = N(subject=S, observed="tobroken", since=q.since, moved=q.moved,
+                   writers=[*q3.writers, N(owner="t.py::other", branches=[br(800, "'tobroken'")])])
+            tl5 = RR.Rerun._timeline(r, C, q5)
+            got["p121"] = [list(tl5.begun_assumed), list(tl5.begun_by)]
             # W: updateTask_JEDI 1441's value is its time less 1 h (Branch.amount), so the entry print reaching it and 1443
             # bounds the write to [t - 1 h, t]: with the open arm named, the term holds from 5 min after the stay's start
             hour = N(base="naive_utcnow", offset_seconds=-3600.0, scale_seconds=None, needs=[])
@@ -17632,6 +17643,8 @@ def test_timeline_reads_a_columns_writes_from_must_prints_under_any_mark(tmp_pat
                                "on the writes the records show, where none of staged:5710 wrote "
                                "JediTaskSpec.modificationTime in the stay and none of feed:742 began the stay"], got
     assert got["p3_none"] == [] and got["p3_asked"] == [], got
+    # P121: feed:742, said not to by its rows, is not named as unread; other:800, shown not to, leaves prep's start
+    assert got["p121"] == [[], ["prep:3971 with 3839"]], got
     assert got["p3_open_start"] == [["0001-01-01 00:00:00", "9999-12-31 23:59:59.999999"], [
         "modificationtime<:timeLimit: neither surely held nor surely failed at any moment of the stay, on the writes the "
         "records show (its value as the stay began is not read)"]], got
@@ -20585,6 +20598,19 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
             except Stopped as e:
                 got["stuck"] = list(e.args)
             got["stuck next"] = q.result.get("next")
+            # P79d: of the rows not moved on by the window's end, the one whose own stay overlapped longest -- a
+            # running job, not the merging one -- said as a stuck question where its stay goes on
+            jobs3 = [{"PandaID": p, "creationTime": "2026-01-01T00:00:10"} for p in (1, 2, 3)]
+            hist3 = {"1": h(("running", "2026-01-01 00:10:00")),
+                     "2": h(("running", "2026-01-01 00:20:00"), ("merging", "2026-01-01 01:00:00")),
+                     "3": h(("running", "2026-01-01 00:15:00"), ("finished", "2026-01-01 00:50:00"))}
+            q, said, ends = rerun(moved[:1], jobs3, hist3)
+            try:
+                q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", None, "2026-01-01 03:30:00", "sel")
+                got["stuck, longest"] = ["no stop", said]
+            except Stopped as e:
+                got["stuck, longest"] = list(e.args)
+            got["stuck, longest next"] = q.result.get("next")
             q, _, _ = rerun(moved, jobs, hist)
             RR.T.text = (lambda real: lambda said: "x" if said == "S" else real(said))(RR.T.text)
             q._note_next("JobSpec.jobStatus", "3", h(("running", "2026-01-01 00:04:00")), "2026-01-01 03:30:00.000", "S")
@@ -20648,11 +20674,25 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     assert ok is False and ends == [] and any("held from the stay's start" in s for s in said), got
     code, text = got["stuck"]
     assert code == "K77" and "did not hold up to 2026-01-01 03:30:00, the window's end: 1 of the row's 2 JobSpec" in text, got
-    assert "(2 running): it waits on them -- next: why JobSpec 2 has not left running since 2026-01-01 03:00:00.000" in text, got
-    # a stuck question's next is late where the row's history shows it moved on after the window
+    # P79d: the open row's stay overlapping the stuck stay longest -- its activated (2 h 55 min), not its running (30
+    # min) -- said late as its history has it, and its next late too; the rows waited on counted as they stood at the
+    # window's end (running), what holds the wait
+    assert ("(2 running): it waits on them -- next: why JobSpec 2 (made at 2026-01-01 00:02:00, after the stay began) "
+            "held activated from 2026-01-01 00:05:00.000 to 2026-01-01 03:00:00.000, its own stay overlapping the wait "
+            "longest of the 1 JobSpec row(s) waited on (1 running, as they stood at the window's end)") in text, got
     nxt = got["stuck next"]
-    assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running",
-                                             "key": "2", "since": "2026-01-01 03:00:00.000000"}], got
+    assert [e["question"] for e in nxt] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "activated",
+                                             "key": "2", "since": "2026-01-01 00:05:00.000000"}], got
+    # P79d: the running job whose own stay overlapped the stuck stay longest, not the merging one; still held: stuck
+    code, text = got["stuck, longest"]
+    assert code == "K77" and "2 of the row's 3 JobSpec" in text, got
+    assert ("it waits on them -- next: why JobSpec 1 has not left running since 2026-01-01 00:10:00.000, its own stay "
+            "overlapping the wait longest of the 2 JobSpec row(s) waited on (1 merging, 1 running, as they stood at "
+            "the window's end)") in text, got
+    nxt = got["stuck, longest next"]
+    assert [e["question"] for e in nxt] == [{"kind": "stuck", "subject": "JobSpec.jobStatus", "observed": "running",
+                                             "key": "1"}], got
+    assert nxt[0]["stay_from"] == "2026-01-01 00:10:00.000000", got
     # one still held: stuck, no since in the question (the harness's run.py refuses one there), its start beside
     assert got["held next"] == [{"question": {"kind": "stuck", "subject": "JobSpec.jobStatus", "observed": "running",
                                               "key": "3"}, "stay_from": "2026-01-01 00:04:00.000000",
@@ -23577,6 +23617,10 @@ def test_p25i_a_count_turned_at_the_take_s_printed_count_is_read_on_the_linked_r
     assert got["got"] is True, got
     assert "the one that brought it to 5" in got["text"] and "104, finished at 2026-10-29 12:44:15.000 on m094" in got["text"], got
     assert "of the row's 10 JobSpec row(s)" in got["text"] and "1 JobSpec row(s) made after the move not read" in got["text"], got
+    # P123: the next goes to the counted row whose own stay overlapped the wait longest, with the line on them (P79a)
+    assert ("next: why JobSpec 104 held running from 2026-10-29 08:40:00.000 to 2026-10-29 12:44:15.000, its own stay "
+            "overlapping the wait longest of the 10 JobSpec row(s) waited on (10 running, by their longest such "
+            "stays)") in got["text"], got
     assert got["less"] is False, got
 
 

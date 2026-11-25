@@ -1226,6 +1226,21 @@ NT-finishing-late's ENDs read on to their jobs' own ENDs, the hop's lines the HJ
 four HJ cases' ENDs say v1/pilot/update_job; nothing else moves in the cases whose output says a kept value
 (NJ-holding-late, NJ-starting-late and its rr1 rows, MJ-starting-late, MJ-running-stuck), nor, without hops (tree-QP79B,
 whose walks reach no kept-value END), in the six P79a moved.
+*Changed (P79d and P123's count, 2026-11-25, the investigator's u29 P122 and P123, walk w22's 2nd):* P79a's pick reached
+S5's legitimate wait and H's last row moved, not H's stop where the term did not hold up to the window's end (K77):
+MT-scouting-stuck's next went to the first open row, a merging job, where the hand's step is the two scout jobs running
+4.6 h (the merging ones are step 1's).  The stop now goes on, as those ENDs do, to the open row whose own stay overlapped
+the stay longest (`Rerun._waited_row`), said as a stuck question where that stay goes on and no end of it is known
+(`h-next-waited-stuck`), the rows waited on counted as they stood at the window's end (*standing*: what holds the wait),
+not by their longest stays.  The count's END (P25 (i), `_count_turn`) goes on the same way over the rows the count is
+over, each row's wait ending where it got a counted status (MT-scouting-late's scouts activated); the row that brought
+the count is the END's own, so no "last" is named (a counted status need not be final).  Not built: a next with no hop
+laid leaves no ask beside result.json's `next` (P123's first half, MT-finishing-late and NT-finishing-late), which is
+the harness's form; asked of the harness.  Measured (x65, tree-QP123 against cafce89's runs, 68 runs, rc 0):
+MT-scouting-stuck's stop and MT-scouting-late's END move, their next alone.  MT-scouting-stuck's goes to a scout job
+running since 09:20:07 (8 merging, 2 running, as they stood at the window's end), where it went to a merging job since
+11:35:30; MT-scouting-late's to the scout activated longest, 08:33:33 to 12:07:13 (8 activated, 2 running), where it
+went to the job that brought the count to 5.  No other line moves (P79d alone, tree-QP79D: MT-scouting-stuck alone).
 *Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
 against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
 and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,
@@ -1444,6 +1459,10 @@ prepareTasksToBeFinished_JEDI:3964 with 3839 alone, setScoutJobData_JEDI's six a
 doPreCheck's 294 not to by @1644's rows.  The begin's clock now known, kickExhaustedTasks_JEDI's time term reads false
 all the window, and it is refused (P18) where it was not settled.  No END or ask moves; P93's cases do not move under
 the creation rule.
+*Changed (P121, 2026-11-25, the investigator's u29):* an arm (2) puts out was still among those P3 names as not shown
+either way and printing nothing ("which may have begun the stay, print nothing naming the row as it began"):
+NT-exhausted-late's doPreCheck:294, said both ways in one line.  P3's absent and unread arms now leave out those (2)
+put out.  Measured (the same runs): NT-exhausted-late alone moves, by that clause alone.
 
 *Changed (P21, 2026-11-22, the investigator's u2 NT-pending-late 3; the map's `message_edges`):* a column of the
 question's row that the records show written in the stay is said with its writing passes' sender where a message's
