@@ -25924,7 +25924,10 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
             pair(1993, taken=False, taken_if_landed=True, writes_taken=False),
             pair(1994, row="can", taken=True, writes_taken=True),
             pair(1995, taken=True, writes_taken=False, writes_taken_if_changed=True,
-                 writes_if_changed=["tcm.py:1569 statusUpdated is True"])])]
+                 writes_if_changed=["tcm.py:1569 statusUpdated is True"]),
+            # BL T2: made only where the arm's statement changed the value
+            pair(1996, taken=False, taken_if_landed=False, taken_if_changed=True, writes_taken=True,
+                 taken_tests=["jcm.py:468 updatedFlag is True"])])]
         RR.mapdump.fragment = lambda: None
         taken_calls = {"taken": [[x.call, x.landed, list(x.given)] for x in RR.recorders("T.status", "o", 1982, taken=True)],
                        "reachable": [x.call for x in RR.recorders("T.status", "o", 1982)],
@@ -25933,6 +25936,9 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
                        "the held value": [x.call for x in RR.recorders("T.status", "o", 1982, taken=True, held="exhausted")]}
         outcome[0] = "runtime(taskStatus)"
         taken_calls["at run time"] = [x.call for x in RR.recorders("T.status", "o", 1982, taken=True, held="running")]
+        outcome[0] = "exhausted"
+        taken_calls["changes, given"] = [[x.call, x.landed, list(x.given)] for x in RR.recorders(
+            "T.status", "o", 1982, taken=True, held="running")]
 
         t = datetime.datetime.fromisoformat
         q = N(subject="T.status", since=t("2026-11-13 23:14:21.652010"), moved=t("2026-11-14 10:18:13.418200"))
@@ -25989,10 +25995,15 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
         "(tcm.py:1569 statusUpdated is True), as a write of another value than the row held changes it (P90), and the "
         "history holds no row from the stay's start (2026-11-13 23:14:21) to the move (2026-11-14 10:18:13): it did not "
         "write the row in the stay (P1)"), got
+    # BL T2: taken where the value changed -- a recorder of an arm writing a literal other than the held value, its
+    # tests said with the others, not "where its write changed the row"
     assert got["taken"] == {"taken": [[1989, False, []], [1992, True, ["b.py:723 cfg is True"]]],
-                            "reachable": [1989, 1990, 1991, 1992, 1993, 1994, 1995],
-                            "changes": [[1989, []], [1992, []], [1995, ["tcm.py:1569 statusUpdated is True"]]],
-                            "the held value": [1989, 1992], "at run time": [1989, 1992]}, got
+                            "reachable": [1989, 1990, 1991, 1992, 1993, 1994, 1995, 1996],
+                            "changes": [[1989, []], [1992, []], [1995, ["tcm.py:1569 statusUpdated is True"]],
+                                        [1996, ["jcm.py:468 updatedFlag is True"]]],
+                            "the held value": [1989, 1992], "at run time": [1989, 1992],
+                            "changes, given": [[1989, False, []], [1992, True, ["b.py:723 cfg is True"]],
+                                               [1995, False, []], [1996, False, []]]}, got
 
 
 

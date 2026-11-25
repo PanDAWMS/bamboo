@@ -3535,7 +3535,9 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
     (``writes_taken_if_changed``: updateTask_JEDI's callers, task_complex_module.py 1515 ``nRows > 0`` / 1569
     ``statusUpdated``; updateJob's, job_complex_module.py 712 ``status_changed``) records the arm too, its tests kept -- where the arm writes a literal
     other than *held*, so that every write of it changes the value.  An arm writing a value known at run time can
-    write the held one, which such a call does not record: it ran, and no row shows it."""
+    write the held one, which such a call does not record: it ran, and no row shows it.  BL T2 (the map's
+    ``taken_if_changed``, ``taken_tests``): a call made only where the arm's statement changed the value is read so
+    too, its tests kept with the others."""
     found: dict[tuple, list[int]] = {}
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
@@ -3548,11 +3550,17 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
             if p.order != HISTORY_AFTER or not p.writes:
                 continue
             on_every = getattr(p, "taken", False) is True
+            landed_only = not on_every and getattr(p, "taken_if_landed", False) is True
+            # BL T2 (the map's taken_if_changed): the call is made where the arm's statement changed the value (tests on
+            # the value fetched before it, ``taken_tests``) -- the arm's pass, where every write of it changes the value
+            # (*moves*), as writes_taken_if_changed is read
+            changed_only = (moves and not on_every and not landed_only
+                            and getattr(p, "taken_if_changed", False) is True)
             # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the
             # pass can write, not the one it wrote: no recorder of the arm's row
             writes_every = getattr(p, "writes_taken", False) is True
             if_changed = (moves and not writes_every and getattr(p, "writes_taken_if_changed", False) is True)
-            if taken and not (p.row == HISTORY_ROW_SAME and (on_every or getattr(p, "taken_if_landed", False) is True)
+            if taken and not (p.row == HISTORY_ROW_SAME and (on_every or landed_only or changed_only)
                               and (writes_every or if_changed)):
                 continue
             methods: dict[str, list[int]] = {}
@@ -3564,11 +3572,13 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
                 key = (p.caller, p.call, tuple((m, tuple(ls)) for m, ls in methods.items()))
                 points = found.setdefault(key, [])
                 points += [p.point] if p.point not in points else []
-                landed[key] = landed.get(key, False) or (taken and not on_every)
+                landed[key] = landed.get(key, False) or (taken and landed_only)
                 kept = given.setdefault(key, [])
                 kept += [g for g in getattr(p, "writes_given", None) or [] if taken and g not in kept]
                 tests = changed.setdefault(key, [])
-                tests += [t for t in (getattr(p, "writes_if_changed", None) or []) if taken and if_changed and t not in tests]
+                tests += [t for t in [*((getattr(p, "taken_tests", None) or []) if changed_only else []),
+                                      *((getattr(p, "writes_if_changed", None) or []) if if_changed else [])]
+                          if taken and t not in tests]
     return [Recorder(caller, call, methods, tuple(points), landed[(caller, call, methods)],
                      tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]))
             for (caller, call, methods), points in found.items()]

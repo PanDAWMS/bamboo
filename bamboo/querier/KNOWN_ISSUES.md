@@ -1548,6 +1548,21 @@ tmpTaskSpec bound otherwise (x3) and doPreProRefine's self.taskSpec held by no p
 but NT-throttled-late's by P108's wording; the reader rules movers out by P1 in each -- doPreCheck, doBasicPostProcess,
 post_process_tasks, setOnHold, 1 to 4 a run ("not ruled out" 7 -> 5 in NT-assigning-late, 19 -> 15 in
 NT-scouting-late) -- and never one writing the stay's own value (setOnHold's 'pending' in NT-pending-stuck).
+*Changed (P90 on the map's BL T, the map's 3126627, 2026-11-24; the investigator's u25a NT-exhausted-stuck 5, NJ-defined-stuck 6,
+MT-ready-stuck 7):* the writers K19 still kept in those three stuck stays were all arms with no taken recorder: pairs
+the map read 'same' and reachable but not taken, because a test in the pass decides whether the history call runs.  The
+map's BL reads them: T1, a count test after the arm's own UPDATE, as `taken_if_landed` (setCloudToTasks); T2, the call
+made only where the pass's test on the value fetched before the arm says the value changed, as `taken_if_changed` with
+its `taken_tests` (getTasksToExecCommand 4434 / 4440 / 4443, updateJobStatus 227 / 240); R3, archiveJob 1383 read
+'same' at 1392; T4, setScoutJobData_JEDI's arms recorded by setScoutJobDataToTasks_JEDI's call, `taken_if_landed`.
+`recorders` takes a T2 pair as it takes `writes_taken_if_changed` (one rule): for an arm whose outcome is a literal other
+than the held value, every pass that wrote changed the value, so it left a history row; the line names the tests.  T1
+and T4 come in through `taken_if_landed` as before.  Measured (x48's 68 cases, the rr6 and rr1 cases on their rows): no line moves, on
+x52 (3126627) nor on x65 (10b479f, after BL's R1 and CG).  The reader takes T2's pairs -- NT-exhausted-stuck's
+getTasksToExecCommand_JEDI 4434 / 4440 / 4443 -> 4514 (a debug run on x65s) -- but a writer is said not to have run
+only where every arm of it has a recorder, and its 4436 and 4446 (no `taken_if_changed`) and 4469
+(`passthrough(JediTaskSpec.oldStatus)`, BL's key-column identity, open) have none: the writer stays with K19.
+*Revisit:* when BL's T3 and the key-column identity land.
 
 *Changed (W13, the investigator's u10, 2026-11-18):* the IS NULL notes said `lockedBy IS NULL` surely false over
 stretches where the records show JobGenerator's unlocks (updateTask_JEDI's printed binds `:lockedBy None`, 'updated 1
