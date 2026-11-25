@@ -23269,6 +23269,69 @@ def test_p9_s_rest_reads_a_callers_loop_turns_on_the_rows_combination_by_the_lin
     assert got["first turn late"].startswith(head + "the first turn is not read to follow the selection at 1056 "), got
 
 
+def test_p117_a_stuck_mover_a_statement_not_settled_hands_rows_to_reads_its_callers_turns(tmp_path):
+    """P117 (the investigator's u29, walk B on NJ-defined-stuck 10): killJob, a stuck job's mover copyArchive main's 1172
+    hands rows to, has no pass on the row and 1172 is not settled at the moment read: main's turns on the row's
+    combination are read over the stay as a question of their own (``Rerun._stuck_turns`` -> ``Turns``), by its call at
+    1179, the one in the loop at 1091 holding 1172 -- not its other calls into killJob, in other loops or none.  None
+    where no statement is read not settled, the statement is not the caller's, or no call of it sits in a loop with the
+    statement.  The step reads the turns on the stay's question (P9's reader) and leaves L2's question as it was: an
+    END where the reader ends, else a stop."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        st = N(owner="panda:p/copyArchive.py::main", line=1172)
+        RR.paths_of = lambda follow, writers, subject, observed: {"p/jcm.py::killJob": [st]}
+        RR._entries_of = lambda writers, owner: ["p/copyArchive.py:1179 -> p/tb.py:1138",
+                                                 "p/copyArchive.py:1251 -> p/tb.py:1138"]
+        callers = [RR.Caller("p/copyArchive.py::main", [987, 1179, 1251], 1, "none"),
+                   RR.Caller("p/tc.py::other", [5], 1, "none")]
+        RR.callers_of = lambda entries, cls, key, cols: callers
+        loops = {("p/copyArchive.py::main", 1179): N(line=1091, last=1180),
+                 ("p/copyArchive.py::main", 1251): N(line=1240, last=1260)}
+        RR._turns_loop = lambda fragment, owner, calls: (lt, {1111}) if (lt := loops.get((owner, calls[0]))) else None
+        RR.mapdump.fragment = lambda: N()
+        r = RR.Rerun.__new__(RR.Rerun)
+        r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+        q = RR.Stuck("JobSpec.jobStatus", "defined", "7")
+        follow = N(reader_statements=[N(selects=["JobSpec.jobStatus=defined"], owner="panda:p/copyArchive.py::main", line=1056),
+                                      N(selects=["JobSpec.jobStatus=assigned"], owner="o", line=1)])
+        arms = {1149: N(line=1149)}
+        w = ("2026-11-14 21:50:15", "2026-11-15 10:17:38")
+        t = r._stuck_turns(q, "p/jcm.py::killJob", arms, [], follow, ["main@1172"], w)
+        got = {"t": [t.caller.owner, t.calls, t.up.mover, list(t.up.window), t.up.kind, t.up.before, t.owner,
+                     [s.line for s in t.q.statements], str(t.q.since), str(t.q.moved), t.q.at_end]}
+        got["none settled"] = r._stuck_turns(q, "p/jcm.py::killJob", arms, [], follow, [], w)
+        got["another's"] = r._stuck_turns(q, "p/jcm.py::killJob", arms, [], follow, ["other@3"], w)
+        loops.pop(("p/copyArchive.py::main", 1179))
+        got["no loop with it"] = r._stuck_turns(q, "p/jcm.py::killJob", arms, [], follow, ["main@1172"], w)
+
+        # the step: P9's reader on the stay's question, L2's question back after; True an END, else a stop
+        r.hand, r.opened, r.say = {}, [], lambda *a, **k: None
+        seen = []
+        r._combination_turns = lambda c, up, calls: (seen.append([r._missed_q is t.q, calls]), True)[1]
+        got["end"] = [r.turns(t), seen, hasattr(r, "_missed_q")]
+        r._missed_q = "L2's"
+        r._combination_turns = lambda c, up, calls: False
+        try:
+            r.turns(t)
+            got["stop"] = None
+        except RR.Stop as e:
+            got["stop"] = [str(e), e.code]
+        got["kept"] = r._missed_q
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["t"] == ["p/copyArchive.py::main", [1179], "p/jcm.py::killJob", ["2026-11-14 21:50:15", "2026-11-15 10:17:38"],
+                        "window", None, "p/jcm.py::killJob", [1056], "2026-11-14 21:50:15", "2026-11-15 10:17:38", False], got
+    assert got["none settled"] is None and got["another's"] is None and got["no loop with it"] is None, got
+    assert got["end"] == [None, [[True, [1179]]], False], got
+    assert got["stop"] == ["U2: main's turns on the row's combination are not read here, as said above (P117)", "P9"], got
+    assert got["kept"] == "L2's", got
+
+
 def test_w13_a_flush_of_an_objects_changed_fields_writes_the_status_only_where_its_pass_set_it(tmp_path):
     """The investigator's u10 W13: E-3 put an arm out of the stay where every statement writing the column writes the
     status too, to literals -- but JobGenerator's runImpl unlocks (941 ``lockedBy=None``) are flushed by updateTask_JEDI

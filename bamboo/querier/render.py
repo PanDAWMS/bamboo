@@ -1097,6 +1097,10 @@ TEMPLATES: dict[str, str] = {
                                 "{unheld:join=, }) (P9)"),
     "combination-columns": ("{compared:join=, } the row's, the columns the row held all the stay; not compared, the "
                             "row's value after the move not being the stay's: {unheld:join=, }"),
+    # P117: a stuck value's mover handed rows by a statement not settled then, its caller's turns read over the stay
+    "stuck-turns-read": ("no pass of it is on the row and {caller}'s statement handing it rows is not settled then: "
+                         "{caller}'s turns on the row's combination from {start} to {end} are read (P117)"),
+    "stuck-turns-not-read": "{caller}'s turns on the row's combination are not read here, as said above (P117)",
     "combination-turns": ("P9: {where} turned on the row's combination by {head} ({cols}) {n} time(s) from {first} "
                           "to {last} on {machines:join=, }, the longest gap "
                           "between turns {gap}: {groups:join=; }; premise: one run of {caller} at a time on a machine, "

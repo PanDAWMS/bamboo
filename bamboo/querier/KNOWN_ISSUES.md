@@ -3583,6 +3583,21 @@ turns on pin d), the first turn not tied to that selection beginning to return t
 the turns going on to the call not the last alone (a stuck value: one going on at all) -- not on K55's "a pass of main
 on the row ... none found", which the same output's turns contradicted.
 
+*Changed (P117, 2026-11-25, the investigator's u29 walk B on NJ-defined-stuck 10, under P9):* a stuck stay never reached
+the reading above: killJob, which copyArchive main's 1172 hands rows to, had no pass on the row, S1 read 1172 as not
+settled at the moment read, and the branch ended there with no ask (in a late stay U2 reads the caller,
+NJ-defined-late's END).  Such a mover -- reached by a statement S1 reads as not settled, no pass of it found -- now goes
+on as a question of its own (`Rerun._stuck_turns`, `Turns`) where its caller's call into it sits in the same loop as
+that statement and every turn of the loop prints the row's columns (`_turns_loop`, shared with the reading above): the
+caller's turns on the row's combination over the stay, its statuslog row less SLACK to as_of, read by
+`_combination_turns` on the stay as a window question (`_window_question`, not at its end: a column born only is read as
+the row holds it).  Only the calls in the statement's loop are the call (main's 1179, not its other calls into
+killJob).  Measured (x65, tree-QP117 against 64698a1's runs, 68 runs, rc 0): five stuck cases gain the question and its
+one ask (panda-copyArchive.log, every machine, the stay, by the leading texts of the loop's eight prints):
+NJ-defined-stuck and NJ-assigned-stuck (pin s, the loop at 1091), MJ-defined-stuck, MJ-assigned-stuck and
+MJ-activated-stuck (pin d, 1109); the other branches as they were.  MJ-activated-stuck, where no mover had a run of the
+key, now stops on that ask, not on S1's "a mover with a run of the key" (its movers' lines stay).  No other case moves.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

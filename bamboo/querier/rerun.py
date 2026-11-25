@@ -2108,6 +2108,21 @@ def _turns_read(fragment: Any) -> bool:
     return any(getattr(tk, "ends", "") for ek in getattr(fragment, "exit_keeps", None) or [] for tk in ek.turns or [])
 
 
+def _turns_loop(fragment: Any, owner: str, calls: list[int]) -> tuple[Any, set[int]] | None:
+    """P9's loop (:meth:`Rerun._combination_turns`): the innermost ``LoopTarget`` of *owner* holding one of *calls*, and
+    the lines every turn of it prints whose holes the map names columns of by its targets (:func:`_turn_printed`);
+    None where the dump reads no turn's ends, or no such loop or line is."""
+    if fragment is None or not _turns_read(fragment):
+        return None
+    key = LK.norm(owner)
+    loops = sorted((lt for lt in getattr(fragment, "loop_targets", None) or []
+                    if LK.norm(lt.owner) == key and any(lt.line < x <= lt.last for x in calls)), key=lambda lt: -lt.line)
+    if not loops:
+        return None
+    every = _turn_printed(fragment, owner, loops[0].line, set(loops[0].targets))
+    return (loops[0], every) if every else None
+
+
 def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
     """S3 (out/gm/qk-design.md, batch S; LTN, codemap 1ea7d95 / a13230f): *fn*'s ``for`` loop over the rows' keys (a
     LoopTarget binding one of *names*) every way of whose turn ends after a print naming the target -- the map's
@@ -3745,6 +3760,26 @@ class Missed:
     #: when the stay began, where the window is one moment (stuck's as_of, ``since`` = ``moved``): the observed value's
     #: last statuslog row (:meth:`Rerun._stamps_itself`); None: ``since``
     began: datetime.datetime | None = None
+
+
+@dataclass
+class Turns:
+    """P117 (the investigator's u29, walk B on NJ-defined-stuck 10): a stuck value's mover that a caller's statement
+    hands rows to (S1's ``select``), no pass of it on the row and that statement not settled at the moment read, whose
+    call sits in a loop of the caller every turn of which prints the row's columns (:func:`_turns_loop`): the caller's
+    turns on the row's combination over the stay (:meth:`Rerun._combination_turns`, P9's reading), as U2 reads a late
+    mover's caller whose runs print no key.  *q*, the stay as a window question with the statements selecting the
+    value (the turn of the caller's selection of aggregate rows is read on it)."""
+
+    caller: Caller
+    up: Callers
+    calls: list[int]
+    q: Missed
+
+    @property
+    def owner(self) -> str:
+        """The mover, as a fork's label names a branch's (S1's ``mover-label``)."""
+        return self.up.mover
 
 
 @dataclass
@@ -6290,6 +6325,7 @@ class Rerun:
             Branch: self.branch, Settled: self.settled, Pair: self.pair, FalseAtom: self.false_atom,
             Reproduce: self.reproduce, Field: self.field,
             Stuck: self.stuck, Passes: self.passes, Callers: self.callers, CallerPasses: self.caller, ArmCaller: self.arm_caller,
+            Turns: self.turns,
             OtherRows: self.other_rows, Turned: self.turned,
             Blocked: self.blocked, Input: self.input, Rows: self.rows,
             Late: self.late, Missed: self.missed, Ordered: self.ordered,
@@ -10102,7 +10138,8 @@ class Rerun:
         # the statements that give rows (_reached): an aggregate hands on none
         giving = [rs for rs in follow.reader_statements if asked in rs.selects and rs.result != RESULT_AGGREGATE]
         handers = {rs.owner for rs in giving if rs.crosses_to}
-        ran, unanswered, unsearched = [], [], []
+        ran: list[Passes | Turns] = []
+        unanswered, unsearched = [], []
         entries = []
         for owner in [*movers, *keyed]:
             arms = arms_of(writers, owner, q.subject, q.observed)
@@ -10200,6 +10237,18 @@ class Rerun:
                                                                if asked in rs.selects and rs.owner == owner], writers):
                     self.say(f"  {owner.split('::')[-1]}: {T.text(took)}")
                     entry["reasons"].append({"code": "takes-by-value", "record": took})
+            if not passes and way == "select" and entry["verdict"] in ("did-not-run", "no-run-found") and asking.window:
+                # P117 (the investigator's u29, walk B): no pass of it, and the statement handing it rows not settled at
+                # the moment read: its caller's turns on the row's combination over the stay, where its loop prints them
+                start = rest.window[0] if rest is not None and rest.window else asking.window[0]
+                if (turned := self._stuck_turns(q, owner, arms, writers, follow,
+                                                [s for s, v in mine if v == "not settled"],
+                                                (start, asking.window[1]))) is not None:
+                    told = T.Said("stuck-turns-read", {"caller": turned.caller.owner.split("::")[-1],
+                                                       "start": start, "end": asking.window[1]})
+                    self.say(f"  {owner.split('::')[-1]}: {T.text(told)}")
+                    entry["reasons"].append({"code": "P117", "record": told})
+                    ran.append(turned)
             if passes:
                 ran.append(passes)
             elif entry["verdict"] == "not-searched":
@@ -14843,6 +14892,61 @@ class Rerun:
             got += list(log.records)
         return got, missed
 
+    def turns(self, t: Turns):
+        """P117 (:class:`Turns`): a stuck value's mover's caller's turns on the row's combination over the stay, read as
+        U2 reads a late one's (P9, :meth:`_combination_turns`), *t.q* the question its selection's turn is read on.  An
+        END where every turn is read and none went on to the call; else a stop on what of them is not read (P89), or
+        on the asks no record answers."""
+        func = t.caller.owner.split("::")[-1]
+        self.start("U2", f"the turns of {func} on the row's combination")
+        kept = getattr(self, "_missed_q", None)
+        self._missed_q = t.q
+        try:
+            got = self._combination_turns(t.caller, t.up, t.calls)
+        finally:
+            if kept is None:
+                del self._missed_q
+            else:
+                self._missed_q = kept
+        if got is True:
+            return None
+        self.need(got if isinstance(got, T.Said) else T.Said("stuck-turns-not-read", {"caller": func}), False, "P9")
+        return None
+
+    def _stuck_turns(self, q: Stuck, owner: str, arms: dict, writers: list, follow, settled: list[str],
+                     window: tuple[str, str]) -> Turns | None:
+        """P117: where *owner*, a stuck value's mover a caller's statement hands rows to, has no pass on the row and that
+        statement (*settled*: the ones S1's moment reads as not settled, ``owner@line``) is its caller's, whose call into
+        the mover sits in the same loop as that statement, every turn of which prints the row's columns
+        (:func:`_turns_loop`) -- copyArchive main's 1172 handing killJob, by its call at 1179, the rows of its
+        rebrokerage loop at 1091 (main's other calls into it, in other loops or none, are other ways) --, that caller's
+        turns over the stay (*window*: the stay's row less SLACK to as_of) as a question of their own (:class:`Turns`).
+        None where no such caller or call is."""
+        if not settled:
+            return None
+        cls = q.subject.partition(".")[0]
+        sts = [st for st in paths_of(follow, writers, q.subject, q.observed).get(owner, [])
+               if f"{st.owner.split('::')[-1]}@{st.line}" in settled]
+        if not sts:
+            return None
+        entries = _entries_of(writers, owner)
+        callers = callers_of(entries, cls, q.key, self._key_columns(q.subject, q.key))
+        fragment = mapdump.fragment()
+        for st in sts:
+            for c in callers:
+                if LK.norm(c.owner) != LK.norm(st.owner):
+                    continue
+                calls = [x for x in c.lines if (tl := _turns_loop(fragment, c.owner, [x])) is not None
+                         and tl[0].line < st.line <= tl[0].last]
+                if not calls:
+                    continue
+                asked = f"{q.subject}={q.observed}"
+                mq = replace(_window_question(q.subject, q.observed, window),
+                             statements=[rs for rs in follow.reader_statements if asked in rs.selects])
+                up = Callers(owner, list(arms.values()), q.subject, q.key, window, "window", entries)
+                return Turns(c, up, calls, mq)
+        return None
+
     def _combination_turns(self, c: Caller, up: Callers, calls: list[int]) -> bool | T.Said:
         """P9's rest (out/gm/qk-design.md, the section on P9's rest, delegated design; the investigator's u1
         NJ-defined-late 6 and walk w2): U2 asked the caller *c* by the row's key alone and found no pass, and its call
@@ -14869,17 +14973,11 @@ class Rerun:
         held column is not read, or no turn is found."""
         q = getattr(self, "_missed_q", None)
         fragment = mapdump.fragment()
-        if q is None or q.subject != up.subject or fragment is None or not _turns_read(fragment):
+        found_loop = _turns_loop(fragment, c.owner, calls)
+        if q is None or q.subject != up.subject or found_loop is None:
             return False
         key = LK.norm(c.owner)
-        loops = sorted((lt for lt in getattr(fragment, "loop_targets", None) or []
-                        if LK.norm(lt.owner) == key and any(lt.line < x <= lt.last for x in calls)), key=lambda lt: -lt.line)
-        if not loops:
-            return False
-        lt = loops[0]
-        every = _turn_printed(fragment, c.owner, lt.line, set(lt.targets))
-        if not every:
-            return False
+        lt, every = found_loop
         head = min(every)
         statements = {s.line: s for s in getattr(R._prints_of(c.owner), "statements", None) or []}
         st = statements.get(head)
