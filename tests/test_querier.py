@@ -27897,6 +27897,171 @@ def test_p100_a_caller_s_pass_keeping_the_row_prints_no_line_with_the_key(tmp_pa
     assert got["no exit"] is None and got["a key print not kept"] is None and got["no dump"] is None, got
 
 
+def test_p113_the_keeping_exits_are_read_on_what_the_move_s_line_with_the_key_printed(tmp_path):
+    """P113 (the investigator's u28, MT-throttled-late 2; walk w21; the map's BK-2): where P100 says doForPreStaging's
+    passes kept the row, the last line naming the key at the move -- 195 ``action=release_transfer jediTaskID=7 for
+    user=U1`` 3 ms before the row -- gives the turn's values.  On them 189's test is false (no turn of the row's is
+    kept by it); 191's reads the container user_motion_to_keep_throttled, which 184 fills, every way to it printing
+    173 and 176 in its turn (at_prints): those and the turn's 192 are asked over the stay by the user, the type fixed
+    (P107's turn lines).  The user is not said.  A jobs task moved at 291: 285's test false, 287's container put at
+    280 with no print before it in its turn: not printed.  A line with the key more than SLACK before the move, a line
+    after it, or no moving pass: None."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/aaw.py::AtlasAnalWatchDog.doForPreStaging"
+        hole = lambda e, cols=(): N(expression=e, columns=list(cols))
+        user = hole("userName", ["JediTaskSpec.userName", "JediTaskSpec.workingGroup"])
+        row = lambda line: N(line=line, map_rows=[N(holes=[hole("transferType"), hole("taskID", ["JediTaskSpec.jediTaskID"]),
+                                                            user])], capture=lambda rec, known=None: dict(rec.cap))
+        fn = N(node=object(), rows=[row(195), row(291)])
+        RR.R.function = lambda rel, name, lines: fn
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        tk = lambda loop, calls, prints: N(loop=loop, ends="turn", arms=[], calls=list(calls), prints=list(prints))
+        under = lambda line, test: N(line=line, test=test, orelse=False)
+        RR.exit_keeps = lambda owner: {
+            189: N(exit="continue@189", turns=[tk(187, [196], [192, 195])],
+                   tests=[under(188, "transferType not in ['prestaging', 'transfer']")]),
+            191: N(exit="continue@191", turns=[tk(187, [196], [192, 195])],
+                   tests=[under(190, "userName in keep and transferType in keep[userName]")]),
+            285: N(exit="continue@285", turns=[tk(283, [292], [288, 291])], tests=[under(284, "transferType not in ['jobs']")]),
+            287: N(exit="continue@287", turns=[tk(283, [292], [288, 291])], tests=[under(286, "userName in users_keep")])}
+        lt = lambda line, last, *targets: N(owner=OWN, line=line, last=last, targets=list(targets))
+        gf = lambda line, name, at, key_text, turn, before: N(
+            owner=OWN, test_line=line, name=name, sources=[N(changes=[N(at=f"p/aaw.py:{at}", key_text=key_text)])],
+            at_prints={f"p/aaw.py:{at}": [N(turn=turn, before=list(before)), N(turn=0, before=[136, *before])]})
+        RR.mapdump.fragment = lambda: N(
+            loop_targets=[lt(186, 196, "userName"), lt(187, 196, "transferType"), lt(194, 196, "taskID"),
+                          lt(282, 292, "userName"), lt(283, 292, "transferType"), lt(290, 292, "taskID")],
+            guard_froms=[gf(190, "userName", 3149, "", 3148, []), gf(190, "keep", 184, "userName", 169, [173, 176]),
+                         gf(286, "users_keep", 280, "", 213, [])])
+        rec = lambda stamp, kind, task: N(stamp=stamp, cap={"transferType": kind, "taskID": task, "userName": "U1"})
+        lines = []
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        r._key_prints = lambda owner, subject, key: [195, 291]
+        r.files_of = lambda owner, today, ls: ["aaw.log"]
+        r._turn_lines = lambda fn, owner, others, rows, hole, asked, fixed, keyed, stay, files: (
+            lines.append([others, hole, asked, fixed, list(stay), files]),
+            T.Said("turn-lines-asked", {"start": stay[0], "end": stay[1], "n": 1}))[1]
+        c = N(owner=OWN, lines=[196, 292])
+        up = lambda: N(before="2026-10-29 12:05:23", window=("2026-10-29 10:20:36", "2026-10-29 12:05:23"),
+                       subject="JediTaskSpec.status", key="7")
+        moved = lambda line, *recs: [N(records=list(recs), hits={line: [(i, 0, 0) for i in range(len(recs))]})]
+        said = lambda x: T.text(x) if x is not None else None
+        got = {"transfer": said(r._kept_by_the_move_s_values(c, up(), moved(
+            195, rec("2026-10-29 12:05:20,100", "transfer", "8"), rec("2026-10-29 12:05:23,533", "transfer", "7"),
+            rec("2026-10-29 12:58:02,717", "transfer", "7")), [196, 292]))}
+        got["asked"] = lines[:]
+        got["jobs"] = said(r._kept_by_the_move_s_values(c, up(), moved(291, rec("2026-10-29 12:05:23,100", "jobs", "7")),
+                                                        [196, 292]))
+        got["asked after jobs"] = len(lines)
+        got["too early"] = said(r._kept_by_the_move_s_values(c, up(), moved(195, rec("2026-10-29 11:40:00,000", "transfer", "7")),
+                                                             [196, 292]))
+        got["after"] = said(r._kept_by_the_move_s_values(c, up(), moved(195, rec("2026-10-29 12:05:24,000", "transfer", "7")),
+                                                         [196, 292]))
+        got["no moving pass"] = said(r._kept_by_the_move_s_values(c, up(), [], [196, 292]))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["transfer"] == (
+        "; the last line naming the key at the move, 195 at 2026-10-29 12:05:23,533, prints the turn's "
+        "transferType=transfer; on them continue@189 (where 188's `transferType not in ['prestaging', 'transfer']` "
+        "holds) keep(s) no turn of the row's; continue@191 (where 190's `userName in keep and transferType in "
+        "keep[userName]` holds) keeps it where keep holds the turn's values, which 184 puts into it (the map's "
+        "GuardFrom), and every way to 184 prints 173, 176 before it in its turn (the map's at_prints) (P113); over the "
+        "stay (2026-10-29 10:20:36 .. 2026-10-29 12:05:23) its lines are asked of the logs by the turn's value (1 "
+        "ask(s) kept for a records round) (P107)"), got
+    assert got["asked"] == [[[173, 176, 192], "userName", "U1", {"transferType": "transfer"},
+                             ["2026-10-29 10:20:36", "2026-10-29 12:05:23"], ["aaw.log"]]], got
+    assert "U1" not in got["transfer"] and "U1" not in got["jobs"], got
+    assert got["jobs"] == (
+        "; the last line naming the key at the move, 291 at 2026-10-29 12:05:23,100, prints the turn's "
+        "transferType=jobs; on them continue@285 (where 284's `transferType not in ['jobs']` holds) keep(s) no turn of "
+        "the row's; continue@287 (where 286's `userName in users_keep` holds) keeps it where users_keep holds the "
+        "turn's values, which 280 puts into it (the map's GuardFrom), and no print is on every way to 280 in its turn "
+        "(the map's at_prints): which passes put them is not printed (P113)"), got
+    assert got["asked after jobs"] == 1, got
+    assert got["too early"] is None and got["after"] is None and got["no moving pass"] is None, got
+
+
+def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path):
+    """P99 (the investigator's NJ-defined-stuck 3; walk w14's W14-b; the map's BC, ``RouteKey.runs``): Activator.run's
+    marks hold no job key (K55), but its run at 65 holds, as the mark's key 1, what activator.py:70 hands
+    updateInFilesReturnPandaIDs@1448 for FileSpec.dispatchDBlock.  The row's linked files hold one such value: the
+    activator's log is asked by it over the window.  Unanswered: kept for a records round.  Answered: the passes found
+    in the window, or none (and whether searched whole).  The value is not said.  No run of the caller in the map,
+    the row holding no value, or more than ROUTE_KEY_VALUES of them: no stop of P99 (K55 stands)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/activator.py::Activator.run"
+        key = lambda owner: N(column="FileSpec.dispatchDBlock", runs=[N(owner=owner, run=65, key=1)])
+        site = lambda owner: N(name="panda:p/msm.py::updateInFilesReturnPandaIDs@1448", call_readings=[N(keys=[key(owner)])])
+        frag = {"f": N(read_sites=[site(OWN)])}
+        RR.mapdump.fragment = lambda: frag["f"]
+        RR.R._prints_of = lambda owner, lines: N(statements=[N(log_files=["panda-activator.log"])])
+        RR.R.function = lambda rel, name, lines: N()
+        RR.of_mover = lambda run, owner: True
+        RR.passes_of = lambda fn, run, mode: ([run], "")
+        files = lambda *values: [{"dispatchDBlock": v, "type": "input"} for v in values]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], "U2"
+        r.mode = "m"
+        r.data = {"linked": [{"class": "FileSpec", "via": {"from": "JobSpec.PandaID", "to": "FileSpec.PandaID"},
+                              "asked": ["5"], "rows": files("D1", None, "NULL", "D1")}]}
+        r._row_values = lambda subject: {"JobSpec.PandaID": "5"}
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda names: list(names))
+        kept, asked = [], []
+        answer = {"a": ({}, [("ask", "why")], {})}
+        r._ask = lambda value, names, asking: (asked.append([value, names, list(asking.window), list(asking.strings)]),
+                                               answer["a"])[1]
+        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        c = N(owner=OWN, lines=[81], how="none")
+        up = N(subject="JobSpec.jobStatus", key="5", window=("2026-11-14 22:00:15", "2026-11-15 10:17:38"))
+        def stop():
+            try:
+                r._caller_by_route_key(c, up, "run")
+            except RR.Stop as e:
+                return T.text(e.args[0])
+            return None
+        got = {"asked": stop(), "asks": list(asked), "kept": list(kept)}
+        p = lambda first, last: N(first=first, last=last)
+        answer["a"] = ({"panda-activator.log": [p("2026-11-15 01:00:00,100", "2026-11-15 01:00:05,200"),
+                                                p("2026-11-14 20:00:00,000", "2026-11-14 20:00:01,000")]}, [], {})
+        got["found"] = stop()
+        answer["a"] = ({"panda-activator.log": []}, [], {"panda-activator.log": ["m1"]})
+        got["none"] = stop()
+        frag["f"] = N(read_sites=[site("p/other.py::Other.run")])
+        got["no run of it"] = stop()
+        frag["f"] = N(read_sites=[site(OWN)])
+        r.data["linked"][0]["rows"] = files("D1", "D2", "D3", "D4")
+        got["too many"] = stop()
+        r.data["linked"][0]["rows"] = files(None)
+        got["no value"] = stop()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("U2: a run of run (calling at [81]) printing the key: no mark of it holds the key, but its run at 65 holds, as "
+            "its mark's key 1, what the route hands msm.py::updateInFilesReturnPandaIDs@1448 for FileSpec.dispatchDBlock "
+            "(the map's RouteKey.runs), and the row holds 1 value(s) of it")
+    assert got["asked"] == head + "; its logs asked by them over the window (1 ask(s) kept for a records round) (P99)", got
+    assert got["asks"] == [["D1", ["panda-activator.log"], ["2026-11-14 22:00:15", "2026-11-15 10:17:38"], ["D1"]]], got
+    assert got["kept"] == [1], got
+    assert got["found"] == head + ("; by one, 1 pass(es) in the window, from 2026-11-15 01:00:00,100 to 2026-11-15 "
+                                   "01:00:05,200, which of them took the row not read (P99)"), got
+    assert got["none"] == head + "; by one, no pass in the window (not searched whole) (P99)", got
+    assert "D1" not in got["asked"] + got["found"] + got["none"], got
+    assert got["no run of it"] is None and got["too many"] is None and got["no value"] is None, got
+
+
 def test_p108_a_keeping_exit_is_said_with_the_test_it_sits_under(tmp_path):
     """P108 (the map's BG, a4a508c): a keeping exit is said with the test of the innermost ``if`` holding it -- the last
     of ``ExitKeeps.tests``, outermost first -- and its side: doForPreStaging's continue@191 under 190.  An exit in an

@@ -473,6 +473,18 @@ TEMPLATES: dict[str, str] = {
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",
     "why-each-pass-took-its-way": "why each pass took its way, which {caller}'s own log ({files:join=, }) would say",
     "a-caller-s-run-printing-the-key": "a run of {caller} (calling at {lines}) printing the key: no mark of it holds the key and no row of it prints a key column (KNOWN_ISSUES.md K55)",
+    # P99: a caller's run whose mark key holds what the mover's key route hands (the map's RouteKey.runs)
+    "a-caller-s-run-by-the-route-key": ("a run of {caller} (calling at {lines}) printing the key: no mark of it holds the "
+                                        "key, but {keys:join=; }{asked} (P99)"),
+    "caller-run-by-the-route-key": ("its run at {run} holds, as its mark's key {key}, what the route hands {site} for "
+                                    "{column} (the map's RouteKey.runs), and the row holds {n} value(s) of it"
+                                    "{read:join=}"),
+    "route-key-passes": "; by one, {n} pass(es) in the window, from {first} to {last}, which of them took the row not read",
+    "route-key-no-pass": "; by one, no pass in the window{holes}",
+    "route-key-not-searched-whole": " (not searched whole)",
+    "route-key-asked": "; its logs asked by them over the window ({n} ask(s) kept for a records round)",
+    "by-the-route-key": ("for the runs of {caller}'s run at {run} by the row's {column}, its mark's key, from {start} "
+                         "to {end} (P99)"),
     "over-the-movers-window": "from {start} to {end}, {how}",
     "over-the-stay-for-the-lock": "over the stay ({start} .. {end}), for the runs of {lock} on the row (P55)",
     "no-lock-writer-read": "no other writer of the lock's columns is read",
@@ -498,6 +510,23 @@ TEMPLATES: dict[str, str] = {
                                           "every line of the turn naming the key ({prints:join=, }); why its "
                                           "passes kept the row is those exits' tests, which no line with the key says (P100)"),
     "kept-from-the-call": "{exits:join= / } keep the turn from the call at {call}",
+    # P113: the keeping exits read on what the move's line with the key printed (walk w21; the map's BK-2)
+    "a-pass-of-the-caller-kept-the-row-by": ("a pass of {caller} on the row from {start} to {end}: none found by the key, and a "
+                                             "pass keeping the row prints no line with it: {ways:join=; } (the map's "
+                                             "exit_keeps), and from every line of the turn naming the key "
+                                             "({prints:join=, }); why its passes kept the row is those exits' tests, which "
+                                             "no line with the key says (P100){move}"),
+    "kept-by-the-move-s-values": ("; the last line naming the key at the move, {line} at {at}, prints the turn's "
+                                  "{values:join=, }{off}{on}{left:join=} (P113){over:join=}"),
+    "move-values-not-said": "values (from columns, not said)",
+    "move-exits-off": "; on them {exits:join= / } keep(s) no turn of the row's",
+    "move-exits-on": "; on them {exits:join= / } keep(s) every turn of the row's",
+    "kept-where-put": ("; {exit} keeps it where {container} holds the turn's values, which {put} puts into it (the "
+                       "map's GuardFrom), and every way to {put} prints {prints:join=, } before it in its turn (the "
+                       "map's at_prints)"),
+    "kept-where-put-unprinted": ("; {exit} keeps it where {container} holds the turn's values, which {put} puts into it "
+                                 "(the map's GuardFrom), and no print is on every way to {put} in its turn (the map's "
+                                 "at_prints): which passes put them is not printed"),
     "kept-from-the-arm": "{exits:join= / } keep the turn from the arm at {arm}",
     # P108: a keeping exit with the test it sits under (the map's BG)
     "an-exit-where-holds": "{exit} (where {line}'s `{test}` holds)",

@@ -3632,6 +3632,37 @@ premise says them too.  *Not read:* the values those tests read, which a pass pr
 Measured (ba3 vs t39 on x39s; q108b vs q108a, qo1's MT-throttled-late on x39d): the two
 stops name the four exits' tests; nothing else moves.
 
+*Changed (P113, 2026-11-25, the investigator's u28 MT-throttled-late 2; walk w21; the map's BK-2):* the tests are read
+on what the last line naming the key at the move printed (`Rerun._kept_by_the_move_s_values`): doForPreStaging's 195
+`action=release_transfer jediTaskID=... for user=...`, in a pass that may have moved the row, at or before the move to
+the second and within SLACK.  Its turn's values (the loop targets it prints) are put into an `Env`; an exit of that
+turn whose test they settle is said to keep none (189's `transferType not in [...]` for a transfer task) or every turn
+of the row's.  A test they do not settle reads a container: the map's `GuardFrom` of it names the puts that fill it
+(184's setdefault) and, from `at_prints`, the prints on every way to each put in its turn (173, 176).  Those prints and
+the keeping turn's others (192) are asked over the stay by the turn's value the put keys by (`HeldChange.key_text`,
+`userName`), the test's other turn values fixed (the type), with P107's `_turn_lines`; a jobs task's container (287,
+put at 280) has no print before its put, which is said.  A pass printing none of them for the user and the type did
+not put them; that one printing them put them is not read off the map (the turn has no exit between, which the map's
+at_prints do not say).  The user is never said.  Premises: the move's line's values are the row's all the stay (the
+type is the task's, from its errorDialog, not read in the stay); the put's key and the test's left name are one value
+because the test compares them.  Measured on x65 (the map's 10b479f): MT-throttled-late is the one case saying P100;
+its stop gains the sentence and one ask (the AtlasAnalWatchDog log by the user over the stay, kept for a records
+round), and no other line of it moves.  The per-pass reading waits on that round.
+
+*Changed (P99, 2026-11-25, the investigator's NJ-defined-stuck 3; walk w14's W14-b; the map's BC, 6b6fc9e):* a caller
+whose marks hold no key of the row stopped here (K55), though a run of it may be marked by what a route through it
+hands the read site the mover's key comes from.  `Rerun._caller_by_route_key` reads the map's `RouteKey.runs`: a run
+of the caller whose mark key holds what a route hands a read site for the column it picks its rows by -- Activator.run's
+run at 65, key 1 `self.dataset.name`, what activator.py:70 hands updateInFilesReturnPandaIDs@1448 for
+FileSpec.dispatchDBlock (P14b's route of activateJob's key).  The row's value of the column, its own or its linked
+rows' of that class (one of the job's 103 files holds a dispatchDBlock), is what such a run is marked by: the caller's
+logs are asked by it over the window, at most ROUTE_KEY_VALUES values.  The stop says so (P99), with the passes found
+by it in the window, or none, or the asks kept for a records round.  Not read yet: which of those passes took the row
+(its `IDs:` print), and "none in the window" as the caller's absence (judgement 3 on the route key's premises).  The
+value is not said.  Measured on x65 (the map's 10b479f; 40 s cases, 17 d cases and the side sets): NJ-defined-stuck,
+NJ-assigned-stuck and MJ-defined-stuck, Activator.run asked by their files' dispatchDBlock (1, 2 and 1 ask(s)); the
+other eight cases stopping at a caller's K55 do not move (the map names no run of theirs, or the row holds no value).
+
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
 A status's arm its run shows ran (H2's positive, K54) with no guard of its own ran because a call of its function's

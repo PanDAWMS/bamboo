@@ -13367,6 +13367,90 @@ class Rerun:
             self.say(line)
         return kept
 
+    #: P99: how many of the row's values one route key is asked by
+    ROUTE_KEY_VALUES = 3
+
+    def _caller_by_route_key(self, c: Caller, up: Callers, func: str) -> None:
+        """P99 (the investigator's u26 / u28 NJ-defined-stuck 3; walk w14's W14-b; the map's BC, ``RouteKey.runs``):
+        where no mark of the caller *c* holds the row's key (K55), a run of it may hold, as one of its mark's keys, what
+        a route through it hands a read site for the column the site picks its rows by -- Activator.run's run at 65,
+        key 1 ``self.dataset.name``, what activator.py:70 hands updateInFilesReturnPandaIDs@1448 for
+        FileSpec.dispatchDBlock, the rows activateJob's key comes from (P14b's route).  The row's value of that column
+        -- its own, or its linked rows' of that class (the job's files: one of 103 holds a dispatchDBlock) -- is what
+        such a run of it would be marked by: its logs are asked by it over the window, as the key would be.  Said, and
+        the branch stops there (P99): the runs found by it in the window, or none, or the asks kept for a records
+        round.  Which of the runs found took the row is not read here, nor is "none" read as its absence yet.  The value
+        is not said (a dataset name may hold a person's).  Returns where the map names no such run of *c*, the row
+        holds no value of the column, it holds more than ROUTE_KEY_VALUES, or no log of *c* is to hand."""
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return
+        here = _plain(c.owner)
+        cls = up.subject.partition(".")[0]
+        own = self._row_values(up.subject)
+        by: dict[tuple[str, str, int, int], set[str]] = {}
+        for rs in getattr(fragment, "read_sites", None) or []:
+            for cr in getattr(rs, "call_readings", None) or []:
+                for k in getattr(cr, "keys", None) or []:
+                    kc, _, x = str(getattr(k, "column", "")).partition(".")
+                    if not x:
+                        continue
+                    for run in getattr(k, "runs", None) or []:
+                        if _plain(run.owner) != here:
+                            continue
+                        values = {own[k.column]} if kc == cls and own.get(k.column) else set()
+                        for entry in self.data.get("linked") or [] if kc != cls else []:
+                            mine = str((entry.get("via") or {}).get("from", ""))
+                            if (entry.get("class") != kc or mine.partition(".")[0] != cls
+                                    or own.get(mine) not in {str(a) for a in entry.get("asked") or []}):
+                                continue
+                            for row in entry.get("rows") or []:
+                                v = {str(a).lower(): b for a, b in row.items()}.get(x.lower())
+                                if v not in (None, "", "NULL"):
+                                    values.add(str(v))
+                        if values:
+                            by.setdefault((str(rs.name), str(k.column), run.run, run.key), set()).update(values)
+        if not by or any(len(v) > self.ROUTE_KEY_VALUES for v in by.values()):
+            return
+        prints = R._prints_of(c.owner, c.lines)
+        files = self.files_of(c.owner, sorted({f for st in prints.statements for f in st.log_files}) if prints else [], c.lines)
+        names = self.logs.names(files)
+        if not names:
+            return
+        rel, name = c.owner.split("::", 1)
+        try:
+            fn = R.function(rel, name, c.lines)
+        except (LookupError, ValueError, SyntaxError):
+            return
+        start, end = up.window
+        keys: list = []
+        unanswered: list = []
+        for (site, column, run_line, key_at), values in sorted(by.items()):
+            read: list = []
+            for value in sorted(values):
+                asking = W.Asking(up.window, None, T.Said("by-the-route-key", {"caller": func, "run": run_line,
+                                                                                "column": column, "start": start,
+                                                                                "end": end}), (value,))
+                runs, missed, holes = self._ask(value, names, asking)
+                if missed:
+                    unanswered += missed
+                    continue
+                passes = sorted((p for n in names for r in runs.get(n, []) if of_mover(r, c.owner)
+                                 for p in passes_of(fn, r, self.mode)[0] if p.first[:19] <= end and p.last[:19] >= start),
+                                key=lambda p: p.first)
+                read.append(T.Said("route-key-passes", {"n": len(passes), "first": passes[0].first[:23],
+                                                        "last": passes[-1].last[:23]}) if passes
+                            else T.Said("route-key-no-pass", {"holes": T.Said("route-key-not-searched-whole")
+                                                              if holes else ""}))
+            keys.append(T.Said("caller-run-by-the-route-key", {
+                "run": run_line, "key": key_at, "site": site.rpartition("/")[2], "column": column, "n": len(values),
+                "read": read}))
+        if unanswered:
+            self._keep_unanswered(unanswered)
+        self.need(T.Said("a-caller-s-run-by-the-route-key", {
+            "caller": func, "lines": c.lines, "keys": keys,
+            "asked": T.Said("route-key-asked", {"n": len(unanswered)}) if unanswered else ""}), False, "P99")
+
     def _printed_parameters(self, mover: str, run) -> dict[str, str]:
         """G-5: the mover's parameters its moving *run* printed as handed -- a bare parameter name in a hole of a row
         no binding of that name in the function precedes -- each with the one value its records there hold.  A name
@@ -13407,6 +13491,9 @@ class Rerun:
         # Q1 part 2: a caller whose runs print no key, or whose logs are not to hand, is read by its callees' runs
         if c.how == "none" and self._call_tied(c, up):
             return None
+        if c.how == "none":
+            # P99: a run whose mark key the map says holds what the mover's key route hands is asked by the row's value
+            self._caller_by_route_key(c, up, func)
         self.need(T.Said("a-caller-s-run-printing-the-key", {"caller": func, "lines": c.lines}), c.how != "none", "K55")
         prints = R._prints_of(c.owner, c.lines)
         files = self.files_of(c.owner, sorted({f for st in prints.statements for f in st.log_files}) if prints else [], c.lines)
@@ -14588,8 +14675,11 @@ class Rerun:
         if [k for k, p in premises.items() if not p["held"]] == ["prints"] and (
                 keeps := self._keeping_exits(c, up, calls)) is not None:
             # P100: not finding a pass by the key is what a pass keeping the row looks like -- said so, not K55
-            self.need(T.Said("a-pass-of-the-caller-kept-the-row", {"caller": func, "start": start, "end": end,
-                                                                     **keeps}), False, "P100")
+            # P113: which of the keeping exits could keep the row's turn, on what the move's line with the key printed
+            moved = self._kept_by_the_move_s_values(c, up, moving or [], calls)
+            self.need(T.Said("a-pass-of-the-caller-kept-the-row-by" if moved else "a-pass-of-the-caller-kept-the-row",
+                             {"caller": func, "start": start, "end": end, **keeps, **({"move": moved} if moved else {})}),
+                      False, "P100")
         self.need(T.Said("a-pass-of-the-caller-on-the-row", {"caller": func, "start": start, "end": end, "failing": failing}),
                   not failing, "K55")
         self.say(f"{func} did not run on the row from {start} to {end}: {'; '.join(T.text(p['why']) for p in premises.values())}")
@@ -17043,6 +17133,132 @@ class Rerun:
                                                              "first": later[0][1],
                                                              "ranges": _turn_ranges([g for _, _, g in later], keyed)}))
         return T.Said("turn-lines-over-the-stay", {"start": start, "end": end, "prints": said, "after": after})
+
+    def _kept_by_the_move_s_values(self, c: Caller, up: Callers, moving: list, calls: list[int]) -> T.Said | None:
+        """P113 (the investigator's u28, MT-throttled-late 2; walk w21; the map's BK-2, a container's puts in
+        ``GuardFrom.at_conditions`` / ``at_prints``): where P100 says a pass of the caller *c* kept the row by exits no
+        line with the key says, the last line naming the key at or before the move (*up.before*, within SLACK) in the
+        passes that may have moved it (*moving*) -- doForPreStaging's 195 ``action=release_{transferType}
+        jediTaskID={taskID} for user={userName}`` -- prints the values of the turn the row was taken in.  The tests of
+        the exits keeping that turn from the call (the map's ExitKeeps, P108's) are read on them: one false keeps no
+        turn of the row's (189's ``transferType not in ['prestaging', 'transfer']`` for a transfer task), one true keeps
+        every turn of it; one the values do not settle reads a container -- 191's ``userName in
+        user_motion_to_keep_throttled and transferType in user_motion_to_keep_throttled[userName]`` -- which only the
+        map's puts fill (184's setdefault, under ``userTotal > maxSize``), each preceded in its turn by prints on every
+        way to it (the map's at_prints: 173, 176).  Those prints, and the keeping turn's others (192), are asked over
+        the stay by the turn's value the put keys by, the turn's other values in the test held fixed (P107's
+        :meth:`_turn_lines`): a pass printing none of them for the user and the type did not put them there (every way
+        to the put prints them first); that one printing them put them is not read off the map.  A value a hole reads
+        from a column (the user) is not said.  Premise: the turn values the move's line
+        printed are the row's all the stay (the type is the task's, from its errorDialog, not read in the stay).  None
+        where no such line is in a moving pass, no exit keeping its turn reads a value it prints, or the dump has no
+        exit tests (before BG)."""
+        if up.before is None or not moving:
+            return None
+        owner = c.owner
+        rel, _, name = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, name, c.lines)
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        fragment = mapdump.fragment()
+        eks = exit_keeps(owner)
+        if getattr(fn, "node", None) is None or fragment is None or not eks:
+            return None
+        key_prints = set(self._key_prints(owner, up.subject, up.key))
+        rows = {r.line: r for r in fn.rows}
+        key = str(up.key)
+        lo = W.when(up.before) - W.SLACK
+        found = []
+        for p in moving:
+            try:
+                hits = R.seen(fn, p, self.mode).hits
+            except (AttributeError, TypeError):
+                continue
+            for line in sorted(key_prints):
+                row = rows.get(line)
+                if row is None:
+                    continue
+                for i, _, _ in hits.get(line, ()):
+                    rec = p.records[i]
+                    stamp = str(rec.stamp)
+                    # to the second, as U2 bounds its passes: the move's time is a statuslog time cut to it
+                    if stamp[:19] > up.before or W.when(rec.stamp) < lo:
+                        continue
+                    got = row.capture(rec)
+                    if any(e.isidentifier() and str(v).strip() == key for e, v in got.items()):
+                        found.append((W.when(rec.stamp), stamp, line, got))
+        if not found:
+            return None
+        _, stamp, line, got = max(found, key=lambda x: x[0])
+        turns = [(ek, tk) for _, ek in sorted(eks.items()) for tk in ek.turns or []
+                 if tk.ends == "turn" and line in (tk.prints or []) and set(_kept_lines(tk)) & set(calls)]
+        if not turns or any(not getattr(ek, "tests", None) for ek, _ in turns):
+            return None
+        loop = turns[0][1].loop
+        names = {n for lt in getattr(fragment, "loop_targets", None) or [] if _bare(lt.owner) == _bare(owner)
+                 and lt.line <= loop and line <= (lt.last or lt.line) for n in lt.targets or []}
+        values = {e: str(v) for e, v in got.items() if e in names and str(v).strip() != key}
+        if not values:
+            return None
+        columns = {h.expression: list(h.columns or []) for m in rows[line].map_rows for h in m.holes or []}
+        env = E.Env()
+        for e, v in values.items():
+            env.put_printed(e, v, f"{line}'s hole at {stamp}")
+        start, end = up.window
+        files = list(dict.fromkeys(self.files_of(owner, [], [line])))
+        off: list = []
+        on: list = []
+        left: list = []
+        overs: list = []
+        read = False
+        for ek, tk in turns:
+            if tk.loop != loop:
+                continue
+            under = ek.tests[-1]
+            try:
+                truth = E.truth(ast.parse(E.strip_annotation(under.test), mode="eval").body, {}, env)
+            except (SyntaxError, ValueError):
+                continue
+            if isinstance(truth, bool):
+                read = True
+                (on if truth != bool(under.orelse) else off).append(_exit_under(ek))
+                continue
+            # the test reads what the values do not settle: a container, filled by the map's puts
+            for g in getattr(fragment, "guard_froms", None) or []:
+                if (_bare(g.owner) != _bare(owner) or g.test_line != under.line or g.name in values
+                        or not re.search(rf"\b{re.escape(g.name)}\b", under.test)):
+                    continue
+                for src in getattr(g, "sources", None) or []:
+                    for ch in getattr(src, "changes", None) or []:
+                        site = str(ch.at)
+                        if not site.rpartition(":")[2].isdigit():
+                            continue
+                        put = int(site.rpartition(":")[2])
+                        before = sorted({b for t in (getattr(g, "at_prints", None) or {}).get(site, []) if t.turn
+                                         for b in t.before or []})
+                        read = True
+                        if not before:
+                            left.append(T.Said("kept-where-put-unprinted", {"exit": _exit_under(ek), "put": put,
+                                                                            "container": g.name}))
+                            continue
+                        left.append(T.Said("kept-where-put", {"exit": _exit_under(ek), "put": put, "container": g.name,
+                                                              "prints": before}))
+                        hole = getattr(ch, "key_text", "") or ""
+                        if hole not in values:
+                            continue
+                        fixed = {e: v for e, v in values.items()
+                                 if e != hole and re.search(rf"\b{re.escape(e)}\b", under.test)}
+                        others = sorted(set(before) | (set(tk.prints or []) - key_prints))
+                        overs.append(self._turn_lines(fn, owner, others, rows, hole, values[hole], fixed,
+                                                      set(names) | {hole}, (start, end), files))
+        if not read:
+            return None
+        shown = [f"{e}={v}" for e, v in values.items() if not columns.get(e)]
+        return T.Said("kept-by-the-move-s-values", {
+            "line": line, "at": stamp, "values": shown or [T.Said("move-values-not-said")],
+            "off": T.Said("move-exits-off", {"exits": off}) if off else "",
+            "on": T.Said("move-exits-on", {"exits": on}) if on else "", "left": left, "over": overs})
 
     def _left_on_values(self, q: Blocked) -> bool:
         """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it
