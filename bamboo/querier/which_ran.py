@@ -51,6 +51,7 @@ import datetime
 import functools
 import itertools
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -2050,7 +2051,13 @@ def hole_values(row: R.Row, record: Any, name: Any) -> list[str]:
     """What *record*, a line of the print *row*, holds in the hole the map's name *name* reads (``MustName``): an
     entry of its printed bind map (``sqltext.cut``: ``str(var_map)`` after the statement), or a hole of its logger's
     mark or of its message as the map's rows read them back (``trace.hole_values``, the record whole first), each
-    stripped of its quotes -- ``updateTask_JEDI < jediTaskID=53637838 >``'s ``taskSpec.jediTaskID``."""
+    stripped of its quotes -- ``updateTask_JEDI < jediTaskID=53637838 >``'s ``taskSpec.jediTaskID``.
+
+    P126 (the investigator's u30 W24, HT-scouting-late 2): a hole sharing its capture group with a neighbour (no
+    literal between them) holds no value of its own -- the group's text is theirs joined (``trace.hole_values``):
+    prepareTasksToBeFinished_JEDI's 4076 ``for jediTaskID={jediTaskID}{(f' since {errorDialog}' if ...)}`` printed
+    the key and ``since #ATM #KV action=set_exhausted ...`` as one.  Such a hole gives nothing; what its group's text
+    rules out is :func:`hole_holds_none_of`'s."""
     if name.part == MUST_PART_BIND:
         got = sqltext.cut(record.text)
         values = [got[1].get(name.bind)] if got is not None else []
@@ -2062,9 +2069,45 @@ def hole_values(row: R.Row, record: Any, name: Any) -> list[str]:
                 if read is None:
                     continue
                 holes, printed = (m.prefix_holes, read[1]) if name.part == MUST_PART_MARK else (m.holes, read[0])
-                values += [v for h, v in zip(holes, printed, strict=False) if h.expression == name.expression]
+                shared = Counter(g for g in (getattr(h, "group", None) for h in holes) if g is not None)
+                values += [v for h, v in zip(holes, printed, strict=False) if h.expression == name.expression
+                           and shared.get(getattr(h, "group", None), 0) < 2]
                 break
     return [str(v).strip().strip("'\"") for v in values if v is not None]
+
+
+def hole_holds_none_of(row: R.Row, record: Any, name: Any, keys: set[str]) -> bool:
+    """P126: whether *record*'s hole *name*, one sharing its capture group with a neighbour (no value of its own:
+    :func:`hole_values`), holds none of *keys*: the group's text holds the hole's value as its start where the hole is
+    the group's first, as its end where the last, within it else, so a text that does not start (end, hold) with a key
+    holds no key there.  MT-scouting-late's 4074 record ``for jediTaskID=53596312`` (an empty errorDialog, the group's
+    text the ID alone) holds another task's; HT-scouting-late's ``for jediTaskID=53640847 since #ATM ...`` starts
+    with the key and says nothing.  False where no map row reads the record, or the hole is alone in its group."""
+    if name.part == MUST_PART_BIND:
+        return False
+    for m in getattr(row, "map_rows", None) or ():
+        for whole in (True, False):
+            read = trace.hole_values(m, record.text, record.token, whole=whole)
+            if read is None:
+                continue
+            holes, printed = (m.prefix_holes, read[1]) if name.part == MUST_PART_MARK else (m.holes, read[0])
+            for h, text in zip(holes, printed, strict=False):
+                group = getattr(h, "group", None)
+                mates = [x for x in holes if group is not None and getattr(x, "group", None) == group]
+                if h.expression != name.expression or len(mates) < 2 or text is None:
+                    continue
+                said, at = str(text).strip(), mates.index(h)
+                return not any(said.startswith(k) if at == 0 else said.endswith(k) if at == len(mates) - 1 else k in said
+                               for k in keys)
+            return False
+    return False
+
+
+def _holds_another(row: R.Row, record: Any, name: Any, keys: set[str]) -> bool:
+    """P36's test of one record: its hole *name* holds a value, none of *keys*; or (P126) it holds no value of its
+    own and its group's text cannot hold a key there (:func:`hole_holds_none_of`)."""
+    vals = hole_values(row, record, name)
+    return not keys & set(vals) if vals else hole_holds_none_of(row, record, name, keys)
 
 
 def after_key_others(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subject: str, env: E.Env) -> None:
@@ -2095,8 +2138,7 @@ def after_key_others(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subjec
                         or not R.loops_over(stmt, fn.node) <= R.loops_over(row.stmt, fn.node)):
                     continue
                 at = [i for i, _, _ in sn.hits.get(row.line, ())]
-                held = [hole_values(row, sn.run.records[i], n) for i in at for n in names]
-                if held and all(vals and not keys & set(vals) for vals in held):
+                if at and all(_holds_another(row, sn.run.records[i], n, keys) for i in at for n in names):
                     v.kind = "excluded"
                     v.reasons.append(f"P36: row {p.line} prints the written row's {names[0].column} after it on every way, "
                                      f"and its {len(at)} record(s) in the run hold another than the key's: it wrote no "

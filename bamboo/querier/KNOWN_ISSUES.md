@@ -2008,6 +2008,22 @@ two arms were left (K38); MT-scouting-late's, NT-running-late's and NT-scouting-
 setScoutJobData_JEDI's 1187 off its 1191 print, not 1148's, and a walltimeUnit hold ends at that write; no other line
 moves.
 
+*Changed (P126, 2026-11-25, the investigator's u30 W24, HT-scouting-late 2, delegated design):* a hole the map's capture
+puts in one group with its neighbour -- no literal between them, `trace.line_capture` -- gave the group's text as its
+own value (`which_ran.hole_values`).  prepareTasksToBeFinished_JEDI's 4076 prints `for jediTaskID={jediTaskID}{(f' since
+{errorDialog}' if errorDialog else '')}`, so the key's record read as `<key> since #ATM #KV action=set_exhausted ...`,
+"another than the key's", and P36 (`after_key_others`) excluded 3964 from H2 though the run held the key's own 4076
+record, the statuslog row's second.  Such a hole now gives no value of its own, for every reader of
+`which_ran.hole_values`.  P36 still reads another's where the group's text cannot hold the key at the hole
+(`hole_holds_none_of`): the group's first hole holds the text's start, so a text not starting with the key is another's
+-- MT-scouting-late's 4074 record with an empty errorDialog, its text another task's ID alone, still excludes 3966 and
+3969 there; the last hole holds its end, a middle one a part.  Measured on x65 (the map's 10b479f) with rr8's to rr10's
+records: no line of the 68 runs moves against P124; a first version that read no shared hole at all lost P36's
+exclusions in MT-scouting-late's and NT-running-late's runs (another task's ID alone), which this keeps.
+HT-scouting-late-53640847 (P116's hop case): H2 now takes 3964 by P1 (4076 printed newTaskStatus in the key's turn),
+setScoutJobData_JEDI:1426 kept, and the late question goes on from @3696's take at 23:14:21.652 to a stop at U2, leaving
+27 L2 log asks.
+
 *Changed (W10, 2026-11-18; the investigator's u8/u9):* an arm H2 left among others whose run no record shows ran and
 which has no guard of its own ended its branch as "written last ... (no run shows the line ran; it has no guard)" with
 nothing read for it: NR-J-7423807701-cloud's doGeneratePrePro:2174, for an evgen job.  Such a branch now ends

@@ -6666,6 +6666,87 @@ def test_an_arm_whose_print_after_it_on_every_way_shows_another_key_in_every_rec
     assert got["positive"] == ["positive"]
 
 
+def test_p126_a_hole_sharing_its_group_with_a_neighbour_holds_no_value_of_its_own_and_p36_reads_none(tmp_path):
+    """P126 (the investigator's u30 W24, HT-scouting-late 2): prepareTasksToBeFinished_JEDI's 4076 prints
+    ``for jediTaskID={jediTaskID}{(f' since {errorDialog}' if errorDialog else '')}``; the map's capture makes the two
+    side-by-side holes one group (``trace.line_capture``), so the group's text is the key and ``since ...`` joined.
+    The hole gives no value of its own (it was read as ``53640847 since #ATM ...``, "another than the key's", and P36
+    excluded 3964).  P36 still says another where the group's text cannot hold the key at the hole (the group's first
+    hole: a text not starting with it) -- MT-scouting-late's ``for jediTaskID=53596312``, an empty errorDialog.  A hole
+    with a literal after it, or one alone in its group, reads as before."""
+    out = _ok(_run(tmp_path, '''
+        import ast, json
+        from types import SimpleNamespace as NS
+        from bamboo.codemap import trace
+        from bamboo.codemap.models import PrintRow, SkeletonHole
+        from bamboo.querier import evaluate as E
+        from bamboo.querier import which_ran as WR
+
+        def row_of(source):
+            message = ast.parse(source, mode="eval").body
+            capture, groups = trace.line_capture(message)
+            holes = [SkeletonHole(expression=ast.unparse(p.value), group=g)
+                     for p, g in zip([v for v in message.values if isinstance(v, ast.FormattedValue)], groups)]
+            return PrintRow(text=source, holes=holes, capture=capture)
+
+        joined = row_of("f\\"done new status={newTaskStatus} for jediTaskID={jediTaskID}"
+                        "{(f' since {errorDialog}' if errorDialog else '')}\\"")
+        alone = row_of("f\\"done new status={newTaskStatus} for jediTaskID={jediTaskID}\\"")
+        text = "done new status=exhausted for jediTaskID=53640847 since #ATM #KV action=set_exhausted reason=low_efficiency"
+        rec = NS(text=text, token="")
+        name = NS(row="written", column="JediTaskSpec.jediTaskID", part="message", expression="jediTaskID")
+        status = NS(row="", column="", part="message", expression="newTaskStatus")
+        got = {"groups": [h.group for h in joined.holes],
+               "joined key": WR.hole_values(NS(map_rows=[joined]), rec, name),
+               "joined status": WR.hole_values(NS(map_rows=[joined]), rec, status),
+               "alone key": WR.hole_values(NS(map_rows=[alone]), NS(text="done new status=exhausted for jediTaskID=9", token=""), name)}
+
+        # P36 on the arm 3964 with the real reading: the joined record names no value, so nothing is excluded; a
+        # record of the other form holding another key excludes it as before
+        WR.R.raised_in = lambda fn, run: (False, set())
+        WR.R.statement_at = lambda node, line: NS(line=line)
+        WR.R.loops_over = lambda stmt, node: set()
+        env = E.Env(subject="<task>.status", written="JediTaskSpec.status", keys=frozenset({"jediTaskID"}),
+                    table={"task": {"jediTaskID": E.Value(53640847, "row")}})
+        after = NS(line=4076, every_way=True, rebound=False, names=[name])
+        WR.branches_at = lambda subject, owner, line: [NS(after_prints=[after])] if line == 3964 else []
+
+        def p36(row, texts):
+            fn = NS(owner="t.py::TaskComplexModule.prepareTasksToBeFinished_JEDI", node=None,
+                    rows=[NS(line=4076, stmt=NS(line=4076), map_rows=[row])])
+            sn = NS(run=NS(records=[NS(text=t, token="") for t in texts]), hits={4076: [(i, None, None) for i in range(len(texts))]})
+            v = NS(line=3964, kind="kept", reasons=[])
+            WR.after_key_others(fn, sn, [v], "JediTaskSpec.status", env)
+            return [v.kind] + [r[:5] for r in v.reasons]
+
+        got["p36 joined"] = p36(joined, [text])
+        got["p36 joined other"] = p36(joined, ["done new status=exhausted for jediTaskID=53640999"])
+        got["p36 joined other since"] = p36(joined, ["done new status=exhausted for jediTaskID=53640999 since x"])
+        got["p36 joined both"] = p36(joined, ["done new status=exhausted for jediTaskID=53640999", text])
+        got["none of"] = [WR.hole_holds_none_of(NS(map_rows=[joined]), NS(text=t, token=""), name, {"53640847"})
+                          for t in ["done new status=exhausted for jediTaskID=53640999", text,
+                                    "done new status=exhausted for jediTaskID=5364084"]]
+        got["none of alone"] = WR.hole_holds_none_of(NS(map_rows=[alone]), NS(text="done new status=x for jediTaskID=9", token=""), name, {"53640847"})
+        got["p36 other key"] = p36(alone, ["done new status=exhausted for jediTaskID=53640999"])
+        got["p36 the key"] = p36(alone, ["done new status=exhausted for jediTaskID=53640847"])
+        print(json.dumps(got))
+        '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["groups"] == [1, 2, 2], got
+    assert got["joined key"] == [], got
+    assert got["joined status"] == ["exhausted"], got
+    assert got["alone key"] == ["9"], got
+    assert got["p36 joined"] == ["kept"], got
+    # the group's text not starting with the key: another's, with or without the since; one record of the key: kept
+    assert got["p36 joined other"] == got["p36 joined other since"] == ["excluded", "P36: "], got
+    assert got["p36 joined both"] == ["kept"], got
+    # a prefix of the key is no key; a hole alone in its group is hole_values' to read, not this
+    assert got["none of"] == [True, False, True], got
+    assert got["none of alone"] is False, got
+    assert got["p36 other key"] == ["excluded", "P36: "], got
+    assert got["p36 the key"] == ["kept"], got
+
+
 def test_a_writer_of_a_parameter_every_call_into_which_hands_another_literal_is_no_candidate(tmp_path):
     # M2 (P40(a)): reassignShare:477 writes gshare = runtime(gshare); its calls hand 'Express Analysis', 'Express', and
     # values made at run time (the database, a part of a value); a second writer's every call hands a literal
