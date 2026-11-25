@@ -17871,6 +17871,17 @@ def test_an_amount_waiting_for_a_parameter_is_filled_from_what_the_runs_marks_pr
             answers["missed"] = [("ask", "why")]
             r4 = RR.Rerun.__new__(RR.Rerun); r4.__dict__.update(r.__dict__)
             got["missed"] = r4._fill(s, q())[1]
+            # P29's rest: no run over the window read, the run that moved the value on -- one of this function's --
+            # prints the amount it ran with; another function's moving run fills nothing
+            def q_moved(token):
+                return RR.Missed("T.status", "pending", "", datetime.datetime(2026, 1, 1, 0, 0),
+                                 datetime.datetime(2026, 1, 1, 1, 0), [], "",
+                                 run(token, "2026-01-01 00:59:59", "2026-01-01 01:00:00", "m3"))
+            r4m = RR.Rerun.__new__(RR.Rerun); r4m.__dict__.update(r.__dict__)
+            filled, words = r4m._fill(s, q_moved("react < vo=atlas limit=20 min >"))
+            got["moving"] = [leaf_of(filled).values[0].offset_seconds, words]
+            r4o = RR.Rerun.__new__(RR.Rerun); r4o.__dict__.update(r.__dict__)
+            got["moving other"] = r4o._fill(s, q_moved("other < limit=99 >"))[1]
             # nothing asked where nothing waits that a mark holds: another function's parameter, a value only said, a
             # map that names no parameter of the mark, a value with no scale
             n = len(asked)
@@ -17948,6 +17959,10 @@ def test_an_amount_waiting_for_a_parameter_is_filled_from_what_the_runs_marks_pr
     assert got["two"] == [True, [f"timeLimit not read: react's runs over {window} print ['20', '30'] (db.log@m1, db.log@m2)"]], got
     assert got["none"] == [f"timeLimit not read: no run of it in the records holds its mark over {window}"], got
     assert got["missed"] == [f"timeLimit not read: an ask of its logs has no record over {window}"], got
+    # P29's rest: the run that moved it prints the amount: filled from it, said
+    assert got["moving"] == [-1200.0, [f"timeLimit = 20, as the marks of react's runs over {window} print it (the run that "
+                                       "moved it, m3 at 2026-01-01 00:59:59, the earlier passes' taken as its)"]], got
+    assert got["moving other"] == [f"timeLimit not read: an ask of its logs has no record over {window}"], got
     assert got["left"] == [True, True, True, True] and got["left_asked"] == 0, got
     assert got["partly"] == [False, [-1200.0, None]], got
     # B-2: the managed run selects no task of the row's label: left out, and 240 h fills it

@@ -3676,6 +3676,16 @@ RunKey.parameter adds nothing.  Measured (x65, tree-QP130 against e5c8f99's runs
 HT-pending-late alone moves -- U1 drops doActionForHighPrioPending ("its calls hand timeLimit ['10', '30'], none the
 value the run printed for it (G-5)"), and U2 reads pre_action alone, stopping at its one log ask; its 26 asks stay.  No
 other line moves (G-5 and P20 elsewhere read no mark's parameter).
+*Changed (P29's rest, 2026-11-25, the investigator's u31 HT-pending-late 3, delegated design):* an amount a statement
+waits for (`_fill`) was read only from the function's runs over the window judgement 3 asks first; where that ask had
+no record, it was "not read", though the run that moved the value on, a run of the same function with its records at
+hand, printed it: reactivatePendingTasks_JEDI's limit=20 at 22:58:02.  Now, where no run over the window is read, that
+run's mark gives the amount (`_amounts_printed`), said as "the run that moved it, ..., the earlier passes' taken as
+its" -- a premise: an earlier pass may have run with another value.  A moving run of another function, or one whose
+mark holds another row's values, gives nothing.  Measured (x65, tree-QP29 against P130's runs on the two cases whose
+fill was not read, q29b): HT-pending-late's fill line now reads timeLimit = 20; its statement is still "held for the
+row at times not known", since the term also needs the row's modificationTime in the stay, which the rows file holds
+only after the move and several writers may have written (the L2 asks); NT-defined-late does not move.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

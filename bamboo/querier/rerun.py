@@ -22941,6 +22941,16 @@ class Rerun:
                 why = f"no run of it in the records holds its mark; its mark {list(heads)} is asked of {', '.join(asked)}"
             elif not read:
                 why = f"no run of it in the records holds its mark, nor does the answer to its mark {list(heads)} asked alone"
+        # P29's rest (the investigator's u31 HT-pending-late 3): where no run over the window is read, the run that moved
+        # the value on -- a run of this function, its records at hand -- prints the amount it ran with
+        # (reactivatePendingTasks_JEDI's limit=20 at 22:58:02); the earlier passes' is taken as its, said
+        moving = getattr(q, "run", None)
+        if (not read and moving is not None and of_mover(moving, func) and (got := mark_parameters(owner, [line], moving))
+                and not self._another_rows_run(owner, [line], moving, q)):
+            read.append(f"the run that moved it, {moving.machine} at {str(moving.first)[:19]}, the earlier passes' taken "
+                        "as its")
+            for parameter, value in got.items():
+                values.setdefault(parameter, set()).add(value)
         if others and not read:
             why += f" ({others} run(s) of another row's values left out)"
         cache[(owner, window)] = (values, sorted(set(read)), why)
