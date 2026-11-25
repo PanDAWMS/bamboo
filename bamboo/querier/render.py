@@ -510,6 +510,20 @@ TEMPLATES: dict[str, str] = {
                                           "every line of the turn naming the key ({prints:join=, }); why its "
                                           "passes kept the row is those exits' tests, which no line with the key says (P100)"),
     "kept-from-the-call": "{exits:join= / } keep the turn from the call at {call}",
+    # P40 (b): a writer keying the row by a column a must print lists among others (the map's MI)
+    "element-listed-none": ("its print at {line} lists, on every way to its write, the values of {column} its statement "
+                            "keys the row by (the map's must names, part element): no run of it from {start} to {end} "
+                            "listed the row's, its logs searched whole, so it did not write the row then (P40b)"),
+    "element-listed-runs": ("its print at {line} lists, on every way to its write, the values of {column} its statement "
+                            "keys the row by (the map's must names, part element): {n} line(s) of it from {start} to "
+                            "{end} listed the row's, from {first} to {last}; which of them wrote the row is not read "
+                            "(P40b)"),
+    "element-listed-not-whole": ("its print at {line} lists the values of {column} its statement keys the row by (the "
+                                 "map's must names, part element): no run of it from {start} to {end} listed the "
+                                 "row's, but its logs were not searched whole (P40b)"),
+    "element-listed-asked": ("its print at {line} lists the values of {column} its statement keys the row by (the map's "
+                             "must names, part element): its logs asked from {start} to {end} by the text before the "
+                             "list ({n} ask(s) kept for a records round) (P40b)"),
     # P113: the keeping exits read on what the move's line with the key printed (walk w21; the map's BK-2)
     "a-pass-of-the-caller-kept-the-row-by": ("a pass of {caller} on the row from {start} to {end}: none found by the key, and a "
                                              "pass keeping the row prints no line with it: {ways:join=; } (the map's "

@@ -1789,6 +1789,20 @@ A value that is not empty did not go to the row by 2272.  *Premise, said:* a lat
 attributes only (a reset changes what is written as changed; a write of the whole row would take the value).
 *Revisit:* when the map says whether the object's later writes are changed-only.
 
+*Changed (P40 (b), 2026-11-25, the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 and MI):* a
+writer on no history row whose runs no mark of the object's key names may still print, on every way to its write, a
+list whose elements fill the `IN` list its statement keys the row by: reassignShare's 441 `Start reassigning
+{jedi_task_ids} ...` before the jobs UPDATE at 524 `WHERE jeditaskid IN (...)` (the map's `Branch.must_names`, part
+`element`, JobSpec.jediTaskID).  `Rerun._element_listed` asks its logs over the object's life (F3's window) by the
+literal text before the list and reads the runs whose print there lists the row's value of that column as a whole
+number.  None in the life, the logs searched whole: put out (it did not write the row then).  Some: said with their
+times, and it stays unplaced -- a run listing the task need not write the job (a locked task skipped at 488, a share
+not a leaf at 446 / 448, a job's status outside the statement's), and which did is not read.  Not searched whole, or
+unanswered: it stays unplaced, said so.  Measured on x65 (the map's 10b479f; 40 s cases, 17 d cases and the side
+sets): NR-J-7424203630-gshare alone moves -- reassignShare's line and two asks (panda-DBProxy.log and
+panda-JediDBProxy.log over the job's life by the text before the list), its stop the same until they are answered; no
+case reaches the map's other element names (getCommands, ackCommands).
+
 ### K38. H2's scan of the rows names the arms that wrote last or may have, and each walks on where none is the one
 
 Over the statuslog rows a writer's pass can write (K37), newest first, each row's pass is read three ways

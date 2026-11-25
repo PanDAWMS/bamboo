@@ -28062,6 +28062,84 @@ def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path
     assert got["no run of it"] is None and got["too many"] is None and got["no value"] is None, got
 
 
+def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp_path):
+    """P40 (b) (the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 and MI): reassignShare's 441
+    ``Start reassigning {jedi_task_ids} ...`` lists, on every way to the jobs UPDATE, the jediTaskIDs it keys the rows
+    by (must name, part element).  Its logs are asked over the job's life by the text before the list; a run whose
+    list holds the row's JobSpec.jediTaskID as a whole number is read.  None in the life, searched whole: put out.
+    Some: said with their times.  A number holding the value inside it is not it.  Unanswered: kept for a round.  Not
+    searched whole: not put out.  No element name, or no value in the row: not read here."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/em.py::EntityModule.reassignShare"
+        must = lambda part="element": N(row=RR.MUST_ROW_WRITTEN, part=part, column="JobSpec.jediTaskID", line=441,
+                                        expression="jedi_task_ids")
+        arm = lambda part="element": N(owner=OWN, line=477, branch=N(must_names=[must(part)]))
+        RR.R._prints_of = lambda owner, lines: N(statements=[N(
+            line=441, log_files=["panda-JediDBProxy.log"],
+            rows=[N(capture=r"Start\\ reassigning\\ (.*)\\ to\\ gshare=(.*)",
+                    holes=[N(expression="jedi_task_ids", group=1), N(expression="gshare", group=2)])])])
+        fn = N(rows=[N(line=441, capture=lambda rec, known=None: dict(rec.cap))])
+        RR.R.function = lambda rel, name, lines: fn
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        RR.runs_for = lambda log, key: log.runs
+        RR.of_mover = lambda run, owner: True
+        RR.owners_of = lambda ids: {}
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        values = {"JobSpec.jediTaskID": "53651234"}
+        r._row_values = lambda subject: dict(values)
+        r._made_at = lambda cls: "2026-11-14 13:49:42"
+        r._read_at = lambda subject: "2026-11-15 09:56:10"
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda names: list(names))
+        kept, asked = [], []
+        answer = {"a": ({}, [("ask", "why")])}
+        r._logs_at = lambda key, names, asking, owners: (asked.append([key, names, list(asking.window),
+                                                                         list(asking.strings)]), answer["a"])[1]
+        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        said = lambda got: None if got is None else [got[0], T.text(got[1])]
+        rec = lambda stamp, ids: N(stamp=stamp, cap={"jedi_task_ids": ids, "gshare": "x"})
+        run = lambda *recs: N(records=list(recs), hits={441: [(i, 0, 0) for i in range(len(recs))]})
+        got = {"asked": said(r._element_listed(arm(), "JobSpec.gshare")), "asks": list(asked), "kept": list(kept)}
+        answer["a"] = ({"panda-JediDBProxy.log": N(holes=[], runs=[
+            run(rec("2026-11-14 20:00:00,100", "[53651233, 53651234]")),
+            run(rec("2026-11-14 22:00:00,200", "['53651234']"))])}, [])
+        got["listed"] = said(r._element_listed(arm(), "JobSpec.gshare"))
+        answer["a"] = ({"panda-JediDBProxy.log": N(holes=[], runs=[run(rec("2026-11-14 20:00:00,100", "[536512345]"))])}, [])
+        got["inside another"] = said(r._element_listed(arm(), "JobSpec.gshare"))
+        answer["a"] = ({"panda-JediDBProxy.log": N(holes=["m1"], runs=[])}, [])
+        got["not whole"] = said(r._element_listed(arm(), "JobSpec.gshare"))
+        got["a message name"] = said(r._element_listed(arm("message"), "JobSpec.gshare"))
+        values.clear()
+        got["no value"] = said(r._element_listed(arm(), "JobSpec.gshare"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("its print at 441 lists{every} the values of JobSpec.jediTaskID its statement keys the row by (the map's "
+            "must names, part element): ")
+    every = head.format(every=", on every way to its write,")
+    plain = head.format(every="")
+    assert got["asked"] == [None, plain + "its logs asked from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 by the text "
+                                          "before the list (1 ask(s) kept for a records round) (P40b)"], got
+    assert got["asks"] == [["Start reassigning", ["panda-JediDBProxy.log"], ["2026-11-14 13:49:42", "2026-11-15 09:56:10"],
+                            ["Start reassigning"]]] and got["kept"] == [1], got
+    assert got["listed"] == [False, every + "2 line(s) of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed the "
+                                            "row's, from 2026-11-14 20:00:00,100 to 2026-11-14 22:00:00,200; which of "
+                                            "them wrote the row is not read (P40b)"], got
+    assert got["inside another"] == [True, every + "no run of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed "
+                                                   "the row's, its logs searched whole, so it did not write the row then "
+                                                   "(P40b)"], got
+    assert got["not whole"] == [None, plain + "no run of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed the "
+                                              "row's, but its logs were not searched whole (P40b)"], got
+    assert got["a message name"] is None and got["no value"] is None, got
+    assert "53651234" not in json.dumps(got), got
+
+
 def test_p108_a_keeping_exit_is_said_with_the_test_it_sits_under(tmp_path):
     """P108 (the map's BG, a4a508c): a keeping exit is said with the test of the innermost ``if`` holding it -- the last
     of ``ExitKeeps.tests``, outermost first -- and its side: doForPreStaging's continue@191 under 190.  An exit in an

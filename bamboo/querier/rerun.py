@@ -8766,6 +8766,16 @@ class Rerun:
                 clocked.append((a, around))
             else:
                 pinned[id(a)] = (ran, around)
+        # P40 (b): one keying the row by a column a must print lists among others (the map's MI) is asked by that list
+        for a in list(unplaced):
+            listed = self._element_listed(a, subject)
+            if listed is None:
+                continue
+            out, said = listed
+            self.say(f"  {a.owner.split('::')[-1]}:{a.line}: {T.text(said)}")
+            if out:
+                unplaced.remove(a)
+                off_rows.add(id(a))
         self.need(T.Said("every-writer-of-on-a-history-row", {"subject": subject, "value": value, "n_unplaced": len(unplaced), "n_found": len(found)}), not unplaced)
         states = self.data["statuslog"]["states"]
         on_rows = [a for a in found if id(a) not in off_rows]
@@ -8836,6 +8846,77 @@ class Rerun:
         if isinstance(got, str):  # a time from --hand
             return [({"status": value, "time": got}, W.Asking((got, got), None, T.Said("the-time-handed-for", {"value": value})), None)]
         return tries
+
+    #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
+    #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)
+    MUST_ELEMENT = "element"
+
+    def _element_listed(self, a: AT.Arm, subject: str) -> tuple[bool | None, T.Said] | None:
+        """P40 (b) (the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 (a) / (b) and MI): an H2
+        writer on no history row of the object, whose runs no mark of the object's key names, may print, on every way
+        to its write, a list whose elements fill the ``IN`` list its statement keys the row by -- reassignShare's 441
+        ``Start reassigning {jedi_task_ids} ...`` before the jobs UPDATE at 524 ``WHERE jeditaskid IN (...)``: the job
+        it writes has its JobSpec.jediTaskID in that list (``Branch.must_names``, part ``element``).  Its logs are asked
+        over the object's life (its creation to the value's reading, F3's window) by the literal text before the list,
+        and its runs whose print there lists the row's value of that column, as a whole number among the list's, are
+        read.  ``(True, said)``: none in the life, its logs searched whole -- it did not write the row then, and is put
+        out; ``(False, said)``: some did, said with their times (which of them wrote the row is not read here); ``(None,
+        said)``: asked and kept for a records round, or not searched whole.  A run listing the value need not write the
+        row (a locked task skipped at 488, a share not a leaf, a job's status outside the statement's).  The value is
+        not said.  None where the branch has no such print, the row no value, or the print no text before the list."""
+        cls = subject.partition(".")[0]
+        names = [n for n in getattr(getattr(a, "branch", None), "must_names", None) or []
+                 if n.row == MUST_ROW_WRITTEN and getattr(n, "part", "") == self.MUST_ELEMENT
+                 and str(n.column).partition(".")[0] == cls]
+        if not names:
+            return None
+        n = names[0]
+        value = self._row_values(subject).get(str(n.column))
+        if not value:
+            return None
+        found = R._prints_of(a.owner, [a.line])
+        st = next((x for x in getattr(found, "statements", None) or [] if x.line == n.line), None)
+        if st is None:
+            return None
+        texts: list[str] = []
+        for row in st.rows or []:
+            for h in row.holes or []:
+                around = R.hole_literals(row.capture or "", h.group or 0) if h.expression == n.expression else None
+                before = around[0].strip() if around else ""
+                if len(before.replace(" ", "")) >= R.MIN_SHAPE and before not in texts:
+                    texts.append(before)
+        life = W.lifetime(self._made_at(cls), self._read_at(subject), tuple(texts))
+        names_ = self.logs.names(self.files_of(a.owner, sorted(set(getattr(st, "log_files", None) or [])), [a.line]))
+        if not texts or life.window is None or not names_:
+            return None
+        rel, _, name = _bare(a.owner).partition("::")
+        try:
+            fn = R.function(rel, name.rpartition(".")[2], [a.line])
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        facts = {"line": n.line, "column": str(n.column), "start": life.window[0], "end": life.window[1]}
+        logs, unanswered = self._logs_at(texts[0], names_, life, owners_of([a.owner]))
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return None, T.Said("element-listed-asked", {**facts, "n": len(unanswered)})
+        token = re.compile(rf"(?<![0-9]){re.escape(value)}(?![0-9])")
+        listing: list = []
+        for log in logs.values():
+            for run in runs_for(log, value):
+                if not of_mover(run, a.owner):
+                    continue
+                rows = {r.line: r for r in fn.rows}
+                for i, _, _ in R.seen(fn, run, self.mode).hits.get(n.line, ()):
+                    got = rows[n.line].capture(run.records[i]) if n.line in rows else {}
+                    if token.search(str(got.get(n.expression, ""))):
+                        listing.append(str(run.records[i].stamp))
+        if listing:
+            listing.sort()
+            return False, T.Said("element-listed-runs", {**facts, "n": len(listing), "first": listing[0][:23],
+                                                         "last": listing[-1][:23]})
+        if any(log.holes for log in logs.values()):
+            return None, T.Said("element-listed-not-whole", facts)
+        return True, T.Said("element-listed-none", facts)
 
     def _wrote_at(self, subject: str, attr: str, value: str, key: str, readings: list, state: dict | None,
                   asking: W.Asking, row: bool, no_run: bool = False) -> Wrote | None:
