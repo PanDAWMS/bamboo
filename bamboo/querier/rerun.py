@@ -200,6 +200,7 @@ from bamboo.querier.which_ran import (
     recorded_in_pass,
     spans,
     stable_holes,
+    statement_named,
     taken_back,
     turn_start,
     write_prints,
@@ -804,7 +805,7 @@ def _printed_write(fn, sn, run, i: int, line: int, owner: str, b, subject: str) 
     1441 or 1443, whichever ran); *value* :data:`UNWRITTEN` where the map is an object's
     ``valuesMap(onlyChanged=True)`` that leaves it out.  None where the statement's arms do not hold *b*, it binds the
     column to no one key, or no such print is read.  A record another print reads at least as well is not taken, as
-    :func:`_landed`."""
+    :func:`_landed`, but where its text names the statement's columns (P38b, :func:`which_ran.statement_named`)."""
     nxt = min((k for k, _, _ in sn.hits.get(line, ()) if k > i), default=None)
     for wp in write_prints(owner):
         if b.line not in (wp.arms.get(subject) or ()):
@@ -819,12 +820,15 @@ def _printed_write(fn, sn, run, i: int, line: int, owner: str, b, subject: str) 
             if prow is None:
                 continue
             for k, literal, _ in sorted(sn.hits.get(prow.line, ())):
-                if k <= i or (nxt is not None and k >= nxt) or any(
-                        other != prow.line and any(kk == k and lit >= literal for kk, lit, _ in hs)
-                        for other, hs in sn.hits.items()):
+                if k <= i or (nxt is not None and k >= nxt):
                     continue
                 record = run.records[k]
                 got = sqltext.cut(record.text, p.lead, p.gap)
+                # one another print reads at least as well is not taken, but where its text names this statement's
+                # columns (P38b: setScoutJobData_JEDI's 1191 and 1221 read both its writes' records)
+                if any(other != prow.line and any(kk == k and lit >= literal for kk, lit, _ in hs)
+                       for other, hs in sn.hits.items()) and not (got is not None and statement_named(got[0], wp)):
+                    continue
                 if got is None:
                     continue
                 if bind in got[1]:

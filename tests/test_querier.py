@@ -18508,6 +18508,78 @@ def test_a_write_s_value_is_read_off_its_statement_s_printed_bind_map(tmp_path):
     }, got
 
 
+def test_p38b_a_write_s_print_is_the_record_whose_text_names_its_columns(tmp_path):
+    """P38b (NR-T-53639338-mergeWalltime): setScoutJobData_JEDI prints its scout write and its merge write in one form
+    (1191 and 1221, ``sql + comment + str(varMap)``), the two binding ``:walltime`` to walltime and to mergeWalltime,
+    and its run's two records are each read by both prints, as well.  The merge write's record is the one whose text
+    names its columns -- for P35 (``printed_binds``), which then reads 1217 positive where the bind holds the observed
+    value and excludes it where it holds another, and for the timeline's ``_printed_write``.  A bind's name names no
+    column; an object's valuesMap is not read by its text."""
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            from types import SimpleNamespace as N
+            import bamboo.querier.rerun as RR
+            import bamboo.querier.which_ran as W
+
+            W.R.statement_at = lambda node, line: line
+            W._loops_holding = lambda stmt, node: []
+            W._key_values = lambda env: set()
+            W._not_by = lambda *a: ""
+            fn = N(node=None, owner="t.py::setScoutJobData_JEDI", row_at=lambda stmt: N(line=stmt, stmt=stmt, map_rows=[]))
+            M, S = "JediTaskSpec.mergeWalltime", "JediTaskSpec.walltime"
+            merge = N(statement=1222, arms={M: [1217]}, printed_by=[N(line=1221, lead="", gap="")], object_map="",
+                      only_changed=False, binds=[N(column=M, bind=":walltime"), N(column="JediTaskSpec.mergeRamCount", bind=":ramCount")])
+            scout = N(statement=1192, arms={S: [1185]}, printed_by=[N(line=1191, lead="", gap="")], object_map="",
+                      only_changed=False, binds=[N(column=S, bind=":walltime"), N(column="JediTaskSpec.ramCount", bind=":ramCount")])
+            mark = "setScoutJobData_JEDI < jediTaskID=1 > "
+            recs = [N(text=mark + "UPDATE ATLAS_PANDA.JEDI_Tasks SET walltime=:walltime,ramCount=:ramCount WHERE jediTaskID=:jediTaskID  "
+                      + str({":walltime": 5, ":ramCount": 2000, ":jediTaskID": 1}), stamp="2026-11-13 15:27:31,587", span="r0"),
+                    N(text=mark + "UPDATE ATLAS_PANDA.JEDI_Tasks SET mergewalltime=:walltime,mergeramCount=:ramCount WHERE jediTaskID=:jediTaskID  "
+                      + str({":walltime": 0, ":ramCount": 47, ":jediTaskID": 1}), stamp="2026-11-13 15:27:31,857", span="r1")]
+            run = N(records=recs)
+            hits = {1191: [(0, "x" * 69, None), (1, "x" * 69, None)], 1221: [(0, "x" * 69, None), (1, "x" * 69, None)]}
+            sn = N(hits=hits, unambiguous={}, run=run, single_call=lambda: True)
+            W.write_prints = lambda owner: [merge, scout]
+            RR.write_prints = lambda owner: [merge, scout]
+
+            def shown(wp):
+                got = W.printed_binds(fn, sn, wp, set(), set())
+                return None if got is None else [got.at, got.binds[":walltime"]]
+
+            def judged(subject, observed, line):
+                c = W.Candidate("t.py", "setScoutJobData_JEDI", [line])
+                vs = [W.Verdict(c, line, "kept")]
+                W.printed_write_arms(fn, sn, vs, subject, observed, N(), "outside", set())
+                return [vs[0].kind, [r.split(":")[0] for r in vs[0].reasons]]
+
+            def written(line, subject):
+                got = RR._printed_write(fn, sn, run, -1, -1, "t.py::setScoutJobData_JEDI", N(line=line), subject)
+                return None if got is None else got[1]
+
+            got = {"named": [W.statement_named(recs[1].text, merge), W.statement_named(recs[0].text, merge),
+                             W.statement_named(recs[0].text, scout), W.statement_named(recs[1].text, scout),
+                             W.statement_named(recs[1].text, N(object_map="taskSpec", binds=merge.binds))],
+                   "shown": [shown(merge), shown(scout)],
+                   "positive": judged(M, "0", 1217), "excluded": judged(M, "3", 1217), "scout": judged(S, "5", 1185),
+                   "written": [written(1217, M), written(1185, S)]}
+            print(json.dumps(got))
+            """,
+        )
+    )
+    got = json.loads(out.splitlines()[-1])
+    assert got == {
+        "named": [True, False, True, False, False],
+        "shown": [[1, 0], [0, 5]],
+        "positive": ["positive", ["P35"]],
+        "excluded": ["excluded", ["P38b"]],
+        "scout": ["positive", ["P35"]],
+        "written": [0, 5],
+    }, got
+
+
 def test_a_stay_starts_with_the_arm_the_map_ties_and_a_time_column_s_row_value_is_its_last_write(tmp_path):
     """Bundle A (out/gm/qk-design.md, tmaeno's OK 2026-11-16).  A-2: the status arm's column arm is the one the map
     ties to it (``same_pass``: ContFeeder's 1373 ``now - 6 h`` with its 1370 'assigning', not 1352 on another path; or

@@ -1742,6 +1742,18 @@ def write_prints(owner: str) -> list:
     return held.get(_bare_owner(owner), [])
 
 
+def statement_named(text: str, wp: Any) -> bool:
+    """P38b: whether a printed statement *text* is *wp*'s by naming every column it binds (``mergewalltime=:walltime``,
+    an INSERT's column list; by the attribute, in any case; a bind's name, ``:walltime``, names none) -- where its text
+    is its own, not an object's ``valuesMap``, whose columns the text holds only as changed.  One function may print
+    several statements in one form, binding one name to different columns: setScoutJobData_JEDI's 1191 and 1221 both
+    read its scout write's record (``SET walltime=:walltime``) and its merge write's (``SET mergewalltime=:walltime``),
+    and only the merge write's names mergeWalltime (NR-T-53639338-mergeWalltime)."""
+    if getattr(wp, "object_map", "") or not wp.binds:
+        return False
+    return all(re.search(rf"(?<![\w:]){re.escape(w.column.rpartition('.')[2])}(?!\w)", text, re.I) for w in wp.binds)
+
+
 def _bare_owner(owner: str) -> str:
     return R.named(owner)
 
@@ -1765,7 +1777,8 @@ class PrintedBinds(NamedTuple):
 def printed_binds(fn: R.Function, sn: R.Seen, wp: Any, keys: set[str], raised_at: set[int] | None) -> PrintedBinds | None:
     """The one record of a print of *wp*'s statement with the map it runs with (``WritePrint.printed_by``) in the key's
     turn (:func:`key_turn`) -- or, the print in no loop, in a run that is one call -- placed there, cut as the map cuts
-    it; None where none is."""
+    it; None where none is.  The print's one record no other print of the function reads, or else (P38b) its one
+    record whose text names the statement's columns (:func:`statement_named`)."""
     for p in wp.printed_by:
         stmt = R.statement_at(fn.node, p.line)
         row = fn.row_at(stmt) if stmt is not None else None
@@ -1782,7 +1795,10 @@ def printed_binds(fn: R.Function, sn: R.Seen, wp: Any, keys: set[str], raised_at
             continue
         at = [i for i, _, _ in sn.hits.get(row.line, ()) if lo < i < hi]
         if len(at) != 1 or at[0] not in sn.unambiguous.get(row.line, ()):
-            continue
+            at = [i for i in at if (cut := sqltext.cut(sn.run.records[i].text, p.lead, p.gap)) is not None
+                  and statement_named(cut[0], wp)]
+            if len(at) != 1:
+                continue
         got = sqltext.cut(sn.run.records[at[0]].text, p.lead, p.gap)
         if got is None:
             continue
@@ -1935,7 +1951,10 @@ def printed_write_arms(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subj
     (``newTaskStatus = taskOldStatus``) gives 'scouting' there (4386 printed ``old:scouting``), 4469's ``SET
     status=oldStatus`` runs under ``newTaskStatus == 'dummy'``, false with the ``:status`` entry's
     ``newTaskStatus='running'``; 4434 is left.  updateTaskStatusByContFeeder_JEDI's 1380 printed no ``:oldStatus``,
-    which 1357 fills on every way from 1356 to it: 1356 did not run, and 1376 is left."""
+    which 1357 fills on every way from 1356 to it: 1356 did not run, and 1376 is left.
+
+    P38b: where the bind holds another value, the statement wrote that one there, not the observed: its kept arms are
+    excluded (out/gm/qk-design.md, H2-2's Q2, tmaeno's OK 2026-11-17 09:3x)."""
     keys = _key_values(env)
     for wp in write_prints(fn.owner):
         arms = set(wp.arms.get(subject) or ())
@@ -1945,7 +1964,19 @@ def printed_write_arms(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subj
             continue
         bind = binds.pop()
         shown = printed_binds(fn, sn, wp, keys, raised_at)
-        if shown is None or bind not in shown.binds or not _same_value(shown.binds[bind], observed):
+        if shown is None or bind not in shown.binds:
+            continue
+        if _value_match(shown.binds[bind], observed) is False:
+            for v in mine:
+                stmt = R.statement_at(fn.node, v.line)
+                if v.kind != "kept" or stmt is None or (
+                        shown.turn is not None and not any(lp is shown.turn.loop for lp in _loops_holding(stmt, fn.node))):
+                    continue
+                v.kind = "excluded"
+                v.reasons.append(f"P38b: row {shown.row.line} printed the map {wp.statement}'s statement ran with "
+                                 f"{shown.where}, {bind}={shown.binds[bind]!r}: it wrote that there, not {observed!r}")
+            continue
+        if not _same_value(shown.binds[bind], observed):
             continue
         for v in mine:
             stmt = R.statement_at(fn.node, v.line)

@@ -1973,6 +1973,23 @@ the precision the row holds it (`which_ran._value_match`): a fraction below half
 the column cuts or rounds it; from half a second on either second may be it, so it is neither the same (no positive)
 nor another (no arm excluded by it).  The END is 1443's, in the 'done' pass.
 
+*Changed (P38b, 2026-11-25, H2-2's Q2 and walk 3, delegated design):* P35 read a write statement's printed bind map only
+off a record one print of its function read alone (`printed_binds`), and the timeline's `_printed_write` took none
+another print read as well.  setScoutJobData_JEDI prints its scout write and its merge write in one form (1191 and
+1221), the two binding `:walltime` to walltime and to mergeWalltime, so Q2's 15:27:31 run of NR-T-53639338-mergeWalltime
+held two records each print read, neither was read, 1217 stayed kept, and H3 ended it "open (not in the data, not read)"
+(K38).  A record is now the statement's, though another print reads it as well, where its text names every column the
+statement binds (`which_ran.statement_named`; by the attribute, in any case; not an object's `valuesMap`, whose text
+holds only the columns changed): the merge write's `SET mergewalltime=:walltime, ...`.  And where the printed bind holds
+another value than the row's (`_value_match` False), P35 excludes the statement's kept arms: it wrote that one there
+(H2-2's Q2: a printed value not the row's says the writer did not write it).  Measured on x65 (the map's 10b479f) with
+rr8's and rr9's records, 68 runs: NR-T-53639338-mergeWalltime's END is now "written last by setScoutJobData_JEDI:1217",
+P35's, in the 15:27:31 run; NT-pending-stuck's updateTask_JEDI 1443 is excluded (its 1484 statement printed
+`:modificationTime` 09:32:31.279; the row holds 09:32:39), and its condition's writer is lockTask_JEDI:2755 alone, where
+two arms were left (K38); MT-scouting-late's, NT-running-late's and NT-scouting-late's timelines read
+setScoutJobData_JEDI's 1187 off its 1191 print, not 1148's, and a walltimeUnit hold ends at that write; no other line
+moves.
+
 *Changed (W10, 2026-11-18; the investigator's u8/u9):* an arm H2 left among others whose run no record shows ran and
 which has no guard of its own ended its branch as "written last ... (no run shows the line ran; it has no guard)" with
 nothing read for it: NR-J-7423807701-cloud's doGeneratePrePro:2174, for an evgen job.  Such a branch now ends
