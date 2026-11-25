@@ -7488,6 +7488,63 @@ def test_a_way_up_goes_past_a_level_whose_pairs_record_other_rows(tmp_path: Path
     assert not {row for _level, _call, row in said4} & {"same", "can"}
 
 
+def _cycle_values(graph: dict[str, list[str]], own: set[str], order: list[str]) -> tuple[dict[str, bool], dict[str, int]]:
+    """Each key of *graph* asked in *order* from one :class:`runs._Cycles`: a key writes where it writes itself or a
+    key it calls does; and how many times each was read."""
+    from bamboo.codemap.panda.runs import _Cycles
+
+    cycles: _Cycles[str, bool] = _Cycles(False)
+    reads: dict[str, int] = {}
+
+    def read(key: str) -> bool:
+        reads[key] = reads.get(key, 0) + 1
+        # Every callee is read, as a function's calls are, whatever the first gives.
+        called = [cycles.get(one, lambda one=one: read(one)) for one in graph[key]]
+        return key in own or any(called)
+
+    return {key: cycles.get(key, lambda key=key: read(key)) for key in order}, reads
+
+
+def test_a_value_on_a_cycle_of_calls_is_the_same_whichever_key_is_asked_first():
+    """archiveJob calls propagateResultToJEDI, whose writes reach archiveJob again: a key asked while it is being read
+    gave False, and the cache kept what the other key read from it -- the value depended on which was asked first.
+    Here A calls B, B calls A and C, and C writes: asked B first, A read B's False and was kept False.  Every key of a
+    cycle is read again until no value changes, each from what the round before gave it; a cycle of three entered at
+    its last key rises whole; a key reading another while that one is read again rises with it; a key of a cycle is read
+    once each round however many of its keys read it, and one off any cycle once however many reach it."""
+    graph = {"A": ["B"], "B": ["A", "C"], "C": []}
+    for order in (["A", "B"], ["B", "A"]):
+        values, _reads = _cycle_values(graph, {"C"}, order)
+        assert values == {"A": True, "B": True}, order
+
+    ring = {"A": ["B"], "B": ["C"], "C": ["A", "D"], "D": []}
+    for order in (["C", "A", "B"], ["A", "B", "C"], ["B", "C", "A"]):
+        values, _reads = _cycle_values(ring, {"D"}, order)
+        assert values == {"A": True, "B": True, "C": True}, order
+
+    # archiveJob's cycle on pin s (cgdbg2): R reads U, U reads A, A writes and reads R and P, P reads U -- P read U
+    # while U was being read again and got False each round, so it was kept False asked after R, True asked first.
+    nested = {"R": ["U"], "U": ["A"], "A": ["R", "P"], "P": ["U"]}
+    for order in (["R", "P"], ["P", "R"], ["U", "P"], ["A", "P"]):
+        values, _reads = _cycle_values(nested, {"A"}, order)
+        assert values["P"] is True, order
+
+    quiet = {"A": ["B"], "B": ["A"]}
+    values, _reads = _cycle_values(quiet, set(), ["B", "A"])
+    assert values == {"B": False, "A": False}
+
+    # Two keys of a cycle read a third: it is read once each time the cycle is read, not once for each reader.
+    shared = {"A": ["B", "C"], "B": ["M"], "C": ["M"], "M": ["A"]}
+    values, reads = _cycle_values(shared, set(), ["A"])
+    assert values == {"A": False}
+    assert reads["M"] == reads["A"]
+
+    diamond = {"A": ["B", "C"], "B": ["D"], "C": ["D"], "D": []}
+    values, reads = _cycle_values(diamond, set(), ["A", "D"])
+    assert values == {"A": False, "D": False}
+    assert reads["D"] == 1
+
+
 #: AZ-5 / AO-1: lists of keys printed through a list appended to and through what a call returns.  The shapes of pin s'
 #: misc_standalone_module.updateInFilesReturnPandaIDs (1429-1463, the retry loop and the update cut), TaskBuffer's
 #: (1232-1237, its proxy a field here), activator.Activator.run (68-71) and copyArchive main (750-761).

@@ -162,11 +162,13 @@ from functools import partial
 from typing import (
     Any,
     Callable,
+    Generic,
     Iterable,
     Iterator,
     NamedTuple,
     Optional,
     Sequence,
+    TypeVar,
     Union,
     cast,
 )
@@ -363,6 +365,84 @@ class _Arm(NamedTuple):
     literal: Optional[str] = None
 
 
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+#: How many times the reading that entered a cycle reads the cycle again before its values are kept (:class:`_Cycles`).
+CYCLE_ROUNDS = 20
+
+
+class _Cycles(Generic[_K, _V]):
+    """Values read over the calls and kept per key, where reading a key may read the key again through a cycle of
+    calls -- ``archiveJob`` calls ``propagateResultToJEDI``, whose writes reach ``archiveJob`` again.  A key asked
+    while it is being read gives *bottom*, or what the round before gave it.  The keys of a cycle are not kept while
+    the cycle is open: when the reading that entered it first is done, it is read again, every key of the cycle read
+    again with it from what the round before gave it, until no value changes (at most :data:`CYCLE_ROUNDS` times),
+    and then all are kept.  So a value is
+    the same whichever key a reader asks first; a cache that kept what a key read from another's *bottom* made the
+    84 pairs of ``archiveJob``'s call 1414 depend on the order the walk met them."""
+
+    def __init__(self, bottom: _V) -> None:
+        self.bottom = bottom
+        self.kept: dict[_K, _V] = {}
+        self._trial: dict[_K, _V] = {}
+        #: the keys being read, by their depth
+        self._depth: dict[_K, int] = {}
+        #: for each key being read: the lowest depth its reading met again
+        self._low: list[int] = []
+        #: for each key being read: the keys read under it that are in its cycle or one through it
+        self._members: list[list[_K]] = []
+        #: a key read in a cycle not yet closed: the depth of the key that opened it
+        self._open: dict[_K, int] = {}
+
+    def get(self, key: _K, compute: Callable[[], _V]) -> _V:
+        """*key*'s value, read by *compute* where it is not kept."""
+        if key in self.kept:
+            return self.kept[key]
+        if key in self._depth or key in self._open:
+            depth = self._depth[key] if key in self._depth else self._open[key]
+            if self._low:
+                self._low[-1] = min(self._low[-1], depth)
+            return self._trial[key]
+        depth = len(self._low)
+        self._depth[key] = depth
+        self._low.append(depth)
+        self._members.append([])
+        # Read again in a later round of its cycle, a key starts from what the round before gave it, and a key that
+        # reads it meanwhile gets that, not *bottom*.
+        self._trial.setdefault(key, self.bottom)
+        try:
+            value = self._trial[key] = compute()
+            for _round in range(CYCLE_ROUNDS):
+                if self._low[-1] < depth or not self._members[-1]:
+                    break
+                before = {one: self._trial[one] for one in (key, *self._members[-1])}
+                for one in self._members[-1]:
+                    self._open.pop(one, None)
+                self._members[-1] = []
+                value = self._trial[key] = compute()
+                if all(self._trial.get(one, before[one]) == before[one] for one in before):
+                    break
+        except BaseException:
+            for one in (key, *self._members[-1]):
+                self._trial.pop(one, None)
+                self._open.pop(one, None)
+            raise
+        finally:
+            low = self._low.pop()
+            members = self._members.pop()
+            del self._depth[key]
+        if low < depth:
+            self._open[key] = low
+            self._members[-1].extend([key, *members])
+            self._low[-1] = min(self._low[-1], low)
+        else:
+            for one in (key, *members):
+                if one in self._trial:
+                    self.kept[one] = self._trial.pop(one)
+                self._open.pop(one, None)
+        return value
+
+
 class _Step(NamedTuple):
     """A function the walk up from an arm has reached, and the way it came by."""
 
@@ -510,18 +590,18 @@ class _Reader:
         #: (owner, class, the values its parameters hold, the history writes that count) -> whether every way
         #: through the function writes a history row, and the tests of configuration that rests on
         #: (:meth:`_always_writes`).
-        self._always: dict[
+        self._always: _Cycles[
             tuple[str, str, tuple[tuple[str, str], ...], Optional[frozenset[str]]], tuple[bool, tuple[str, ...]]
-        ] = {}
+        ] = _Cycles((False, ()))
         #: The pairs above level 0 whose *taken_if_landed* is read from the caller's own statements writing the arm's
         #: value (:meth:`_landed_above`), by (level, caller, point, call): a raise below leaves before those run.
         self._landed_up: set[tuple[int, str, int, int]] = set()
-        self._if_changed: dict[
+        self._if_changed: _Cycles[
             tuple[str, str, tuple[tuple[str, str], ...], frozenset[str], Optional[frozenset[str]]],
             tuple[bool, tuple[str, ...]],
-        ] = {}
+        ] = _Cycles((False, ()))
         #: Whether a function, as a class, may change the value of attributes in its row (:meth:`_changes_rows`).
-        self._rows_changed: dict[tuple[str, str, frozenset[str]], bool] = {}
+        self._rows_changed: _Cycles[tuple[str, str, frozenset[str]], bool] = _Cycles(False)
         #: Each function's arm statements with their subjects (:meth:`_subject_sites`), read once when asked.
         self._sites_by_owner: Optional[defaultdict[str, list[tuple[ast.stmt, str]]]] = None
         self._handeds: dict[
@@ -1116,10 +1196,16 @@ class _Reader:
         calls back to itself is not read as writing.  *counted*: the history writes that count (:meth:`_counts`)."""
         values = values or {}
         key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), counted)
-        held = self._always.get(key)
-        if held is not None:
-            return held
-        self._always[key] = (False, ())
+        return self._always.get(key, partial(self._always_read, owner, cls, values, counted))
+
+    def _always_read(
+        self,
+        owner: str,
+        cls: str,
+        values: dict[str, object],
+        counted: Optional[frozenset[str]],
+    ) -> tuple[bool, tuple[str, ...]]:
+        """:meth:`_always_writes` read, not kept."""
         found = self.funcs.get(owner)
         if found is None:
             return False, ()
@@ -1143,8 +1229,7 @@ class _Reader:
                     given.update(premises)
                     sites.append(site)
         passes, own = _always_passes(func, sites, values, file)
-        self._always[key] = (passes, tuple(sorted(given | set(own)))) if passes else (False, ())
-        return self._always[key]
+        return (passes, tuple(sorted(given | set(own)))) if passes else (False, ())
 
     def _call_writes_if_changed(
         self,
@@ -1194,10 +1279,17 @@ class _Reader:
         ones."""
         values = values or {}
         key = (owner, cls, tuple(sorted((name, repr(value)) for name, value in values.items())), attributes, counted)
-        held = self._if_changed.get(key)
-        if held is not None:
-            return held
-        self._if_changed[key] = (False, ())
+        return self._if_changed.get(key, partial(self._if_changed_read, owner, cls, values, attributes, counted))
+
+    def _if_changed_read(
+        self,
+        owner: str,
+        cls: str,
+        values: dict[str, object],
+        attributes: frozenset[str],
+        counted: Optional[frozenset[str]],
+    ) -> tuple[bool, tuple[str, ...]]:
+        """:meth:`_writes_if_changed` read, not kept."""
         found = self.funcs.get(owner)
         if found is None:
             return False, ()
@@ -1236,12 +1328,10 @@ class _Reader:
                     starts.append(site)
         if not starts:
             # Nothing of its own changes the value: what changes it is a call that writes so in turn.
-            self._if_changed[key] = (True, tuple(sorted(given))) if changing else (False, ())
-            return self._if_changed[key]
+            return (True, tuple(sorted(given))) if changing else (False, ())
         changed: list[str] = []
         passes, own = _always_passes(func, sites, values, file, changed, attributes, starts)
-        self._if_changed[key] = (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
-        return self._if_changed[key]
+        return (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
 
     def _changes_made_only(self, owner: str, func: ast.AST, statement: ast.stmt) -> bool:
         """Whether *statement* changes only objects *func* makes itself: the arguments of its calls name one
@@ -1349,24 +1439,21 @@ class _Reader:
         return any(self._changes_rows(call.to, one, attributes) for one in self._runs_as(call))
 
     def _changes_rows(self, owner: str, cls: str, attributes: frozenset[str]) -> bool:
-        key = (owner, cls, attributes)
-        held = self._rows_changed.get(key)
-        if held is not None:
-            return held
-        self._rows_changed[key] = False
+        return self._rows_changed.get((owner, cls, attributes), partial(self._rows_changed_read, owner, cls, attributes))
+
+    def _rows_changed_read(self, owner: str, cls: str, attributes: frozenset[str]) -> bool:
+        """:meth:`_changes_rows` read, not kept."""
         found = self.funcs.get(owner)
         if found is None:
             return False
         if self._value_writes(owner, found[1], attributes):
-            self._rows_changed[key] = True
             return True
         row = self.rows.get(owner)
-        self._rows_changed[key] = any(
+        return any(
             self._call_changes_rows(call, attributes)
             for call in (row.calls if row is not None else [])
             if _in_pass(call) and not (call.for_classes and cls not in call.for_classes)
         )
-        return self._rows_changed[key]
 
     def _below(self, call: ReachCall) -> set[str]:
         """The history writes *call* can lead to, below its callee as the classes it runs as."""
