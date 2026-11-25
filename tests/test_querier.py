@@ -28364,6 +28364,44 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
     assert got["no turn mark"] == [], got
 
 
+def test_p14d_a_write_no_row_shows_is_absent_where_every_way_passes_a_print_of_the_key(tmp_path):
+    """P14d (rr8's answer to P14a's ask, NJ-merging-late): Finisher.run's write at 198 prints no row a run would show
+    it by (C), but every way to it passes 167, whose hole the map says holds JobSpec.PandaID: where the key's records
+    hold no record of the function's rows, the write is shown absent.  A record of any of its rows, a way not passing
+    the print, a print of no key column, or no statement at the line: not shown."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+
+        hole = lambda cols: N(columns=cols)
+        row = lambda stmt, cols: N(stmt=stmt, absence_counts=lambda mode: True,
+                                   map_rows=[N(holes=[hole(cols)], prefix_holes=[])])
+        fn = N(node=N(), rows=[row("s167", ["JobSpec.PandaID"]), row("s180", [])])
+        RR.R.statement_at = lambda node, line: {198: "s198"}.get(line)
+        ways = {"pass": True}
+        RR.flow.passes_before = lambda stmt, sites: ways["pass"] and stmt == "s198" and sites == ["s167"]
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        r.args = N(subject="JobSpec.jobStatus")
+        r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+        absent = lambda runs, line=198: r._absent_by_key_prints(fn, line, "9", runs, ["panda-finisher.log"])
+        got = {"none": absent({}), "empty run": absent({"panda-finisher.log": [N(hits={})]}),
+               "a record": absent({"panda-finisher.log": [N(hits={193: [(0, "", "")]})]}),
+               "no statement": absent({}, 199)}
+        ways["pass"] = False
+        got["way not passing"] = absent({})
+        ways["pass"] = True
+        fn.rows = [row("s180", [])]
+        got["no key print"] = absent({})
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"none": True, "empty run": True, "a record": False, "no statement": False,
+                   "way not passing": False, "no key print": False}, got
+
+
 def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp_path):
     """P40 (b) (the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 and MI): reassignShare's 441
     ``Start reassigning {jedi_task_ids} ...`` lists, on every way to the jobs UPDATE, the jediTaskIDs it keys the rows

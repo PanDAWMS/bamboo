@@ -1102,6 +1102,18 @@ cases and the side sets): NT-exhausted-late's END says its stay as a sum (11.1 h
 move); NJ-merging-late (rnd16's rows) asks the Finisher's log around the write (one ask, kept for a records round),
 its END unchanged until that is answered; no other line moves.
 
+*Changed (P14d, 2026-11-25, rr8's answer to that ask):* rr8 found no line of the merge job in the Finisher's whole files
+on 18 machines, and the END did not move: `_waker_writes` left the write at Finisher.run:198 unread, no row a run would
+show it by (C), so no answer could rule the way out.  Such a write is now shown absent (`Rerun._absent_by_key_prints`)
+where every way from its function's entry to it passes a print of the key -- a row whose holes the map says hold one of
+the key's columns (the row's own, or its class's identity for another object's key), its absence counting
+(`flow.passes_before`) -- and the key's records, read whole over the window, hold no record any row of the function
+finds: Finisher.run prints the job's PandaID at 167 (and 193, 195, 202) on every way to 198.  It holds for every A2
+reader, not P14a's alone.  Measured on x65 (the map's 10b479f) with rr8's records, 68 runs: NJ-merging-late's END now
+says the Finisher's way ran for no such key around the write, so an outside request (v1/pilot/update_jobs_bulk) made the
+row, and says its stay as a sum (22.4 h to the JobSpec's birth + 97 min to the request's write + 16 s to the move); no
+other line moves.
+
 *Changed (P13, 2026-11-22, the investigator's u1 NJ-defined-late 9, walk w1's W1-a; the map's B2,
 `CallReading.keys`):* the writer that would have activated the job is the Activator a Closer makes when the build job
 closes, and the END named only the key's route.  `Rerun._key_makers` reads, at a key site's route

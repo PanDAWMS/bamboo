@@ -11429,6 +11429,30 @@ class Rerun:
         length = f"{int(whole // 3600)}:{int(whole % 3600 // 60):02d}:{whole % 60:06.3f}"
         return T.Said("stay-as-sum", {"length": length, "start": start, "parts": parts})
 
+    def _absent_by_key_prints(self, fn: R.Function, line: int, key: str, runs: dict, to_hand: list[str]) -> bool:
+        """P14d (rr8's answer to P14a's ask, NJ-merging-late): a write at *line* of *fn* no row could show (C) is
+        shown absent where every way from *fn*'s entry to it passes a print of the key -- a row whose holes the map
+        says hold one of the key's columns (the row's own, or its class's identity for another object's key, P20),
+        its absence counting -- and the key's records, read whole over the window (*runs*, in *to_hand*), hold no
+        record any row of *fn* finds: no pass of *fn* came near the key.  Finisher.run prints the job's PandaID at
+        167 (and 193, 195, 202) on its way to update_job_output_report at 198; the finisher's logs of 18 machines hold
+        no line of the merge job."""
+        stmt = R.statement_at(fn.node, line)
+        if stmt is None:
+            return False
+        cols = self._key_columns(self.args.subject, key)
+        rows = [r for r in fn.rows if r.absence_counts(self.mode)
+                and any(set(getattr(h, "columns", None) or []) & cols for mr in r.map_rows or []
+                        for h in [*(getattr(mr, "holes", None) or []), *(getattr(mr, "prefix_holes", None) or [])])]
+        if not rows:
+            return False
+        try:
+            if not flow.passes_before(stmt, [r.stmt for r in rows]):
+                return False
+        except ValueError:
+            return False
+        return not any(hits for name in to_hand for run in runs.get(name, []) for hits in R.seen(fn, run, self.mode).hits.values())
+
     def _waker_writes(self, wakers: list, key: str, since: str, until: str, where: str,
                       values: set, quiet: bool = False, why: T.Said | None = None) -> tuple[list, list, str | None]:
         """A2's reading of *wakers*' writes for *key* from *since* to *until* (:meth:`_waker_turn`): each waker's logs
@@ -11467,6 +11491,9 @@ class Rerun:
             fn = R.function(rel, wfunc, wlines)
             # C: a write no row could show is not shown absent by finding none (said only where none is found)
             hidden = [line for line in wlines if (st := R.statement_at(fn.node, line)) is None or not _showable(fn, st)]
+            # P14d: but shown absent where every way to it passes a print of the key and the key's records hold no
+            # record of the function's rows at all
+            hidden = [line for line in hidden if not self._absent_by_key_prints(fn, line, key, runs, to_hand)]
             unshown += [f"{wfunc}:{line}" for line in hidden]
             # rnd14 (a): a run of the waker under a mark read from the key's records alone (another row's calls) is
             # cut -- a write its other lines show is not read -- where a write of it would show (not for C's alone)
