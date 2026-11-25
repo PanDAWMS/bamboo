@@ -1206,6 +1206,13 @@ TEMPLATES: dict[str, str] = {
     # K-2 (b): a reached write whose key's selection takes other states than the row's then
     "its-selection-takes-other-states": "its key's selection {site} takes {takes:join=, } only, the statuslog holding {state} then",
     "timeline-begun-off-prior": "; not begun by {arms:join=, }, whose row preconditions take another status than {prior}, the row's before the stay (P1)",
+    "timeline-begun-off-rows": "; not begun by {arms:join=; } (P1)",
+    "begun-off-by-rows": "{arm}, whose {param} comes only from the rows {selects:join=, }{stopped}",
+    "object-rows-select": "{select}{via} picks, which ask the status in {values}: {why}",
+    "object-rows-via": " (through {site}, which reads them by the key those return)",
+    "object-rows-stopped": " (premise: no other way, though the map stops on {stops:join=; })",
+    "timeline-begun-landed": ("; not begun by {arms:join=, } on their own: each writes the value on an object those "
+                              "statements of its callers put in the row (the map's HistoryPair.lands), read as theirs (P1)"),
     "timeline-begun-by": "; the stay begun by {arms:join=, } (the other arms writing the value shown not to then, judgement 3)",
     "timeline-begun-unread": "; {arms:join=, }, which may have begun the stay, print nothing naming the row as it began, while another arm that may have does",
     "timeline-begun-runtime": "; {arms:join=, }, writing the status from a value known only at run time, printed the row as the stay began: read as having written the value seen (a premise)",

@@ -134,6 +134,12 @@ class Timeline:
     #: (*prior*), with the values it asks: ("func:line", ("pending",)) -- they could not have begun it
     begun_off_prior: tuple[tuple[str, tuple[str, ...]], ...] = ()
     prior: str = ""
+    #: P1 (the map's HistoryPair.lands): arms writing the value on an object their callers' statements put in the row,
+    #: each with those statements -- no write of their own, so not a begin of their own
+    begun_landed: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: P1 (the map's BJ-8): arms whose object comes only from rows a select picks by a status the row never held before
+    #: the stay, each with the said reading: ("func:line", said)
+    begun_off_rows: tuple[tuple[str, Any], ...] = ()
     #: P81: writes their callers' own later writes of the column cannot undo while the row holds the stay's value:
     #: ``(at, "func:line", callers "file:line", their arms, the values they take, the status, the stay's value)``
     stood: tuple[tuple[datetime.datetime, str, tuple[str, ...], tuple[str, ...], tuple[str, ...], str, str], ...] = ()

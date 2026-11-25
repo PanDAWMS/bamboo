@@ -1556,6 +1556,17 @@ def _timeline_gaps(tl: TL.Timeline) -> list[T.Said]:
     return out
 
 
+def _landed_said(landed: tuple[tuple[str, tuple[str, ...]], ...]) -> list[str]:
+    """P1's landed arms, one function's put in the row by the same statements said once: "setScoutJobData_JEDI:1242,
+    1256, 1374 (prepareTasksToBeFinished_JEDI's 4075, setScoutJobDataToTasks_JEDI's 3607)"."""
+    groups: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    for name, through in landed:
+        func, _, line = name.rpartition(":")
+        groups.setdefault((func, tuple(through)), []).append(line)
+    return [f"{func}:{', '.join(sorted(lines, key=lambda x: int(x) if x.isdigit() else 0))} ({', '.join(through)})"
+            for (func, through), lines in groups.items()]
+
+
 def _timeline_counts(tl: TL.Timeline) -> dict[str, int]:
     """The writes a timeline read in the stay (*n*) and in the ``windows.SLACK`` before it (*m*), which set where the
     stay began (:func:`timeline.first_bounds`), and that margin in minutes (*slack*)."""
@@ -1607,6 +1618,10 @@ def _timeline_said(subject: str, tl: TL.Timeline) -> T.Said:
                                     "begun": [*([T.Said("timeline-begun-off-prior", {
                                                   "arms": [f"{n} ({', '.join(v)})" for n, v in tl.begun_off_prior],
                                                   "prior": tl.prior})] if tl.begun_off_prior and tl.prior else []),
+                                              *([T.Said("timeline-begun-landed", {"arms": _landed_said(tl.begun_landed)})]
+                                                if tl.begun_landed else []),
+                                              *([T.Said("timeline-begun-off-rows", {"arms": [x for _, x in tl.begun_off_rows]})]
+                                                if tl.begun_off_rows else []),
                                               *([T.Said("timeline-begun-by", {"arms": list(tl.begun_by)})] if tl.begun_by else []),
                                               *([T.Said("timeline-begun-unread", {"arms": list(tl.begun_assumed)})]
                                                 if tl.begun_assumed else []),
@@ -14673,9 +14688,10 @@ class Rerun:
         *values* of the class's status *subject* -- ``(why,)``, *why* None where it does -- read whole, not over the
         window alone, so a list a select picked before the window is read too: lockJobsForFinisher@900 picks
         transferring jobs, and NJ-starting-late's job was pending, defined, assigned, activated, sent and starting, never
-        transferring.  None where the history is not whole for the row: no state, or its first state a value no arm
-        but one making the row writes (a history cut by its retention: NR-J nInputDataFiles' begins at 'defined', which
-        resetDefinedJob writes too).  Premises: every write of the status leaves its row (record_job_status_change; the
+        transferring.  None where the history is not whole for the row: no state, or its first state neither a value no
+        arm but one making the row writes nor at the row's creation (``_made_at``, within SLACK) -- a history cut by its
+        retention: NR-J nInputDataFiles' begins at 'defined', which resetDefinedJob writes too; NT-exhausted-late's task
+        begins at 'registered', which other arms write too, at its creationDate's second, so whole.  Premises: every write of the status leaves its row (record_job_status_change; the
         configuration's record_statuschange), and an arm writing a value it knows only at run time (the pilot's
         reports) writes no birth's value."""
         states = sorted(((_when(s.get("time_extended") or s["time"]), str(s.get("status")))
@@ -14686,11 +14702,18 @@ class Rerun:
         arms = [(j.owner, b) for j in asyncio.run(self._writers_of(subject)) for b in j.branches]
         births = {str(b.outcome or "").strip("'\"") for owner, b in arms if birth_arm(owner, b, subject)}
         others = {str(b.outcome or "").strip("'\"") for owner, b in arms if not birth_arm(owner, b, subject)}
+        # P1 (NT-exhausted-late's task, its first row 'registered', which other arms write too): a first row at the
+        # row's creation, by the rows file's creation column (``attr_time.creation_of``), within SLACK of it -- the
+        # clocks are the database's and the machines' -- is its birth's as well
+        whole = ""
         if held[0] not in births or held[0] in others:
-            return None
+            made = self._made_at(subject.partition(".")[0])
+            if made is None or abs(states[0][0] - _when(made)) > W.SLACK:
+                return None
+            whole = f", read from its first row at the row's creation ({states[0][0]:%Y-%m-%d %H:%M:%S})"
         if any(value in values for value in held):
             return (None,)
-        return (f"no row of its status history before {q.moved:%Y-%m-%d %H:%M:%S} holds one ({sorted(set(held))})",)
+        return (f"no row of its status history before {q.moved:%Y-%m-%d %H:%M:%S} holds one ({sorted(set(held))}){whole}",)
 
     def _at_hand(self, read: Callable[[], Any]) -> Any:
         """*read* as a try that asks no log and keeps nothing it said, as I-4's try reads (:meth:`_written_only_before`):
@@ -20598,6 +20621,16 @@ class Rerun:
         kept_s = a_kept_s = list(all_starts)
         begun_by: tuple[str, ...] = ()
         begun_assumed: tuple[str, ...] = ()
+        # P1 (walk w19's gap 3; the map's BJ-8): an arm whose object comes only from rows a select picks by a status the
+        # row's history never held before the stay did not begin it
+        off_rows = self._begun_off_by_rows(q, before, begun)
+        if off_rows:
+            gone = {n for n, _ in off_rows}
+            all_starts = [s for s in all_starts if s.partition(" with ")[0] not in gone]
+            lacking_all = [s for s in lacking_all if s not in gone]
+            starts, lacking = bool(all_starts), bool(lacking_all)
+            a_starts, a_lacking = starts, lacking
+            kept_s = a_kept_s = list(all_starts)
         # P3: which kind of arm began the stay matters only where both may have
         if starts and lacking:
             absent_b, unread_b = self._stay_begun_by(q, before, begun, began_rt)
@@ -20635,6 +20668,8 @@ class Rerun:
                          tuple(r for r in _runtime_apart(before) if r not in began_rt) if begun_by else (),
                          row_value, tuple(confirmed), tuple(x[:7] for x in witnessed), tuple(quiet), tuple(tied),
                          begun_off_prior=tuple(before.off_prior), prior=self._prior_status(q) or "",
+                         begun_landed=tuple(getattr(before, "landed", ()) or ()),
+                         begun_off_rows=tuple(off_rows),
                          stood=tuple(self._stood_by_callers(subject, q, writes)))
         cache[ckey] = tl
 
@@ -20927,6 +20962,180 @@ class Rerun:
                 if name in names and name not in out and self._column_writes(j, b, keys, window, q.writers)[0]:
                     out.append(name)
         return sorted(out)
+
+    def _begun_off_by_rows(self, q: Missed, before: SV.Before, begun: datetime.datetime) -> list[tuple[str, T.Said]]:
+        """P1 (walk w19's gap 3, u4 NT-exhausted-late 5; the map's BJ-8): of the arms M3(a)-1 says may have begun the
+        stay, those writing the status on an object their function is handed (the arm's target's root, a parameter)
+        that comes, on every way the map reads (:meth:`_object_rows`), only from rows a select picks -- packed into an
+        object put in a list a thread's field holds, as PostProcessor's taskList holds getTasksToBeFinished_JEDI@1644's
+        tasks for doPostProcess and doPreCheck -- where each such select restricts the status to values the row's
+        status history before the stay never holds (P93's reading, :meth:`_status_history`): the select never took the
+        row, so the arm's pass never had it.  The ways the map stops on (a call by its name not placed: the message
+        processor's) are said as premises.  ``[(name, said)]``."""
+        prior = self._prior_status(q)
+        names = {s.partition(" with ")[0] for s in before.starts} | set(before.lacking)
+        fragment = mapdump.fragment()
+        if not prior or not names or fragment is None:
+            return []
+        sites = {str(r.name): r for r in getattr(fragment, "read_sites", None) or []}
+        end: Any = SimpleNamespace(moved=begun)
+        out: list[tuple[str, T.Said]] = []
+        for j in q.writers:
+            for b in j.branches:
+                name = SV._name(j.owner, b.line)
+                if name not in names or any(n == name for n, _ in out):
+                    continue
+                param = self._arm_object_parameter(j.owner, b.line)
+                got = self._object_rows(j.owner, param) if param else None
+                if not got or not got[0]:
+                    continue
+                rows, stopped = got
+                selects: list[T.Said] = []
+                for site_name in rows:
+                    picked = self._status_picks(site_name, q.subject, sites)
+                    if not picked:
+                        selects = []
+                        break
+                    for at, values, via in picked:
+                        why = self._status_history(q.subject, values, end)
+                        if why is None or why[0] is None:
+                            selects = []
+                            break
+                        selects.append(T.Said("object-rows-select", {
+                            "select": at.rpartition("::")[2], "values": sorted(values), "why": why[0],
+                            "via": T.Said("object-rows-via", {"site": via.rpartition("::")[2]}) if via else ""}))
+                    if not selects:
+                        break
+                if selects:
+                    out.append((name, T.Said("begun-off-by-rows", {
+                        "arm": name, "param": param, "selects": selects,
+                        "stopped": T.Said("object-rows-stopped", {"stops": stopped}) if stopped else ""})))
+        return out
+
+    @staticmethod
+    def _status_picks(site_name: str, status: str, sites: dict) -> list[tuple[str, set[str], str]] | None:
+        """The selects restricting *status* that the rows of the read site *site_name* are picked by: the site itself
+        where it restricts it, else -- one hop -- each site every term of its own statement keying the class's identity
+        takes its value from (the map's KeyFrom, ``rows`` sources): getTasksToBeFinished_JEDI@1699 reads each task by
+        the jediTaskID @1644's rows return, and @1644 restricts the status.  ``[(site, values, the site read through)]``;
+        None where neither does."""
+        site = sites.get(site_name)
+        if site is None:
+            return None
+        values = _by_subject(getattr(site, "restricts", None) or []).get(status)
+        if values:
+            return [(site_name, values, "")]
+        cls = status.partition(".")[0]
+        idents = {a.partition(".")[2].lower().replace("_", "") for a in _identity_attrs(cls)}
+        owner, _, line = site_name.rpartition("@")
+        terms = [kf for kf in key_froms() if getattr(kf, "reads", False) and _plain(kf.owner) == _plain(owner)
+                 and str(kf.statement) == line and _term_column(kf.term) in idents]
+        if not terms:
+            return None
+        out: list[tuple[str, set[str], str]] = []
+        for kf in terms:
+            for k in kf.sources or []:
+                up = sites.get(str(k.name)) if k.kind == KEY_ROWS else None
+                got = _by_subject(getattr(up, "restricts", None) or []).get(status) if up is not None else None
+                if not got:
+                    return None
+                out.append((str(k.name), got, site_name))
+        return out or None
+
+    @staticmethod
+    def _arm_object_parameter(owner: str, line: int) -> str:
+        """The parameter of *owner* the arm at *line* writes an attribute of (``taskSpec.status = ...``: ``taskSpec``);
+        "" where its target is no attribute of a parameter."""
+        rel, _, qual = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], [line])
+        except (LookupError, ValueError, SyntaxError):
+            return ""
+        node = getattr(fn, "node", None)
+        if node is None:
+            return ""
+        stmt = R.statement_at(node, line)
+        targets = list(getattr(stmt, "targets", None) or ([stmt.target] if isinstance(stmt, (ast.AugAssign, ast.AnnAssign)) else []))
+        if len(targets) != 1 or not isinstance(targets[0], ast.Attribute):
+            return ""
+        root: ast.expr = targets[0]
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        args = node.args
+        params = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)} - {"self", "cls"}
+        return root.id if isinstance(root, ast.Name) and root.id in params else ""
+
+    def _object_rows(self, owner: str, parameter: str, steps: tuple[str, ...] = (),
+                     seen: frozenset = frozenset()) -> tuple[list[str], list[str]] | None:
+        """P1 (walk w19's gap 3; the map's BJ-8, "each hop has its record"): the read sites whose rows fill, by a pack
+        (a change of kind ``row`` on the object made), the objects *owner*'s *parameter* is handed, *steps* still to
+        take off its value -- read up the map's ParameterFrom records through callers' parameters, a ``self`` field
+        through its FieldFrom's binding in ``__init__``, and an object's ``elements`` (ListWithLock's dataList: the
+        list its construction hands it, made empty and appended to, ``heldfrom.held_elements``); a ``None`` handed is
+        no object.  ``(sites, stops)``, *stops* the map's stops on the way (a call by its name not placed); None where
+        a way ends at anything else."""
+        index: dict = vars(self).setdefault("_pf_by_bare", {})
+        if not index:
+            for pf in getattr(mapdump.fragment(), "parameter_froms", None) or []:
+                index.setdefault((_bare(pf.owner), pf.parameter), []).append(pf)
+        mark = (_bare(owner), parameter, steps)
+        if mark in seen:
+            return [], []
+        seen = seen | {mark}
+        sites: list[str] = []
+        stops: list[str] = []
+        pfs = index.get((_bare(owner), parameter), [])
+        if not pfs:
+            return None
+
+        def up(o: str, p: str, rest: tuple[str, ...]) -> bool:
+            got = self._object_rows(o, p, rest, seen)
+            if got is None:
+                return False
+            sites.extend(got[0])
+            stops.extend(got[1])
+            return True
+
+        for pf in pfs:
+            stops += [str(getattr(st, "what", "") or getattr(st, "kind", "")) for st in getattr(pf, "stops", None) or []]
+            for src in pf.sources or []:
+                rest = (*tuple(getattr(src, "steps", None) or ()), *steps)
+                if src.kind == KEY_CONSTANT and src.name == "None":
+                    continue
+                if src.kind == KEY_PARAMETER and getattr(src, "site_owner", ""):
+                    if not up(src.site_owner, src.name, rest):
+                        return None
+                elif src.kind == KEY_SELF_FIELD and getattr(src, "site_owner", "") and str(src.name).startswith("self."):
+                    ff = SR._field_froms().get((src.site_owner, str(src.name)[5:]))
+                    bindings = list(getattr(ff, "bindings", None) or [])
+                    if not bindings:
+                        return None
+                    for bd in bindings:
+                        for bs in getattr(bd, "sources", None) or []:
+                            if bs.kind != KEY_PARAMETER or not up(bd.owner, bs.name, rest):
+                                return None
+                elif src.kind == KEY_OBJECT and len(rest) == 2 and rest[0].startswith(".") and rest[1].startswith("["):
+                    elements = list(getattr(src, "elements", None) or [])
+                    if not elements:
+                        return None
+                    for e in elements:
+                        if not getattr(e, "made_empty", ""):
+                            return None
+                        values, stays = heldfrom.held_elements(e, rest[1])
+                        if stays or not values:
+                            return None
+                        for v in values:
+                            if v.kind == KEY_CONSTANT and v.name == "None":
+                                continue
+                            packed = [str(x.name) for c in getattr(v, "changes", None) or []
+                                      if getattr(c, "kind", "") == "row" for x in getattr(c, "value", None) or []
+                                      if getattr(x, "kind", "") == KEY_ROWS]
+                            if v.kind != KEY_OBJECT or not packed:
+                                return None
+                            sites.extend(packed)
+                else:
+                    return None
+        return list(dict.fromkeys(sites)), list(dict.fromkeys(stops))
 
     def _stay_begun_by(self, q: Missed, before: SV.Before, begun: datetime.datetime,
                        extra: list[str] | None = None) -> tuple[set[str], set[str]]:

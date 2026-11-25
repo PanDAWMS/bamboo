@@ -88,7 +88,7 @@ def creation_of(fragment, cls: str) -> str:
     """*cls*'s attribute set as its row is made and never after, by the map's tables (``TableRecord.creation``:
     ``JediTaskSpec.creationDate``, ``JobSpec.creationTime``), bare; "" where no table of the class names one, or its
     tables name two."""
-    found = {c for t in (fragment.tables if fragment else []) if cls in (t.rows_of, t.spec_class) for c in t.creation}
+    found = {c for t in (getattr(fragment, "tables", None) or []) if cls in (t.rows_of, t.spec_class) for c in t.creation}
     return found.pop().partition(".")[2] if len(found) == 1 else ""
 
 

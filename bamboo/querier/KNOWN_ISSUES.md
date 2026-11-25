@@ -1425,6 +1425,26 @@ lets getTasksToExecCommand_JEDI 4483 (4479 on pin d) and release_task_on_hold 30
 named as open (NT-tobroken-late's END premise gains 4483; MT-aborting-late asks 4479's print once more); no END's
 reading moves.
 
+*Changed (P1's rest, 2026-11-25, walk w19's gaps 1 and 3; the map's BJ-7 and BJ-8):* (1) an arm writing the value on
+an object whose every history pair is in another function and lands its value in the row at statements of it
+writing the status (the map's `HistoryPair.lands`) is no write of its own (`stay_value._landed_elsewhere`,
+`Before.landed`): setScoutJobData_JEDI's six 'exhausted' arms, landed by prepareTasksToBeFinished_JEDI's 4075 and
+setScoutJobDataToTasks_JEDI's 3607, said once as "not begun by ... on their own".  (2) An arm writing the status of an
+object its function is handed, whose every way up the map's records -- callers' parameters, a `self` field's binding
+in `__init__` (FieldFrom), a ListWithLock's elements (a list made empty, appended objects packed from a select's rows,
+`heldfrom.held_elements`) -- ends at objects packed from rows a select picks (`Rerun._object_rows`), where each select
+restricts the status, itself or one hop up the KeyFrom its key comes by (`_status_picks`: @1699 by @1644's
+jediTaskIDs), to values the row's history before the stay never holds (P93's `_status_history`), did not begin it:
+doPreCheck's 294, said with the map's stops on the way (the message processor's call not placed) as premises.  The
+history check is P93's, with one rule more for whether it is whole: a first row at the row's creation (its creation
+column, within SLACK) is the birth's even where other arms write its value (NT-exhausted-late's task: 'registered' at
+its creationDate's second).  The stay is then begun by prepareTasksToBeFinished_JEDI:3964 with 3839 alone.
+Measured (x65, tree-QX65U against 918d485's runs, 68 runs): NT-exhausted-late alone moves.  Its stay is begun by
+prepareTasksToBeFinished_JEDI:3964 with 3839 alone, setScoutJobData_JEDI's six arms said not to on their own and
+doPreCheck's 294 not to by @1644's rows.  The begin's clock now known, kickExhaustedTasks_JEDI's time term reads false
+all the window, and it is refused (P18) where it was not settled.  No END or ask moves; P93's cases do not move under
+the creation rule.
+
 *Changed (P21, 2026-11-22, the investigator's u2 NT-pending-late 3; the map's `message_edges`):* a column of the
 question's row that the records show written in the stay is said with its writing passes' sender where a message's
 receiver reaches the writers (`Rerun._message_pushes`).  A pass is one machine's writes, each within a minute of the

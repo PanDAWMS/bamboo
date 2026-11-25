@@ -28140,6 +28140,108 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
     assert "53651234" not in json.dumps(got), got
 
 
+def test_p1_the_stay_s_begin_reads_landed_arms_and_objects_only_a_select_hands(tmp_path):
+    """P1's rest (u4 NT-exhausted-late 5; walk w19; the map's BJ-7 and BJ-8).  (1) setScoutJobData_JEDI's 'exhausted'
+    writes no row: its history pairs, in its callers, land it at prepareTasksToBeFinished_JEDI's 4075 and
+    setScoutJobDataToTasks_JEDI's 3607 (HistoryPair.lands), statements writing the status -- no begin of its own; an
+    arm whose pair is its own function's, or lands where no KeyFrom writes the status, is read as before.  The arms
+    landed the same way are said once.  (2) doPreCheck's taskSpec comes up its callers' parameters, a thread's field
+    bound in __init__, and a ListWithLock's elements (a list made empty, appended JediTaskSpecs packed from
+    getTasksToBeFinished_JEDI@1699's rows); a None handed is no object; @1699 picks by the jediTaskID @1644's rows
+    return, and @1644 restricts the status.  (3) The status history is whole where its first row is at the row's
+    creation, though another arm writes its value too; not where it is later."""
+    out = _ok(_run(tmp_path, """
+        import ast, asyncio, datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR, stay_value as SV, sources as SR
+        from bamboo.codemap.panda import heldfrom
+
+        TCM = "p/tcm.py::TaskComplexModule."
+        pair = lambda caller, lands, row="same": N(caller=caller, lands=list(lands), row=row)
+        kf = lambda owner, st, writes: N(owner=owner, statement=st, writes=writes, reads=False, term="", sources=[])
+        kfs = [kf("p/tcm.py::prepareTasksToBeFinished_JEDI", 4075, {"JediTaskSpec.status": [3964]}),
+               kf("p/tcm.py::setScoutJobDataToTasks_JEDI", 3607, {"JediTaskSpec.status": [3604]}),
+               kf("p/tcm.py::other_JEDI", 10, {"JediTaskSpec.lockedBy": [9]})]
+        scout = lambda *pairs: N(history=list(pairs))
+        got = {"landed": SV._landed_elsewhere(scout(pair(TCM + "prepareTasksToBeFinished_JEDI", [4075]),
+                                                    pair(TCM + "setScoutJobDataToTasks_JEDI", [3607])),
+                                              "p/tum.py::setScoutJobData_JEDI", "JediTaskSpec.status", kfs)}
+        got["own"] = SV._landed_elsewhere(scout(pair("p/tum.py::setScoutJobData_JEDI", [5])),
+                                          "p/tum.py::setScoutJobData_JEDI", "JediTaskSpec.status", kfs)
+        got["no status write"] = SV._landed_elsewhere(scout(pair(TCM + "other_JEDI", [10])),
+                                                      "p/tum.py::setScoutJobData_JEDI", "JediTaskSpec.status", kfs)
+        got["another row"] = SV._landed_elsewhere(scout(pair(TCM + "prepareTasksToBeFinished_JEDI", [4075], "another")),
+                                                  "p/tum.py::setScoutJobData_JEDI", "JediTaskSpec.status", kfs)
+        through = ("prepareTasksToBeFinished_JEDI's 4075", "setScoutJobDataToTasks_JEDI's 3607")
+        got["said"] = RR._landed_said((("setScoutJobData_JEDI:1426", through), ("setScoutJobData_JEDI:1242", through)))
+
+        # (2) the object's rows, up the map's records
+        src = lambda kind, name, site_owner="", steps=(), **kw: N(kind=kind, name=name, site_owner=site_owner,
+                                                                  steps=list(steps), **kw)
+        packed = N(kind="object", name="JediTaskSpec", changes=[N(kind="row", value=[
+            N(kind="rows", name="panda:p/tcm.py::getTasksToBeFinished_JEDI@1699")])])
+        made = N(made_empty="collection")
+        pf = lambda owner, param, *sources, stops=(): N(owner=owner, parameter=param, sources=list(sources), stops=list(stops))
+        frag = N(parameter_froms=[
+            pf("p/ppb.py::doPreCheck", "taskSpec", src("parameter", "taskSpec", "p/app.py::doPostProcess")),
+            pf("p/app.py::doPostProcess", "taskSpec", src("parameter", "task_list", "p/pp.py::post_process_tasks", ["[*]"])),
+            pf("p/pp.py::post_process_tasks", "task_list", src("self_field", "self.taskList", "p/pp.py::PostProcessorThread",
+                                                               [".dataList"]), stops=[N(what="post_process_tasks: 1 call(s) by its name not placed", kind="missed")]),
+            pf("p/pp.py::PostProcessorThread.__init__", "taskList", src("constant", "None"),
+               src("object", "ListWithLock", "p/tu.py::ListWithLock", elements=[made]))])
+        RR.mapdump.fragment = lambda: frag
+        SR._field_froms = lambda: {("p/pp.py::PostProcessorThread", "taskList"): N(bindings=[
+            N(owner="p/pp.py::PostProcessorThread.__init__", sources=[N(kind="parameter", name="taskList")])])}
+        heldfrom.held_elements = lambda e, step: ([packed, N(kind="constant", name="None", changes=[])], False)
+        r = object.__new__(RR.Rerun)
+        got["rows"] = r._object_rows("p/ppb.py::doPreCheck", "taskSpec")
+        made.made_empty = ""
+        r2 = object.__new__(RR.Rerun)
+        got["no list made empty"] = r2._object_rows("p/ppb.py::doPreCheck", "taskSpec")
+
+        site = lambda name, restricts=(): N(name=name, restricts=list(restricts))
+        sites = {s.name: s for s in [site("panda:p/tcm.py::getTasksToBeFinished_JEDI@1644", ["JediTaskSpec.status=prepared",
+                                                                                           "JediTaskSpec.status=passed"]),
+                                     site("panda:p/tcm.py::getTasksToBeFinished_JEDI@1699")]}
+        RR.key_froms = lambda: [N(owner="p/tcm.py::getTasksToBeFinished_JEDI", statement=1699, reads=True,
+                                  term="jediTaskID=:jediTaskID",
+                                  sources=[N(kind="rows", name="panda:p/tcm.py::getTasksToBeFinished_JEDI@1644")])]
+        RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        picks = RR.Rerun._status_picks("panda:p/tcm.py::getTasksToBeFinished_JEDI@1699", "JediTaskSpec.status", sites)
+        got["picks"] = [[a, sorted(v), b] for a, v, b in picks or []]
+
+        # (3) the history whole by its first row at the row's creation
+        D = lambda t: datetime.datetime.fromisoformat("2026-11-13 " + t)
+        states = [{"time": "2026-11-13 16:04:55.727", "status": "registered"}, {"time": "2026-11-13 22:58:02", "status": "scouting"}]
+        h = object.__new__(RR.Rerun)
+        h.data = {"statuslog": {"states": states}}
+        async def writers(subject):
+            return [N(owner="p/a.py::insertTask", branches=[N(outcome="'registered'", line=1)]),
+                    N(owner="p/a.py::resetTask", branches=[N(outcome="'registered'", line=2)])]
+        h._writers_of = writers
+        RR.birth_arm = lambda owner, b, subject: b.line == 1
+        h._made_at = lambda cls: "2026-11-13 16:04:55"
+        end = N(moved=D("23:14:21"))
+        got["whole"] = h._status_history("JediTaskSpec.status", {"prepared"}, end)
+        h._made_at = lambda cls: "2026-11-13 12:00:00"
+        got["cut"] = h._status_history("JediTaskSpec.status", {"prepared"}, end)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["landed"] == ["prepareTasksToBeFinished_JEDI's 4075", "setScoutJobDataToTasks_JEDI's 3607"], got
+    assert got["own"] is None and got["no status write"] is None and got["another row"] is None, got
+    assert got["said"] == ["setScoutJobData_JEDI:1242, 1426 (prepareTasksToBeFinished_JEDI's 4075, "
+                           "setScoutJobDataToTasks_JEDI's 3607)"], got
+    assert got["rows"] == [["panda:p/tcm.py::getTasksToBeFinished_JEDI@1699"],
+                           ["post_process_tasks: 1 call(s) by its name not placed"]], got
+    assert got["no list made empty"] is None, got
+    assert got["picks"] == [["panda:p/tcm.py::getTasksToBeFinished_JEDI@1644", ["passed", "prepared"],
+                             "panda:p/tcm.py::getTasksToBeFinished_JEDI@1699"]], got
+    assert got["whole"] == ["no row of its status history before 2026-11-13 23:14:21 holds one (['registered', "
+                            "'scouting']), read from its first row at the row's creation (2026-11-13 16:04:55)"], got
+    assert got["cut"] is None, got
+
+
 def test_p108_a_keeping_exit_is_said_with_the_test_it_sits_under(tmp_path):
     """P108 (the map's BG, a4a508c): a keeping exit is said with the test of the innermost ``if`` holding it -- the last
     of ``ExitKeeps.tests``, outermost first -- and its side: doForPreStaging's continue@191 under 190.  An exit in an
