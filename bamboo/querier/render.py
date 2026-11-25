@@ -705,6 +705,19 @@ TEMPLATES: dict[str, str] = {
                               "no such key around the write (their runs read whole: P14a), so an outside request made "
                               "the row{stay}"),
     "around-a-write-for-its-way-in": "around the write at {at}, for the way in at {entry} (P14a)",
+    # P124: a request's way beside a way in the map leaves open, not ruled out: which made the row is not read
+    "through-requests-or-open": (", entered by a request to {routes:join= or } or by a way in the map leaves open, "
+                                 "{opens:join=; }: which of them made the row is not read (P124)"),
+    "an-open-way": "{at} ({what}: {text}), {state}",
+    "open-kind-hole": "a call no reading placed",
+    "open-kind-open_call": "a call placed elsewhere that may land here too",
+    "open-kind-taken": "its value taken where nothing calls it",
+    "open-kind-named_at_run_time": "a call of a name read at run time",
+    "open-kind-endpoint": "the server runs it for a request",
+    "open-kind-handler": "the server runs it for a request",
+    "open-kind-other": "{kind}",
+    "open-way-ran": "{readers:join=, } ran for the key around the write",
+    "open-way-unread": "its runs around the write not read",
     "stay-as-sum": ("; the stay of {length} from {start} is {parts:join= + }: its end is the request's time and the step "
                     "after it, no time a rule reads (P14a)"),
     "stay-part-born": "{span} to the {cls}'s birth at {at}",

@@ -20416,6 +20416,99 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
     assert got["not read"] == got["it ran"] == [plain.format("")], got
 
 
+def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is_said_while_it_stands(tmp_path):
+    """P124 (the investigator's u30 W23, NT-staging-late 2): the command row came by the API's request
+    (task_api.py:125) or by TaskRefiner (TaskRefiner.py:430, no request); the map's EnteredFrom of the waker's function
+    also leaves a way in open, DataCarousel.py:2886's ``self.taskBufferIF.sendCommandTaskPanda`` (a call no reading
+    placed).  That way is read as the Refiner's is: ruled out where its runs show no such key around the write (and
+    then an outside request made the row); else neither the request nor the outside is said, and the END names the
+    open way and whether its runs ran or were not read.  An open way of another function, or of a waker whose routes
+    are empty (a branch), changes nothing."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        site = "panda:p/task_complex_module.py::getTasksToExecCommand_JEDI@4343"
+        ins = N(kind="insert", owner="p/task_event_module.py::sendCommandTaskPanda", line=4077, value="resume",
+                subject="PRODSYS_COMM.comm_cmd",
+                routes=[["p/TaskBuffer.py:1654", "p/task_api.py:125"], ["p/task_complex_module.py:2313", "p/TaskRefiner.py:430"]])
+        report = N(name=site, owner="p/task_complex_module.py::getTasksToExecCommand_JEDI", anchor=N(line_start=4343),
+                   tables=["PRODSYS_COMM"], keys=[], wakers=[ins])
+        hole = N(kind="hole", at="p/DataCarousel.py:2886", text="self.taskBufferIF.sendCommandTaskPanda")
+        frag = {"entered": [N(owner="p/task_event_module.py::sendCommandTaskPanda", line=4008, arms=[4077], sites=[],
+                              open=[hole]),
+                            N(owner="p/other.py::f", line=1, arms=[3], sites=[], open=[N(kind="hole", at="p/z.py:9", text="z")])]}
+        rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[], entered_froms=frag["entered"])
+        rerun._entry_requests = lambda entries, endpoints: ["v1/task/resume" for e in entries if "task_api" in e]
+        p = N(machine="aipanda087.cern.ch")
+        at = datetime.datetime(2026, 11, 14, 1, 36, 58, 100000)
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
+        r.logs = N(needs_window=True)
+        r._stop_unanswered = lambda missed: None
+        r.data = {"statuslog": {"states": [{"status": "staging", "time": "2026-11-13 22:15:14"},
+                                           {"status": "ready", "time": "2026-11-14 01:37:09", "time_extended": "2026-11-14 01:37:09.253"}]}}
+        r.args, r.rests, r.ends = N(observed="staging"), [], []
+        r.__dict__["_mark_born"] = {}
+        r.__dict__["_waker_unshown"] = []
+        r._waker_writes = lambda *a, **k: ([(at, p, ins.owner, 4077, [])], [], None)
+        ran = {"p/TaskRefiner.py:430": (False, ["TaskRefinerThread.runImpl"]),
+               "p/DataCarousel.py:2886": (False, ["DataCarousel._resume_task"])}
+        asked = []
+        def entry_ran(entry, key, when):
+            asked.append(entry)
+            return ran[entry]
+        r._entry_ran = entry_ran
+        def end():
+            r.ends[:], asked[:] = [], []
+            r._waker_reading("getTasksToExecCommand_JEDI", "9", "2026-11-13 22:15:14", "2026-11-14 01:37:09",
+                             "2026-11-14 01:37:09", [(report, "")], [ins], [], caller=("JediTaskSpec", "9"),
+                             handed=("jediTaskID", []), stay_from="2026-11-13 22:15:14")
+            return [[T.text(w) for _, w in r.ends], list(asked)]
+        got = {"ruled": end()}
+        ran["p/DataCarousel.py:2886"] = (None, ["DataCarousel._resume_task"])
+        got["unread"] = end()
+        ran["p/DataCarousel.py:2886"] = (True, ["DataCarousel._resume_task"])
+        got["ran"] = end()
+        ran["p/TaskRefiner.py:430"] = (None, ["TaskRefinerThread.runImpl"])
+        got["refiner unread"] = end()
+        ran["p/DataCarousel.py:2886"] = (False, ["DataCarousel._resume_task"])
+        got["open ruled, refiner unread"] = end()
+        frag["entered"] = frag["entered"][1:]
+        ran["p/TaskRefiner.py:430"] = (False, ["TaskRefinerThread.runImpl"])
+        got["no open"] = end()
+        ins.routes = []
+        frag["entered"] = [N(owner=ins.owner, line=4008, arms=[4077], sites=[], open=[hole])]
+        got["no routes"] = end()
+        print(json.dumps(got))
+        """))
+    got = {k: [asked, [e.partition(" on aipanda087")[2].partition(", for the JediTaskSpec")[0] for e in ends]]
+           for k, (ends, asked) in json.loads(out.splitlines()[-1]).items()}
+    dc, tr = "p/DataCarousel.py:2886", "p/TaskRefiner.py:430"
+    stay = ("; the stay of 3:21:55.253 from 2026-11-13 22:15:14 is 3.4 h to the request's write at 2026-11-14 01:36:58 + "
+            "11 s to the move: its end is the request's time and the step after it, no time a rule reads (P14a)")
+    # the open way's runs show no such key, nor the Refiner's: an outside request made the row, the open way said so
+    assert got["ruled"] == [[dc, tr], [
+        ", entered by a request to v1/task/resume: the other way(s) in, DataCarousel.py:2886 (DataCarousel._resume_task; "
+        "a way in the map leaves open), TaskRefiner.py:430 (TaskRefinerThread.runImpl), ran for no such key around the "
+        "write (their runs read whole: P14a), so an outside request made the row" + stay]], got
+    # its runs not read, or ran for the key: no outside request is said, and the open way is named
+    opened = (", entered by a request to v1/task/resume or by a way in the map leaves open, DataCarousel.py:2886 (a call "
+              "no reading placed: self.taskBufferIF.sendCommandTaskPanda), {}: which of them made the row is not read (P124)")
+    assert got["unread"] == [[dc], [opened.format("its runs around the write not read")]], got
+    assert got["ran"] == got["refiner unread"] == [[dc], [opened.format(
+        "DataCarousel._resume_task ran for the key around the write")]], got
+    # the open way ruled out, the Refiner's not read: no way is said (P14a's own "not read"), the open way not named
+    assert got["open ruled, refiner unread"] == [[dc, tr], [""]], got
+    # another function's open way changes nothing; nor one where the routes are empty
+    assert got["no open"] == [[tr], [
+        ", entered by a request to v1/task/resume: the other way(s) in, TaskRefiner.py:430 (TaskRefinerThread.runImpl), "
+        "ran for no such key around the write (their runs read whole: P14a), so an outside request made the row" + stay]], got
+    assert got["no routes"] == [[], [""]], got
+
+
 def test_a_print_of_a_time_column_closes_its_clock_arms_and_a_key_print_tells_a_pass_reached_the_selection(tmp_path):
     """M3(a)-2: (1) a run of the row printing the time column at the stay's start says no arm wrote it before the
     print, where every arm that may write it in the stay writes the clock -- Watcher.run's lastmod at 78; another value

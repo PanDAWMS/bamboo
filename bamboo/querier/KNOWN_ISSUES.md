@@ -1114,6 +1114,24 @@ says the Finisher's way ran for no such key around the write, so an outside requ
 row, and says its stay as a sum (22.4 h to the JobSpec's birth + 97 min to the request's write + 16 s to the move); no
 other line moves.
 
+*Changed (P124, 2026-11-25, the investigator's u30 W23, NT-staging-late 2, delegated design):* P45's endpoint part and
+P14a counted as ways in only the ends of the waker's routes, the calls the reach record holds.  A call whose receiver's
+class no reading places is on no route, and the map keeps it in the waker's function's `EnteredFrom.open`:
+sendCommandTaskPanda (arms [4077]) is also called at DataCarousel.py:2886, `self.taskBufferIF.sendCommandTaskPanda`,
+JEDI's own resume of a staged task.  So NT-staging-late's END said "the other way(s) in, TaskRefiner.py:430 ..., ran for
+no such key around the write ..., so an outside request made the row".  Where the routes list the ways in (not a branch,
+which has none), each open way of the waker's function is now a way in at its place, read as P14a reads the others
+(`_entry_ran`): ruled out where its runs show no such key around the write (and said: "a way in the map leaves open");
+else no outside request is said, and the END names the request's way and the open one with its state
+(through-requests-or-open: its runs ran for the key around the write, or are not read), "which of them made the row is
+not read (P124)".  An open way ruled out is not named.  Measured on x65 (the map's 10b479f) with rr8's, rr9's and rr10's
+records, 68 runs: NT-staging-late's END no longer says an outside request made the row; it names the request's way
+(v1/task/resume) and DataCarousel.py:2886, whose runs around the write are not read, and asks panda-DataCarousel.log
+around it (one ask, kept for a records round).  NT-exhausted-late's END, which said "every way in is an endpoint's" for
+its retry command, now says the same of v1/task/retry and the open way, with the same one ask: the map gives no argument
+of that call, so nothing here says it hands no retry; a record of DataCarousel's log with no run of the key around the
+write rules it out, and the END is the request's again.  No other line moves.
+
 *Changed (P13, 2026-11-22, the investigator's u1 NJ-defined-late 9, walk w1's W1-a; the map's B2,
 `CallReading.keys`):* the writer that would have activated the job is the Activator a Closer makes when the build job
 closes, and the END named only the key's route.  `Rerun._key_makers` reads, at a key site's route
