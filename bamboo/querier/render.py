@@ -646,6 +646,18 @@ TEMPLATES: dict[str, str] = {
     "a-row-for-it": "a row for it",
     "through-the-entry": ", entered from {entries:join=, }",
     "through-requests": ", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside request made the row)",
+    # P14a: the stay said as a sum where an outside request made the row; the ways in that are no request ruled out
+    "through-requests-stay": (", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside "
+                              "request made the row){stay}"),
+    "through-requests-left": (", entered by a request to {routes:join= or }: the other way(s) in, {ruled:join=, }, ran for "
+                              "no such key around the write (their runs read whole: P14a), so an outside request made "
+                              "the row{stay}"),
+    "around-a-write-for-its-way-in": "around the write at {at}, for the way in at {entry} (P14a)",
+    "stay-as-sum": ("; the stay of {length} from {start} is {parts:join= + }: its end is the request's time and the step "
+                    "after it, no time a rule reads (P14a)"),
+    "stay-part-born": "{span} to the {cls}'s birth at {at}",
+    "stay-part-write": "{span} to the request's write at {at}",
+    "stay-part-move": "{span} to the move",
     "through-no-one-entry": "",
     "no-earlier-write-in-the-stay": "no waker wrote one for its key earlier in the stay (from {since}; their logs searched whole on every machine)",
     "earlier-writes-in-the-stay": "its wakers wrote {n} more for its key earlier in the stay ({at:join=, }), each refused or of another value (not read)",

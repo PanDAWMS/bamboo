@@ -1068,6 +1068,22 @@ the producer's rows are read; on a narrowed answer the copies' count is not said
 mover): NJ-defined-stuck and MJ-defined-stuck each gain the line and one producer rows ask (where dataset and type
 'output'); the other 7 keep every line; no END or STOP moved.
 
+*Changed (P14a, 2026-11-25, walk w23's A, the investigator's u28 NJ-merging-late 6, delegated design):* the END on a
+run on a row its wakers wrote said how the write came in only where every way in is an endpoint's.  insertJobOutputReport's
+report row comes by the pilot's request (pilot_api.py:763) or by the Finisher (finisher.py:118), so the END said
+neither, and the stay's closeness to 24 h stood unexplained.  A way in that is no request is now read by the first
+function on it that prints -- the entry's own, else the map's callers of it (Finisher.run at 198; update_job_output_report
+prints nothing) -- as a waker at that line from windows.SLACK before the write to as long after (`_entry_ran`, by
+`_waker_writes`): no run of it for the key, its runs all read, rules the way out; its asks are kept for a round, no
+stop.  Where every way left is a request's, the END says an outside request made the row and says the stay as the
+sum of its times -- to the waited object's birth (P14's `_mark_born`), to the request's write, and the step to the
+move -- so its length is those times', no time a rule reads (`_stay_sum`; through-requests-left, and
+through-requests-stay where every way in was a request's already).  *Not read:* add_main.py:127's 24-hour test, which
+reads the report's age, not the row's (walk w23: not needed).  Measured on x65 (the map's 10b479f; 40 s cases, 17 d
+cases and the side sets): NT-exhausted-late's END says its stay as a sum (11.1 h to the request's write + 8 s to the
+move); NJ-merging-late (rnd16's rows) asks the Finisher's log around the write (one ask, kept for a records round),
+its END unchanged until that is answered; no other line moves.
+
 *Changed (P13, 2026-11-22, the investigator's u1 NJ-defined-late 9, walk w1's W1-a; the map's B2,
 `CallReading.keys`):* the writer that would have activated the job is the Activator a Closer makes when the build job
 closes, and the END named only the key's route.  `Rerun._key_makers` reads, at a key site's route

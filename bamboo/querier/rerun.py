@@ -10819,13 +10819,14 @@ class Rerun:
 
     def _waker_reading(self, func: str, key: str, since: str, until: str, before: str | None, readers: list,
                        wakers: list, via: list[str], caller: tuple[str, str] | None = None,
-                       handed: tuple[str, list[str]] = ("", [])) -> bool:
+                       handed: tuple[str, list[str]] = ("", []), stay_from: str | None = None) -> bool:
         """A2's reading of the rows *readers* select, which *wakers* insert, for *key* from *since* to *until*
         (:meth:`_waker_turn`): *before*, a late value's move; *via*, the callers the rows reach where the key is handed
         in (P45).  *caller*: P20's rest (:meth:`_caller_waker_turn`), the class and key of the object a caller's moving
         pass ran on (H-4's) -- the END says the caller ran on it after the write, and that its one pass on it in the stay
         is the one that moved the row, which U2 read, in place of A2's premise of a mover's first pass; *handed*: the
-        name the caller's key is in and the API ways it may come in by besides, a premise."""
+        name the caller's key is in and the API ways it may come in by besides, a premise; *stay_from*: the row's stay's
+        start, where *since* is later (the waited object's birth), for P14a's sum of the stay."""
         fragment = mapdump.fragment()
         reader, column = readers[0]
         said_column: T.Said | str = (T.Said("handed-on-by", {"callers": [c.split("::")[-1] for c in via]}) if via else column)
@@ -10896,8 +10897,28 @@ class Rerun:
         entries = sorted({r[-1] for r in routes if r})
         # P45's endpoint part: every way in enters from an endpoint the server runs for a request (the map's
         # endpoints): an outside request made the row -- updateWorkers' harvester and pilot ways
-        requests = _entry_requests(entries, getattr(fragment, "endpoints", None) or [])
-        through = (T.Said("through-requests", {"routes": requests}) if entries and len(requests) == len(entries)
+        endpoints = getattr(fragment, "endpoints", None) or []
+        requests = _entry_requests(entries, endpoints)
+        # P14a (walk w23's A, NJ-merging-late 6): a way in that is no request -- the Finisher's update_job_output_report
+        # into insertJobOutputReport beside the pilot's update_jobs_bulk -- is ruled out where the first function on it
+        # that prints ran for no such key around the write (its runs all read): every other way in is a request's
+        ruled: list[str] = []
+        if entries and requests and len(requests) < len(entries):
+            for entry in (e for e in entries if not _entry_requests([e], endpoints)):
+                ran, readers_of = self._entry_ran(entry, key, at)
+                if ran is not False:
+                    ruled = []
+                    break
+                ruled.append(f"{Path(entry.rpartition(':')[0]).name}:{entry.rpartition(':')[2]} "
+                             f"({', '.join(readers_of)})")
+        by_request = bool(entries) and (len(requests) == len(entries) or bool(ruled))
+        # P14a: where an outside request made the row, the stay's length is the sum of the times up to it and the step
+        # after it -- the closeness of the stay to any round number is theirs, not a rule's
+        sum_said = (self._stay_sum(stay_from or since, (self.__dict__.get("_mark_born") or {}).get(caller) if caller else None,
+                                   caller[0] if caller else "", at, moved) if by_request else "")
+        through = (T.Said("through-requests-left", {"routes": requests, "ruled": ruled, "stay": sum_said}) if ruled
+                   else T.Said("through-requests-stay", {"routes": requests, "stay": sum_said}) if by_request and sum_said
+                   else T.Said("through-requests", {"routes": requests}) if by_request
                    else T.Said("through-the-entry", {"entries": entries}) if len(entries) == 1 else T.Said("through-no-one-entry"))
         what = (T.Said("a-row-holding", {"subject": next(w.subject for w in wakers if w.value == printed[0]), "value": printed[0]})
                 if len(printed) == 1 else T.Said("a-row-for-it"))
@@ -11145,6 +11166,71 @@ class Rerun:
                     found[key] = (lines[key][0], lines[key][1], attr, int(b.line or 0), m.group(2),
                                   [g[:40] for g in got.groups()][:3])
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def _entry_ran(self, entry: str, key: str, at: datetime.datetime) -> tuple[bool | None, list[str]]:
+        """P14a: whether a waker's way in at *entry* (its route's outer end, ``file:line``) ran for *key* around the
+        write at *at*: the first function on the way that prints -- the entry's own, else the map's callers of it (the
+        Finisher's ``run`` at 198 for ``update_job_output_report``, which prints nothing) -- read as a waker at its line
+        on the way (:meth:`_waker_writes`, its runs of the key from ``windows.SLACK`` before the write to as long after):
+        ``(True, ...)`` where a run of it passed the line, ``(False, ...)`` where its runs were all read and none did,
+        ``(None, ...)`` where they are not read or none on the way prints; and the functions read.  Its asks are kept for
+        a records round, not a stop."""
+        rel, _, line = entry.rpartition(":")
+        record = MR.graph()
+        owner = record.function_at(rel, int(line)) if record is not None and line.isdigit() else None
+        if owner is None:
+            return None, []
+
+        def prints(o: str, ln: int) -> bool:
+            found = R._prints_of(o, [ln])
+            return bool(found is not None and getattr(found, "statements", None))
+
+        graph = self._graph()
+        wakers = ([SimpleNamespace(owner=owner, line=int(line))] if prints(owner, int(line)) else
+                  [SimpleNamespace(owner=row.owner, line=c.line) for row in (graph[2] if graph else [])
+                   for c in getattr(row, "calls", None) or [] if c.to == owner and prints(row.owner, c.line)])
+        names = sorted({w.owner.split("::")[-1] for w in wakers})
+        if not wakers:
+            return None, names
+        start, end = f"{at - W.SLACK:%Y-%m-%d %H:%M:%S}", f"{at + W.SLACK:%Y-%m-%d %H:%M:%S}"
+        why = T.Said("around-a-write-for-its-way-in", {"at": f"{at:%Y-%m-%d %H:%M:%S}", "entry": entry})
+        unshown = self.__dict__.get("_waker_unshown")
+        try:
+            writes, missed, unread = self._waker_writes(wakers, key, start, end, entry, set(), quiet=True, why=why)
+        finally:
+            self.__dict__["_waker_unshown"] = unshown
+        if missed:
+            self._keep_unanswered(missed)
+            return None, names
+        if unread is not None:
+            return None, names
+        return bool(writes), names
+
+    @staticmethod
+    def _stay_sum(start: str, born: datetime.datetime | None, cls: str, at: datetime.datetime,
+                  moved: datetime.datetime) -> T.Said | str:
+        """P14a (walk w23's A): the stay from *start* to the move at *moved*, where an outside request's write at *at*
+        made the row the move took, as the sum of its parts -- to the waited *cls*'s birth (*born*, where inside the
+        stay), to the request's write, and the step from it to the move -- so its length is those times', not a rule's.
+        Nothing where the times are not in that order."""
+        first = W.when(start)
+        if not first <= at <= moved:
+            return ""
+
+        def span(d: datetime.timedelta) -> str:
+            s = d.total_seconds()
+            return f"{s:.0f} s" if s < 120 else f"{s / 60:.0f} min" if s < 7200 else f"{s / 3600:.1f} h"
+
+        parts: list[T.Said] = []
+        last = first
+        if born is not None and first < born <= at:
+            parts.append(T.Said("stay-part-born", {"span": span(born - last), "cls": cls, "at": f"{born:%Y-%m-%d %H:%M:%S}"}))
+            last = born
+        parts.append(T.Said("stay-part-write", {"span": span(at - last), "at": f"{at:%Y-%m-%d %H:%M:%S}"}))
+        parts.append(T.Said("stay-part-move", {"span": span(moved - at)}))
+        whole = (moved - first).total_seconds()
+        length = f"{int(whole // 3600)}:{int(whole % 3600 // 60):02d}:{whole % 60:06.3f}"
+        return T.Said("stay-as-sum", {"length": length, "start": start, "parts": parts})
 
     def _waker_writes(self, wakers: list, key: str, since: str, until: str, where: str,
                       values: set, quiet: bool = False, why: T.Said | None = None) -> tuple[list, list, str | None]:
@@ -14864,7 +14950,7 @@ class Rerun:
                  f"{'; and from ' + ', '.join(outside) + ' (an API caller' + chr(39) + 's request)' if outside else ''}: "
                  f"its wakers' writes for {up.key} are read from {since} to {up.before} (P20)")
         return self._waker_reading(func, up.key, since, up.before, up.before, readers, wakers, [], caller=(cls, up.key),
-                                   handed=(name, outside))
+                                   handed=(name, outside), stay_from=up.window[0])
 
     def _keeping_exits(self, c: Caller, up: Callers, calls: list[int]) -> dict | None:
         """P100 (the investigator's u26a, MT-throttled-late 1): where the caller *c* is asked by the key alone and no

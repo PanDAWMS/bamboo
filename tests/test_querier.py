@@ -20233,6 +20233,104 @@ def test_p20_a_caller_whose_key_comes_from_a_selections_rows_is_read_by_their_wa
                           "map's ways of it, and from p/pilot_api.py:711 (an API caller's request, not read)"], got
 
 
+def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_is_said_as_a_sum(tmp_path):
+    """P14a (walk w23's A, NJ-merging-late 6): the report row the Adder took came by the pilot's request
+    (pilot_api.py:763) or by the Finisher (finisher.py:118, no request).  The Finisher's way is read by the first
+    function on it that prints -- update_job_output_report prints nothing, its caller Finisher.run at 198 does -- as a
+    waker at that line around the write; no run of it for the key: the way is ruled out, an outside request made the
+    row, and the stay is said as the sum of its times to the request's write and the step after it.  A way whose runs
+    are not read keeps the END as it was; one that ran, too; its asks are kept for a round."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        site = "panda:p/job_standalone_module.py::listJobOutputReport@2401"
+        ins = N(kind="born", owner="p/job_standalone_module.py::insertJobOutputReport", line=2106, value="",
+                subject="Job_Output_Report",
+                routes=[["p/TaskBuffer.py:2482", "p/pilot_api.py:763"], ["p/TaskBuffer.py:2482", "p/finisher.py:118"]])
+        report = N(name=site, owner="p/job_standalone_module.py::listJobOutputReport", anchor=N(line_start=2401),
+                   tables=["Job_Output_Report"], keys=[], wakers=[ins])
+        rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[])
+        rerun._entry_requests = lambda entries, endpoints: ["v1/pilot/update_jobs_bulk" for e in entries if "pilot_api" in e]
+        p = N(machine="aipanda090.cern.ch")
+        at = datetime.datetime(2026, 11, 15, 5, 4, 57, 184000)
+        r = object.__new__(rerun.Rerun)
+        r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
+        r.logs = N(needs_window=True)
+        r._stop_unanswered = lambda missed: None
+        r.data = {"statuslog": {"states": [{"status": "merging", "time": "2026-11-14 05:05:13"},
+                                           {"status": "finished", "time": "2026-11-15 05:05:12", "time_extended": "2026-11-15 05:05:12.903"}]}}
+        r.args, r.rests, r.ends = N(observed="merging"), [], []
+        r.__dict__["_mark_born"] = {("JobSpec", "9"): datetime.datetime(2026, 11, 15, 3, 28, 25)}
+
+        # the Finisher's way read by its runs
+        asked = []
+        state = {"ret": ([], [], None)}
+        def writes(wakers, key, since, until, where, values, quiet=False, why=None):
+            asked.append([[(w.owner, w.line) for w in wakers], key, since, until, quiet, T.text(why)])
+            r.__dict__["_waker_unshown"] = ["clobbered"]
+            return state["ret"]
+        r._waker_writes = writes
+        r._keep_unanswered = lambda missed: r.unanswered.extend(missed)
+        rerun.MR.graph = lambda: N(function_at=lambda rel, line: "p/finisher.py::Finisher.update_job_output_report")
+        rerun.R._prints_of = lambda o, lines: N(statements=[1]) if o.endswith("Finisher.run") else None
+        r._graph = lambda: (None, None, [N(owner="p/finisher.py::Finisher.run",
+                                           calls=[N(to="p/finisher.py::Finisher.update_job_output_report", line=198)]),
+                                         N(owner="p/x.py::other", calls=[N(to="p/y.py::z", line=5)])])
+        r.__dict__["_waker_unshown"] = ["kept"]
+        got = {"none": r._entry_ran("p/finisher.py:118", "9", at)}
+        state["ret"] = ([(at, p, "p/finisher.py::Finisher.run", 198, [])], [], None)
+        got["ran"] = r._entry_ran("p/finisher.py:118", "9", at)
+        state["ret"] = ([], ["an ask"], None)
+        got["asked"] = [r._entry_ran("p/finisher.py:118", "9", at), list(r.unanswered)]
+        state["ret"] = ([], [], "not all read")
+        got["unread"] = r._entry_ran("p/finisher.py:118", "9", at)
+        got["calls"], got["unshown"] = asked[0], r.__dict__["_waker_unshown"]
+
+        # the END
+        r.__dict__["_waker_unshown"] = []
+        r._waker_writes = lambda *a, **k: ([(at, p, ins.owner, 2106, [])], [], None)
+        ran = {"v": False}
+        r._entry_ran = lambda entry, key, when: (ran["v"], ["Finisher.run"])
+        def end():
+            r.ends[:] = []
+            r._waker_reading("process_job_report", "9", "2026-11-15 03:28:25", "2026-11-15 05:05:12", "2026-11-15 05:05:12",
+                             [(report, "")], [ins], [], caller=("JobSpec", "9"), handed=("self.job_id", []),
+                             stay_from="2026-11-14 05:05:13")
+            return [T.text(w) for _, w in r.ends]
+        got["ruled"] = end()
+        ran["v"] = None
+        got["not read"] = end()
+        ran["v"] = True
+        got["it ran"] = end()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # no run of Finisher.run for the key around the write: the way did not write; a run: it did; asks kept, no stop
+    assert got["none"] == [False, ["Finisher.run"]], got
+    assert got["ran"] == [True, ["Finisher.run"]], got
+    assert got["asked"] == [[None, ["Finisher.run"]], ["an ask"]], got
+    assert got["unread"] == [None, ["Finisher.run"]], got
+    assert got["calls"] == [[["p/finisher.py::Finisher.run", 198]], "9", "2026-11-15 04:54:57", "2026-11-15 05:14:57", True,
+                            "around the write at 2026-11-15 05:04:57, for the way in at p/finisher.py:118 (P14a)"], got
+    assert got["unshown"] == ["kept"], got
+    plain = ("process_job_report moved it on 16 s after insertJobOutputReport:2106 wrote a row for it at 2026-11-15 05:04:57 "
+             "on aipanda090{}, for the JobSpec its moving pass ran on (9): process_job_report is handed a JobSpec by the "
+             "rows listJobOutputReport@2401 selects, and ran on this one in the stay only in that pass (U2); no waker wrote "
+             "one for its key earlier in the stay (from 2026-11-15 03:28:25; their logs searched whole on every machine); "
+             "premises: process_job_report's self.job_id comes from the rows listJobOutputReport@2401 selects by the map's "
+             "ways of it")
+    assert got["ruled"] == [plain.format(
+        ", entered by a request to v1/pilot/update_jobs_bulk: the other way(s) in, finisher.py:118 (Finisher.run), ran "
+        "for no such key around the write (their runs read whole: P14a), so an outside request made the row; the stay "
+        "of 23:59:59.903 from 2026-11-14 05:05:13 is 22.4 h to the JobSpec's birth at 2026-11-15 03:28:25 + 97 min to "
+        "the request's write at 2026-11-15 05:04:57 + 16 s to the move: its end is the request's time and the step "
+        "after it, no time a rule reads (P14a)")], got
+    assert got["not read"] == got["it ran"] == [plain.format("")], got
+
+
 def test_a_print_of_a_time_column_closes_its_clock_arms_and_a_key_print_tells_a_pass_reached_the_selection(tmp_path):
     """M3(a)-2: (1) a run of the row printing the time column at the stay's start says no arm wrote it before the
     print, where every arm that may write it in the stay writes the clock -- Watcher.run's lastmod at 78; another value
