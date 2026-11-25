@@ -21166,10 +21166,11 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
                                             late=True, stuck=False, records=["case.json"], log=None, hand="h.json",
                                             patterns="outside", decide="positive", rows="rows.json", asks="",
                                             rows_asks="", out="", result="")
-                q.result, q.hop, q.lines, q.unanswered, q.depth = {}, "S5", [], [], depth
+                q.result, q.hop, q.lines, q.unanswered, q.depth, q.rows_asks = {}, "S5", [], [], depth, {}
                 q.data = {"hops": hops}
                 return q
 
+            RR._identity_attrs = lambda cls: ["JobSpec.PandaID"] if cls == "JobSpec" else []
             A.made[:] = ["the case's walk"]
             laid = [{"question": question("7", "2026-01-01 01:00:00.000002"), "rows": {"statuslog": {"states": hist}},
                      "records": ["hop.json"]},
@@ -21189,8 +21190,12 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
             got["asks shared"] = RR._asks_json([*q.unanswered, ("L2", ask("k1"), "the case's own")], q._hop_asks)
             # no hop laid for the question, and one met a level deep: said as before, nothing walked
             got["walks"] = len(got["walked"])
-            got["none laid"] = case(laid[1:])._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
-            got["deep"] = case(laid, 1)._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")
+            # P123: the case's own question with no hop laid is asked as rows; one level deep it is not
+            none, deep = case(laid[1:]), case(laid, 1)
+            got["none laid"] = [T.text(none._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")),
+                                list(none.rows_asks.values())]
+            got["deep"] = [T.text(deep._note_next("JobSpec.jobStatus", "7", hist, "2026-01-01 01:00:00.000", "S")),
+                           list(deep.rows_asks.values())]
             got["walks after"] = len(got["walked"])
             print(json.dumps(got, default=str))
             """,
@@ -21220,7 +21225,49 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
                                           "since": "2026-01-01 01:00:00.000002"}}}, got
     assert got["asks shared"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "L2", "why": "the case's own"}}, got
     assert got["walks"] == 2 and got["walks after"] == 2, got
-    assert got["none laid"] == "S" and got["deep"] == "S", got
+    question7 = {"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "7",
+                 "since": "2026-01-01 01:00:00.000002"}
+    assert got["none laid"] == ["S; its row and history asked, to read on (P123)", [{
+        "rows": {"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 7}}, "hop": question7}, "step": "S5",
+        "why": "the JobSpec 7 an END goes on to (late JobSpec.jobStatus=running since 2026-01-01 01:00:00.000002): its row "
+               "and history, for the rows of a case of that question, to read on (P123)", "place": "hop"}]], got
+    assert got["deep"] == ["S", []], got
+
+
+def test_p129_a_term_on_rows_the_rows_file_links_none_of_asks_them_by_its_correlation(tmp_path):
+    """P129 (the investigator's u31, HT-scouting-late 3): a selection's term on another class's rows (@3696's NOT
+    EXISTS on the task's datasets) that the rows file links none of asks them as a statement's compare asks them
+    (``ask_linked``): a collection of the inner class by the term's correlation (``via`` the row's column to the inner
+    one, ``where`` the row's value), the row by its identity, place ``linked``; the pairs asked returned.  A row holding
+    no value of the correlated column, or no identity, asks nothing."""
+    out = _ok(_run(tmp_path, """
+        import json
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import hop as HOP
+
+        RR._identity_attrs = lambda cls: {"JediTaskSpec": ["JediTaskSpec.jediTaskID"]}.get(cls, [])
+        values = {"JediTaskSpec.jediTaskID": 53640847}
+        r = object.__new__(RR.Rerun)
+        r.hop, r.rows_asks = "O1", {}
+        r._row_value = lambda subject, q=None: values.get(subject)
+        term = HOP.Term("prepare@3696", "p/tb.py::prepare", "NOT EXISTS",
+                        frozenset({"JediDatasetSpec.jediTaskID", "JediDatasetSpec.status"}),
+                        (("JediDatasetSpec.jediTaskID", "JediTaskSpec.jediTaskID"),), "NOT EXISTS (...)")
+        got = {"asked": r._ask_term_rows(term), "asks": list(r.rows_asks.values())}
+        values.clear()
+        r.rows_asks = {}
+        got["no value"] = [r._ask_term_rows(term), list(r.rows_asks.values())]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == ["JediTaskSpec.jediTaskID -> JediDatasetSpec.jediTaskID"], got
+    assert got["asks"] == [{
+        "rows": {"kind": "collection", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 53640847}}, "attr": None,
+                 "entity": "JediDatasetSpec", "where": {"jediTaskID": 53640847},
+                 "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JediDatasetSpec.jediTaskID"}]},
+        "step": "O1", "why": "prepare@3696's NOT EXISTS term reads JediDatasetSpec's rows by JediTaskSpec.jediTaskID -> "
+                             "JediDatasetSpec.jediTaskID, which the rows file does not link (P129)", "place": "linked"}], got
+    assert got["no value"] == [[], []], got
 
 
 def test_p94_a_time_written_in_the_window_is_asked_what_wrote_it_in_the_same_run(tmp_path):
@@ -23881,6 +23928,9 @@ def test_p25i_a_count_turned_at_the_take_s_printed_count_is_read_on_the_linked_r
                 values=frozenset({"finished", "failed", "cancelled"}))
         r = RR.Rerun.__new__(RR.Rerun)
         r.args = N(observed="scouting", subject="JediTaskSpec.status", key="9")
+        # P123: the next with no hop laid is asked by the job's identity
+        r.rows_asks, r.hop = {}, "H"
+        RR._identity_attrs = lambda cls: ["JobSpec.PandaID"] if cls == "JobSpec" else []
         said = []
         r.say = said.append
         names = r._count_guards(fragment, "t.py::prep", 3741)
@@ -23929,7 +23979,7 @@ def test_p25i_a_count_turned_at_the_take_s_printed_count_is_read_on_the_linked_r
     # P123: the next goes to the counted row whose own stay overlapped the wait longest, with the line on them (P79a)
     assert ("next: why JobSpec 104 held running from 2026-10-29 08:40:00.000 to 2026-10-29 12:44:15.000, its own stay "
             "overlapping the wait longest of the 10 JobSpec row(s) waited on (10 running, by their longest such "
-            "stays)") in got["text"], got
+            "stays); its row and history asked, to read on (P123)") in got["text"], got
     assert got["less"] is False, got
 
 
@@ -26361,6 +26411,13 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
         r = rerun([mine, answer], {"JobSpec": history})
         got["read"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
         got["next"] = [e["question"] for e in r.result.get("next", [])]
+        got["next_asks"] = [a["rows"] for a in r.rows_asks.values() if a["place"] == "hop"]
+        # P123 (u31 W25): a question read at one moment (a stuck window's end) goes on to the stay the row was in then,
+        # as its own history has it -- a late one where a later row holds another value, else a stuck one
+        for name, at in (("moment", "2026-11-14 10:00:00"), ("moment_stuck", "2026-11-14 21:00:00")):
+            r = rerun([mine, answer], {"JobSpec": history})
+            got[name] = [r._producer_reads(N(subject=q.subject, since=t(at), moved=t(at)), "p/js.py::activateJob", {72: None}),
+                         [e["question"] for e in r.result.get("next", [])]]
         r = rerun([mine, answer])
         got["owner_asked"] = r._producer_reads(q, "p/js.py::activateJob", {72: None})
         got["owner_asks"] = [a["rows"] for a in r.rows_asks.values()]
@@ -26404,11 +26461,21 @@ def test_p14_a_mover_keyed_through_another_class_s_rows_asks_whose_field_the_lin
                             "entity": "FileSpec", "where": {"dataset": "D1", "type": "output"},
                             "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}]}], got
     copies = " (of the other JobSpecs' 2 row(s), 1 not holding type 'output': copies)"
+    asked = "; its row and history asked, to read on (P123)"
     assert got["read"] == [f"{came}{copies}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move -- next: why "
                            "JobSpec 9 held running from 2026-11-14 09:00:00.000 to 2026-11-14 20:00:00.000, the longest of its "
-                           "JobSpec.jobStatus stays in that span (P14)"], got
-    assert got["next"] == [{"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
-                            "since": "2026-11-14 09:00:00.000000"}], got
+                           f"JobSpec.jobStatus stays in that span{asked} (P14)"], got
+    running = {"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "9",
+               "since": "2026-11-14 09:00:00.000000"}
+    assert got["next"] == [running], got
+    assert got["next_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}, "hop": running}], got
+    assert got["moment"] == [[f"{came}{copies}: it is JobSpec 9's, which held running from 2026-11-14 09:00:00.000 at the move -- "
+                              "next: why JobSpec 9 held running from 2026-11-14 09:00:00.000 to 2026-11-14 20:00:00.000, the "
+                              f"stay it was in at 2026-11-14 10:00:00{asked} (P14)"], [running]], got
+    assert got["moment_stuck"] == [[f"{came}{copies}: it is JobSpec 9's, which held failed from 2026-11-14 20:00:00.000 at the move "
+                                    "-- next: why JobSpec 9 has not left failed since 2026-11-14 20:00:00.000, its "
+                                    f"JobSpec.jobStatus{asked} (P14)"],
+                                   [{"kind": "stuck", "subject": "JobSpec.jobStatus", "observed": "failed", "key": "9"}]], got
     assert got["owner_asked"] == [f"{came}{copies}: it is JobSpec 9's; its row and history asked (P14)"], got
     assert got["owner_asks"] == [{"kind": "row", "row": {"entity": "JobSpec", "key": {"PandaID": 9}}}], got
     assert got["own"] == [f"{came}: of the 1 FileSpec row(s) holding it, none is another JobSpec's holding type 'output'"], got

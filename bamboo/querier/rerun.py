@@ -11203,7 +11203,10 @@ class Rerun:
             same = entry
         hop = None if self.depth else self._hop_entry(question)
         if hop is None:
-            return said
+            # P123: a question the case's own walk goes on to with no hop laid is asked as rows, to read on
+            if self.depth or not self._ask_next_rows(question):
+                return said
+            return T.Said("h-next-asked", {"next": said})
         read = self.__dict__.setdefault("_hops_read", {})
         at = json.dumps(question, sort_keys=True)
         if at not in read:
@@ -11214,6 +11217,50 @@ class Rerun:
         """P79b: the rows file's ``hops`` entry the harness laid for *question* (a ``next`` entry's), or None."""
         hops = getattr(self, "data", None) or {}
         return next((h for h in hops.get("hops") or [] if h.get("question") == question), None)
+
+    def _ask_term_rows(self, term: HOP.Term) -> list[str]:
+        """P129 (the investigator's u31, HT-scouting-late 3: @3696's NOT EXISTS term on the task's datasets, its jobs'
+        terms beside it): a selection's term on rows of another class, joined to the row by its correlation, that the
+        rows file links none of -- asked as :meth:`ask_linked` asks a statement's: the inner class's rows by the term's
+        correlation (``via`` the row's column to the inner one, ``where`` the row's values), the row by its identity;
+        the harness lays them in ``linked``, with their history where it keeps one.  Place ``linked``: no step stops
+        for it.  The pairs asked, as said; none where the row holds no value of a correlated column."""
+        asked: list[str] = []
+        by_cls: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for inner, outer in term.correlation:
+            by_cls.setdefault((inner.partition(".")[0], outer.partition(".")[0]), []).append((outer, inner))
+        for (lacked, cls), pairs in sorted(by_cls.items()):
+            by = {to.partition(".")[2]: self._row_value(frm) for frm, to in pairs}
+            key = {n: v for n in (x.partition(".")[2] for x in _identity_attrs(cls))
+                   if (v := self._row_value(f"{cls}.{n}")) is not None}
+            if None in by.values() or not key:
+                continue
+            via = [f"{frm} -> {to}" for frm, to in pairs]
+            self.ask_rows({"kind": "collection", "row": {"entity": cls, "key": key}, "attr": None, "entity": lacked,
+                           "where": by, "via": [{"from": frm, "to": to} for frm, to in pairs]},
+                          f"{term.where}'s {term.polarity} term reads {lacked}'s rows by {', '.join(via)}, which the rows "
+                          "file does not link (P129)", "linked")
+            asked += via
+        return asked
+
+    def _ask_next_rows(self, question: dict) -> bool:
+        """P123 (the investigator's u30 / u31: MT-scouting-late 3, MT-scouting-stuck 4, HT-running-late 3,
+        MT-aborting-late 4, MJ-defined-stuck 4 go on to a job's stay and stop there): a next question (:meth:`_note_next`'s)
+        the rows file lays no hop for is asked as rows -- the row of the question's object by its identity column, with
+        its history, as P14's ``row`` ask, and the question it is for (``hop``), which the harness lays as that question's
+        hop (``hops``: the rows of a case of it, its records) for P79b to read on.  Place ``hop``: no step stops for it.
+        False where the class has no one identity column (nothing asked)."""
+        cls = question["subject"].partition(".")[0]
+        ident = [a.partition(".")[2] for a in _identity_attrs(cls)]
+        if len(ident) != 1:
+            return False
+        key = str(question["key"])
+        self.ask_rows({"kind": "row", "row": {"entity": cls, "key": {ident[0]: int(key) if key.isdigit() else key}},
+                       "hop": question},
+                      f"the {cls} {key} an END goes on to ({question['kind']} {question['subject']}={question['observed']}"
+                      f"{' since ' + question['since'] if question.get('since') else ''}): its row and history, for the "
+                      "rows of a case of that question, to read on (P123)", "hop")
+        return True
 
     def _read_on(self, question: dict, hop: dict, label: str = "read on", part: str = "P79b") -> tuple[dict, T.Said]:
         """P79b (walk w22, the investigator's u28 P79: the hop is read when the case's output says the waited row's own
@@ -11591,8 +11638,10 @@ class Rerun:
             entries = [e for e in linked if str((e.get("via") or {}).get("from", "")) in outers
                        and str(self._row_value(str(e["via"]["from"]))) in {str(a) for a in e.get("asked") or []}]
             if not entries:
+                asked = self._ask_term_rows(term)
                 self.say(f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links no rows of the row "
-                         f"by {', '.join(sorted(outers))}: not read")
+                         f"by {', '.join(sorted(outers))}: not read"
+                         + (f"; its rows asked by {', '.join(asked)} (P129)" if asked else ""))
             for cls in sorted({str(e.get("class", "")) for e in entries}):
                 hist = PT.history_of_class(cls)
                 log = statuslogs.get(cls) or {}
@@ -14816,6 +14865,19 @@ class Rerun:
             said = (T.Said("h-next-late", {"status": hist.subject, "cls": owner_cls, "key": other, "held": stay[0], "since": stay[1],
                                            "until": stay[2], "site": _stay_site_said(states, stay[1]), "made": ""})
                     if stay else T.Said("h-next-none", {"cls": owner_cls, "key": other}))
+            # P123 (the investigator's u31 W25, MJ-defined-stuck 4): a question read at one moment (a stuck window's
+            # end: since is the moved) has no span to take the longest stay over -- the stay the row was in at that
+            # moment is where it goes on, as its own history has it (the build job activated from 08:37:23 to
+            # 17:13:17); a stuck one where no later row holds another value
+            at_moment = HOP.next_question(states, now[1]) if stay is None and q.since >= q.moved else None
+            if at_moment is not None:
+                value, began, ended = at_moment
+                said = (T.Said("h-next-held", {"cls": owner_cls, "key": other, "held": value, "since": began[:23],
+                                               "until": ended[:23], "site": _stay_site_said(states, began[:23]),
+                                               "at": f"{q.moved:%Y-%m-%d %H:%M:%S}"})
+                        if ended else T.Said("h-next-stuck", {"status": hist.subject, "cls": owner_cls, "key": other,
+                                                              "value": value, "since": began[:23]}))
+                stay = (value, began[:23], ended[:23] if ended else "")
             if stay:
                 said = self._note_next(hist.subject, other, states, stay[1], said)
             out.append(f"{head}: it is {owner_cls} {other}'s, which held {now[0]} from {now[1]} at the move -- next: "

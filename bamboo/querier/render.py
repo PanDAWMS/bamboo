@@ -802,6 +802,10 @@ TEMPLATES: dict[str, str] = {
     "h-next-waited-stuck": ("why {cls} {key}{made} has not left {held} since {since}{site}, its own stay overlapping the "
                             "wait longest of the {n} {cls} row(s) waited on ({values:join=, }, {how}){last}"),
     "h-next-stuck": "why {cls} {key} has not left {value} since {since}, its {status}",
+    # P123: the stay a row was in at the one moment a stuck question reads (rerun.Rerun's P14 producer)
+    "h-next-held": "why {cls} {key} held {held} from {since} to {until}{site}, the stay it was in at {at}",
+    # P123: a next question with no hop laid, its rows asked (rerun.Rerun._ask_next_rows)
+    "h-next-asked": "{next}; its row and history asked, to read on (P123)",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)
     "h-next-read": "{next} -- read on: {read}",

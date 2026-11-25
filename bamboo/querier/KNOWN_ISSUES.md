@@ -1289,6 +1289,29 @@ MT-scouting-stuck's stop and MT-scouting-late's END move, their next alone.  MT-
 running since 09:20:07 (8 merging, 2 running, as they stood at the window's end), where it went to a merging job since
 11:35:30; MT-scouting-late's to the scout activated longest, 08:33:33 to 12:07:13 (8 activated, 2 running), where it
 went to the job that brought the count to 5.  No other line moves (P79d alone, tree-QP79D: MT-scouting-stuck alone).
+*Changed (P123's first half, with P129, 2026-11-25, the investigator's u30 / u31 P123, W25 and P129, delegated design):*
+an END's next question with no hop laid now leaves a rows ask beside result.json's `next` (`Rerun._ask_next_rows`): the
+row of the question's object by its identity column, with its history, as P14's `row` ask, and the question it is for
+(`hop`), place `hop` (no step stops for it), which the harness can lay as that question's hop for P79b to read on; the
+next is said with "its row and history asked, to read on (P123)" (`h-next-asked`).  Only in the case's own walk: a hop
+read one level deep keeps its next as before.  P14's producer reading (`_producer_owners`) went on to the longest stay
+of the producer's row over the question's span, and a question read at one moment (a stuck window's end, its *since* the
+moved) has no span: MJ-defined-stuck's build job, activated from 08:37:23 through the window's end, was said as "its
+history holds no row" and kept no next (u31 W25: the hand's terminal reading was wrong, the job waited on is the build
+job).  Now such a question goes on to the stay the row was in at that moment, as its own history has it
+(`hop.next_question`): a late one to the first later row holding another value (`h-next-held`, "the stay it was in at
+..."), else a stuck one.  P129: O1's term on another class's rows (@3696's NOT EXISTS on the task's datasets) that the
+rows file links none of, which said "not read" and asked nothing, asks them as a statement's compare does
+(`ask_linked`'s collection): the inner class's rows by the term's correlation (`via` the row's column to the inner one),
+the row by its identity, place `linked` (`Rerun._ask_term_rows`), the line saying the pairs asked.  Measured (x65,
+tree-QP123B against 50dbb72's runs, qe against qd, 72 runs, rc 0): eight cases move, no verdict. The next of
+MT-scouting-late, MT-scouting-stuck (two), HT-running-late, MT-aborting-late and NJ-defined-late is said asked, each
+leaving one rows ask of place hop; MJ-defined-stuck's and NJ-defined-stuck's producer next goes from "its history holds
+no row" to the build job's stay it was in at the window's end (activated 08:37:23 to 17:13:17, and 22:00:15 to 10:35:24
+the next day), asked; HT-scouting-late's @3696 term names its rows asked (the ask L2's compare already left,
+JediTaskSpec.jediTaskID -> JediDatasetSpec.jediTaskID, so its rows asks stay one). NJ-defined-late's next is a stay at
+finished (its build job's, finished four days before the job was made), as before: its ask is one the harness may
+decline. No other line moves.
 *Changed (P79's fourth step, 2026-11-22, the investigator's u3 MT-finishing-late 5):* S3 stopped on "the same guards
 against the arms in every pass" where one pass of many showed no way: runImpl's pass 82 printed 'start for finish'
 and 'executing finish' at one millisecond and nothing more of the key's, while the other 91 left by 218 (soft finish,
