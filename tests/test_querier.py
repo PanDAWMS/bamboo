@@ -18,6 +18,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 MODULES = [
     "asked", "attr_time", "callers", "census_p", "changed", "evaluate", "false_guard", "handlers", "held", "heldcol", "mapdump", "outbound", "parts",
@@ -125,6 +127,23 @@ def test_the_header_names_the_dump_installed_not_the_one_asked_for(tmp_path):
     # a driver's install and the entry's are one install
     assert once == twice == f"dump {dump} (sha256 {hashlib.sha256(dump.read_bytes()).hexdigest()[:16]})"
     assert "installed already" in refused
+
+
+def test_a_dump_of_the_maps_puts_form_installs_and_its_pin_is_checked(tmp_path):
+    # the map's BR-1 (c4bd2da) writes a dump as {"dump_format": 2, "fragment": {records}, "puts": {id: value}}: the
+    # pin it was built on is the fragment's derived_from, read after the model has put the values back
+    out = _ok(_run(tmp_path, "from bamboo.codemap import models; print(getattr(models, 'DUMP_FORMAT_PUTS', ''))"))
+    if not out.strip():
+        pytest.skip("this tree's map reads no dump_format 2 (before BR-1): run the file in a tree of the map's tip")
+    records = {"map_id": "panda", "derived_from": f"source-root:{_corpus(tmp_path)}"}
+    dump, other = tmp_path / "map.json", tmp_path / "other.json"
+    dump.write_text(json.dumps({"dump_format": int(out), "fragment": records, "puts": {}}))
+    other.write_text(json.dumps({"dump_format": int(out), "fragment": records | {"derived_from": f"source-root:{tmp_path}"}, "puts": {}}))
+    script = "from bamboo.querier import mapdump; mapdump.install_from_env(); print(mapdump.described())"
+    assert _ok(_run(tmp_path, script, MAP_DUMP=str(dump))).strip().startswith(f"dump {dump} (sha256 ")
+    refused = _run(tmp_path, script, MAP_DUMP=str(other))
+    assert refused.returncode != 0
+    assert f"was built on {tmp_path}, the run reads PANDA_PIN" in refused.stderr
 
 
 def test_no_dump_no_map(tmp_path):

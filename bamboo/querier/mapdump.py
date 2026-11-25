@@ -37,15 +37,16 @@ def install(path: str) -> None:
     from bamboo.codemap.models import MapFragment
 
     data = Path(path).read_bytes()
-    raw = json.loads(data)
+    # Read through MapFragment, as the map's store.load_dump reads a dump: one of the map's BR-1 form (dump_format 2)
+    # holds its records under "fragment" and their values in "puts", which the model puts back.
+    fragment = MapFragment.model_validate(json.loads(data))
     # The dump must be the map of the corpus the run reads: check_blobs compares only the files an answer names, and a
     # file no answer names still moves what the map says through placement (a map built on one pin passed it whole on a pin that
     # differs in one file).
-    built_on = raw.get("derived_from", "").removeprefix("source-root:")
+    built_on = fragment.derived_from.removeprefix("source-root:")
     pin = os.environ.get("PANDA_PIN", "")
     if not built_on or not pin or Path(built_on).resolve() != Path(pin).resolve():
         raise RuntimeError(f"the map dump {path} was built on {built_on or '(no derived_from)'}, the run reads PANDA_PIN={pin or '(unset)'}")
-    fragment = MapFragment.model_validate(raw)
     _INSTALLED["path"] = path
     _INSTALLED["sha256"] = hashlib.sha256(data).hexdigest()
     _FRAGMENT[:] = [fragment]
