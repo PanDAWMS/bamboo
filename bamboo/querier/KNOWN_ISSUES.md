@@ -305,6 +305,24 @@ undecided, though it only reads (closure 20, nothing open); the writer on that w
 of its own there.  copyArchive's main reaches 8 writers and stays.  A mover whose def is not found in the corpus is
 kept, as S1 keeps one.
 
+*Changed (P26a, 2026-11-25, the investigator's u3 / u29 MJ-assigned-stuck 1; walk w5's W5-d):* a mover with no arm of
+its own may hand the row on from a loop that drops its element before what the loop hands on: datasetManager's main,
+whose ActivatorWithRuleThr.run appends a job to the list it hands activateJobs only past 966's `continue`, after
+printing `{} skip since {}:{} is missing with rule`.  The map names such drops (`LoopCutNode`: the loop, the message, the
+conditions it is printed under, the logs), which the querier did not read.  Before S2's stop here, the mover's logs are
+asked by the key over the window as S2 asks them (`Rerun._loop_cut_turns`); records holding a cut's message to its end
+(each `{}` any text: ActivatorThr's `... is missing` does not take `... is missing with rule`) of a function the mover
+holds -- itself, or one defined in it -- are the row's turns dropped there: said, with the cut's conditions, and the
+branch stops there (P26).  A message whose longest fixed text is under LOOP_CUT_TEXT characters is not read.  That the
+conditions held is the map's reading of the code; the message does not say which of them did (W5-d: the same print where
+Rucio could not be asked).  Measured on x65 with rr8's records, against 612f397 on the same records (40 s, 17 d and the
+side sets): four stuck cases whose S2 stopped here now stop on the cut -- MJ-assigned-stuck and NJ-assigned-stuck,
+ActivatorWithRuleThr.run's loop at 931 dropping the job at 966 5 and 6 times in the window (09:35 to 13:45 on 10-29 for
+MJ-assigned-stuck: the hand's step 1), and MT-ready-stuck and NT-ready-stuck, getTasksToBeProcessed_JEDI's loop at 3295
+/ 3297 dropping the task at 3327 / 3329 (`skipping no pmerge or jumbo ...`) 32 and 64 times.  The first measure read none
+of datasetManager's records: a message that begins with a hole has it read off as the record's mark (the PandaID), so a
+record is matched with its mark before it too.  No other case moves.
+
 ### K27. A value computed from a statement's rows in Python is read as the rows
 
 S1 takes no mover from a statement the map says aggregates (`ReadSiteNode.result`), but that fact is the SQL's own.
@@ -1512,6 +1530,19 @@ measure and taken out).  Why that pass made no jobs
 callers go: they (JobGenerator.py:763, 794, 824, 862, 920, 1855) write the column again only by runImpl:942,
 runImpl:947, whose row preconditions take status in [pending, preprocessing, ready, running, scouting, topreprocess],
 not toabort (P81)"; no other run of the 57 and qo1's says it.
+
+*Changed (P81b, 2026-11-25, the same walk; P81's half):* the pass that made such a write is now asked for.  A caller
+whose run makes a mark anew each turn of a loop, the mark holding the row's key (the map's `RunStart.per_turn_of` and
+the key's `columns`: JobGenerator's runImpl, `<jediTaskID={} datasetID={}>` at 622 for each turn of 613), is asked by
+those marks on the write's machine from SLACK before the write to SLACK after (`Rerun._stood_passes`,
+`Timeline.stood_pass`).  Unanswered, the asks are kept for a records round and the timeline says so.  Answered, the
+caller's last turn begun by the write's moment is the pass, said with what its prints settle of the caller's guard names
+(P52's reading, the map's `GuardFrom.at_prints`: goForward, True at 632 and False at seven places), or that they settle
+none; no turn begun: said, with whether the window was searched whole.  The pass's env is the row's alone (`base_env`),
+not the values its own prints give, so a place whose tests read those values is not shown run.  Measured as P26a:
+NT-toabort-late and NT-throttled-late gain one ask each, panda-JobGenerator.log on the write's machine from 10 min
+before the write to 10 min after, by runImpl's turn marks (calling at 763, 794, 824, 862 and 920); the records hold no
+such log yet.  No other case has a stood write.
 
 ### K79. A write a print reached is read as run where the statuslog shows its statement's status, and as none of the row's where its key's selection takes other states
 

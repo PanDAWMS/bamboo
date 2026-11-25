@@ -1632,7 +1632,8 @@ def _timeline_said(subject: str, tl: TL.Timeline) -> T.Said:
                                     "stood": [T.Said("timeline-stood", {
                                         "at": f"{at:%H:%M:%S.%f}"[:12], "arm": arm, "callers": list(callers),
                                         "rewrites": list(rewrites), "status": status, "takes": list(takes),
-                                        "observed": observed}) for at, arm, callers, rewrites, takes, status, observed in tl.stood]})
+                                        "observed": observed}) for at, arm, callers, rewrites, takes, status, observed in tl.stood],
+                                    "stood_pass": list(tl.stood_pass)})
 
 
 def _held_before_said(subject: str, observed: str, found: SV.Before, start: str) -> T.Said:
@@ -10682,11 +10683,62 @@ class Rerun:
         R.check_blobs(writers, f"the map's writers of {subject}")
         return on_rows(writers)
 
+    #: P26: the shortest fixed text a loop cut's message holds for its records to be read by it
+    LOOP_CUT_TEXT = 6
+
+    def _loop_cut_turns(self, q: Passes) -> T.Said | None:
+        """P26 (the investigator's u3 / u29 MJ-assigned-stuck 1; walk w5's W5-d): a mover with no arm of its own (K14)
+        may hand the row on from a loop that drops its element before what the loop hands on -- datasetManager's
+        ActivatorWithRuleThr.run, in main, appends a job to actJobs for activateJobs only past 966's ``continue``, where
+        it printed ``{} skip since {}:{} is missing with rule``.  The map names such drops (``LoopCutNode``: the loop,
+        the message, the conditions it is printed under, the logs).  The mover's logs are asked by the row's key over
+        the window, as S2 asks them; the records holding a cut's message to its end (each ``{}`` any text) of a function
+        the mover holds (itself, or one defined in it) are the row's turns dropped there: said, with the map's
+        conditions, and the branch stops there (P26).  None where the map names no such cut, or no record holds one.
+        That the cut's conditions are the input's state is the map's reading of the code: the message does not say which
+        of them held."""
+        fragment = mapdump.fragment()
+        rel, func = q.owner.split("::", 1)
+        here = rel.rpartition(":")[2]
+        cuts = []
+        for lc in getattr(fragment, "loop_cuts", None) or []:
+            o_rel, _, o_func = str(getattr(lc, "owner", "")).partition("::")
+            parts = str(getattr(lc, "message", "")).split("{}")
+            if (o_rel.rpartition(":")[2] != here or not (o_func == func or o_func.startswith(func + "."))
+                    or not set(getattr(lc, "log_files", None) or []) & set(q.logs)
+                    or max((len(p.strip()) for p in parts), default=0) < self.LOOP_CUT_TEXT):
+                continue
+            cuts.append((lc, re.compile("(.*?)".join(re.escape(p) for p in parts) + r"\s*$", re.S)))
+        if not cuts:
+            return None
+        runs = self.runs(q.key, q.logs, q.asking, q.owners)
+        start, end = (str(t)[:19] for t in cast("tuple[str, str]", q.asking.window))
+        said = []
+        for lc, pattern in sorted(cuts, key=lambda c: (str(c[0].owner), int(getattr(c[0], "order", 0) or 0))):
+            # a message that begins with a hole may have it read off as the record's mark (datasetManager's PandaID)
+            stamps = sorted({rec.stamp for name in sorted(set(lc.log_files) & set(q.logs)) for run in runs.get(name, [])
+                             for rec in run.records if start <= rec.stamp[:19] <= end
+                             and (pattern.search(rec.message)
+                                  or (getattr(rec, "token", "") and pattern.search(f"{rec.token} {rec.message}")))})
+            if not stamps:
+                continue
+            anchor = getattr(lc, "anchor", None)
+            said.append(T.Said("loop-cut-turns", {
+                "owner": str(lc.owner).partition("::")[2], "loop": lc.loop_line,
+                "line": getattr(anchor, "line_start", None) or "?", "message": lc.message, "n": len(stamps),
+                "first": stamps[0][:23], "last": stamps[-1][:23], "conditions": list(lc.conditions or [])}))
+        if not said:
+            return None
+        start_, end_ = cast("tuple[str, str]", q.asking.window)
+        return T.Said("the-row-s-turns-cut", {"mover": func, "cuts": said, "start": start_, "end": end_})
+
     # ------------------------------------------------------------ Passes: which way each pass went
     def passes(self, q: Passes):
         self.start("S2", "which way each pass went")
         rel, func = q.owner.split("::", 1)
         # the arms S2 and S3 judge are the mover's own; a mover that writes through what it calls has none here
+        if not q.arms and (cut := self._loop_cut_turns(q)) is not None:
+            self.need(cut, False, "P26")
         self.need(T.Said("an-arm-of-s-own-that-writes", {"func": func}), q.arms)
         fn = R.function(rel, func, [a.line for a in q.arms])
         runs = self.runs(q.key, q.logs, q.asking, q.owners)
@@ -20650,6 +20702,93 @@ class Rerun:
                                 tuple(sorted(takes)), attr, q.observed))
         return out
 
+    def _stood_passes(self, subject: str, q: Missed, stood: tuple, writes: list) -> list[T.Said]:
+        """P81b (walk w20, the investigator's u1 / u29 NT-toabort-late 10; qk-design.md, P81's half): for each write
+        that stood as far as its callers go (:meth:`_stood_by_callers`), the caller's pass that made it.  A caller whose
+        run makes a mark anew each turn of a loop, the mark holding the row's key (the map's ``RunStart.per_turn_of``,
+        the key's ``columns``) -- JobGenerator's runImpl, ``<jediTaskID={} datasetID={}>`` at 622 for each turn of 613
+        -- is asked by those marks on the write's machine from SLACK before the write to SLACK after.  Its last turn
+        begun by the write's moment is the pass: said, with what its prints settle of the caller's guard names (P52's
+        reading, the map's ``GuardFrom.at_prints``: JobGenerator's goForward, True at 632 and False at seven places), or
+        that they settle none.  Unanswered: the asks kept for a records round.  A caller with no such run is passed
+        over (its passes are not cut by turn)."""
+        if not stood:
+            return []
+        juncs = self._subject_writers(subject)
+        by_name = {SV._name(j.owner, b.line): j for j in juncs for b in j.branches}
+        key_cols = self._key_columns(q.subject, self.args.key)
+
+        def holds(k: Any) -> bool:
+            return bool(set(getattr(k, "columns", None) or []) & key_cols)
+
+        out: list[T.Said] = []
+        for at, arm, *_ in stood:
+            w = next((x for x in writes if x.at == at and arm in x.arms and x.how == TL.RAN and x.machine), None)
+            j = by_name.get(arm)
+            if w is None or j is None:
+                continue
+            # the callers, each with every line it calls the write's function at (JobGenerator's runImpl: 763 .. 920)
+            calls: dict[str, tuple[str, list[int]]] = {}
+            for entry in j.called_from or []:
+                m = next(iter(re.findall(r"([\w./-]+\.py):(\d+)", str(entry))), None)
+                if m is None:
+                    continue
+                node = R.def_holding(m[0], int(m[1]))
+                if node is not None:
+                    held = calls.setdefault(R.owner_of(m[0], node), (m[0], []))
+                    if int(m[1]) not in held[1]:
+                        held[1].append(int(m[1]))
+            for owner, (rel, lines) in calls.items():
+                lines = sorted(lines)
+                line = lines[0]
+                prints = R._prints_of(owner, lines)
+                if not any(getattr(r, "per_turn_of", 0) and any(holds(k) for k in r.key or [])
+                           for r in getattr(prints, "runs", None) or []):
+                    continue
+                files = self.files_of(owner, sorted({f for st in prints.statements for f in st.log_files}), lines)
+                names = self.logs.names(files)
+                if not names:
+                    continue
+                caller = owner.partition("::")[2]
+                start, end = f"{at - W.SLACK:%Y-%m-%d %H:%M:%S}", f"{at + W.SLACK:%Y-%m-%d %H:%M:%S}"
+                head = {"at": f"{at:%H:%M:%S.%f}"[:12], "caller": caller, "lines": lines,
+                        "machine": w.machine.split(".")[0]}
+                asking = W.Asking((start, end), w.machine, T.Said("for-the-stood-write-s-pass", {**head, "start": start,
+                                                                                                "end": end}),
+                                  tuple(marks_holding(owner, line, holds, self.args.key)) or (self.args.key,))
+                runs, missed, holes = self._ask(self.args.key, names, asking)
+                if missed:
+                    self._keep_unanswered(missed)
+                    out.append(T.Said("timeline-stood-pass-asked", {**head, "start": start, "end": end,
+                                                                    "n": len(missed)}))
+                    continue
+                try:
+                    fn = R.function(rel, caller, lines)
+                except (LookupError, ValueError, SyntaxError):
+                    continue
+                moment = f"{at:%Y-%m-%d %H:%M:%S,%f}"[:23]
+                begun = sorted((p for n in names for r in runs.get(n, []) for p in passes_of(fn, r, self.mode)[0]
+                                if p.first[:23] <= moment), key=lambda p: p.first)
+                if not begun:
+                    out.append(T.Said("timeline-stood-pass-none", {**head, "start": start, "holes": T.Said(
+                        "route-key-not-searched-whole") if holes else ""}))
+                    continue
+                p = begun[-1]
+                env = self.base_env(at=p.first[:19])
+                lo, hi = fn.node.lineno, fn.node.end_lineno or fn.node.lineno
+                settled: dict[str, str] = {}
+                for g in guard_froms(owner):
+                    if g.name in settled:
+                        continue
+                    got = self._constant_by_turn_prints(fn, p, g, rel, lo, hi, {}, env)
+                    if got is not None:
+                        settled[g.name] = f"{g.name} = {got[0]!r} ({got[1]})"
+                out.append(T.Said("timeline-stood-pass", {
+                    **head, "first": p.first[:23], "last": p.last[:23],
+                    "settled": T.Said("timeline-stood-pass-settles", {"names": list(settled.values())}) if settled
+                    else T.Said("timeline-stood-pass-settles-none")}))
+        return out
+
     def _prior_status(self, q: Missed) -> str | None:
         """P1: the status the row's history holds just before the row that began the stay (the last state before it in
         time, its own value another than the stay's); None where the history holds none before it."""
@@ -20903,7 +21042,8 @@ class Rerun:
                          begun_off_prior=tuple(before.off_prior), prior=self._prior_status(q) or "",
                          begun_landed=tuple(getattr(before, "landed", ()) or ()),
                          begun_off_rows=tuple(off_rows),
-                         stood=tuple(self._stood_by_callers(subject, q, writes)))
+                         stood=(stood := tuple(self._stood_by_callers(subject, q, writes))),
+                         stood_pass=tuple(self._stood_passes(subject, q, stood, writes)))
         cache[ckey] = tl
 
         def said(lo: datetime.datetime, hi: datetime.datetime) -> str | None:

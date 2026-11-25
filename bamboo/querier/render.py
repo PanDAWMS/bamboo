@@ -864,6 +864,12 @@ TEMPLATES: dict[str, str] = {
     "a-writer-of-in-the-map": "a writer of {subject} in the map",
     "a-writer-of-in-the-map-to": "a writer of {subject} in the map, to say when it took {value!r}",
     "an-arm-of-s-own-that-writes": "an arm of {func}'s own that writes another value (S2 reads no arm of what it calls: KNOWN_ISSUES.md K14)",
+    # P26: a mover with no arm of its own, whose loop dropped the row's turns before what it hands on
+    "the-row-s-turns-cut": ("{mover} has no arm of its own that writes (KNOWN_ISSUES.md K14), but from {start} to {end} "
+                            "its records of the key show the row's turns dropped by a loop before what the loop hands "
+                            "on: {cuts:join=; } (P26)"),
+    "loop-cut-turns": ("{owner}'s loop at {loop} left the row's turn at {line}, printing {message!r}, {n} time(s) from "
+                       "{first} to {last} (the map's loop cut, under: {conditions:join=; })"),
     "an-arm-of-that-writes-another-value": "an arm of {func} that writes another value than {q_observed!r}",
     "an-arm-that-could-have-written-each": "an arm that could have written {subject}={value!r}: each of the {n_entries} left is excluded ({items:join=; }; KNOWN_ISSUES.md K38)",
     "an-input-the-two-sides-part-on": "an input the two sides part on, ending in a stop",
@@ -1206,9 +1212,20 @@ TEMPLATES: dict[str, str] = {
     "for-a-turn-s-prints": "for {func}'s prints {prints} in the turn of its print at {line}, by its hole {hole}",
     # P50: every pass's exit read off the test holding it, on what the pass printed before it
     "left-by-an-exit-on-the-values-read": "every pass ({n}) of {fn_name} left by {exits:join=, }, its test {tests:join=; } on the values it printed before it, and each exit keeps a pass from the arms {arms:join=, } (the map's ExitKeeps): no arm was come to; why those values were what they were is not read here",
-    "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}{stood:join=}",
+    "timeline-read": "{subject} over the stay ({start} .. {end}) and the {slack} min before it, from the records: {writes}{rowvalue}{confirmed}{witnessed}{tied}{notrun}{absent}{opens}{quiet:join=}{begun:join=}{stood:join=}{stood_pass:join=}",
     # P81: a write its callers' own later writes of the column cannot undo, the row holding the stay's value
     "timeline-stood": "; the write at {at} by {arm} stood as far as its callers go: they ({callers:join=, }) write the column again only by {rewrites:join=, }, whose row preconditions take {status} in [{takes:join=, }], not {observed} (P81)",
+    # P81b: the pass of a caller that made a stood write, its turn on the row on the write's machine
+    "timeline-stood-pass": ("; the write at {at}'s pass of {caller} (calling at {lines}), its turn on the row on {machine} "
+                            "from {first} to {last}: {settled}"),
+    "timeline-stood-pass-settles": "its prints settle {names:join=; } (P81)",
+    "timeline-stood-pass-settles-none": "its prints settle none of its guard names the map reads back to literals (P81)",
+    "timeline-stood-pass-asked": ("; the write at {at}'s pass of {caller} (calling at {lines}): its turns on the row "
+                                  "asked on {machine} from {start} to {end} ({n} ask(s) kept for a records round) (P81)"),
+    "timeline-stood-pass-none": ("; the write at {at}'s pass of {caller} (calling at {lines}): no turn of it on the row "
+                                 "begun on {machine} from {start} to the write{holes} (P81)"),
+    "for-the-stood-write-s-pass": ("for the turns of {caller} (calling at {lines}) on the row on {machine}, from {start} to "
+                                   "{end}, around the write at {at} (P81)"),
     # K-2 (a): a reached write read as run, its statement's status value the statuslog shows then
     "timeline-confirmed": "; read as run, the statuslog showing their statement's own status value then: {writes:join=; }",
     "timeline-confirmed-write": "{at} by {arm} ({by} writes {value} {statement}; the statuslog's row at {then})",
