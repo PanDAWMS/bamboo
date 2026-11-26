@@ -176,6 +176,7 @@ from bamboo.querier.records import (
 from bamboo.querier.which_ran import (
     Candidate,
     Moment,
+    TurnSeen,
     Verdict,
     _loops_holding,
     _target_names,
@@ -8788,7 +8789,7 @@ class Rerun:
             question_run=question, env=env, called_at=self._called_at, keeps=self._keeps(subject), key=key,
         )
         self.say(j.report(question))
-        self._turn_lists(j, subject)
+        self._turn_lists(j, subject, state)
         self._dropped_by_guard = self._dropped_by_guard | self._guard_dropped(j.verdicts)
         out = []
         for v in j.verdicts:
@@ -9131,7 +9132,7 @@ class Rerun:
                                     "outcome": outcome})))
         return out
 
-    def _turn_lists(self, j, subject: str) -> None:
+    def _turn_lists(self, j, subject: str, row: dict | None = None) -> None:
         """P82's rest (u1 NT-registered-late 4, walk W4-b; u33; out/gm/qk-design.md, P82's rest, delegated design): for
         each turn H2 said (``Judgement.turns``) -- a run of another function's mark read as a turn of the candidate's
         loop for the key (``which_ran.turn_of``) -- when the candidate's pass read the list the turn came from.  The
@@ -9148,25 +9149,43 @@ class Rerun:
         select refuses is said so.  An ask no record answers is kept.  Turns of one candidate in one log on one
         machine in one second are read once, from the first, the others named.  A turn inside the run H2 chose the
         mover by is that run's call (P137, :meth:`_turn_in_chosen`), said so and not read further: NT-registered-late's
-        03:25:25,272, inside TaskRefiner's run (u35)."""
+        03:25:25,272, inside TaskRefiner's run (u35).
+
+        P136 (u35 NT-registered-late 4, walk W4-b, P116's form): the pass that moved the row (:meth:`_moving_turn`,
+        the run H2 chose the mover by) is read the same way, said as the moving pass; where its list's time is read,
+        the statuslog rows written after it and before the move (*row*, the row H2 read) are said -- reactivate's pass
+        on 088 read its list in the pending stay from 02:42:10, and the row was written registered at 03:03:28 and
+        pending at 03:06:37.916 before its write at .930.  Only where a row was written between the start of the stay
+        its select takes and the move: else a list read in that stay held the row as the move found it (MT-scouting-
+        late's prepareTasksToBeFinished_JEDI, its pass its own run); nothing is said for it where no such stay is or
+        no mark head is read.  A turn of the mover's own function inside that run is the moving pass, read once."""
         turns = list(getattr(j, "turns", None) or [])
+        moving = self._moving_turn(j, row)
         fragment = mapdump.fragment()
         history = PT.history_of_class(subject.partition(".")[0])
         states = sorted(((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or [],
                         key=lambda s: _when(s.get("time_extended") or s["time"]))
-        if not turns or fragment is None or history is None or not states:
+        if not (turns or moving) or fragment is None or history is None or not states:
             return
         times = [_when(s.get("time_extended") or s["time"]) for s in states]
+        moved = _when(row.get("time_extended") or row["time"]) if row else None
         # turns of one candidate in one log on one machine in one second are one reading: the window is cut to the
         # second, and a pass that began between them is not told by a log clock (MT-scouting-late's ,476 and ,477)
         seconds: dict[tuple, list] = {}
         for t in turns:
+            if moving is not None and self._in_chosen_run(j, t):
+                continue
             seconds.setdefault((t.owner, t.log, t.machine, t.at[:19]), []).append(t)
-        for t, *rest in (sorted(group, key=lambda x: x.at) for group in seconds.values()):
+        groups: list[tuple[Any, list]] = [(moving, [])] if moving is not None else []
+        groups += [(g[0], g[1:]) for g in (sorted(group, key=lambda x: x.at) for group in seconds.values())]
+        for t, rest in groups:
             at = W.when(t.at)
             bare = t.func.rpartition(".")[2]
             turn = t.at[:23] + (f" (and {', '.join(x.at[11:23] for x in rest)} in that second)" if rest else "")
-            if (inside := self._turn_in_chosen(j, t, at)) is not None:
+            head = T.Said("turn-head-moving" if t is moving else "turn-head-if",
+                          {"func": bare, "turn": turn, "machine": t.machine.split(".")[0] or t.log})
+            part = "P136" if t is moving else "P82"
+            if t is not moving and (inside := self._turn_in_chosen(j, t, at)) is not None:
                 self.say(T.text(T.Said(inside[0], {"func": bare, "turn": turn,
                                                    "machine": t.machine.split(".")[0] or t.log, **inside[1]})))
                 continue
@@ -9197,9 +9216,13 @@ class Rerun:
                 if R.named(site.owner) != R.named(t.owner) or not prints:
                     continue
                 where: dict[str, Any] = {"func": bare, "turn": turn, "machine": t.machine.split(".")[0] or t.log,
-                                         "site": site.anchor.line_start, "prints": prints}
+                                         "site": site.anchor.line_start, "prints": prints, "head": head, "part": part}
                 lo = next(((start, status) for start, end, status in reversed(stays)
                            if end - start > W.SLACK and not refused(site, start, status)), None)
+                if t is moving and (lo is None or moved is None or not any(lo[0] < when < moved for when in times)):
+                    # P136: no row written between the stay its select takes and the move -- a list read in that stay
+                    # held the row as the move found it, and there is no race to read; nor with no such stay
+                    continue
                 if lo is None:
                     self.say(T.text(T.Said("turn-list-no-stay", where)))
                     continue
@@ -9207,11 +9230,12 @@ class Rerun:
                 where.update(first=window[0], last=window[1], status=lo[1])
                 heads = self._row_mark_heads(t.owner, [site.anchor.line_start])[0]
                 if not heads:
-                    self.say(T.text(T.Said("turn-list-unread", where)))
+                    if t is not moving:
+                        self.say(T.text(T.Said("turn-list-unread", where)))
                     continue
                 because = (f"when {bare}'s pass on {where['machine']} read the list its turn for the key at {t.at[:23]} "
                            f"came from (printed at {prints[0]}, before its select at {site.anchor.line_start}): its "
-                           "mark holds no key, so it is asked by its mark (P82)")
+                           f"mark holds no key, so it is asked by its mark ({part})")
                 try:
                     log = self.logs.log(t.log, self.args.key, window, machine=t.machine or None,
                                         owners=owners_of([t.owner]), strings=heads)
@@ -9228,8 +9252,15 @@ class Rerun:
                 began = max(W.when(p.first) for p in passes)
                 first = next(p.first for p in passes if W.when(p.first) == began)
                 stay = next(((start, status) for start, _, status in reversed(stays) if start <= began), None)
+                # P136: the rows written after the moving pass read its list and before its move
+                written = [T.Said("turn-list-row", {"status": str(s.get("status")),
+                                                    "at": str(s.get("time_extended") or s["time"])[:23],
+                                                    "machine": str(s.get("host") or "?").split(".")[0]})
+                           for s, when in zip(states, times, strict=True)
+                           if t is moving and began < when and (moved is None or when < moved)]
                 self.say(T.text(T.Said("turn-list", {
                     **where, "start": first[:23], "delta": str(at - began),
+                    "since": T.Said("turn-list-since", {"rows": written}) if written else "",
                     "in": T.Said("turn-list-in", {"status": stay[1], "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}"})
                     if stay is not None and not refused(site, stay[0], stay[1]) else
                     T.Said("turn-list-refused", {"status": stay[1] if stay else "?"})})))
@@ -9266,6 +9297,36 @@ class Rerun:
         return ("turn-in-chosen-run" if both[0] in movers else "turn-in-chosen-run-via",
                 {"first": first[:23], "last": last[11:23], "log": run.log.name, "via": both[0].split("::")[-1],
                  "callee": t.by.split("::")[-1].rpartition(".")[2], "mover": chosen.candidate.func.rpartition(".")[2]})
+
+    def _moving_turn(self, j: Any, row: dict | None) -> TurnSeen | None:
+        """P136: the pass that moved the row, as a turn -- the run H2 chose the mover by (``Judgement.runs`` of the
+        chosen candidate), its first record on its machine in its log, or the moving row's time where that record
+        comes after it (the log clock read as the database's within the windows' slack); None where H2 chose none or
+        its run holds no record."""
+        chosen = getattr(j, "chosen", None)
+        if chosen is None:
+            return None
+        c = chosen.candidate
+        run = (getattr(j, "runs", None) or {}).get(c.owner)
+        records = list(getattr(run, "records", None) or [])
+        if run is None or not records:
+            return None
+        at = str(records[0].stamp)
+        if row and W.when(at) > (moved := _when(row.get("time_extended") or row["time"])):
+            at = f"{moved:%Y-%m-%d %H:%M:%S},{moved.microsecond // 1000:03d}"
+        return TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, records[0].machine or "", at)
+
+    def _in_chosen_run(self, j: Any, t: Any) -> bool:
+        """P136: *t* is a turn of the chosen mover's own function inside the run H2 chose it by, on its machine (its
+        first record to its last): the moving pass itself (NR-T-53646395-assessmentTime's
+        prepareTasksToBeFinished_JEDI), read once, as :meth:`_moving_turn`'s."""
+        chosen = getattr(j, "chosen", None)
+        if chosen is None or t.owner != chosen.candidate.owner:
+            return False
+        run = (getattr(j, "runs", None) or {}).get(chosen.candidate.owner)
+        records = list(getattr(run, "records", None) or [])
+        return (bool(records) and (records[0].machine or "") == (t.machine or "")
+                and W.when(str(records[0].stamp)) <= W.when(t.at) <= W.when(str(records[-1].stamp)))
 
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)
@@ -9391,7 +9452,7 @@ class Rerun:
         if j.chosen is None and row:
             return None
         self.say(j.report(question))
-        self._turn_lists(j, subject)
+        self._turn_lists(j, subject, state)
         self._dropped_by_guard = self._dropped_by_guard | self._guard_dropped(j.verdicts)
         chosen = self.pick(T.Said("which-candidate-ran"), j)
         if j.pass_writes and chosen is j.chosen and chosen is not None:

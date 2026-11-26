@@ -1375,24 +1375,24 @@ TEMPLATES: dict[str, str] = {
     "caller-marked-waited": ("so the row waited on another way into {arm}: {caller} reaches it and marks its runs {mark!r}, "
                              "keyed by {column}, which the row's files' {link} references: asked for {value} over the stay, "
                              "from {lo} to {hi}, on every machine{outcome} (P133)"),
-    # P82's rest: when the pass of a turn H2 said read its list (rerun.Rerun._turn_lists)
-    "turn-list": ("    if the turn at {turn} on {machine} is {func}'s: its pass began at {start}, its list's time (printed at "
-                  "{prints:join=, } before its select at {site}, the map's timed_by){in}; the turn came {delta} after it "
-                  "(P82)"),
+    # P82's rest: when the pass of a turn H2 said read its list (rerun.Rerun._turn_lists); P136: the moving pass's
+    "turn-head-if": "    if the turn at {turn} on {machine} is {func}'s: ",
+    "turn-head-moving": "    the moving pass of {func}, its turn at {turn} on {machine}: ",
+    "turn-list": ("{head}its pass began at {start}, its list's time (printed at {prints:join=, } before its select at "
+                  "{site}, the map's timed_by){in}; the turn came {delta} after it{since} ({part})"),
     "turn-list-in": ", the row {status} since {since}, which the select takes",
     "turn-list-refused": ", the row {status} then, which the select does not take: the turn is not that pass's",
-    "turn-list-asked": ("    if the turn at {turn} on {machine} is {func}'s: when its pass read its list (printed at "
-                        "{prints:join=, } before its select at {site}) is asked by its mark from {first} to {last} on "
-                        "{machine}, from the start of the stay {status} its select takes the row in: not in the records, "
-                        "the ask is kept (P82)"),
-    "turn-list-none": ("    if the turn at {turn} on {machine} is {func}'s: the records, asked from {first} to {last} on "
-                       "{machine}, hold no pass of it starting before the turn (P82)"),
-    "turn-list-unread": ("    if the turn at {turn} on {machine} is {func}'s: when its pass read its list (printed at "
-                         "{prints:join=, } before its select at {site}) is not asked: no head of its mark is read for the "
-                         "row (P82)"),
-    "turn-list-no-stay": ("    if the turn at {turn} on {machine} is {func}'s: no stay before it in which its select at "
-                          "{site} takes the row lasts longer than the windows' slack: when its list was read is not asked "
-                          "(P82)"),
+    "turn-list-since": "; the row was written since, before its move: {rows:join=, }",
+    "turn-list-row": "{status} at {at} on {machine}",
+    "turn-list-asked": ("{head}when its pass read its list (printed at {prints:join=, } before its select at {site}) is "
+                        "asked by its mark from {first} to {last} on {machine}, from the start of the stay {status} its "
+                        "select takes the row in: not in the records, the ask is kept ({part})"),
+    "turn-list-none": ("{head}the records, asked from {first} to {last} on {machine}, hold no pass of it starting before "
+                       "the turn ({part})"),
+    "turn-list-unread": ("{head}when its pass read its list (printed at {prints:join=, } before its select at {site}) is "
+                         "not asked: no head of its mark is read for the row ({part})"),
+    "turn-list-no-stay": ("{head}no stay before it in which its select at {site} takes the row lasts longer than the "
+                          "windows' slack: when its list was read is not asked ({part})"),
     # P137: a turn inside the run H2 chose the mover by (rerun.Rerun._turn_in_chosen)
     "turn-in-chosen-run": ("    the turn at {turn} on {machine} lies in the run the mover was chosen by ({first} to {last}, "
                            "{log}), and {via}, the mover, reaches {callee} (the map's calls): it is that run's call of "

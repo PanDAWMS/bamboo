@@ -3271,6 +3271,27 @@ MT-throttled-late 3 -> 0, MT-aborting-late 2 -> 1, MT-finishing-late 1 -> 0), NT
 slack line, NT-defined-late's is added (P82 said nothing there, no select of its own); q137f-i (tree-QP137B) on the same
 13: every such line is the mover's own, the only lines moving against q137b-e.
 
+*Changed (P136, 2026-11-26, the investigator's u35 NT-registered-late 4, walk W4-b and walk A (P116's form); delegated
+design):* the hand's stage 4 is the start of NT-registered-late's registered stay: reactivatePendingTasks_JEDI's pass on
+the start row's host read its list in the pending stay from 02:42:10, the row was then written registered (03:03:28) and
+pending (03:06:37.916), and the pass's write found it pending again at 03:06:37.930 -- a list read before those writes.
+No reading said when the pass that moved a row read its list.  Now the pass H2 chose the mover by is read as P82 reads a
+candidate's turn (`Rerun._moving_turn`: the chosen run's first record, or the move's row time where that comes after it;
+`_turn_lists`, now given the row H2 read): the mover's drawn sites in itself, timed before their select, the window from
+the latest stay the select takes that lasts longer than the slack to the turn, its mark heads asked on the turn's
+machine; said as the moving pass (`turn-head-moving`, P136), and, where its list's time is read, the statuslog rows
+written after it and before the move (`turn-list-since`).  Only where a row was written between the start of that stay
+and the move: else a list read in that stay held the row as the move found it, and nothing is read or asked
+(MT-scouting-late's prepareTasksToBeFinished_JEDI, its pass its own run); nor where no such stay is or no mark head is
+read.  A turn of the mover's own function inside the chosen run is that pass, read once (`Rerun._in_chosen_run`).  The
+case the stage needs is a hop case of the stay before (P116's form: the pending stay from 03:06:37.916, moved at .930);
+a dry run of it (p136dry) stops at H2 on the start row host's JediDBProxy log for 03:06:37, not in the records: the case
+and its rounds are the harness's to make.  Measured: q128b (tree-QP128B = this and P128; x65, the map's 10b479f; against
+q83a and q137) on all 72: no line is P136's -- in no case was the row written between the stay the moving pass's select
+takes and the move.  Before that condition (q136, stopped), the d set's MT-scouting-late and MT-scouting-stuck read
+their moving passes off the records (each its own run, the turn 0 s after its start; three lines for
+prepareTasksToBeFinished_JEDI's three selects): the lines it removes.
+
 *Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
 that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"
 at every such row -- also at VO's 'defined' (05:00:25) and 'activated' (05:00:31) rows on aipanda094, where the hand

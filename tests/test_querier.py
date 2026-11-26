@@ -29695,11 +29695,105 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
     assert got["self"] == [] and got["deep"] == [], got
 
 
+def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_since(tmp_path):
+    """P136 (u35 NT-registered-late 4, walk W4-b, P116's form): the pass that moved the row -- the run H2 chose the
+    mover by, its first record the turn -- is read as P82 reads a candidate's turn: asked by the mover's mark heads
+    from the latest stay its select takes that lasts longer than the slack (a 9 ms 'pending' passed over) to the turn,
+    on the run's machine, and the ask kept; recorded, its pass's start, the stay it began in and the statuslog rows
+    written after it and before the move (the move's own row not among them).  With no row written between the stay
+    its select takes and the move, nothing: no race to read.  A turn of the mover's own function inside that run is the
+    moving pass, read once.  With no mover chosen, nothing."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+        from bamboo.querier.which_ran import TurnSeen
+
+        r = object.__new__(RR.Rerun)
+        row = {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.930739", "status": "registered",
+               "host": "m8.example"}
+        r.data = {"statuslog": {"states": [
+            {"time": "2026-11-15 02:42:10", "time_extended": "2026-11-15 02:42:10.581683", "status": "pending",
+             "host": "m5.example"},
+            {"time": "2026-11-15 03:03:28", "time_extended": "2026-11-15 03:03:28.945610", "status": "registered",
+             "host": "m7.example"},
+            {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.916054", "status": "pending",
+             "host": "m7.example"},
+            row]}}
+        site = N(name="s4695", owner="p/t.py::react", timed_by=[N(line=4663, where="before")],
+                 anchor=N(line_start=4695), restricts=["JediTaskSpec.status=pending"], refuses=[])
+        kf = N(owner="p/t.py::react", writes={"JediTaskSpec.status": [4728]},
+               sources=[N(kind="rows", name="s4695", via=None)])
+        RR.mapdump.fragment = lambda: N(read_sites=[site], key_froms=[kf])
+        RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        RR.owners_of = lambda ids: {}
+        r._route_refuses = lambda s, q: [] if q.observed == "pending" else ["status"]
+        r._row_mark_heads = lambda owner, lines: (("react < vo=atlas >",), {})
+        r.args = N(key="5")
+        r.mode = "outside"
+        said, kept, asked = [], [], []
+        r.say = said.append
+        r._keep_unanswered = kept.extend
+        answer = {"log": None}
+
+        def log(name, key, window, machine=None, owners=None, strings=()):
+            asked.append([name, list(window), machine, list(strings)])
+            if answer["log"] is None:
+                raise Unrecorded([("ask", "")])
+            return answer["log"]
+        r.logs = N(log=log)
+        records = [N(stamp="2026-11-15 03:06:37,925", machine="m8.example"),
+                   N(stamp="2026-11-15 03:06:37,935", machine="m8.example")]
+        chosen = N(candidate=N(owner="p/t.py::react", rel="p/t.py", func="react", lines=[4728]))
+        own = TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m8.example",
+                       "2026-11-15 03:06:37,930")
+        j = N(chosen=chosen, runs={"p/t.py::react": N(records=records, log=N(name="panda-JediDBProxy.log"))},
+              turns=[own])
+        r._turn_lists(j, "JediTaskSpec.status", row)
+        got = {"asked": list(asked), "kept": len(kept), "said": list(said)}
+        asked.clear()
+        said.clear()
+        answer["log"] = "log"
+        RR.runs_for = lambda log, bare: ["run"]
+        RR.of_mover = lambda run, bare: True
+        RR.R.function = lambda *a, **k: None
+        RR.passes_of = lambda fn, run, mode: ([N(first="2026-11-15 02:50:01,000"), N(first="2026-11-15 03:02:31,100")],
+                                              "")
+        r._turn_lists(j, "JediTaskSpec.status", row)
+        got["found"] = list(said)
+        said.clear()
+        asked.clear()
+        r.data["statuslog"]["states"] = [r.data["statuslog"]["states"][0], row]
+        r._turn_lists(j, "JediTaskSpec.status", row)
+        got["no-race"] = [list(said), list(asked)]
+        j.chosen = None
+        j.turns = []
+        r._turn_lists(j, "JediTaskSpec.status", row)
+        got["none"] = [list(said), list(asked)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == [["panda-JediDBProxy.log", ["2026-11-15 02:42:10", "2026-11-15 03:06:37"], "m8.example",
+                             ["react < vo=atlas >"]]], got
+    assert got["kept"] == 1 and len(got["said"]) == 1, got
+    assert got["said"][0].startswith("    the moving pass of react, its turn at 2026-11-15 03:06:37,925 on m8: when its "
+                                     "pass read its list (printed at 4663 before its select at 4695) is asked by its "
+                                     "mark from 2026-11-15 02:42:10 to 2026-11-15 03:06:37 on m8"), got
+    assert got["said"][0].endswith("the ask is kept (P136)"), got
+    assert got["found"] == [
+        "    the moving pass of react, its turn at 2026-11-15 03:06:37,925 on m8: its pass began at 2026-11-15 "
+        "03:02:31,100, its list's time (printed at 4663 before its select at 4695, the map's timed_by), the row pending "
+        "since 2026-11-15 02:42:10, which the select takes; the turn came 0:04:06.825000 after it; the row was written "
+        "since, before its move: registered at 2026-11-15 03:03:28.945 on m7, pending at 2026-11-15 03:06:37.916 on m7 "
+        "(P136)"], got
+    assert got["no-race"] == [[], []] and got["none"] == [[], []], got
+
+
 def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_not_the_candidates_turn(tmp_path):
     """P137 (the investigator's u35, NT-registered-late 50): checkParentTask_JEDI's run at 03:25:25,272 lies inside
-    the TaskRefiner run H2 chose the mover by (03:25:25,166 to ,404, the same machine), and a function reaching both
-    the mover and checkParentTask_JEDI (here Refiner.runImpl, for setOnHold) or the mover itself reaching it is the
-    run's caller: said as that run's call, its list time not asked.  A turn outside the run, or with no function
+    the TaskRefiner run H2 chose setOnHold by (03:25:25,166 to ,404, the same machine), and TaskRefinerThread.runImpl
+    reaches both: said as that run's call, its list time not asked.  A turn outside the run, or with no function
     reaching both, is read as before (P82)."""
     out = _ok(_run(tmp_path, """
         import json
@@ -29739,7 +29833,7 @@ def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_no
         RR.MR.reaching = lambda target, depth: set(reach.get(target, set()))
         records = [N(stamp="2026-11-15 03:25:25,166", machine="m1.example"),
                    N(stamp="2026-11-15 03:25:25,404", machine="m1.example")]
-        chosen = N(candidate=N(owner="p/s.py::setOnHold", func="setOnHold"))
+        chosen = N(candidate=N(owner="p/s.py::setOnHold", rel="p/s.py", func="setOnHold", lines=[822]))
         j = N(chosen=chosen, runs={"p/s.py::setOnHold": N(records=records, log=N(name="panda-TaskRefiner.log"))},
               turns=[TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
                               "2026-11-15 03:25:25,272", "p/u.py::U.checkParent")])
