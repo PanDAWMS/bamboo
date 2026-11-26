@@ -1354,7 +1354,9 @@ TEMPLATES: dict[str, str] = {
     # P132b: of the arms that may write an earlier time, those read as not writing in the stay
     # (rerun.Rerun._earlier_unwritten)
     "not-before-unwritten": "; of the arms that may write an earlier time, {arms:join=; }",
-    "earlier-arm-history": "{arms:join=, }: {why}",
+    "earlier-arm-history": "{arms:join=, }: {why}{handed:join=}",
+    "earlier-arm-handed": "; {arm} writes with {lines:join=, } on every way its call comes in, as {tests:join=; } (P132b)",
+    "earlier-arm-condition-handed": "{test} holds there: {parameter} is handed {ends:join=, }",
     "earlier-arm-unselected": ("{arm}: its key's selections return no row of the object, or the writes persisting what it "
                                "sets take the row in other states, in the stay: {why} (P132b)"),
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",

@@ -3728,6 +3728,16 @@ rules out by their callers (the map's caller facts, held), and the data carousel
 (records only).  Measured (x65, q132g = tree-QP132c against qi = d8d7a4b's tree on HT-pending-late, the one case whose
 output holds P132's line): the line names the four arms so read and leaves the other four as premises; nothing else
 moves, the END and the asks the same.
+*Changed (P132b's fix, 2026-11-26, the investigator's u33 HT-pending-late 3, delegated design):* P132b read an arm as
+writing the history column wherever `stay_value.tied` ties a history arm to it, which says the history arm's pass writes
+the arm's column -- not the converse: updateTaskModTimeJEDI writes modificationTime at 207 on every call, the status
+(205) and the history row (214) only where newStatus is not None.  Now an arm writes a history arm on every pass where
+its own block does (`same_pass`: updateTaskStatusByContFeeder_JEDI's 1373 and 1379 with 1370 and 1376), or where its
+statement does under conditions of the history arm's own that every way the call comes in by holds
+(`Rerun._handed_conditions`: `P is not None` where `sources.none_ways` excludes None on every way, said with where the
+ways end -- newStatus handed 'tobroken' at event_picker.py:100 alone).  Measured (x65, q132i = tree-QP132d against qj =
+54ffc7a's files on HT-pending-late, the one case reaching it): updateTaskModTimeJEDI 207 is still read as not writing,
+now with its caller's fact; nothing else moves, the END and the asks the same.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

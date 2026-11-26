@@ -20058,11 +20058,14 @@ class Rerun:
 
     def _earlier_unwritten(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str]]:
         """P132b (walk w26 (b)): of *arms*, the open arms that may write *subject* earlier than the clock, those read as
-        not writing it in the stay -- one the map ties to arms of the class's history column (:func:`stay_value.tied`: a
-        ``same_pass``, or the statement's one arm of the column), every pass of those recording a history row, the
-        history holding none in the stay (P1's :meth:`_history_shows_no_write` on the history arms:
-        updateTaskModTimeJEDI's 207 by 205's 'tobroken', updateTaskStatusByContFeeder_JEDI's 1373 and 1379 by 1370's and
-        1376's, recorded at 1388); or one whose key's
+        not writing it in the stay -- one every pass of which writes arms of the class's history column too, every pass of
+        those recording a history row, the history holding none in the stay (P1's :meth:`_history_shows_no_write` on the
+        history arms).  Every pass of the arm writes a history arm where its own block does (the map's ``same_pass``:
+        updateTaskStatusByContFeeder_JEDI's 1373 and 1379 with 1370's and 1376's, recorded at 1388), or where its
+        statement does (:func:`stay_value.tied`) under conditions of the history arm's own that every way the call comes in
+        by satisfies (:meth:`_handed_conditions`: updateTaskModTimeJEDI's 205 under ``newStatus is not None``, handed only
+        'tobroken' at event_picker.py:100) -- not the statement alone: 207 writes modificationTime on a call with no
+        newStatus, the status and the history not (the investigator's u33 HT-pending-late 3); or one whose key's
         selections return no row of the object, or whose persisting writes take the row in other states, at the stay's
         start and at each history row in it (I-4's :meth:`_selection_false`, :meth:`_persisted_false`: kickChildTasks_JEDI
         takes children, ``parent_tid<>jediTaskID``).  Read off the map and the rows at hand, asking and saying nothing.
@@ -20086,20 +20089,42 @@ class Rerun:
                 kfs = key_froms()
             except Stop:
                 return [], list(arms)
-            # the history arms each arm is tied to; P1 read once for each function, its arms together
+            # the history arms every pass of each arm writes; P1 read once for each function, its arms together
+            attr = q.subject.partition(".")[2]
             ties: dict[str, set[int]] = {}
+            handed: dict[str, list[T.Said]] = {}
             for name in arms:
                 if name not in by_name:
                     continue
                 owner, line = by_name[name]
                 columns = [b for j in writers if _bare(j.owner) == _bare(owner) for b in j.branches]
-                try:
-                    found = {sb.line for o, sb in history if _bare(o) == _bare(owner) and any(
-                        c.line == line for c in SV.tied(sb, o, q.subject, subject, columns, kfs, self._together_lines))}
-                except Stop:
-                    found = set()
+                arm = next((c for c in columns if c.line == line), None)
+                if arm is None:
+                    continue
+                own = set(getattr(arm, "path_condition", None) or [])
+                found: set[int] = set()
+                facts: list[T.Said] = []
+                for o, sb in history:
+                    if _bare(o) != _bare(owner):
+                        continue
+                    # the arm's own block writes the history column there
+                    if any(s.column == attr and s.line in SV._lines(sb) for s in getattr(arm, "same_pass", None) or []):
+                        found.add(sb.line)
+                        continue
+                    # its statement does, under the history arm's own conditions, held on every way the call comes in by
+                    try:
+                        tied = any(c.line == line for c in SV.tied(sb, o, q.subject, subject, columns, kfs,
+                                                                   self._together_lines))
+                    except Stop:
+                        tied = False
+                    extra = [a for a in getattr(sb, "path_condition", None) or [] if a not in own]
+                    if tied and (held := self._handed_conditions(owner, extra)) is not None:
+                        found.add(sb.line)
+                        facts += held
                 if found:
                     ties[name] = found
+                    if facts:
+                        handed[name] = facts
             by_func: dict[str, list[str]] = {}
             for name in ties:
                 by_func.setdefault(_bare(by_name[name][0]), []).append(name)
@@ -20110,7 +20135,9 @@ class Rerun:
                 except Stop:
                     h = None
                 if h is not None:
-                    unwritten.append(T.Said("earlier-arm-history", {"arms": names, "why": h}))
+                    unwritten.append(T.Said("earlier-arm-history", {"arms": names, "why": h, "handed": [
+                        T.Said("earlier-arm-handed", {"arm": n, "lines": sorted(ties[n]), "tests": handed[n]})
+                        for n in names if n in handed]}))
                     recorded.update(names)
             for name in arms:
                 if name in recorded:
@@ -20131,6 +20158,26 @@ class Rerun:
         finally:
             self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
         return unwritten, rest
+
+    def _handed_conditions(self, owner: str, atoms: list[str]) -> list[T.Said] | None:
+        """P132b: *atoms*, conditions of *owner*'s, read as holding on every way its call comes in by -- ``P is not
+        None`` for a parameter no way hands ``None`` (:func:`sources.none_ways`, every way excluding it), said with
+        where the ways end (:func:`sources.param_ways`, a constant's value there): updateTaskModTimeJEDI's ``newStatus
+        is not None``, handed 'tobroken' at event_picker.py:100 alone.  ``[]`` for none; None where one is of another
+        form or not so read."""
+        out: list[T.Said] = []
+        for atom in atoms:
+            m = re.fullmatch(r"\s*(\w+) is not None\s*", atom)
+            if not m:
+                return None
+            ways = SR.none_ways(owner, m[1])
+            if not ways or any(said != SR.NONE_EXCLUDES for _, said in ways):
+                return None
+            ends = sorted({f"{w.value} at {Path(w.end_at).name}" if w.end == "constant" and w.end_at
+                           else Path(w.end_at or (w.route[0] if w.route else "")).name
+                           for w in SR.param_ways(owner, m[1])} - {""})
+            out.append(T.Said("earlier-arm-condition-handed", {"test": atom.strip(), "parameter": m[1], "ends": ends}))
+        return out
 
     def _earlier_takes(self, q: Missed) -> tuple[list[T.Said], list[Passes]]:
         """Bundle F, F-1 (out/gm/qk-design.md, bundle F, tmaeno's OK 2026-11-17 15:2x; P25 (ii)): where none of the
