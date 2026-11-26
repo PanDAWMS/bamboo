@@ -795,6 +795,11 @@ def _counted_names(b, keys: set[str]) -> list:
 #: only the attributes changed, so the statement ran without writing that column (:func:`_printed_write`)
 UNWRITTEN = object()
 
+#: P128: a path's test false wherever its parameter holds an empty container, and the kind it must be of ("" any):
+#: ``P != {}`` (an empty mapping is ``{}``), ``P``, ``bool(P)``, ``len(P) > 0`` and ``len(P) != 0`` (any empty one)
+_EMPTY_FALSE = ((re.compile(r"(\w+) != \{\}"), "mapping"), (re.compile(r"\{\} != (\w+)"), "mapping"),
+                (re.compile(r"(\w+)"), ""), (re.compile(r"bool\((\w+)\)"), ""),
+                (re.compile(r"len\((\w+)\) (?:>|!=) 0"), ""), (re.compile(r"0 (?:<|!=) len\((\w+)\)"), ""))
 #: P132: how near the stay's start row the start pass's printed write of a column is read (:meth:`Rerun._start_write`)
 START_WRITE_NEAR = datetime.timedelta(seconds=5)
 
@@ -14419,13 +14424,55 @@ class Rerun:
                     values.setdefault(name, set()).add(str(v).strip())
         return {p: v.pop() for p, v in values.items() if len(v) == 1}
 
+    def _hands_empty(self, c: Any, up: Callers) -> T.Said | None:
+        """P128 (walk w25; NT-assigning-late's branch 3): *c* hands the mover a parameter only as an empty container --
+        every way of it whose route holds one of *c*'s calls (:func:`sources.param_ways`) ends at a container made
+        empty, no change of it on the way, of one kind (``Way.empty_of``) -- and every arm moving the row (*up*'s
+        arms) has in its path a test false on that container (:data:`_EMPTY_FALSE`: ``P != {}`` on a mapping, ``P``,
+        ``bool(P)``, ``len(P) > 0`` on any): no pass through *c* moved it.  TaskCheckerThread.runImpl's 204 hands
+        setCloudToTasks_JEDI doCheck's ``{}`` (AtlasProdTaskBroker.py:43), and 4249 and 4275 are under
+        ``taskCloudMap != {}``.  The map's ways covering the calls is a premise.  None where any of it is not so."""
+        arms = list(getattr(up, "arms", None) or [])
+        if not arms or not c.lines:
+            return None
+        rel = c.owner.partition("::")[0]
+        sites = {f"{rel}:{line}" for line in c.lines}
+        per_arm: list[dict[str, list[tuple[str, str]]]] = []
+        for arm in arms:
+            got: dict[str, list[tuple[str, str]]] = {}
+            for atom in arm.guards or []:
+                for rx, kind in _EMPTY_FALSE:
+                    if (m := rx.fullmatch(atom.strip())) is not None:
+                        got.setdefault(m[1], []).append((atom.strip(), kind))
+                        break
+            per_arm.append(got)
+        for p in sorted(set.intersection(*(set(g) for g in per_arm))):
+            ways = [w for w in SR.param_ways(_bare(up.mover), p) if sites & set(w.route)]
+            if not ways or any(w.end != SR.CONSTANT or w.why != SR.MADE_EMPTY or w.changes for w in ways):
+                continue
+            kinds = {w.empty_of for w in ways}
+            if len(kinds) != 1 or "" in kinds:
+                continue
+            if all(any(not need or kinds == {need} for _, need in g[p]) for g in per_arm):
+                return T.Said("the-caller-hands-an-empty-container", {
+                    "caller": c.owner.split("::")[-1], "lines": list(c.lines), "mover": up.mover.split("::")[-1],
+                    "parameter": p, "kind": next(iter(kinds)),
+                    "ends": sorted({Path(w.end_at).name for w in ways if w.end_at}),
+                    "arms": [a.line for a in arms],
+                    "tests": sorted({a for g in per_arm for a, need in g[p] if not need or kinds == {need}})})
+        return None
+
     def caller(self, q: CallerPasses):
         """U2: which way each pass of one caller went on the row in the window -- its calls into the mover are its arms,
         S2's reading -- and so what kept it from calling: S3 on the call's guard.  No pass of it on the row, where the
         window was searched whole and every line of its runs holds the key: it did not run on the row, and U1 goes up
-        to its own callers once; else it stops, saying what is not read (KNOWN_ISSUES.md K55)."""
+        to its own callers once; else it stops, saying what is not read (KNOWN_ISSUES.md K55).  A caller that hands the
+        mover only an empty container every arm's path rules out is excluded first, off the map alone (P128,
+        :meth:`_hands_empty`)."""
         c, up = q.caller, q.callers
         self.start("U2", "which way the caller's passes went on the row")
+        if (empty := self._hands_empty(c, up)) is not None:
+            raise Excluded(T.at(self.hop, empty))
         rel, func = c.owner.split("::", 1)
         mover = up.mover.split("::")[-1]
         start, end = up.window

@@ -617,6 +617,11 @@ TEMPLATES: dict[str, str] = {
     "key-select-refuses": "{owner}@{line}, its rows handed in by {via:join= -> } (for {arms:join=, }) {why}",
     "own-select-read-refused": "L2 reads it refused for the row all the window, as said above",
     "refusal-contradicted-by-a-take": "the reading below refuses it, yet a run shows it returned the row in the stay: a premise of that reading (a route's constants, or a value read as the row's) does not hold here (W18)",
+    # P128 (rerun.Rerun._hands_empty)
+    "the-caller-hands-an-empty-container": ("{caller} hands {mover} {parameter} only as the empty {kind} made at "
+                                            "{ends:join=, } (every way through its call(s) at {lines:join=, }, no change "
+                                            "of it on the way), and each arm moving the row ({arms:join=, }) is under "
+                                            "{tests:join=, }: no way through it took the row (P128)"),
     "the-callers-select-cannot-pick-the-row":"{caller} hands {mover} only rows its select at {line} picks, and that select cannot pick the row: {why}; no way through it took the row",
     "a-run-of-the-caller-on-a-row-it-picked": "a run of {caller} on the row as one its select at {line} picks by {keys}: its mark holds the row it picked by, not the row's key; not asked (KNOWN_ISSUES.md K55)",
     "the-caller-did-not-run-on-the-row": "{caller} ran on the row neither from {start} to {end} (hop {hop}) nor at the move: no way through it took the row to {mover}",

@@ -29790,6 +29790,61 @@ def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_sin
     assert got["no-race"] == [[], []] and got["none"] == [[], []], got
 
 
+def test_p128_a_caller_handing_only_an_empty_container_every_arm_rules_out_is_excluded(tmp_path):
+    """P128 (walk w25; NT-assigning-late's branch 3): TaskCheckerThread.runImpl's 204 hands setCloudToTasks_JEDI
+    taskCloudMap only as doCheck's ``{}`` (AtlasProdTaskBroker.py:43: made empty, no change of it on the way), and both
+    arms moving the row are under ``taskCloudMap != {}``: excluded.  Not so where the way changes it, where it is a
+    collection (``!= {}`` holds on an empty list) though ``len(P) > 0`` rules a collection out too, where an arm has
+    no such test, or where no way runs through the caller's call."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import sources as SR
+        from bamboo.querier.render import text
+
+        r = object.__new__(RR.Rerun)
+        site = "pandajedi/jediorder/TaskBroker.py:204"
+        ways = {"w": [SR.Way(SR.CONSTANT, "", SR.MADE_EMPTY, ("pandajedi/jediorder/TaskBroker.py:196", site, "j.py:542"),
+                             end_at="pandajedi/jedibrokerage/AtlasProdTaskBroker.py:43", empty_of="mapping"),
+                      SR.Way(SR.CONSTANT, "", SR.THROUGH, ("a.py:633", "j.py:542"), end_at="a.py:632")]}
+        asked = []
+        SR.param_ways = lambda owner, p: asked.append((owner, p)) or list(ways["w"])
+        c = N(owner="pandajedi/jediorder/TaskBroker.py::TaskCheckerThread.runImpl", lines=[204])
+        arms = [N(line=4249, guards=["taskCloudMap != {}", "isinstance(tmpVal, str)"]),
+                N(line=4275, guards=["taskCloudMap != {}", "not (isinstance(tmpVal, str))"])]
+        up = N(arms=arms, mover="p/task_complex_module.py::TaskComplexModule.setCloudToTasks_JEDI")
+        got = {"yes": text(r._hands_empty(c, up)), "asked": asked[:1]}
+        ways["w"][0] = SR.Way(SR.CONSTANT, "", SR.MADE_EMPTY, ("t.py:196", site, "j.py:542"), end_at="x.py:43",
+                              empty_of="collection")
+        got["collection"] = r._hands_empty(c, up)
+        arms[0].guards.append("len(taskCloudMap) > 0")
+        arms[1].guards.insert(0, "len(taskCloudMap) > 0")
+        got["len"] = text(r._hands_empty(c, up))
+        ways["w"][0] = SR.Way(SR.CONSTANT, "", SR.MADE_EMPTY, ("t.py:196", site, "j.py:542"), end_at="x.py:43",
+                              empty_of="collection", changes=(N(),))
+        got["changed"] = r._hands_empty(c, up)
+        ways["w"][0] = SR.Way(SR.CONSTANT, "", SR.MADE_EMPTY, ("t.py:196", "t.py:300"), end_at="x.py:43",
+                              empty_of="mapping")
+        got["elsewhere"] = r._hands_empty(c, up)
+        ways["w"][0] = SR.Way(SR.CONSTANT, "", SR.MADE_EMPTY, ("t.py:196", site), end_at="x.py:43", empty_of="mapping")
+        arms[1].guards = ["isinstance(tmpVal, str)"]
+        got["unguarded"] = r._hands_empty(c, up)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["yes"] == ("TaskCheckerThread.runImpl hands TaskComplexModule.setCloudToTasks_JEDI taskCloudMap only as "
+                          "the empty mapping made at AtlasProdTaskBroker.py:43 (every way through its call(s) at 204, no "
+                          "change of it on the way), and each arm moving the row (4249, 4275) is under taskCloudMap != "
+                          "{}: no way through it took the row (P128)"), got
+    assert got["asked"] == [["p/task_complex_module.py::setCloudToTasks_JEDI", "taskCloudMap"]], got
+    assert got["collection"] is None, got
+    assert got["len"].startswith("TaskCheckerThread.runImpl hands TaskComplexModule.setCloudToTasks_JEDI taskCloudMap "
+                                 "only as the empty collection made at x.py:43"), got
+    assert "is under len(taskCloudMap) > 0: no way" in got["len"], got
+    assert got["changed"] is None and got["elsewhere"] is None and got["unguarded"] is None, got
+
+
 def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_not_the_candidates_turn(tmp_path):
     """P137 (the investigator's u35, NT-registered-late 50): checkParentTask_JEDI's run at 03:25:25,272 lies inside
     the TaskRefiner run H2 chose setOnHold by (03:25:25,166 to ,404, the same machine), and TaskRefinerThread.runImpl

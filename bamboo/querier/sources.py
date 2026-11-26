@@ -222,7 +222,7 @@ def _truth_ways(s: Any, route: tuple[str, ...], level: tuple[Changed, ...] = (),
         return None
     changes = [*(getattr(s, "changes", None) or ()), *(c.record for c in level if c.record is not None)]
     each = places(s) if each is None else each
-    ways = [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here) for here in each]
+    ways = [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here, empty_of=str(s.made_empty)) for here in each]
     ways += [Way(CONSTANT, "", PUT, (*reversed(tuple(getattr(c, "via", None) or ())), *route), end_at=c.at)
              for c in changes if _puts_into(c)]
     if any(_empties(c) for c in changes):
@@ -307,7 +307,7 @@ def as_part(w: Any) -> Any:
 def _start(s: Any, route: tuple[str, ...], rest: tuple[str, ...], each: tuple[str, ...] | None = None) -> list[Way]:
     """A container made empty read whole (no step, *rest* empty): its empty start, a constant no run prints (Q1), at
     each place *each* of the source (:func:`places`, AT)."""
-    return [] if rest else [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here)
+    return [] if rest else [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here, empty_of=str(getattr(s, "made_empty", "")))
                             for here in (places(s) if each is None else each)]
 
 
@@ -581,6 +581,10 @@ class Way:
     #: (``HeldSource.changes``: the stores a fill made, JobSpec.__setstate__'s ``*`` with its *via*), for P98's
     #: reading of which store put an attribute's value; empty for any other way
     held: tuple = dc_field(default=(), compare=False, hash=False, repr=False)
+    #: a way ending at a container made empty (:data:`MADE_EMPTY`): what it holds, the map's ``made_empty``
+    #: (``collection`` or ``mapping``; a mapping is the builtin ``{}`` or ``dict()``, the corpus's library containers
+    #: holding collections), for P128's reading of a test on it; empty for any other way
+    empty_of: str = dc_field(default="", compare=False, hash=False)
 
 
 def _made_of(s: Any) -> str:

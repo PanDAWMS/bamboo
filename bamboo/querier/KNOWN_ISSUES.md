@@ -3842,6 +3842,19 @@ NJ-assigned-stuck say it of getLibForWaitingRunJob_JEDI 2631, asked by doForWait
 task, one ask each, not in the records; nothing else moves.  qk's form also asked placed arms P94 sends to Q3
 (insertNewJob, killJob, updateJob, activateJob) by their callers, though their runs are marked by the key: the arm's own
 marks are read for it now.
+*Changed (P128, 2026-11-26, walk w25; NT-assigning-late's branch 3; delegated design):* U2 stopped at
+TaskCheckerThread.runImpl's passes (K55: none found, and not ruled out), though its call at TaskBroker.py:204 hands
+setCloudToTasks_JEDI's taskCloudMap only as doCheck's `{}` (AtlasProdTaskBroker.py:43) and both arms moving the row
+(4249, 4275) are under `taskCloudMap != {}`.  At U2's head a caller is now excluded off the map alone
+(`Rerun._hands_empty`, `the-caller-hands-an-empty-container`) where every way of one of the mover's parameters whose
+route holds the caller's call (`sources.param_ways`) ends at a container made empty, with no change of it on the way and
+of one kind (`sources.Way.empty_of`, the map's `made_empty`: a mapping is the builtin `{}` or `dict()`), and each arm
+moving the row has in its path a test false on that container (`P != {}` on a mapping; `P`, `bool(P)`, `len(P) > 0`,
+`len(P) != 0` on any).  The map's ways covering the caller's calls is a premise, as P132b's `_handed_conditions` holds
+it.  Measured: q128b (tree-QP128B = P136 and this; x65, the map's 10b479f; against q83a and q137) on all 72: one case
+moves, NT-assigning-late -- branch 3's caller excluded, its K55 stop gone, the case reaching the end on branch 1's END
+(runImpl left by 532); no ask more or less; no other line is P128's.
+
 *Changed (P133 (ii), 2026-11-26, the investigator's u33 NJ-defined-late 9 and walk w27, delegated design):* where P14's
 producer held its value since before the row was made (P131), the line said only that the producer was not what the row
 waited on; NJ-defined-late's job waited on another way into its route's mover, activateJob:
