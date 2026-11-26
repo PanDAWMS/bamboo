@@ -386,6 +386,15 @@ def hops_of(home: Home, case: dict) -> list[dict]:
     return found
 
 
+def querier_question(question: dict) -> dict:
+    """*question* (a case's) as the querier writes it in result.json's ``next``, which it matches a ``hops`` entry
+    to whole: a ``default`` case is the question the querier runs with neither ``--late`` nor ``--stuck``, its kind
+    ``asked`` (rerun.py; P123, 2026-11-26)."""
+    if question.get("kind") == "default":
+        return question | {"kind": "asked"}
+    return question
+
+
 def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[dict]:
     """Lay *hops* into *rows_file* as ``hops``: each one's question, its rows (built as the case's are, from its
     answers and its records directory's rows answers, beside *rows_file*; or its own rows file) and its records
@@ -413,7 +422,7 @@ def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[
         laid.append(
             {
                 "case": hop["name"],
-                "question": hop["question"],
+                "question": querier_question(hop["question"]),
                 "rows": json.loads(hop_rows.read_text()),
                 "records": [records] if records else [],
                 "inputs": [i["answers"] if "answers" in i else i["rows"]],

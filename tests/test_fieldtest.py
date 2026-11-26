@@ -985,6 +985,36 @@ def test_a_rows_file_built_from_answers_lays_the_hop_cases_whose_parent_is_the_c
     assert {str(ans1), str(rec1 / "records-r1.jsonl")} <= set(rec["inputs_sha256"])
 
 
+def test_a_default_hop_is_laid_with_the_querier_s_kind_asked(tmp_path, monkeypatch):
+    def build_rows(answers, pair, out, records=None):
+        out.write_text(json.dumps({"about": "hop"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    question = {
+        "kind": "default",
+        "subject": "JediTaskSpec.gshare",
+        "observed": "User Analysis",
+        "key": "5",
+    }
+    hop = {
+        "name": "HR-T-5-gshare",
+        "question": question,
+        "inputs": {"answers": str(_write(tmp_path, "a.json", "{}"))},
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    (h,) = json.loads(rows_file.read_text())["hops"]
+    # matched whole to result.json's next[].question, which says "asked" and no since
+    assert h["question"] == question | {"kind": "asked"}
+    assert hop["question"]["kind"] == "default"
+    assert F.querier_question({"kind": "late", "since": "t"}) == {
+        "kind": "late",
+        "since": "t",
+    }
+
+
 def test_a_case_needs_rows_or_answers(tmp_path):
     path = _case(tmp_path)
     case = json.loads(path.read_text())
