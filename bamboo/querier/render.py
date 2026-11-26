@@ -1359,6 +1359,15 @@ TEMPLATES: dict[str, str] = {
     "earlier-arm-condition-handed": "{test} holds there: {parameter} is handed {ends:join=, }",
     "earlier-arm-unselected": ("{arm}: its key's selections return no row of the object, or the writes persisting what it "
                                "sets take the row in other states, in the stay: {why} (P132b)"),
+    # P119: a writer whose own runs no mark of the row's key holds, read by a caller's marks keyed by what the row's
+    # files reference (rerun.Rerun._caller_marked)
+    "caller-marks-asked": "{caller}'s marks for {value}, from {lo} to {hi}, on every machine",
+    "caller-marked": ("  {arm}: its runs are marked by no key of the row; {caller} reaches it and marks its runs {mark!r}, "
+                      "keyed by {column}, which the row's files' {link} references: asked for {value} from {lo} to {hi} "
+                      "on every machine{outcome} (P119)"),
+    "caller-marked-unrecorded": ", not in the records: the ask is kept",
+    "caller-marked-runs": ": its runs there begin at {runs:join=, }",
+    "caller-marked-none": ": the records hold no run of it there",
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

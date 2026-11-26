@@ -9019,6 +9019,11 @@ class Rerun:
             self.say(f"Q3: {a.owner.split('::')[-1]}:{a.line} asked over {asking.why} (P42)")
             tries.insert(0, ({"status": None, "time": asking.window[1] if asking.window else value, "f3": "span"}, asking,
                              AT.readings_of(readings, [a])))
+            # P119: one whose own runs no mark of the row's key holds is read by its callers' marks too -- its marks read
+            # for it here: a placed arm P94 sends to Q3 is in no ``marks`` (updateJob 506, marked by the key)
+            if (not any(b is a for b in births) and not key_marks(a.owner, a.line, cls, self.args.key)
+                    and not after_marks(a, cls, self.args.key)):
+                self._caller_marked(a, cls, asking)
         if births:
             names = ", ".join(f"{a.owner.split('::')[-1]}:{a.line}" for a in births)
             self.need(T.Said("when-the-row-was-made-for-the", {"names": names}), made)
@@ -9027,6 +9032,98 @@ class Rerun:
         if isinstance(got, str):  # a time from --hand
             return [({"status": value, "time": got}, W.Asking((got, got), None, T.Said("the-time-handed-for", {"value": value})), None)]
         return tries
+
+    #: P119: how many calls up a writer's callers are looked for one marking its runs by a column of the row's own rows
+    CALLER_MARK_DEPTH = 3
+
+    def _own_collections(self, cls: str) -> list[tuple[str, list[dict]]]:
+        """P119: the rows file's collections of the question's row, ``(the element class, its rows)``: ``job.Files`` ->
+        the ``files`` section, "JobSpec.Files holds the job's FileSpec rows (PanDA's schema)".  The element class is the
+        one ``classes`` names its entity by, else its spelling with ``Spec`` (``file`` -> ``FileSpec``)."""
+        data = getattr(self, "data", None) or {}
+        classes = {e: c for e, c in (data.get("classes") or {}).items() if e != "about"}
+        out: list[tuple[str, list[dict]]] = []
+        for text, spec in sorted((data.get("collections") or {}).items()):
+            if text == "about" or "." not in text or not isinstance(spec, dict) or classes.get(text.partition(".")[0]) != cls:
+                continue
+            entity, rows = str(spec.get("entity") or ""), data.get(str(spec.get("rows") or ""))
+            element = classes.get(entity) or (f"{entity[:1].upper()}{entity[1:]}Spec" if entity else "")
+            if element and isinstance(rows, list):
+                out.append((element, rows))
+        return out
+
+    def _caller_marked(self, a, cls: str, around: W.Asking) -> None:
+        """P119 (u29 NJ-defined-stuck 7, walk w27 (c) 2; out/gm/qk-design.md, P119's design): a writer arm Q3 asks around
+        the time it ran (on no history row of the object, its write its clock plus an offset) whose own runs no mark of
+        the row's key holds -- getLibForWaitingRunJob_JEDI's ``vo={} label={}`` -- is read by its callers' marks too:
+        each function reaching its function within :attr:`CALLER_MARK_DEPTH` calls (:func:`map_reach.reaching`) whose
+        runs are marked by a column that a column of the row's own rows references in one step (:func:`referencing`;
+        the rows file's collections of the row, :meth:`_own_collections`): AtlasAnalWatchDog.doForWaitingJobs's ``<
+        #ATM #KV doForWaitingJobs jediTaskID={} label=user >``, its hole JediFileSpec.jediTaskID, which the job's
+        FileSpec rows' jediTaskID references.  Each distinct value of that column on those rows is asked by the
+        caller's marks over *around*'s window, every machine, in the caller's own logs -- not narrowed by the arm's
+        selection's terms (2656's type='input', status='unknown'), the rows' values being read after the move.  The
+        asks no record answers are kept, not a stop; the runs found are said by time and machine, nothing of their
+        text.  Which found run ran the arm's write is not read."""
+        key = str(getattr(getattr(self, "args", None), "key", "") or "")
+        owned = self._own_collections(cls)
+        if not key or not owned or around.window is None:
+            return
+        record = MR.graph()
+        if record is None:
+            return
+        lo, hi = around.window
+        func = a.owner.split("::")[-1].rpartition(".")[2]
+        callers = sorted({c for o in MR.owners(a.owner, record) for c in MR.reaching(o, self.CALLER_MARK_DEPTH)})
+        for caller in callers:
+            try:
+                found = R._prints_of(caller)
+            except (LookupError, ValueError, SyntaxError):
+                # a name defined twice in its file, no line to pick one by: not read
+                continue
+            statements = getattr(found, "statements", None) or []
+            if found is None or not statements:
+                continue
+            line = statements[0].line
+            for run in getattr(found, "runs", None) or []:
+                for column in sorted({c for k in run.key or [] for c in getattr(k, "columns", None) or []}):
+                    attr = column.partition(".")[2].lower()
+
+                    def holds(k: Any, col: str = column) -> bool:
+                        return col in (getattr(k, "columns", None) or [])
+                    refs = sorted(referencing(column.partition(".")[0]).items())
+                    for element, rows in owned:
+                        held = [c.partition(".")[2] for c, steps in refs if c.startswith(f"{element}.") and len(steps) == 1
+                                and steps[0].rsplit(".", 1)[-1].lower() == attr]
+                        for by in held:
+                            values = sorted({str(v) for f in rows if isinstance(f.get(by), dict)
+                                             and (v := f[by].get("value")) is not None})
+                            for value in values:
+                                strings = marks_holding(caller, line, holds, value)
+                                names = self.logs.names(self.files_of(caller, list(getattr(found, "log_files", None) or []),
+                                                                      [line]))
+                                if not strings or not names:
+                                    continue
+                                asking = W.Asking((lo, hi), None, T.Said("caller-marks-asked", {
+                                    "caller": caller.split("::")[-1], "value": value, "lo": lo, "hi": hi}),
+                                    tuple(sorted(strings)))
+                                # the line says the window: the ask says none, leaving H2's own window line to be said
+                                kept = self.__dict__.get("_hushed")
+                                self.__dict__["_hushed"] = True
+                                try:
+                                    runs, missed, _ = self._ask(value, names, asking, {}, quiet=True)
+                                finally:
+                                    self.__dict__["_hushed"] = kept
+                                self._keep_unanswered(missed)
+                                got = [r for rs in runs.values() for r in rs]
+                                outcome = (T.Said("caller-marked-unrecorded") if missed and not got else
+                                           T.Said("caller-marked-runs", {"runs": sorted(
+                                               f"{str(r.records[0].stamp)[:19]} on {(r.records[0].machine or '?').split('.')[0]}"
+                                               for r in got if r.records)}) if got else T.Said("caller-marked-none"))
+                                self.say(T.text(T.Said("caller-marked", {
+                                    "arm": f"{func}:{a.line}", "caller": caller.split("::")[-1], "mark": run.mark,
+                                    "column": column, "link": f"{element}.{by}", "value": value, "lo": lo, "hi": hi,
+                                    "outcome": outcome})))
 
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)

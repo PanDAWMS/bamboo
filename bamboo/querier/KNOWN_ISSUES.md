@@ -3738,6 +3738,22 @@ statement does under conditions of the history arm's own that every way the call
 ways end -- newStatus handed 'tobroken' at event_picker.py:100 alone).  Measured (x65, q132i = tree-QP132d against qj =
 54ffc7a's files on HT-pending-late, the one case reaching it): updateTaskModTimeJEDI 207 is still read as not writing,
 now with its caller's fact; nothing else moves, the END and the asks the same.
+*Changed (P119, 2026-11-26, the investigator's u29 NJ-defined-stuck 7 and walk w27, delegated design):* H2's Q3 asked a
+clock writer on no history row of the object by the row's key alone, around the time it ran; getLibForWaitingRunJob_JEDI
+marks its runs by vo and label only, so NJ-defined-stuck's 10:03:55 found none of it.  Now such a writer, its own runs
+marked by no key of the row, is asked by the marks of each function reaching it within `CALLER_MARK_DEPTH` (3) calls
+(`map_reach.reaching`) whose runs are marked by a column that a column of the row's own rows references in one step
+(`referencing`; the row's rows from the rows file's collections, `Rerun._own_collections`: job.Files -> files):
+AtlasAnalWatchDog.doForWaitingJobs's `< #ATM #KV doForWaitingJobs jediTaskID={} label=user >`, keyed by
+JediFileSpec.jediTaskID, which FileSpec.jediTaskID references.  Each distinct value of that column on the row's rows is
+asked over Q3's window, every machine, in the caller's logs (`Rerun._caller_marked`, `caller-marked`); an ask no record
+answers is kept, a run found is said by time and machine, the ask says no window line.  Not read: which found run ran
+the write (the turn's tie to the write, BJ-5 (b)), and a caller defined twice in its file.  Measured (x65, 72 runs, qk =
+tree-QP132e against qj = 54ffc7a's files; the cases it moved again on tree-QP119b, q119h-j): NJ-defined-stuck and
+NJ-assigned-stuck say it of getLibForWaitingRunJob_JEDI 2631, asked by doForWaitingJobs's mark for the job's files'
+task, one ask each, not in the records; nothing else moves.  qk's form also asked placed arms P94 sends to Q3
+(insertNewJob, killJob, updateJob, activateJob) by their callers, though their runs are marked by the key: the arm's own
+marks are read for it now.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

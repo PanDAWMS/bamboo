@@ -29429,3 +29429,75 @@ def test_p106_an_end_over_a_caller_s_passes_read_in_part_is_a_stop(tmp_path):
         "printing the key from s to e; its other 1208 there print no line with it, and a pass keeping the row prints "
         "none: continue@189 / continue@191 keep the turn from the call at 196 (the map's exit_keeps), and from every "
         "line of the turn naming the key (195) -- they are not read (P106)"), got
+
+
+def test_p119_a_clock_writer_with_no_row_key_marks_is_asked_by_its_callers_marks_on_the_rows_it_holds(tmp_path):
+    """P119 (u29 NJ-defined-stuck 7, walk w27): a clock writer Q3 asks whose own runs no mark of the row's key holds
+    (getLibForWaitingRunJob_JEDI's ``vo={} label={}``) is asked by the marks of a caller reaching it, keyed by a column
+    the row's own rows reference (the job's FileSpec rows' jediTaskID -> JediFileSpec.jediTaskID, doForWaitingJobs's
+    mark): each distinct value over Q3's window, the ask saying no window line; an ask no record answers kept, a run
+    found said by time and machine; a caller defined twice not read; no collection, nothing asked."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        r = object.__new__(RR.Rerun)
+        files = [{"jediTaskID": {"value": 7}, "type": {"value": "input"}}, {"jediTaskID": {"value": 7}},
+                 {"jediTaskID": {"value": 9}}, {"type": {"value": "log"}}]
+        r.data = {"classes": {"about": "x", "job": "JobSpec"}, "files": files,
+                  "collections": {"about": "x", "job.Files": {"entity": "file", "rows": "files"}}}
+        r.args = N(key="123")
+        r.lines, r.depth = [], 1
+        RR.MR.graph = lambda: object()
+        RR.MR.owners = lambda name, record: ["g.py::Writer.getLib"]
+        RR.MR.reaching = lambda owner, depth: {"c.py::Dog.doForWaitingJobs", "d.py::run"}
+
+        def prints_of(owner, lines=()):
+            if owner == "d.py::run":
+                raise LookupError("run is defined 2 times")
+            return N(statements=[N(line=85)], log_files=["dog.log"], runs=[N(
+                mark="< doForWaitingJobs jediTaskID={} >", key=[N(columns=["JediFileSpec.jediTaskID"])])])
+        RR.R._prints_of = prints_of
+        RR.referencing = lambda cls: ({"FileSpec.jediTaskID": ["filestable4.jeditaskid -> jedi_dataset_contents.jeditaskid"],
+                                       "FileSpec.fileID": ["filestable4.fileid -> jedi_dataset_contents.fileid"]}
+                                      if cls == "JediFileSpec" else {})
+        RR.marks_holding = lambda owner, line, holds, value: (
+            (f"< doForWaitingJobs jediTaskID={value} >",) if holds(N(columns=["JediFileSpec.jediTaskID"])) else ())
+        r.files_of = lambda owner, today, lines: list(today)
+        r.logs = N(names=lambda files: list(files))
+        asked, kept = [], []
+
+        def ask(key, names, asking, owners, quiet=False):
+            asked.append([key, names, list(asking.window), list(asking.strings), r.__dict__.get("_hushed")])
+            if key == "7":
+                return {}, [("dog.log ask", "why")], {}
+            return {"dog.log": [N(records=[N(stamp="2026-11-15 10:03:55.120", machine="m84.x")])]}, [], {}
+        r._ask = ask
+        r._keep_unanswered = lambda missed: kept.extend(missed)
+        a = N(owner="p/t.py::getLibForWaitingRunJob_JEDI", line=2631)
+        around = RR.W.Asking(("2026-11-15 09:53:55", "2026-11-15 10:13:55"), None, "w")
+        got = {"own": [[e, len(rows)] for e, rows in r._own_collections("JobSpec")], "other": r._own_collections("JediTaskSpec")}
+        r._caller_marked(a, "JobSpec", around)
+        got.update(asked=list(asked), kept=list(kept), lines=list(r.lines), after=r.__dict__.get("_hushed"))
+        r.lines.clear()
+        r.data = {"files": files}
+        asked.clear()
+        r._caller_marked(a, "JobSpec", around)
+        got["none"] = [list(asked), list(r.lines)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["own"] == [["FileSpec", 4]] and got["other"] == [], got
+    assert got["asked"] == [
+        ["7", ["dog.log"], ["2026-11-15 09:53:55", "2026-11-15 10:13:55"], ["< doForWaitingJobs jediTaskID=7 >"], True],
+        ["9", ["dog.log"], ["2026-11-15 09:53:55", "2026-11-15 10:13:55"], ["< doForWaitingJobs jediTaskID=9 >"], True]], got
+    assert got["kept"] == [["dog.log ask", "why"]] and got["after"] is None, got
+    head = ("  getLibForWaitingRunJob_JEDI:2631: its runs are marked by no key of the row; Dog.doForWaitingJobs reaches it and "
+            "marks its runs '< doForWaitingJobs jediTaskID={} >', keyed by JediFileSpec.jediTaskID, which the row's files' "
+            "FileSpec.jediTaskID references: asked for ")
+    assert got["lines"] == [
+        head + "7 from 2026-11-15 09:53:55 to 2026-11-15 10:13:55 on every machine, not in the records: the ask is kept (P119)",
+        head + "9 from 2026-11-15 09:53:55 to 2026-11-15 10:13:55 on every machine: its runs there begin at "
+               "2026-11-15 10:03:55 on m84 (P119)"], got
+    assert got["none"] == [[], []], got
