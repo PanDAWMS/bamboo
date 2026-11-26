@@ -1372,6 +1372,24 @@ TEMPLATES: dict[str, str] = {
     "caller-marked-waited": ("so the row waited on another way into {arm}: {caller} reaches it and marks its runs {mark!r}, "
                              "keyed by {column}, which the row's files' {link} references: asked for {value} over the stay, "
                              "from {lo} to {hi}, on every machine{outcome} (P133)"),
+    # P82's rest: when the pass of a turn H2 said read its list (rerun.Rerun._turn_lists)
+    "turn-list": ("    if the turn at {turn} on {machine} is {func}'s: its pass began at {start}, its list's time (printed at "
+                  "{prints:join=, } before its select at {site}, the map's timed_by){in}; the turn came {delta} after it "
+                  "(P82)"),
+    "turn-list-in": ", the row {status} since {since}, which the select takes",
+    "turn-list-refused": ", the row {status} then, which the select does not take: the turn is not that pass's",
+    "turn-list-asked": ("    if the turn at {turn} on {machine} is {func}'s: when its pass read its list (printed at "
+                        "{prints:join=, } before its select at {site}) is asked by its mark from {first} to {last} on "
+                        "{machine}, from the start of the stay {status} its select takes the row in: not in the records, "
+                        "the ask is kept (P82)"),
+    "turn-list-none": ("    if the turn at {turn} on {machine} is {func}'s: the records, asked from {first} to {last} on "
+                       "{machine}, hold no pass of it starting before the turn (P82)"),
+    "turn-list-unread": ("    if the turn at {turn} on {machine} is {func}'s: when its pass read its list (printed at "
+                         "{prints:join=, } before its select at {site}) is not asked: no head of its mark is read for the "
+                         "row (P82)"),
+    "turn-list-no-stay": ("    if the turn at {turn} on {machine} is {func}'s: no stay before it in which its select at "
+                          "{site} takes the row lasts longer than the windows' slack: when its list was read is not asked "
+                          "(P82)"),
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

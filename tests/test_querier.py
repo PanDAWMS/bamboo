@@ -29544,3 +29544,97 @@ def test_p133_where_the_producer_held_since_before_the_row_the_movers_other_ways
     assert got["calls"] == [["p/j.py::activateJob", 43, "JobSpec", ["2026-11-14 08:13:58", "2026-11-15 05:16:36"],
                              "caller-marked-waited"]], got
     assert got["not"] == [["activateJob's key comes from site@1448's rows by FileSpec.dispatchDBlock: producer"], []], got
+
+
+def test_p82_rest_a_turns_list_time_is_asked_by_the_candidates_mark_over_the_latest_stay_its_select_takes(tmp_path):
+    """P82's rest (u1 NT-registered-late 4, walk W4-b; u33): for a turn H2 said, when the candidate's pass read its
+    list is asked by its mark heads on the turn's machine, from the start of the latest stay before the turn that its
+    select does not refuse and that lasts longer than the windows' slack (a 15 ms 'pending' is passed over), to the
+    turn, and the ask kept; recorded, the latest pass starting before the turn is said with the stay it began in and the
+    turn's delta; with no such stay, nothing is asked.  The select is the one the candidate's write draws its key from
+    (the map's KeyFrom), not another select of the candidate's with a print before it; whether it refuses a stay is
+    read asking and saying nothing, a stay in a status the select is not restricted to without a column read.  Two
+    turns in one second are read once."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+        from bamboo.querier.which_ran import TurnSeen
+
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [
+            {"time": "2026-11-15 02:42:10", "time_extended": "2026-11-15 02:42:10.581683", "status": "pending"},
+            {"time": "2026-11-15 03:03:28", "time_extended": "2026-11-15 03:03:28.945610", "status": "registered"},
+            {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.916054", "status": "pending"},
+            {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.930739", "status": "registered"},
+            {"time": "2026-11-15 03:25:25", "time_extended": "2026-11-15 03:25:25.418214", "status": "pending"}]}}
+        site = N(name="s4695", owner="p/t.py::react", timed_by=[N(line=4663, where="before")],
+                 anchor=N(line_start=4695), restricts=["JediTaskSpec.status=pending"], refuses=[])
+        other = N(name="s4639", owner="p/t.py::react", timed_by=[N(line=4630, where="before")],
+                  anchor=N(line_start=4639))
+        kf = N(owner="p/t.py::react", writes={"JediTaskSpec.status": [4728]},
+               sources=[N(kind="rows", name="s4695", via=None)])
+        fragment = N(read_sites=[other, site], key_froms=[kf])
+        RR.mapdump.fragment = lambda: fragment
+        RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        RR.owners_of = lambda ids: {}
+        flags = []
+
+        def refuses(s, q, taken=("pending",)):
+            flags.append((s.anchor.line_start, r.__dict__.get("_no_asks"), r.__dict__.get("_hushed"), q.observed))
+            return [] if q.observed in taken else ["status"]
+        r._route_refuses = refuses
+        r._row_mark_heads = lambda owner, lines: (("react < vo=atlas >",), {})
+        r.args = N(key="5")
+        r.mode = "outside"
+        said, kept, asked = [], [], []
+        r.say = said.append
+        r._keep_unanswered = kept.extend
+        answer = {"log": None}
+
+        def log(name, key, window, machine=None, owners=None, strings=()):
+            asked.append([name, list(window), machine, list(strings)])
+            if answer["log"] is None:
+                raise Unrecorded([("ask", "")])
+            return answer["log"]
+        r.logs = N(log=log)
+        turn = TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
+                        "2026-11-15 03:25:25,272")
+        again = TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
+                         "2026-11-15 03:25:25,300")
+        j = N(turns=[again, turn])
+        r._turn_lists(j, "JediTaskSpec.status")
+        got = {"asked": list(asked), "kept": len(kept), "said": list(said)}
+        asked.clear()
+        said.clear()
+        answer["log"] = "log"
+        RR.runs_for = lambda log, bare: ["run"]
+        RR.of_mover = lambda run, bare: True
+        RR.R.function = lambda *a, **k: None
+        RR.passes_of = lambda fn, run, mode: ([N(first="2026-11-15 02:50:01,000"), N(first="2026-11-15 03:02:31,100")],
+                                              "")
+        r._turn_lists(j, "JediTaskSpec.status")
+        got["found"] = list(said)
+        said.clear()
+        asked.clear()
+        r._route_refuses = lambda s, q: refuses(s, q, ())
+        r._turn_lists(j, "JediTaskSpec.status")
+        got["none"] = [list(said), list(asked)]
+        got["flags"] = sorted(set(flags))
+        got["after"] = [r.__dict__.get("_no_asks"), r.__dict__.get("_hushed")]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == [["panda-JediDBProxy.log", ["2026-11-15 02:42:10", "2026-11-15 03:25:25"], "m1.example",
+                             ["react < vo=atlas >"]]], got
+    assert got["kept"] == 1 and len(got["said"]) == 1, got
+    assert "asked by its mark from 2026-11-15 02:42:10 to 2026-11-15 03:25:25 on m1" in got["said"][0], got
+    assert "the turn at 2026-11-15 03:25:25,272 (and 03:25:25,300 in that second) on m1" in got["said"][0], got
+    assert got["said"][0].endswith("the ask is kept (P82)"), got
+    assert len(got["found"]) == 1 and "its pass began at 2026-11-15 03:02:31,100" in got["found"][0], got
+    assert "the row pending since 2026-11-15 02:42:10, which the select takes" in got["found"][0], got
+    assert "the turn came 0:22:54.172000 after it (P82)" in got["found"][0], got
+    assert len(got["none"][0]) == 1 and "lasts longer than the windows' slack" in got["none"][0][0], got
+    assert got["none"][1] == [], got
+    assert got["flags"] == [[4695, True, True, "pending"]] and got["after"] == [None, None], got

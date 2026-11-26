@@ -527,9 +527,23 @@ def _cut(run: Run, cuts: list[int]) -> list[Run]:
     return held[1]
 
 
+@dataclass(frozen=True)
+class TurnSeen:
+    """P82's rest: a turn :func:`_passes` said -- the candidate whose loop it is (*owner*, *rel*, *func*, *lines* as
+    its :class:`Candidate`), and the log, machine and first record (*at*) of the callee's run read as the turn."""
+    owner: str
+    rel: str
+    func: str
+    lines: tuple[int, ...]
+    log: str
+    machine: str
+    at: str
+
+
 def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
               called_at: Callable[[R.Function, Candidate], list[str]] | None = None, key: str = "",
-              key_columns: frozenset[str] = frozenset()) -> tuple[list[Run], list[str]]:
+              key_columns: frozenset[str] = frozenset(),
+              turned: list[TurnSeen] | None = None) -> tuple[list[Run], list[str]]:
     """``(passes, why the rest went)``: of the key's runs whose span holds *window*, the passes of *c*'s function the
     window is in and that hold the key -- what *c* is judged on (KNOWN_ISSUES.md K47).
 
@@ -547,9 +561,10 @@ def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dic
 
     Where no pass is at the window and *c* writes its row by a call after its write (:attr:`Candidate.row_after`), the
     passes that ended before the row, from the row before on, are read instead (:func:`ends_before`, P37): *found*
-    holds the runs meeting that stretch too (:func:`before_stretch`)."""
+    holds the runs meeting that stretch too (:func:`before_stretch`).  The turns said (P82) go to *turned*, of the
+    first reading only: the one whose words are returned."""
     kept, why = _passes(c, [r for r in found if spans(r, window)], window, logs, mode, called_at,
-                        lambda p: at_window(p, window), key, key_columns)
+                        lambda p: at_window(p, window), key, key_columns, turned)
     if kept or c.row_after is None:
         return kept, why
     since = c.row_after
@@ -567,10 +582,12 @@ def before_stretch(window: tuple[str, str], since: str) -> tuple[str, str]:
 
 def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
             called_at: Callable[[R.Function, Candidate], list[str]] | None, near: Callable[[Run], bool],
-            key: str = "", key_columns: frozenset[str] = frozenset()) -> tuple[list[Run], list[str]]:
+            key: str = "", key_columns: frozenset[str] = frozenset(),
+            turned: list[TurnSeen] | None = None) -> tuple[list[Run], list[str]]:
     """:func:`passes_at`'s reading, a pass taken where *near* holds of it.  P82: a run of another function's mark that
     is a turn of the candidate's loop for the key (:func:`turn_of`) is said as that turn, with where the candidate's
-    list is timed and whether its write waits for a lock (:func:`turn_notes`)."""
+    list is timed and whether its write waits for a lock (:func:`turn_notes`); each turn so said is put in *turned*
+    too, for the asks of its list's time (P82's rest)."""
     fn = R.function(c.rel, c.func, c.lines)
     kept: list[Run] = []
     why: list[str] = []
@@ -589,6 +606,9 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
                                  + (f", or a pass of another caller of {callee} ({'; '.join(others_[:3])}"
                                     + (f"; and {len(others_) - 3} more" if len(others_) > 3 else "") + "): not told apart"
                                     if others_ else "") + turn_notes(c.owner))
+                    if turned is not None:
+                        turned.append(TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, run.machine,
+                                               part.first))
                     continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1
@@ -781,6 +801,8 @@ class Judgement:
     #: where rule R chose the one write shown of several left in the pass (P34): the others, which may have written it
     #: last in that pass (``changed.Change.others``)
     pass_writes: list[str] = field(default_factory=list)
+    #: the turns said of the candidates left unexamined (P82's rest: :class:`TurnSeen`)
+    turns: list[TurnSeen] = field(default_factory=list)
 
     def count(self, kind: str) -> int:
         return sum(1 for v in self.verdicts if v.kind == kind)
@@ -2885,6 +2907,7 @@ def judge(
     seens: dict[str, R.Seen] = {}
     runs_of: dict[str, Run | None] = {}
     why_not: dict[str, str] = {}
+    turned: list[TurnSeen] = []
     for c in candidates:
         run = c.run
         if run is None:
@@ -2898,7 +2921,8 @@ def judge(
                 found = [r for r in logs[name] if window is None or spans(r, window) or (stretch and spans(r, stretch))]
                 if found and window is not None:
                     found, dropped = passes_at(c, found, window, logs, mode, called_at, key=key,
-                                               key_columns=frozenset(env.keys) if env is not None else frozenset())
+                                               key_columns=frozenset(env.keys) if env is not None else frozenset(),
+                                               turned=turned)
                     if not found:
                         reasons.append(f"{name}: no pass of the key at {window}: {'; '.join(dropped)}")
                         continue
@@ -3231,5 +3255,8 @@ def judge(
         read = sorted({f"{v.candidate.func}:{v.line}" for v in left if v.kind != "unexamined"})
         how = f"{len(left)} left: " + ", ".join(read) if read else f"{len(left)} left, all unexamined"
     notes = join_notes + [f"MAP: {m}" for m in sorted(map_findings)] + p_notes
-    return Judgement(verdicts, chosen, how, bracket, notes, runs_of, question_run if joined else None, pass_writes)
+    # a turn is said only of a candidate no log gave a run of (its words are why_not's)
+    turns = [t for t in turned if runs_of.get(t.owner) is None]
+    return Judgement(verdicts, chosen, how, bracket, notes, runs_of, question_run if joined else None, pass_writes,
+                     turns)
 

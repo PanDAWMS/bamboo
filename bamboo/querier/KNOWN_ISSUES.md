@@ -3204,6 +3204,33 @@ where the loop's function is the callee's only caller, as before.  Measured: (q7
 (setDeftStatus_JEDI's, push_task_status_message's 21, update_task_queued_activated_times', checkParentTask_JEDI's
 wrapper), three named and the rest counted; no END moved.
 
+*Changed (P82's rest, 2026-11-26, walk W4-b; the investigator's u1 NT-registered-late 4 and u33; delegated design):* the
+turn P82 names was said with where the candidate's list is timed (the map's timed_by), but when the turn's pass read
+that list was not asked: NT-registered-late's reactivatePendingTasks_JEDI turn at 03:25:25,272 came from a list read
+about 03:02 (u33), before the stay began.  Now each turn H2 says (`which_ran.TurnSeen`, `Judgement.turns`, of the
+candidates left unexamined) is read further where the read site whose rows the candidate's write draws its key from
+(`Rerun._drawn_sites`, the map's KeyFrom as I-4 reads it, now shared with `_selection_false`: 4728's @4695), in the
+candidate itself, prints its list's time before its select (`timed_by`, `before`): the list held the row, so it was
+read while the select took the row -- of the statuslog's stays before the turn, latest first, the first the select does
+not refuse (its own pairs on the status first -- a stay in a status it refuses or is not restricted to needs no column
+read, MT-pending-late's 1848 statuslog rows; else `Rerun._route_refuses` at the stay's start, off the rows at hand,
+asking and saying nothing, as P132b's fix reads I-4's selections) that lasts longer than `windows.SLACK` (a shorter one
+is not told from its neighbours by a log clock) starts the window, the turn ends it.  The candidate's mark heads for the
+row (`Rerun._row_mark_heads`) are asked over it, in the turn's log on the turn's machine (`Rerun._turn_lists`,
+`turn-list`); in the records, the latest pass of the candidate there starting before the turn is the turn's -- its
+passes there running one at a time is a premise -- and its start, the stay it began in and the turn's delta are said; a
+start in a stay the select refuses is said so; an ask no record answers is kept.  Turns of one candidate in one log on
+one machine in one second are read once, the others named (MT-scouting-late's ,476 and ,477).  Not read: whether the
+turn is the candidate's or another caller's pass (P82's other callers), and the 17 ms race with the other pass's write
+(u33).  Where the select last took the row long before the turn, the window spans it all (MT-toincexec-late's
+releaseThrottledTasks_JEDI, 4.5 days, asked by the mark alone): the latest pass before the turn is what decides, and no
+shorter window is known to hold it.  Measured: q82t (tree-QP82T; x65, the map's 10b479f; against ql,
+a5e5897's runs) on the 13 cases whose H2 says a turn: 12 gain the turn lines, no END moves, up to three asks more
+(HT-scouting-late 27 -> 29; none in NT-staging-late, whose select takes the row in no stay longer than the slack);
+NT-registered-late's is asked from 02:42:10 to 03:25:25 on the turn's machine and kept; NT-defined-late does not
+move (its turns are setCloudToTasks_JEDI's, whose key comes from no select of its own).  NT-defined-late on
+tree-QP133 and tree-QP82T in turn: 29 s, 31 s, 32 s.
+
 *Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
 that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"
 at every such row -- also at VO's 'defined' (05:00:25) and 'activated' (05:00:31) rows on aipanda094, where the hand

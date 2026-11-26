@@ -8787,6 +8787,7 @@ class Rerun:
             question_run=question, env=env, called_at=self._called_at, keeps=self._keeps(subject), key=key,
         )
         self.say(j.report(question))
+        self._turn_lists(j, subject)
         self._dropped_by_guard = self._dropped_by_guard | self._guard_dropped(j.verdicts)
         out = []
         for v in j.verdicts:
@@ -9129,6 +9130,105 @@ class Rerun:
                                     "outcome": outcome})))
         return out
 
+    def _turn_lists(self, j, subject: str) -> None:
+        """P82's rest (u1 NT-registered-late 4, walk W4-b; u33; out/gm/qk-design.md, P82's rest, delegated design): for
+        each turn H2 said (``Judgement.turns``) -- a run of another function's mark read as a turn of the candidate's
+        loop for the key (``which_ran.turn_of``) -- when the candidate's pass read the list the turn came from.  The
+        list is the rows the candidate's write draws its key from (:meth:`_drawn_sites`, as I-4 reads them: the map's
+        ``KeyFrom``; reactivatePendingTasks_JEDI's 4728 from @4695), in the candidate itself, where the read site
+        prints its list's time before its select (the map's ``timed_by``, ``before``: 4663 'start').  The list holds
+        the row, so the select took the row when it was read: of the statuslog's stays before the turn, latest first,
+        the first the select does not refuse (:meth:`_route_refuses` at the stay's start, the stay's status the row's,
+        read off the rows at hand, asking and saying nothing, as P132b's fix reads I-4's selections) that lasts longer
+        than ``windows.SLACK`` -- a shorter one is not told from its neighbours by a log clock -- starts the window;
+        the turn ends it.  The candidate's mark heads for the row (:meth:`_row_mark_heads`) are asked over it, in the
+        turn's log on the turn's machine.  The candidate's latest pass there starting before the turn is the turn's
+        (its passes there run one at a time: a premise), its first record the list's time; a start in a stay the
+        select refuses is said so.  An ask no record answers is kept.  Turns of one candidate in one log on one
+        machine in one second are read once, from the first, the others named.  NT-registered-late's turn at
+        03:25:25,272: the window starts at the 'pending' from 02:42:10, the 15 ms 'pending' at 03:06:37 too short (u33:
+        a list of 03:02-03:03)."""
+        turns = list(getattr(j, "turns", None) or [])
+        fragment = mapdump.fragment()
+        history = PT.history_of_class(subject.partition(".")[0])
+        states = sorted(((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or [],
+                        key=lambda s: _when(s.get("time_extended") or s["time"]))
+        if not turns or fragment is None or history is None or not states:
+            return
+        times = [_when(s.get("time_extended") or s["time"]) for s in states]
+        # turns of one candidate in one log on one machine in one second are one reading: the window is cut to the
+        # second, and a pass that began between them is not told by a log clock (MT-scouting-late's ,476 and ,477)
+        seconds: dict[tuple, list] = {}
+        for t in turns:
+            seconds.setdefault((t.owner, t.log, t.machine, t.at[:19]), []).append(t)
+        for t, *rest in (sorted(group, key=lambda x: x.at) for group in seconds.values()):
+            at = W.when(t.at)
+            bare = t.func.rpartition(".")[2]
+            turn = t.at[:23] + (f" (and {', '.join(x.at[11:23] for x in rest)} in that second)" if rest else "")
+            stays = [(times[i], min(times[i + 1], at) if i + 1 < len(times) else at, str(s.get("status")))
+                     for i, s in enumerate(states) if times[i] < at]
+
+            def refused(site: Any, start: datetime.datetime, status: str) -> bool:
+                # the select's own pairs on the status first, as _route_refuses reads them: a stay in a status it
+                # refuses, or one it is not restricted to, needs no column read (MT-pending-late's 1848 statuslog rows
+                # under releaseThrottledTasks_JEDI's select of throttled tasks)
+                if f"{history.subject}={status}" in (getattr(site, "refuses", None) or []):
+                    return True
+                taken = _by_subject(getattr(site, "restricts", None) or []).get(history.subject)
+                if taken and status not in taken:
+                    return True
+                then = f"at {start.isoformat(' ')[:19]}"
+                # a premise of the window, not a reading of the case: off the rows at hand, asking and saying nothing
+                kept = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
+                self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
+                try:
+                    return bool(self._route_refuses(site, Missed(history.subject, status, "", start, start, [], "", None,
+                                                                  end=then, start=then)))
+                finally:
+                    self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
+            drawn = {id(s): s for line in t.lines for s in self._drawn_sites(t.owner, line, subject) or []}
+            for site in drawn.values():
+                prints = sorted({tb.line for tb in getattr(site, "timed_by", None) or [] if tb.where == "before"})
+                if R.named(site.owner) != R.named(t.owner) or not prints:
+                    continue
+                where: dict[str, Any] = {"func": bare, "turn": turn, "machine": t.machine.split(".")[0] or t.log,
+                                         "site": site.anchor.line_start, "prints": prints}
+                lo = next(((start, status) for start, end, status in reversed(stays)
+                           if end - start > W.SLACK and not refused(site, start, status)), None)
+                if lo is None:
+                    self.say(T.text(T.Said("turn-list-no-stay", where)))
+                    continue
+                window = (W._down(lo[0]), W._down(at))
+                where.update(first=window[0], last=window[1], status=lo[1])
+                heads = self._row_mark_heads(t.owner, [site.anchor.line_start])[0]
+                if not heads:
+                    self.say(T.text(T.Said("turn-list-unread", where)))
+                    continue
+                because = (f"when {bare}'s pass on {where['machine']} read the list its turn for the key at {t.at[:23]} "
+                           f"came from (printed at {prints[0]}, before its select at {site.anchor.line_start}): its "
+                           "mark holds no key, so it is asked by its mark (P82)")
+                try:
+                    log = self.logs.log(t.log, self.args.key, window, machine=t.machine or None,
+                                        owners=owners_of([t.owner]), strings=heads)
+                except Unrecorded as e:
+                    self._keep_unanswered([(ask, because) for ask, _ in e.asks])
+                    self.say(T.text(T.Said("turn-list-asked", where)))
+                    continue
+                fn = R.function(t.rel, t.func, list(t.lines))
+                passes = [p for run in runs_for(log, bare) if of_mover(run, bare)
+                          for p in passes_of(fn, run, self.mode)[0] if W.when(p.first) <= at]
+                if not passes:
+                    self.say(T.text(T.Said("turn-list-none", where)))
+                    continue
+                began = max(W.when(p.first) for p in passes)
+                first = next(p.first for p in passes if W.when(p.first) == began)
+                stay = next(((start, status) for start, _, status in reversed(stays) if start <= began), None)
+                self.say(T.text(T.Said("turn-list", {
+                    **where, "start": first[:23], "delta": str(at - began),
+                    "in": T.Said("turn-list-in", {"status": stay[1], "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}"})
+                    if stay is not None and not refused(site, stay[0], stay[1]) else
+                    T.Said("turn-list-refused", {"status": stay[1] if stay else "?"})})))
+
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)
     MUST_ELEMENT = "element"
@@ -9253,6 +9353,7 @@ class Rerun:
         if j.chosen is None and row:
             return None
         self.say(j.report(question))
+        self._turn_lists(j, subject)
         self._dropped_by_guard = self._dropped_by_guard | self._guard_dropped(j.verdicts)
         chosen = self.pick(T.Said("which-candidate-ran"), j)
         if j.pass_writes and chosen is j.chosen and chosen is not None:
@@ -9647,9 +9748,32 @@ class Rerun:
         (an object made there with its key field from a parameter, the map's KMA: extractCommon's ``taskSpec.jediTaskID
         = jediTaskID``), each way the parameter comes in (``sources.param_ways``) must end at a statement's rows, and
         those selections are read so; one way ending anywhere else: None."""
-        fragment = mapdump.fragment()
         history = PT.history_of_class(subject.partition(".")[0])
-        if fragment is None or history is None:
+        drawn = self._drawn_sites(owner, line, subject) if history is not None else None
+        if history is None or drawn is None:
+            return None
+        states =[s for s in (self.data.get("statuslog") or {}).get("states") or [] if _when(s.get("time_extended") or s["time"]) <= at]
+        if not states:
+            return None
+        then = f"at {at.isoformat(' ')[:19]}"
+        q = Missed(history.subject, states[-1]["status"], "", at, at, [], "", None, end=then, start=then)
+        said = []
+        for site in {id(site): site for site in drawn}.values():
+            why = self._route_refuses(site, q)
+            if not why:
+                return None
+            said.append(f"@{site.anchor.line_start} " + "; ".join(why))
+        return ", ".join(said)
+
+    @staticmethod
+    def _drawn_sites(owner: str, line: int, subject: str) -> list | None:
+        """The read sites whose rows *owner*'s write of *subject* at *line* draws its key from: the ``rows`` sources of
+        the write's key (the map's ``KeyFrom``, read in the writer itself), or, where it has none but its parameters,
+        the statements each way a parameter comes in by ends at (``sources.param_ways``, I-4).  None where the key is
+        drawn from no selection the map reads (a way ending anywhere else, a site the map does not hold).  Shared by
+        :meth:`_selection_false` and P82's :meth:`_turn_lists` (the list a turn of the writer's loop came from)."""
+        fragment = mapdump.fragment()
+        if fragment is None:
             return None
         writes = [kf for kf in _kfs_of(getattr(fragment, "key_froms", None) or [], owner)
                   if line in (kf.writes.get(subject) or [])]
@@ -9664,19 +9788,7 @@ class Rerun:
             names = list(dict.fromkeys(w.site for w in ways))
         if any(n not in sites for n in names):
             return None
-        drawn = [sites[n] for n in names]
-        states = [s for s in (self.data.get("statuslog") or {}).get("states") or [] if _when(s.get("time_extended") or s["time"]) <= at]
-        if not states:
-            return None
-        then = f"at {at.isoformat(' ')[:19]}"
-        q = Missed(history.subject, states[-1]["status"], "", at, at, [], "", None, end=then, start=then)
-        said = []
-        for site in {id(site): site for site in drawn}.values():
-            why = self._route_refuses(site, q)
-            if not why:
-                return None
-            said.append(f"@{site.anchor.line_start} " + "; ".join(why))
-        return ", ".join(said)
+        return [sites[n] for n in names]
 
     def _persisted_false(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
         """K-4b (bundle K, out/gm/qk-design.md; the map's (A)(B)(C), codemap-xliii 637d38f): why no write persisting
