@@ -530,7 +530,8 @@ def _cut(run: Run, cuts: list[int]) -> list[Run]:
 @dataclass(frozen=True)
 class TurnSeen:
     """P82's rest: a turn :func:`_passes` said -- the candidate whose loop it is (*owner*, *rel*, *func*, *lines* as
-    its :class:`Candidate`), and the log, machine and first record (*at*) of the callee's run read as the turn."""
+    its :class:`Candidate`), and the log, machine and first record (*at*) of the callee's run read as the turn; *by*
+    the TurnRun's callee (``file::Class.name``, the map's), whose run it is (P137)."""
     owner: str
     rel: str
     func: str
@@ -538,6 +539,7 @@ class TurnSeen:
     log: str
     machine: str
     at: str
+    by: str = ""
 
 
 def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
@@ -608,7 +610,7 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
                                     if others_ else "") + turn_notes(c.owner))
                     if turned is not None:
                         turned.append(TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, run.machine,
-                                               part.first))
+                                               part.first, str(turn[1].callee)))
                     continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1

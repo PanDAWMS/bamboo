@@ -3253,6 +3253,24 @@ NT-registered-late's is asked from 02:42:10 to 03:25:25 on the turn's machine an
 move (its turns are setCloudToTasks_JEDI's, whose key comes from no select of its own).  NT-defined-late on
 tree-QP133 and tree-QP82T in turn: 29 s, 31 s, 32 s.
 
+*Changed (P137, 2026-11-26, the investigator's u35 NT-registered-late 50 and HT-scouting-late 67-68; delegated design):*
+P82's rest read NT-registered-late's turn at 03:25:25,272 as reactivatePendingTasks_JEDI's and asked when its list was
+read; the turn lies inside TaskRefiner's run, the one H2 chose the mover by (03:25:25,166 to ,404, the same machine),
+and is that run's call of checkParentTask_JEDI (u35: the stay's start turn at 03:06:37, not this one, is the hand's
+stage 4).  A turn whose record lies between the chosen run's first record and its last, on its machine, where the mover,
+or a function reaching it within two calls, reaches the turn's callee (the TurnRun's, now kept as
+`which_ran.TurnSeen.by`) within three by the map's calls (`map_reach.reaching`) -- the candidate's own functions aside
+-- is now said as that run's call and not read further (`Rerun._turn_in_chosen`; `turn-in-chosen-run`, the mover itself,
+and `turn-in-chosen-run-via`); otherwise as before.  A log line names no process, so a concurrent thread's call of the
+callee in the run's span on that machine reads the same (as `which_ran._key_through_call`'s).  Not read: a turn where H2
+chose no mover (MT-pending-late, MT-toincexec-late), and a turn of the chosen mover's own loop
+(NR-T-53646395-assessmentTime): both keep P82's asks.  Measured: q137b-e (tree-QP137; x65, the map's 10b479f; against
+q83a, bba2d13's runs) on P82's 13 cases: no END moves, 10 move -- 8 lose asks (NT-assigning-late 1 -> 0,
+NT-exhausted-late 2 -> 1, NT-registered-late 1 -> 0, HT-scouting-late 29 -> 27, MT-scouting-late 2 -> 0,
+MT-throttled-late 3 -> 0, MT-aborting-late 2 -> 1, MT-finishing-late 1 -> 0), NT-staging-late's line stands for P82's
+slack line, NT-defined-late's is added (P82 said nothing there, no select of its own); q137f-i (tree-QP137B) on the same
+13: every such line is the mover's own, the only lines moving against q137b-e.
+
 *Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
 that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"
 at every such row -- also at VO's 'defined' (05:00:25) and 'activated' (05:00:31) rows on aipanda094, where the hand

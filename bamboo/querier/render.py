@@ -1393,6 +1393,13 @@ TEMPLATES: dict[str, str] = {
     "turn-list-no-stay": ("    if the turn at {turn} on {machine} is {func}'s: no stay before it in which its select at "
                           "{site} takes the row lasts longer than the windows' slack: when its list was read is not asked "
                           "(P82)"),
+    # P137: a turn inside the run H2 chose the mover by (rerun.Rerun._turn_in_chosen)
+    "turn-in-chosen-run": ("    the turn at {turn} on {machine} lies in the run the mover was chosen by ({first} to {last}, "
+                           "{log}), and {via}, the mover, reaches {callee} (the map's calls): it is that run's call of "
+                           "{callee}, not read as a turn of {func}'s loop (P137)"),
+    "turn-in-chosen-run-via": ("    the turn at {turn} on {machine} lies in the run the mover was chosen by ({first} to "
+                               "{last}, {log}), and {via} reaches both {mover} and {callee} (the map's calls): it is that "
+                               "run's call of {callee}, not read as a turn of {func}'s loop (P137)"),
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

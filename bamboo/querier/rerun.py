@@ -9146,9 +9146,9 @@ class Rerun:
         turn's log on the turn's machine.  The candidate's latest pass there starting before the turn is the turn's
         (its passes there run one at a time: a premise), its first record the list's time; a start in a stay the
         select refuses is said so.  An ask no record answers is kept.  Turns of one candidate in one log on one
-        machine in one second are read once, from the first, the others named.  NT-registered-late's turn at
-        03:25:25,272: the window starts at the 'pending' from 02:42:10, the 15 ms 'pending' at 03:06:37 too short (u33:
-        a list of 03:02-03:03)."""
+        machine in one second are read once, from the first, the others named.  A turn inside the run H2 chose the
+        mover by is that run's call (P137, :meth:`_turn_in_chosen`), said so and not read further: NT-registered-late's
+        03:25:25,272, inside TaskRefiner's run (u35)."""
         turns = list(getattr(j, "turns", None) or [])
         fragment = mapdump.fragment()
         history = PT.history_of_class(subject.partition(".")[0])
@@ -9166,6 +9166,10 @@ class Rerun:
             at = W.when(t.at)
             bare = t.func.rpartition(".")[2]
             turn = t.at[:23] + (f" (and {', '.join(x.at[11:23] for x in rest)} in that second)" if rest else "")
+            if (inside := self._turn_in_chosen(j, t, at)) is not None:
+                self.say(T.text(T.Said(inside[0], {"func": bare, "turn": turn,
+                                                   "machine": t.machine.split(".")[0] or t.log, **inside[1]})))
+                continue
             stays = [(times[i], min(times[i + 1], at) if i + 1 < len(times) else at, str(s.get("status")))
                      for i, s in enumerate(states) if times[i] < at]
 
@@ -9229,6 +9233,39 @@ class Rerun:
                     "in": T.Said("turn-list-in", {"status": stay[1], "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}"})
                     if stay is not None and not refused(site, stay[0], stay[1]) else
                     T.Said("turn-list-refused", {"status": stay[1] if stay else "?"})})))
+
+    def _turn_in_chosen(self, j: Any, t: Any, at: datetime.datetime) -> tuple[str, dict[str, Any]] | None:
+        """P137 (the investigator's u35: NT-registered-late 50, HT-scouting-late 67-68): a turn whose record lies in the
+        run H2 chose the mover by, on its machine (its first record to its last), where a function reaches both the
+        turn's callee (within three calls) and the chosen mover (within two, or is it) by the map's calls
+        (:func:`map_reach.reaching`) -- the candidate aside -- is read as that run's call of the callee, not as a turn
+        of the candidate's loop: NT-registered-late's checkParentTask_JEDI at 03:25:25,272 inside TaskRefiner's run
+        (03:25:25,166 to ,404), TaskRefinerThread.runImpl, the mover, reaching checkParentTask_JEDI;
+        HT-scouting-late's setDeftStatus_JEDI at 23:14:21,650 inside prepareTasksToBeFinished_JEDI's own run, which
+        calls it.  The said key (the mover itself reaching the callee, or another function reaching both) and the
+        run's span and log, and the function reaching both; None where any of it is not so."""
+        chosen = getattr(j, "chosen", None)
+        if chosen is None:
+            return None
+        run = (getattr(j, "runs", None) or {}).get(chosen.candidate.owner)
+        records = list(getattr(run, "records", None) or [])
+        if run is None or not records or not getattr(t, "by", "") or (records[0].machine or "") != (t.machine or ""):
+            return None
+        first, last = str(records[0].stamp), str(records[-1].stamp)
+        if not W.when(first) <= at <= W.when(last):
+            return None
+        record = MR.graph()
+        if record is None:
+            return None
+        movers = MR.owners(chosen.candidate.owner, record) or [chosen.candidate.owner]
+        near = set(movers) | {x for m in movers for x in MR.reaching(m, 2)}
+        both = sorted((MR.reaching(t.by, 3) & near) - set(MR.owners(t.owner, record) or [t.owner]),
+                      key=lambda x: (x not in movers, x))
+        if not both:
+            return None
+        return ("turn-in-chosen-run" if both[0] in movers else "turn-in-chosen-run-via",
+                {"first": first[:23], "last": last[11:23], "log": run.log.name, "via": both[0].split("::")[-1],
+                 "callee": t.by.split("::")[-1].rpartition(".")[2], "mover": chosen.candidate.func.rpartition(".")[2]})
 
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)

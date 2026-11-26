@@ -29693,3 +29693,87 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
                                      "the same taskSpec)"), got
     assert got["said"][0].endswith("its row and history asked, to read on (P123)"), got
     assert got["self"] == [] and got["deep"] == [], got
+
+
+def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_not_the_candidates_turn(tmp_path):
+    """P137 (the investigator's u35, NT-registered-late 50): checkParentTask_JEDI's run at 03:25:25,272 lies inside
+    the TaskRefiner run H2 chose the mover by (03:25:25,166 to ,404, the same machine), and a function reaching both
+    the mover and checkParentTask_JEDI (here Refiner.runImpl, for setOnHold) or the mover itself reaching it is the
+    run's caller: said as that run's call, its list time not asked.  A turn outside the run, or with no function
+    reaching both, is read as before (P82)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+        from bamboo.querier.which_ran import TurnSeen
+
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [
+            {"time": "2026-11-15 02:42:10", "time_extended": "2026-11-15 02:42:10.581683", "status": "pending"}]}}
+        site = N(name="s4695", owner="p/t.py::react", timed_by=[N(line=4663, where="before")],
+                 anchor=N(line_start=4695), restricts=["JediTaskSpec.status=pending"], refuses=[])
+        kf = N(owner="p/t.py::react", writes={"JediTaskSpec.status": [4728]},
+               sources=[N(kind="rows", name="s4695", via=None)])
+        RR.mapdump.fragment = lambda: N(read_sites=[site], key_froms=[kf])
+        RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        RR.owners_of = lambda ids: {}
+        r._route_refuses = lambda s, q: []
+        r._row_mark_heads = lambda owner, lines: (("react < vo=atlas >",), {})
+        r.args = N(key="5")
+        r.mode = "outside"
+        said, asked = [], []
+        r.say = said.append
+        r._keep_unanswered = lambda x: None
+
+        def log(name, key, window, machine=None, owners=None, strings=()):
+            asked.append(list(window))
+            raise Unrecorded([("ask", "")])
+        r.logs = N(log=log)
+        graph = N(rows={})
+        RR.MR.graph = lambda: graph
+        RR.MR.owners = lambda name, record: {"p/s.py::setOnHold": ["p/s.py::Spec.setOnHold"],
+                                             "p/t.py::react": ["p/t.py::M.react"]}.get(name, [])
+        reach = {"p/u.py::U.checkParent": {"p/b.py::B.checkParent", "p/r.py::Refiner.runImpl", "p/t.py::M.react"},
+                 "p/s.py::Spec.setOnHold": {"p/r.py::Refiner.runImpl"}}
+        RR.MR.reaching = lambda target, depth: set(reach.get(target, set()))
+        records = [N(stamp="2026-11-15 03:25:25,166", machine="m1.example"),
+                   N(stamp="2026-11-15 03:25:25,404", machine="m1.example")]
+        chosen = N(candidate=N(owner="p/s.py::setOnHold", func="setOnHold"))
+        j = N(chosen=chosen, runs={"p/s.py::setOnHold": N(records=records, log=N(name="panda-TaskRefiner.log"))},
+              turns=[TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
+                              "2026-11-15 03:25:25,272", "p/u.py::U.checkParent")])
+        r._turn_lists(j, "JediTaskSpec.status")
+        got = {"inside": [list(said), list(asked)]}
+        said.clear()
+        j.turns = [TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
+                            "2026-11-15 03:25:26,000", "p/u.py::U.checkParent")]
+        r._turn_lists(j, "JediTaskSpec.status")
+        got["outside"] = [list(said), list(asked)]
+        said.clear()
+        asked.clear()
+        reach["p/s.py::Spec.setOnHold"] = set()
+        j.turns[0] = TurnSeen("p/t.py::react", "p/t.py", "react", (4728,), "panda-JediDBProxy.log", "m1.example",
+                              "2026-11-15 03:25:25,272", "p/u.py::U.checkParent")
+        r._turn_lists(j, "JediTaskSpec.status")
+        got["unreached"] = [list(said), list(asked)]
+        said.clear()
+        asked.clear()
+        reach["p/u.py::U.checkParent"].add("p/s.py::Spec.setOnHold")
+        r._turn_lists(j, "JediTaskSpec.status")
+        got["self"] = [list(said), list(asked)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    said, asked = got["inside"]
+    assert asked == [] and len(said) == 1, got
+    assert said[0] == ("    the turn at 2026-11-15 03:25:25,272 on m1 lies in the run the mover was chosen by "
+                       "(2026-11-15 03:25:25,166 to 03:25:25,404, panda-TaskRefiner.log), and Refiner.runImpl reaches "
+                       "both setOnHold and checkParent (the map's calls): it is that run's call of checkParent, not "
+                       "read as a turn of react's loop (P137)"), got
+    assert len(got["outside"][1]) == 1 and "(P82)" in got["outside"][0][0], got
+    assert len(got["unreached"][1]) == 1 and "(P82)" in got["unreached"][0][0], got
+    assert got["self"][1] == [] and got["self"][0] == [
+        "    the turn at 2026-11-15 03:25:25,272 on m1 lies in the run the mover was chosen by (2026-11-15 03:25:25,166 "
+        "to 03:25:25,404, panda-TaskRefiner.log), and Spec.setOnHold, the mover, reaches checkParent (the map's "
+        "calls): it is that run's call of checkParent, not read as a turn of react's loop (P137)"], got
