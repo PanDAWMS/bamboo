@@ -29478,13 +29478,11 @@ def test_p119_a_clock_writer_with_no_row_key_marks_is_asked_by_its_callers_marks
         a = N(owner="p/t.py::getLibForWaitingRunJob_JEDI", line=2631)
         around = RR.W.Asking(("2026-11-15 09:53:55", "2026-11-15 10:13:55"), None, "w")
         got = {"own": [[e, len(rows)] for e, rows in r._own_collections("JobSpec")], "other": r._own_collections("JediTaskSpec")}
-        r._caller_marked(a, "JobSpec", around)
-        got.update(asked=list(asked), kept=list(kept), lines=list(r.lines), after=r.__dict__.get("_hushed"))
-        r.lines.clear()
+        said = r._caller_marked(a, "JobSpec", around)
+        got.update(asked=list(asked), kept=list(kept), lines=said, after=r.__dict__.get("_hushed"), quiet=list(r.lines))
         r.data = {"files": files}
         asked.clear()
-        r._caller_marked(a, "JobSpec", around)
-        got["none"] = [list(asked), list(r.lines)]
+        got["none"] = [r._caller_marked(a, "JobSpec", around), list(asked)]
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -29500,4 +29498,49 @@ def test_p119_a_clock_writer_with_no_row_key_marks_is_asked_by_its_callers_marks
         head + "7 from 2026-11-15 09:53:55 to 2026-11-15 10:13:55 on every machine, not in the records: the ask is kept (P119)",
         head + "9 from 2026-11-15 09:53:55 to 2026-11-15 10:13:55 on every machine: its runs there begin at "
                "2026-11-15 10:03:55 on m84 (P119)"], got
-    assert got["none"] == [[], []], got
+    # the lines are returned for the caller to say, nothing said here
+    assert got["quiet"] == [] and got["none"] == [[], []], got
+
+
+def test_p133_where_the_producer_held_since_before_the_row_the_movers_other_ways_in_are_asked_over_the_stay(tmp_path):
+    """P133 (ii) (the investigator's u33 NJ-defined-late 9, W26; walk w27): where P14's producer held its value since
+    before the row was made (P131), the row waited on another way into the route's mover: its callers' marks on what
+    the row's rows hold are asked over the stay (P119's reading, worded ``caller-marked-waited``), after the producer's
+    lines; a producer that is the row's wait asks none."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        t = datetime.datetime.fromisoformat
+        r = object.__new__(RR.Rerun)
+        r.data = {"linked": [{"class": "FileSpec", "via": {"from": "JobSpec.PandaID", "to": "FileSpec.PandaID"},
+                              "asked": ["5"], "rows": [{"dispatchDBlock": "lib"}]}]}
+        RR.mapdump.fragment = lambda: N(read_sites=[N(name="site@1448", keys=["FileSpec.dispatchDBlock"])], write_froms=[])
+        r._key_sites = lambda q, owner, arms: {"site@1448": []}
+        r._row_value = lambda attr, q: 5
+        calls = []
+        waited = {"on": True}
+
+        def producer_row(q, kc, x, row, via, wfs, came):
+            if waited["on"]:
+                r.__dict__.setdefault("_waited_elsewhere", []).append("other")
+            return [f"{came}: producer"]
+        r._producer_row = producer_row
+
+        def caller_marked(a, cls, around, kind="caller-marked"):
+            calls.append([a.owner, a.line, cls, list(around.window), kind])
+            return ["waited"]
+        r._caller_marked = caller_marked
+        q = N(subject="JobSpec.jobStatus", since=t("2026-11-14 08:13:58.653"), moved=t("2026-11-15 05:16:36.190"))
+        got = {"lines": r._producer_reads(q, "p/j.py::activateJob", {72: None, 43: None}), "calls": list(calls)}
+        waited["on"] = False
+        calls.clear()
+        got["not"] = [r._producer_reads(q, "p/j.py::activateJob", {72: None, 43: None}), list(calls)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["lines"] == ["activateJob's key comes from site@1448's rows by FileSpec.dispatchDBlock: producer", "waited"], got
+    assert got["calls"] == [["p/j.py::activateJob", 43, "JobSpec", ["2026-11-14 08:13:58", "2026-11-15 05:16:36"],
+                             "caller-marked-waited"]], got
+    assert got["not"] == [["activateJob's key comes from site@1448's rows by FileSpec.dispatchDBlock: producer"], []], got

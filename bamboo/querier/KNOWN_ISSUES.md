@@ -3754,6 +3754,20 @@ NJ-assigned-stuck say it of getLibForWaitingRunJob_JEDI 2631, asked by doForWait
 task, one ask each, not in the records; nothing else moves.  qk's form also asked placed arms P94 sends to Q3
 (insertNewJob, killJob, updateJob, activateJob) by their callers, though their runs are marked by the key: the arm's own
 marks are read for it now.
+*Changed (P133 (ii), 2026-11-26, the investigator's u33 NJ-defined-late 9 and walk w27, delegated design):* where P14's
+producer held its value since before the row was made (P131), the line said only that the producer was not what the row
+waited on; NJ-defined-late's job waited on another way into its route's mover, activateJob:
+AtlasAnalWatchDog.doForWaitingJobs's turns for the job's lib.tgz input.  Now, after the producer's lines, the route's
+mover (its first arm by line) is read as P119 reads a clock writer (`Rerun._caller_marked`, worded
+`caller-marked-waited`): each function reaching it within `CALLER_MARK_DEPTH` calls whose runs are marked by a column
+the row's own rows reference in one step is asked for each value of it over the question's stay (since to moved), every
+machine, in the caller's logs, without P119's premise that the mover's own runs carry no key of the row.
+`_caller_marked` returns its lines for its caller to say.  Not read: which turn of the caller moved the row, and P133
+(i), the birth value of the row's input rows' status (the lib.tgz status printed as the job is made), to be
+designed.  Measured (x65, single runs on tree-QP133 against qk's and q119h-i's): NJ-defined-late with rr8's rows, the
+one run of qk's 72 with a P131 line, says it of activateJob 72, asked by doForWaitingJobs's mark for the job's files'
+task from 2026-11-14 08:13:58 to 2026-11-15 05:16:36, one ask, not in the records; its END the same.  NJ-defined-stuck
+and NJ-assigned-stuck, P119's lines now said by its caller, do not move.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

@@ -1368,6 +1368,10 @@ TEMPLATES: dict[str, str] = {
     "caller-marked-unrecorded": ", not in the records: the ask is kept",
     "caller-marked-runs": ": its runs there begin at {runs:join=, }",
     "caller-marked-none": ": the records hold no run of it there",
+    # P133 (ii): where the key's producer held its value since before the row was made, another way into the mover
+    "caller-marked-waited": ("so the row waited on another way into {arm}: {caller} reaches it and marks its runs {mark!r}, "
+                             "keyed by {column}, which the row's files' {link} references: asked for {value} over the stay, "
+                             "from {lo} to {hi}, on every machine{outcome} (P133)"),
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

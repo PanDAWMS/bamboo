@@ -9023,7 +9023,8 @@ class Rerun:
             # for it here: a placed arm P94 sends to Q3 is in no ``marks`` (updateJob 506, marked by the key)
             if (not any(b is a for b in births) and not key_marks(a.owner, a.line, cls, self.args.key)
                     and not after_marks(a, cls, self.args.key)):
-                self._caller_marked(a, cls, asking)
+                for by_caller in self._caller_marked(a, cls, asking):
+                    self.say(by_caller)
         if births:
             names = ", ".join(f"{a.owner.split('::')[-1]}:{a.line}" for a in births)
             self.need(T.Said("when-the-row-was-made-for-the", {"names": names}), made)
@@ -9052,7 +9053,7 @@ class Rerun:
                 out.append((element, rows))
         return out
 
-    def _caller_marked(self, a, cls: str, around: W.Asking) -> None:
+    def _caller_marked(self, a, cls: str, around: W.Asking, kind: str = "caller-marked") -> list[str]:
         """P119 (u29 NJ-defined-stuck 7, walk w27 (c) 2; out/gm/qk-design.md, P119's design): a writer arm Q3 asks around
         the time it ran (on no history row of the object, its write its clock plus an offset) whose own runs no mark of
         the row's key holds -- getLibForWaitingRunJob_JEDI's ``vo={} label={}`` -- is read by its callers' marks too:
@@ -9064,14 +9065,16 @@ class Rerun:
         caller's marks over *around*'s window, every machine, in the caller's own logs -- not narrowed by the arm's
         selection's terms (2656's type='input', status='unknown'), the rows' values being read after the move.  The
         asks no record answers are kept, not a stop; the runs found are said by time and machine, nothing of their
-        text.  Which found run ran the arm's write is not read."""
+        text.  Which found run ran the arm's write is not read.  The lines, worded by *kind* (P133's
+        ``caller-marked-waited``), are returned for the caller to say."""
+        out: list[str] = []
         key = str(getattr(getattr(self, "args", None), "key", "") or "")
         owned = self._own_collections(cls)
         if not key or not owned or around.window is None:
-            return
+            return out
         record = MR.graph()
         if record is None:
-            return
+            return out
         lo, hi = around.window
         func = a.owner.split("::")[-1].rpartition(".")[2]
         callers = sorted({c for o in MR.owners(a.owner, record) for c in MR.reaching(o, self.CALLER_MARK_DEPTH)})
@@ -9120,10 +9123,11 @@ class Rerun:
                                            T.Said("caller-marked-runs", {"runs": sorted(
                                                f"{str(r.records[0].stamp)[:19]} on {(r.records[0].machine or '?').split('.')[0]}"
                                                for r in got if r.records)}) if got else T.Said("caller-marked-none"))
-                                self.say(T.text(T.Said("caller-marked", {
+                                out.append(T.text(T.Said(kind, {
                                     "arm": f"{func}:{a.line}", "caller": caller.split("::")[-1], "mark": run.mark,
                                     "column": column, "link": f"{element}.{by}", "value": value, "lo": lo, "hi": hi,
                                     "outcome": outcome})))
+        return out
 
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)
@@ -14965,6 +14969,7 @@ class Rerun:
         wfs = list(getattr(fragment, "write_froms", None) or [])
         lines: list[str] = []
         func = owner.split("::")[-1]
+        elsewhere = len(self.__dict__.get("_waited_elsewhere") or [])
         for name, route in self._key_sites(q, owner, arms).items():
             rs = sites.get(name)
             if rs is None:
@@ -14984,6 +14989,12 @@ class Rerun:
                         continue
                     for row in entry.get("rows") or []:
                         lines += self._producer_row(q, kc, x, row, via, wfs, f"{func}'s key comes{on} from {where}'s rows by {key_col}")
+        # P133 (ii) (the investigator's u33 NJ-defined-late 9, W26; walk w27 (c) 2): where the producer held its value
+        # since before the row was made (P131), the row waited on another way into the mover -- its callers' marks on what
+        # the row's rows hold, over the stay (P119's reading): doForWaitingJobs's turns for the lib's task
+        if len(self.__dict__.get("_waited_elsewhere") or []) > elsewhere and arms:
+            stay = W.Asking((W._down(q.since), W._down(q.moved)), None, "the stay")
+            lines += self._caller_marked(SimpleNamespace(owner=owner, line=min(arms)), cls, stay, "caller-marked-waited")
         return list(dict.fromkeys(lines))
 
     def _producer_row(self, q: Missed, kc: str, x: str, row: dict, via: dict, wfs: list, came: str) -> list[str]:
@@ -15099,6 +15110,8 @@ class Rerun:
             if made is not None and W.when(now[1]) < W.when(made):
                 out.append(f"{head}: it is {owner_cls} {other}'s, which held {now[0]} from {now[1]} at the move, since "
                            f"before the row was made ({made}): not what the row waited on (P131)")
+                # P133 (ii): the route's mover's other ways in are read by its caller (:meth:`_producer_reads`)
+                self.__dict__.setdefault("_waited_elsewhere", []).append(other)
                 continue
             # as O1 reads a row the stay waited on: the longest of its stays over the window is where the question goes on
             stay = HOP.longest_stay(states, q.since, q.moved)
