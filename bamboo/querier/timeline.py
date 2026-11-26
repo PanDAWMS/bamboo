@@ -146,6 +146,9 @@ class Timeline:
     #: P81b: for each *stood* write, its caller's pass that made it -- the caller's turn on the row, asked on the
     #: write's machine -- and what its prints settle of the caller's guard names, or the asks kept for it: said, each
     stood_pass: tuple[Any, ...] = ()
+    #: P132: the column's write the stay's start pass printed, read on the start row's host where no arm the map ties
+    #: to the column is read as beginning the stay: ``(the value, "func:line", machine, printed at)``; *first* is it
+    start_written: tuple[Any, ...] = ()
 
     def read(self) -> bool:
         """Whether the records or the row read anything of the column: a write, an arm shown not to, the row's value."""

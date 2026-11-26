@@ -21306,6 +21306,95 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
     assert got["deep"] == ["S", []], got
 
 
+def test_p132_a_time_term_holds_only_from_the_stay_start_write_plus_its_amount(tmp_path):
+    """P132 (the investigator's u32 HT-pending-late 3, walk w26): the stay's start pass's printed write of a column,
+    read on the start row's host within a second of the row (``_start_write``, nothing kept for the asks file), is the
+    column as the stay began; a statement requiring ``col < now - amount`` on every way can hold for the row only from
+    that value plus the amount (``_earliest_true``): the arms writing the clock only put it off, those that may write an
+    earlier time are premises.  A term needed on one way only, an unfilled amount, or a start not read: nothing said."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        t = datetime.datetime.fromisoformat
+        cmp = lambda text, subject, off, needs=(): N(node="compare", op="<", text=text, subject=subject, values=[
+            N(base="naive_utcnow", offset_seconds=off, needs=list(needs))])
+        mod = cmp("modificationTime<:timeLimit", "T.modificationTime", -1200.0)
+        other = cmp("x<:y", "T.other", -60.0)
+        got = {"required": [
+            [x.text for x in RR._required_leaves(N(node="all", items=[mod, other]))],
+            [x.text for x in RR._required_leaves(N(node="any", items=[N(node="all", items=[mod, other]), mod]))],
+            [x.text for x in RR._required_leaves(N(node="any", items=[mod, other]))]]}
+
+        # _start_write: the start row's host, a window around the row, the writes within a second, no asks kept
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [{"status": "pending", "time": "2026-11-13 22:37:53",
+                                            "time_extended": "2026-11-13 22:37:53.967069", "host": "m81.x"}]}}
+        begun = t("2026-11-13 22:37:53.967069")
+        calls = []
+        v = t("2026-11-13 22:37:53.964828")
+
+        def writes(j, b, keys, window, writers, missed, subject, machine=None):
+            calls.append([b.line, machine, str(window[0]), str(window[1]), r.__dict__.get("_no_asks"),
+                          r.__dict__.get("_hushed")])
+            # nothing said: no line kept, and its window left to be said by a reading that says it
+            r.say("  a log: not searched")
+            r.window(N(window=(str(window[0]), str(window[1])), machine=machine, why="for the writes"))
+            return {1443: [(t("2026-11-13 22:37:53.965"), machine, "updateTask_JEDI:1483", "reached", (v,))],
+                    9: [(t("2026-11-13 22:37:56"), machine, "other:9", "reached", (t("2026-11-13 22:37:56"),))]}.get(b.line, []), True
+        r._column_writes = writes
+        r.lines, r.depth, r.hop, r.windows_said = [], 1, "H", set()
+        r.logs = N(needs_window=True)
+        r.need = lambda what, found, code=None: found
+        RR.SV._name = lambda owner, line: f"{owner.rpartition('::')[2]}:{line}"
+        js = [N(owner="p/t.py::updateTask_JEDI", branches=[N(line=1443), N(line=1441), N(line=None)]),
+              N(owner="p/o.py::other", branches=[N(line=9)])]
+        before = N(left=["updateTask_JEDI:1443", "other:9"])
+        got["start"] = [list(map(str, r._start_write("T.modificationTime", None, begun, js, {"T.k"}, before))), calls,
+                        [r.__dict__.get("_no_asks"), r.__dict__.get("_hushed"), list(r.lines), sorted(r.windows_said)]]
+        r.say("after")
+        got["said after"] = list(r.lines)
+        r.data["statuslog"]["states"][0].pop("host")
+        got["no host"] = r._start_write("T.modificationTime", None, begun, js, {"T.k"}, before)
+
+        # _earliest_true: the term required, the start written, the clock arms put off, the earlier ones named
+        tl = N(start_written=(v, "updateTask_JEDI:1483", "m81.x", t("2026-11-13 22:37:53.965")), first=(v, v), writes=(),
+               opens=[N(arm="clock:1", lo=datetime.timedelta(0), hi=datetime.timedelta(0)),
+                      N(arm="old:2", lo=datetime.timedelta(days=-1), hi=datetime.timedelta(days=-1)),
+                      N(arm="any:3", lo=None, hi=None)])
+        r._timeline = lambda subject, q: tl if subject == "T.modificationTime" else None
+        r._filled = lambda st, q: st
+        q = N(subject="T.status", moved=t("2026-11-13 22:58:02.258940"))
+        st = lambda tree: N(condition_trees=[N(tree=tree)])
+        said = r._earliest_true([st(N(node="all", items=[mod]))], q)
+        got["earliest"] = T.text(said)
+        tl.opens = tl.opens[:1]
+        got["clock only"] = T.text(r._earliest_true([st(mod)], q))
+        got["one way only"] = r._earliest_true([st(N(node="any", items=[mod, other]))], q)
+        got["unfilled"] = r._earliest_true([st(cmp("m<:t", "T.modificationTime", -60.0, ["f.timeLimit"]))], q)
+        tl.start_written = ()
+        got["no start"] = r._earliest_true([st(mod)], q)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["required"] == [["modificationTime<:timeLimit", "x<:y"], ["modificationTime<:timeLimit"], []], got
+    value, at_line, machine, printed = got["start"][0]
+    assert [value, at_line, machine] == ["2026-11-13 22:37:53.964828", "updateTask_JEDI:1483", "m81.x"], got
+    assert [c[:2] for c in got["start"][1]] == [[1443, "m81.x"], [9, "m81.x"]] and got["start"][1][0][2:] == [
+        "2026-11-13 22:37:48.967069", "2026-11-13 22:37:58.967069", True, True], got
+    assert got["start"][2] == [None, None, [], []] and got["said after"] == ["after"], got
+    assert got["no host"] is None, got
+    assert got["earliest"] == (
+        "could hold for the row only from 2026-11-13 22:57:53.964 on, 0:00:08 before the move: modificationTime<:timeLimit "
+        "needs modificationTime 0:20:00 old, and the pass that began the stay wrote it at 2026-11-13 22:37:53.964 "
+        "(updateTask_JEDI:1483's printed bind map on m81.x); the 1 arm(s) writing the clock in the stay would only put "
+        "that off; if none of any:3, old:2, which may write an earlier time, wrote it in the stay (P132)"), got
+    assert got["clock only"].endswith("the 1 arm(s) writing the clock in the stay would only put that off (P132)"), got
+    assert got["one way only"] is None and got["unfilled"] is None and got["no start"] is None, got
+
+
 def test_p129_a_term_on_rows_the_rows_file_links_none_of_asks_them_by_its_correlation(tmp_path):
     """P129 (the investigator's u31, HT-scouting-late 3): a selection's term on another class's rows (@3696's NOT
     EXISTS on the task's datasets) that the rows file links none of asks them as a statement's compare asks them

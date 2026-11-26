@@ -794,6 +794,9 @@ def _counted_names(b, keys: set[str]) -> list:
 #: only the attributes changed, so the statement ran without writing that column (:func:`_printed_write`)
 UNWRITTEN = object()
 
+#: P132: how near the stay's start row the start pass's printed write of a column is read (:meth:`Rerun._start_write`)
+START_WRITE_NEAR = datetime.timedelta(seconds=5)
+
 
 def _printed_write(fn, sn, run, i: int, line: int, owner: str, b, subject: str) -> tuple[datetime.datetime, Any, int] | None:
     """The value the write of *subject* by the arm *b* ran with, read off the print of its statement's text and bind
@@ -2857,6 +2860,23 @@ def _tree_leaves(node) -> list:
     """The terms of a condition tree (the map's ``all``/``any`` nodes opened)."""
     if node.node in ("all", "any"):
         return [leaf for item in node.items for leaf in _tree_leaves(item)]
+    return [node]
+
+
+def _required_leaves(node) -> list:
+    """P132: the terms of a condition tree on every way it can hold -- an ``all`` node's from any of its items, an
+    ``any`` node's only those every item requires (the same term, by its text and subject).  A node of another kind
+    is a term itself."""
+    if node.node == "all":
+        return [leaf for item in node.items for leaf in _required_leaves(item)]
+    if node.node == "any":
+        if not node.items:
+            return []
+        each = [_required_leaves(item) for item in node.items]
+        kept = {(leaf.text, getattr(leaf, "subject", "")) for leaf in each[0]}
+        for leaves in each[1:]:
+            kept &= {(leaf.text, getattr(leaf, "subject", "")) for leaf in leaves}
+        return [leaf for leaf in each[0] if (leaf.text, getattr(leaf, "subject", "")) in kept]
     return [node]
 
 
@@ -5971,6 +5991,9 @@ class Rerun:
 
     # ------------------------------------------------------------ plumbing
     def say(self, text: str = "") -> None:
+        # a side reading that says nothing (``_hushed``: P132's start write, read off the records at hand)
+        if self.__dict__.get("_hushed"):
+            return
         self.lines.append(text)
         if not self.depth:
             print(text, flush=True)
@@ -6318,8 +6341,8 @@ class Rerun:
         if not self.logs.needs_window:
             return asking.window
         window = self.need(T.Said("a-window-to-ask-the-logs-over", {"asking_why": asking.why}), asking.window)
-        # once per machine: rows of one second on two hosts are two asks (H6)
-        if (self.hop, window, asking.machine) not in self.windows_said:
+        # once per machine: rows of one second on two hosts are two asks (H6); a hushed reading's leaves it to be said
+        if not self.__dict__.get("_hushed") and (self.hop, window, asking.machine) not in self.windows_said:
             self.windows_said.add((self.hop, window, asking.machine))
             self.say(f"window: {window[0]} .. {window[1]}, {asking.why}")
         return cast("tuple[str, str] | None", window)
@@ -19947,7 +19970,12 @@ class Rerun:
         spans = _union([span for st in took for span in self._statement_true(st, q)])
         where = ", ".join(f"{st.owner.split('::')[-1]}@{st.line}" for st in took)
         held: str | T.Said = f"held for the row {_spans_words(spans, (q.since, q.moved))}" if spans else "held for the row at times not known"
-        if not spans:
+        # P132 (the investigator's u32 HT-pending-late 3, walk w26): where its term on a time column needs the column
+        # older than the clock by an amount, and the stay's start wrote it, it could hold for the row only from then
+        not_before = self._earliest_true(took, q) if not spans else None
+        if not_before is not None:
+            held = not_before
+        elif not spans:
             # Q1 part 1: where it holds with the arms no record reads named as having not written what it compares
             if_spans, assumed = self._assumed_true(took, q)
             if if_spans and assumed:
@@ -19984,6 +20012,46 @@ class Rerun:
             return then
         self.need(said, None)
         return None
+
+    def _earliest_true(self, sts: list, q: Missed) -> T.Said | None:
+        """P132 (the investigator's u32 HT-pending-late 3, walk w26): where one of *sts* asks, on every way through its
+        conditions (:func:`_required_leaves`), a time column of the row below the clock less an amount (``col < now +
+        offset``, the offset negative and settled, P29's fill: reactivatePendingTasks_JEDI's ``modificationTime <
+        :timeLimit``, 20 min), and the column's timeline knows its value as the stay began, no write of it read in the
+        stay: the statement can hold for the row only from that value less the offset.  An open arm writing the clock
+        (its least offset none below zero) writes a later time and only puts that off; an open arm that may write an
+        earlier time is a premise, named.  The earliest such moment over *sts* (any of them may take the row), said;
+        None where none is so read."""
+        cls = q.subject.partition(".")[0]
+        best: tuple[datetime.datetime, T.Said] | None = None
+        for st in sts:
+            filled = self._filled(st, q)
+            for reading in getattr(filled, "condition_trees", None) or []:
+                for leaf in _required_leaves(reading.tree):
+                    values = getattr(leaf, "values", None) or []
+                    subject = str(getattr(leaf, "subject", "") or "")
+                    if (getattr(leaf, "node", "") != "compare" or getattr(leaf, "op", "") not in ("<", "<=")
+                            or subject.partition(".")[0] != cls or len(values) != 1):
+                        continue
+                    v = values[0]
+                    if v.base not in UTC_CLOCKS or v.offset_seconds is None or v.offset_seconds >= 0 or getattr(v, "needs", None):
+                        continue
+                    tl = self._timeline(subject, q)
+                    if tl is None or not tl.start_written or tl.first[0] != tl.first[1] or tl.writes:
+                        continue
+                    earliest = tl.first[0] - datetime.timedelta(seconds=v.offset_seconds)
+                    earlier = sorted(o.arm for o in tl.opens if o.lo is None or o.lo < datetime.timedelta(0))
+                    clock = len(tl.opens) - len(earlier)
+                    value, at_line, machine, _ = tl.start_written
+                    said = T.Said("held-for-the-row-not-before", {
+                        "earliest": f"{earliest:%Y-%m-%d %H:%M:%S.%f}"[:23], "term": leaf.text,
+                        "amount": str(datetime.timedelta(seconds=-v.offset_seconds)), "column": subject.partition(".")[2],
+                        "value": f"{value:%Y-%m-%d %H:%M:%S.%f}"[:23], "print": at_line, "machine": machine,
+                        "before": str(q.moved - earliest).split(".")[0] if q.moved > earliest else "",
+                        "clock": clock, "premises": T.Said("not-before-if-none-of", {"arms": earlier}) if earlier else ""})
+                    if best is None or earliest < best[0]:
+                        best = (earliest, said)
+        return best[1] if best else None
 
     def _earlier_takes(self, q: Missed) -> tuple[list[T.Said], list[Passes]]:
         """Bundle F, F-1 (out/gm/qk-design.md, bundle F, tmaeno's OK 2026-11-17 15:2x; P25 (ii)): where none of the
@@ -21086,6 +21154,40 @@ class Rerun:
             "offsets": [list(x) for x in found.offsets], "runtime_starts": list(found.runtime_starts)}
         return cache[key]
 
+    def _start_write(self, subject: str, q: Missed, begun: datetime.datetime, writers: list, keys: set[str],
+                     before) -> tuple[datetime.datetime, str, str, datetime.datetime] | None:
+        """P132 (the investigator's u32 HT-pending-late 3, walk w26): the column's write the stay's start pass printed,
+        where no arm the map ties to the column is read as beginning the stay: of the arms M3(a)-1 leaves open
+        (``left``), their writes read off the records at hand on the start row's host within a few seconds of the row
+        (:meth:`_column_writes`, asked of that machine alone, nothing kept for the asks file and nothing said: its
+        window and the logs it leaves unsearched are no part of the explanation), the ones whose printed
+        bind map holds a time and whose print is within a second of the row -- updateTask_JEDI:1483's
+        ``':modificationTime': datetime.datetime(2026, 11, 13, 22, 37, 53, 964828)`` in JobGenerator's pass that put
+        the task on hold.  ``(the value, "func:line", machine, printed at)`` where all such hold one value; None where
+        the row names no host, none is read, or they disagree."""
+        host = next((str(s["host"]) for s in ((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or []
+                     if s.get("host") and abs(_when(s.get("time_extended") or s["time"]) - begun) < datetime.timedelta(seconds=1)),
+                    None)
+        left = set(getattr(before, "left", None) or ())
+        if host is None or not left:
+            return None
+        window = (begun - START_WRITE_NEAR, begun + START_WRITE_NEAR)
+        found: list[tuple[datetime.datetime, str, str, datetime.datetime]] = []
+        kept = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
+        self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
+        try:
+            for j in writers:
+                for b in j.branches:
+                    if b.line is None or SV._name(j.owner, b.line) not in left:
+                        continue
+                    got, _ = self._column_writes(j, b, keys, window, writers, None, subject, machine=host)
+                    found += [(g[4][0], g[2], g[1], g[0]) for g in got if g[4] and isinstance(g[4][0], datetime.datetime)
+                              and abs(g[0] - begun) <= datetime.timedelta(seconds=1)]
+        finally:
+            self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
+        values = {f[0] for f in found}
+        return min(found, key=lambda f: f[3]) if len(values) == 1 else None
+
     def _timeline(self, subject: str, q: Missed, nulls: bool = False) -> TL.Timeline | None:
         """Q1 part 1 (:mod:`timeline`; out/gm/qk-design.md, the Q1 design summary, tmaeno's OK 2026-11-15 23:06):
         *subject*, a time column M3(a)-1 (:meth:`_before`) leaves open, read over the stay from the records.  Each arm
@@ -21267,8 +21369,18 @@ class Rerun:
             opens = []
         # K-3 (c): open arms whose statements write another column of the row a print shows held a value then
         quiet = self._tied_quiet(subject, q, opens, arms_by_name, owner_by_name, nulls) if opens else []
-        tl = TL.Timeline(begun, q.moved, TL.first_bounds(begun, since, starts, lacking, writes, opens, start_of(kept_s)),
-                         TL.first_bounds(begun, since, a_starts, a_lacking, writes, [], start_of(a_kept_s)), tuple(writes),
+        # P132 (the investigator's u32 HT-pending-late 3, walk w26): where an arm writing the value alone may have begun
+        # the stay -- JobGenerator's setOnHold puts 'pending' on the object, and updateTask_JEDI's UPDATE writes it with
+        # modificationTime, in another function the map ties to no arm of the status -- the start pass's run on the
+        # start row's host, read from the records at hand, may print the column's write in the row's second
+        # (updateTask_JEDI:1483's bind map): the column as the stay began is that value
+        start_written = self._start_write(subject, q, begun, writers, keys, before) if lacking and not nulls else None
+        first_start, a_first_start = start_of(kept_s), start_of(a_kept_s)
+        if start_written is not None:
+            starts, lacking, a_starts, a_lacking = True, False, True, False
+            first_start = a_first_start = (start_written[0], start_written[0])
+        tl = TL.Timeline(begun, q.moved, TL.first_bounds(begun, since, starts, lacking, writes, opens, first_start),
+                         TL.first_bounds(begun, since, a_starts, a_lacking, writes, [], a_first_start), tuple(writes),
                          tuple(opens), tuple(absent), begun_by, begun_assumed, tuple(sorted(premised)),
                          tuple(sorted({(x[0], x[1], x[2]): x for x in not_run}.values(), key=lambda x: (x[0], x[1]))),
                          tuple(began_rt),
@@ -21278,7 +21390,8 @@ class Rerun:
                          begun_landed=tuple(getattr(before, "landed", ()) or ()),
                          begun_off_rows=tuple(off_rows),
                          stood=(stood := tuple(self._stood_by_callers(subject, q, writes))),
-                         stood_pass=tuple(self._stood_passes(subject, q, stood, writes)))
+                         stood_pass=tuple(self._stood_passes(subject, q, stood, writes)),
+                         start_written=start_written or ())
         cache[ckey] = tl
 
         def said(lo: datetime.datetime, hi: datetime.datetime) -> str | None:
@@ -21790,7 +21903,7 @@ class Rerun:
     def _column_writes(self, j, b, keys: set[str], window: tuple[datetime.datetime, datetime.datetime],
                        writers: list, missed_out: list | None = None, subject: str = "",
                        not_run_out: list | None = None,
-                       seen_out: list | None = None) -> tuple[list[tuple[datetime.datetime, str, str, str, tuple]], bool]:
+                       seen_out: list | None = None, machine: str | None = None) -> tuple[list[tuple[datetime.datetime, str, str, str, tuple]], bool]:
         """The writes of the arm *b* of *j* the records show over *window*, ``(at, machine, print "func:line", how,
         printed)`` each: a record of one of its must prints whose hole the map names as the written row's key
         (``MustName.row`` ``written``, its column among *keys*) holding the key, under any mark (:func:`_hole_holds`) --
@@ -21820,7 +21933,8 @@ class Rerun:
 
         K-3 (b): *seen_out* gets, from each must or count print read as a write, the row's other columns of
         *subject*'s class the print shows (:func:`_printed_columns`), ``(column, value, at, machine, print
-        "func:line")``."""
+        "func:line")``.  *machine*: asked of that machine alone (P132's start write, on the start row's host); else of
+        every machine."""
         key = self.args.key
         shown = [n for n in b.must_names or [] if n.row == MUST_ROW_WRITTEN and n.column in keys]
         named = [n for n in b.must_names or [] if n.row == "" and n.part == MUST_PART_BIND and n.column in keys]
@@ -21832,7 +21946,7 @@ class Rerun:
         if not names or not to_hand:
             return [], False
         lo, hi = W._down(window[0]), W._down(window[1])
-        asking = W.Asking((lo, hi), None, T.Said("for-the-column-s-writes", {
+        asking = W.Asking((lo, hi), machine, T.Said("for-the-column-s-writes", {
             "start": lo, "end": hi, "where": f"{func.rpartition('.')[2]}:{b.line}"}))
         # (2): by the writer's marks holding the key, where it has them -- the writer's own subject's class, whatever
         # the caller hands in *subject* for (M3(a)-1's and P3's readings hand none)

@@ -1344,6 +1344,13 @@ TEMPLATES: dict[str, str] = {
     # bundle F, F-1: the mover's own passes before the one that moved it, whose selection took the row
     "mover-earlier-takes-label": "mover {owner}, its passes before the one that moved it on, whose selection took the row",
     "held-at-times-not-known-taken-before": "held for the row at times not known; {takes:join=; }: which way each pass read from its mark's records went is read on its own (S2)",
+    # P132: a term needing a time column older than the clock by an amount, the column written as the stay began
+    # (rerun.Rerun._earliest_true)
+    "held-for-the-row-not-before": ("could hold for the row only from {earliest} on, {before} before the move: {term} needs "
+                                    "{column} {amount} old, and the pass that began the stay wrote it at {value} ({print}'s "
+                                    "printed bind map on {machine}); the {clock} arm(s) writing the clock in the stay would "
+                                    "only put that off{premises} (P132)"),
+    "not-before-if-none-of": "; if none of {arms:join=, }, which may write an earlier time, wrote it in the stay",
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

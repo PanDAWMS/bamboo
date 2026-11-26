@@ -3696,6 +3696,26 @@ mark holds another row's values, gives nothing.  Measured (x65, tree-QP29 agains
 fill was not read, q29b): HT-pending-late's fill line now reads timeLimit = 20; its statement is still "held for the
 row at times not known", since the term also needs the row's modificationTime in the stay, which the rows file holds
 only after the move and several writers may have written (the L2 asks); NT-defined-late does not move.
+*Changed (P132, 2026-11-26, the investigator's u32 HT-pending-late 3 and walk w26, delegated design):* the column a time
+term reads was not known as the stay began where only arms writing the status alone may have begun it: M3(a)-1 put
+JobGenerator's setOnHold (runImpl:934) under `lacking`, since the status goes on the object there and updateTask_JEDI's
+UPDATE, another function, writes it with modificationTime = timeNow.  Now, where an arm writing the value alone may have
+begun the stay, the arms left open are read on the start row's host within five seconds of the row, from the records at
+hand, asking and saying nothing (`Rerun._start_write`, `_column_writes` with a machine, `say` hushed); a printed bind
+map of the column within a second of the row, one value, is the column as the stay began (`Timeline.first`, kept as
+`start_written`).  And where a statement asks `col < now + offset` (the offset negative, settled) on every way through
+its conditions (`_required_leaves`), with that start known and no write read in the stay, it could hold for the row only
+from the start value less the offset (`_earliest_true`, `held-for-the-row-not-before`): the open arms writing the clock
+only put that off; those that may write an earlier time are named as premises.  Not read: why an earlier-time arm did
+not write in the stay -- walk w26 rules six of HT-pending-late's eight out by the history, the row's values and the
+callers' conditions, the two data carousel arms only by records.  Measured (x65, 72 runs, qi = tree-QP132b against qg =
+a1296df): HT-pending-late's line gives 22:57:53.964, 8 s before the move, and names the eight earlier-time arms;
+MT-pending-late's and NT-registered-late's term is surely false up to updateTask_JEDI's write just before the stay plus
+the amount (12:25:29.569044, 03:16:37.913168), where the span ended at the write that one overwrote
+(lockTask_JEDI:2751's, getTasksToRefine_JEDI:1372's 23 s before); NT-running-late's `modificationTime > timeLimit` is
+said surely false too, from the start value plus 23 h to the move; NT-ready-late's open term no longer says its start
+value is unread; the asks do not move.  Before the start read was hushed (qh) it said its window in 39 lines and three
+logs it left unsearched; qi says none of them.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the
