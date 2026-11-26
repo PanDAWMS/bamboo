@@ -806,6 +806,9 @@ TEMPLATES: dict[str, str] = {
     "h-next-held": "why {cls} {key} held {held} from {since} to {until}{site}, the stay it was in at {at}",
     # P123: a next question with no hop laid, its rows asked (rerun.Rerun._ask_next_rows)
     "h-next-asked": "{next}; its row and history asked, to read on (P123)",
+    # P83: a writer copying another object's column, the row's reference naming the object (rerun.Rerun._copied_off)
+    "copy-of": ("  if {arms:join=, } wrote it, the value is a copy of {copied} of {key}, the object the row's {column} "
+                "names ({ties:join=, } write(s) it off the same {param}): what wrote it there (P83)"),
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)
     "h-next-read": "{next} -- read on: {read}",

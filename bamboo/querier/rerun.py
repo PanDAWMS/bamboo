@@ -7877,6 +7877,7 @@ class Rerun:
                          f"only reads of other values, and no API endpoint (M2): {', '.join(names)}")
                 self.result["left_out_by_reach"] = {"before": before, "reads": list(reach.reads), "owners": names}
         readings = self._handed_other(subject, value, readings)
+        self._copied_off(subject, value, readings)
         attr = subject.split(".")[-1]
 
         # H2
@@ -9415,6 +9416,67 @@ class Rerun:
             elif lines:
                 kept.append(r.model_copy(update={"lines": lines}))
         return kept
+
+    def _copied_off(self, subject: str, value: str, readings: list) -> None:
+        """P83 (walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; out/gm/qk-design.md, P83 (a), delegated
+        design): a writer of *subject* whose value is one parameter's attribute (the map's WriteFrom of role ``value``:
+        one source, a parameter, one step), where the same function writes the row's column that references another
+        class's identity (:func:`_references_from`) off the same parameter onto the same object, copies that class's
+        column of the object the row references: JobGenerator.doGenerate's 1301 ``jobSpec.gshare = taskSpec.gshare``
+        beside its 1233 ``jobSpec.jediTaskID = taskSpec.jediTaskID`` -- the gshare of the task the job's jediTaskID
+        names.  A records tie (one parameter's ways, one object, the schema's reference), not a spelling.  Said once for
+        each column and object copied, with its arms, and gone on to as a next question (``asked``: what wrote the
+        value there, :meth:`_go_on`), read on where a hop is laid (P79b), else the object's row asked (P123).  Not in a
+        read-on (one hop deep), nor for the referencing column itself."""
+        fragment = mapdump.fragment()
+        refs = [(c, i) for c, i in _references_from(subject.partition(".")[0]) if c != subject]
+        if self.depth or fragment is None or not refs or not readings:
+            return
+        owners = {_bare(r.owner) for r in readings}
+        by_owner: dict[str, list] = {}
+        for w in getattr(fragment, "write_froms", None) or []:
+            if (b := _bare(w.owner)) in owners:
+                by_owner.setdefault(b, []).append(w)
+
+        def one_param(w: Any) -> tuple[str, str] | None:
+            sources = list(getattr(w, "sources", None) or [])
+            if len(sources) != 1 or sources[0].kind != "parameter" or getattr(w, "stops", None):
+                return None
+            steps = [str(s) for s in getattr(sources[0], "steps", None) or []]
+            return (str(sources[0].name), steps[0][1:]) if len(steps) == 1 and steps[0].startswith(".") else None
+
+        def objects(ws: list, line: int, column: str) -> set:
+            return {(s.kind, s.name, s.line) for w in ws if w.line == line and w.subject == column and w.role == "object"
+                    for s in getattr(w, "sources", None) or []}
+
+        # the reference's value as fetched: the object the row is tied to for its life (P14's premise)
+        own = self._fetched_row(subject.partition(".")[0])
+        copies: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for r in readings:
+            ws = by_owner.get(_bare(r.owner), [])
+            func = _bare(r.owner).split("::")[-1]
+            for line in r.lines:
+                values = [w for w in ws if w.line == line and w.subject == subject and w.role == "value"]
+                got = one_param(values[0]) if len(values) == 1 else None
+                written = objects(ws, line, subject)
+                if got is None or not written:
+                    continue
+                for column, ident in refs:
+                    other, _, ident_attr = ident.partition(".")
+                    ties = sorted({w.line for w in ws if w.subject == column and w.role == "value"
+                                   and one_param(w) == (got[0], ident_attr) and objects(ws, w.line, column) == written})
+                    held = own.get(column.partition(".")[2].lower())
+                    if not ties or held is None:
+                        continue
+                    found = copies.setdefault((f"{other}.{got[1]}", str(held), column),
+                                              {"arms": [], "ties": [], "param": got[0]})
+                    found["arms"].append(f"{func}:{line}")
+                    found["ties"] += [f"{func}:{n}" for n in ties]
+        for (copied, key, column), found in copies.items():
+            question = {"kind": "asked", "subject": copied, "observed": value, "key": key}
+            said = T.Said("copy-of", {"arms": found["arms"], "copied": copied, "key": key, "column": column,
+                                      "ties": list(dict.fromkeys(found["ties"])), "param": found["param"]})
+            self.say(T.text(self._go_on(question, {"question": question}, said)))
 
     def _calls_handing(self, subject: str, value: str, owner: str, line: int) -> dict[str, tuple[list[str], list[str]]] | None:
         """The calls a value of *subject* written at *owner*'s *line* comes in by, where the map's branches there all
@@ -11525,6 +11587,12 @@ class Rerun:
             entry["stay_from"] = began
         if site := HOP.stay_site(history, since):
             entry["site"] = site
+        return self._go_on(question, entry, said)
+
+    def _go_on(self, question: dict, entry: dict, said: T.Said) -> T.Said:
+        """The tail of :meth:`_note_next`, shared with P83's copied value (:meth:`_copied_off`): *entry* (with
+        *question*) kept in result.json's ``next`` with where it came from, and the question read on where the rows
+        file lays its hop (P79b), else its row asked to read on (P123); *said* returned with what was done."""
         args = getattr(self, "args", None)
         entry["from"] = {"question": {"subject": getattr(args, "subject", None), "key": str(getattr(args, "key", "")),
                                       "observed": getattr(args, "observed", None)},
@@ -13963,9 +14031,7 @@ class Rerun:
             return
         # the rows file's own row as fetched (``_row_of`` keeps the key alone before the move; a column the two rows
         # share is the same through the stay: the task a job belongs to)
-        entity = next((e for e, c in (self.data.get("classes") or {}).items() if c == cls), None)
-        raw = ((self.data.get("rows") or {}).get(entity) or {}) if entity else {}
-        own = {str(c).lower(): (cell.get("value") if isinstance(cell, dict) else cell) for c, cell in raw.items()}
+        own = self._fetched_row(cls)
         link, link_column = "", ""
         # a reference whose column a maker's run mark holds first (insertNewJob's JobSpec.jediTaskID, not workQueue_ID)
         marked = {c for o in _row_makers(cls) for r in getattr(R._prints_of(o, []), "runs", None) or []
@@ -13980,6 +14046,14 @@ class Rerun:
                  + (f", linked by {link_column}" if link_column else "") + " (P14)")
         for said in self._waited_birth(cls, str(other), born, states, link, link_column, start):
             self.say(f"  {T.text(said)}")
+
+    def _fetched_row(self, cls: str) -> dict[str, Any]:
+        """The rows file's row of *cls* as fetched, by lower-cased column (``_row_of`` keeps the key alone before the
+        move, K22): for a column that ties the row to another object for its life -- the task a job belongs to, its
+        ``jediTaskID`` -- which P14 (:meth:`_mark_row_life`) and P83 (:meth:`_copied_off`) read."""
+        entity = next((e for e, c in (self.data.get("classes") or {}).items() if c == cls), None)
+        raw = ((self.data.get("rows") or {}).get(entity) or {}) if entity else {}
+        return {str(c).lower(): (cell.get("value") if isinstance(cell, dict) else cell) for c, cell in raw.items()}
 
     def _callers_by_service(self, q: Callers, found: list[Caller]) -> list[Caller]:
         """Bundle H, H-3 (P15, out/gm/qk-design.md, bundle H, tmaeno's OK 2026-11-17 17:1x): pandajedi's code runs in

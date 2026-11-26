@@ -1312,6 +1312,28 @@ the next day), asked; HT-scouting-late's @3696 term names its rows asked (the as
 JediTaskSpec.jediTaskID -> JediDatasetSpec.jediTaskID, so its rows asks stay one). NJ-defined-late's next is a stay at
 finished (its build job's, finished four days before the job was made), as before: its ask is one the harness may
 decline. No other line moves.
+*Changed (P83 (a), 2026-11-26, walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; delegated design):* a value
+whose writers copy another object's column was read on the row alone: NR-J gshare's H2 named doGenerate:1301,
+doGenerateBuild:1999 and doGeneratePrePro:2183 (`jobSpec.gshare = taskSpec.gshare`) and stopped (K37; the case has no
+records), and why the job's task held 'User Analysis' was not asked.  Now, in H1, a writer whose value is one
+parameter's attribute (the map's WriteFrom of role `value`: one source, a parameter, one step), where the same function
+writes the row's column that references another class's identity (`_references_from`: JobSpec.jediTaskID, the task) off
+the same parameter onto the same object (1233, 1985, 2167), is said to copy that class's column of the object the row
+references -- the reference's value as the rows file fetched it, the object the row is tied to for its life (P14's
+premise, `Rerun._fetched_row`) -- once per column and object, with its arms (`Rerun._copied_off`, `copy-of`); and the
+question goes on to it as an asked one (asked JediTaskSpec.gshare of the task) through `_note_next`'s tail
+(`Rerun._go_on`): read on where the rows file lays its hop (P79b), else the object's row asked as P123's (place `hop`).
+A records tie (one parameter's ways, one object, the schema's reference), not a spelling; not in a read-on, nor for the
+referencing column itself.  Not built: (b), what the read-on says of the birth arm's value (TaskRefinerBase.
+extractCommon 501's get_initial_global_share: the task params' 'gshare' or a share's name, the map's WriteFrom ends);
+and whether the harness lays a hop for an asked question is the harness's.  Measured: q83a (tree-QP83A; x65, the map's
+10b479f; against ql with q82t laid over, 72 runs): three cases move, no END, no log ask -- NR-J gshare (doGenerate:1301,
+doGenerateBuild:1999, doGeneratePrePro:2183 copy JediTaskSpec.gshare), NR-J cloud (doGenerate:1248, JediTaskSpec.cloud;
+on rr1's rows too) and NR-J VO (1252, 1993, 2175, JediTaskSpec.vo) -- each with one rows ask more (place hop, the task's
+row).  NR-J cloud's task row was asked already as P14's row ask (H3); it is asked again as the hop's, the harness
+fetching one row twice.  An asked question on a task's gshare, run alone on NT-registered-late's rows (a probe of what
+the read-on says), names extractCommon:501 in a pass writing the task's history row and stops at reassignShare:477
+(K37), as the job's question does: the value's ways are (b)'s.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

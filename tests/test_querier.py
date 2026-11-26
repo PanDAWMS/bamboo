@@ -29638,3 +29638,58 @@ def test_p82_rest_a_turns_list_time_is_asked_by_the_candidates_mark_over_the_lat
     assert len(got["none"][0]) == 1 and "lasts longer than the windows' slack" in got["none"][0][0], got
     assert got["none"][1] == [], got
     assert got["flags"] == [[4695, True, True, "pending"]] and got["after"] == [None, None], got
+
+
+def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_reference_comes_from_goes_on_to_it(tmp_path):
+    """P83 (a) (walk W4-d; u4 NR-J-7424203630-gshare 3): doGenerate's 1301 writes ``taskSpec.gshare`` onto the job it
+    gives ``taskSpec.jediTaskID`` at 1233, and JobSpec.jediTaskID references the task: the value is a copy of the
+    gshare of the task the job's jediTaskID names, said once with its arms and gone on to as an asked question, the
+    task's row asked (P123).  An arm writing another parameter's attribute, and the referencing column itself, are no
+    copy."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        def wf(line, subject, role, kind, name, steps=()):
+            return N(owner="p/JobGenerator.py::doGenerate", line=line, subject=subject, role=role, stops=[],
+                     sources=[N(kind=kind, name=name, line=1197 if kind == "object" else 982, steps=list(steps))])
+        fragment = N(write_froms=[
+            wf(1233, "JobSpec.jediTaskID", "object", "object", "JobSpec"),
+            wf(1233, "JobSpec.jediTaskID", "value", "parameter", "taskSpec", [".jediTaskID"]),
+            wf(1301, "JobSpec.gshare", "object", "object", "JobSpec"),
+            wf(1301, "JobSpec.gshare", "value", "parameter", "taskSpec", [".gshare"]),
+            wf(1310, "JobSpec.gshare", "object", "object", "JobSpec"),
+            wf(1310, "JobSpec.gshare", "value", "parameter", "otherSpec", [".gshare"])])
+        RR.mapdump.fragment = lambda: fragment
+        RR._references_from = lambda cls: [("JobSpec.jediTaskID", "JediTaskSpec.jediTaskID")] if cls == "JobSpec" else []
+        r = object.__new__(RR.Rerun)
+        r.depth = 0
+        r.hop = "H1"
+        r.args = N(subject="JobSpec.gshare", key="7", observed="User Analysis")
+        r.data = {"classes": {"job": "JobSpec"}, "rows": {"job": {"jediTaskID": {"value": 53}}}}
+        said, asked = [], []
+        r.say = said.append
+        r._hop_entry = lambda q: None
+        r._ask_next_rows = lambda q: asked.append(q) or True
+        readings = [N(owner="p/JobGenerator.py::JobGeneratorThread.doGenerate", lines=[1301, 1310])]
+        r._copied_off("JobSpec.gshare", "User Analysis", readings)
+        got = {"said": list(said), "asked": list(asked), "next": [e["question"] for e in r.result["next"]]}
+        said.clear()
+        r.result = {}
+        r._copied_off("JobSpec.jediTaskID", "53", readings)
+        got["self"] = list(said)
+        r.depth = 1
+        r._copied_off("JobSpec.gshare", "User Analysis", readings)
+        got["deep"] = list(said)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    question = {"kind": "asked", "subject": "JediTaskSpec.gshare", "observed": "User Analysis", "key": "53"}
+    assert got["asked"] == [question] and got["next"] == [question], got
+    assert len(got["said"]) == 1, got
+    assert got["said"][0].startswith("  if doGenerate:1301 wrote it, the value is a copy of JediTaskSpec.gshare of 53, "
+                                     "the object the row's JobSpec.jediTaskID names (doGenerate:1233 write(s) it off "
+                                     "the same taskSpec)"), got
+    assert got["said"][0].endswith("its row and history asked, to read on (P123)"), got
+    assert got["self"] == [] and got["deep"] == [], got
