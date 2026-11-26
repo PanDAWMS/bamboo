@@ -248,7 +248,9 @@ def _read(
     (:func:`~bamboo.scripts.panda.fieldtest.rows.joined`).
 
     Read *way* ``endpoint``, a class whose one table is the one task/get_dataset_rows reads, asked by
-    ``jediTaskID`` alone, is read by that endpoint (every column, whatever the ask names)."""
+    ``jediTaskID`` alone, is read by that endpoint (every column, whatever the ask names); a task's jobs by
+    ``jediTaskID`` alone by task/get_job_rows, every page from the task's creation, then their histories, laid out as
+    a statement's (``job_rows``), the endpoint's columns."""
     read = tables.live[element] + tables.archive.get(element, ())
     if (
         way == "endpoint"
@@ -259,6 +261,18 @@ def _read(
         return Plan(
             ask,
             [Call(TASK_DATASET_ROWS, "collection", {"task_id": int(by["jediTaskID"])})],
+        )
+    job_cls, _, job_key = TASK_JOB_KEY.partition(".")
+    if way == "endpoint" and element == job_cls and set(by) == {job_key}:
+        # a task's jobs by its key: task/get_job_rows, every page, from the task's creation (no since), laid as
+        # a statement's and the task's fetch's are (job_rows, job_statuslog, counts), not as linked rows: the
+        # endpoint names no table and gives its own columns (P129's rest, HT-scouting-late's 1092 jobs, 2026-11-26)
+        _, _, rows_role, _ = COLUMNS[element]
+        return Plan(
+            ask,
+            [Call(TASK_JOB_ROWS, rows_role, {"task_id": int(by["jediTaskID"])})],
+            histories=element,
+            rows_role=rows_role,
         )
     terms = [[c, "=", v] for c, v in sorted(by.items())]
     histories = element if element in HISTORY else None

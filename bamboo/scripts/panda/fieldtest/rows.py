@@ -586,7 +586,10 @@ def answered(
                 left_out += [f"{name}: {w}" for w in whys]
                 for e in entries:
                     linked_by[_linked_key(e)] = e
-            elif ask["kind"] == "statement":
+            elif ask["kind"] == "statement" or any(
+                s["part"] == TASK_JOB_ROWS for s in a["steps"]
+            ):
+                # a collection of a task's jobs read by task/get_job_rows lays out as a statement's (rowsask)
                 _task_sections(out, laid, left_out)
             elif ask["kind"] == "row":
                 _row_by_key(out, laid, ask["row"], spellings, left_out)

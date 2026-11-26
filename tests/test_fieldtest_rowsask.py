@@ -319,6 +319,57 @@ async def test_a_statement_asking_the_jobs_not_final_at_a_time_reads_them_by_the
         assert sections[name] == fetched[name], name
 
 
+#: a task's jobs asked as rows joined to the task (the querier's P129 form, written by hand on 2026-11-26)
+TASK_JOBS_ASK = {
+    "kind": "collection",
+    "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": TID}},
+    "attr": None,
+    "entity": "JobSpec",
+    "where": {"jediTaskID": TID},
+    "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"}],
+}
+
+
+async def test_by_the_endpoint_a_tasks_jobs_asked_as_a_collection_are_read_by_task_get_job_rows():
+    line = _line(TASK_JOBS_ASK)
+    p = RA.plan(line, TABLES, SITES, "endpoint")
+    assert (p.why, p.histories, p.rows_role) == ("", "JobSpec", "job_rows")
+    # every page from the task's creation: no since
+    assert [(c.part, c.request) for c in p.calls] == [
+        (FE.TASK_JOB_ROWS, {"task_id": TID})
+    ]
+    # by db_read, each of the class's tables as before
+    assert {c.part for c in RA.plan(line, TABLES, SITES, "db_read").calls} == {
+        "db_read"
+    }
+    # jobs selected by another column stay db_read's
+    other = {
+        **TASK_JOBS_ASK,
+        "where": {"jobsetID": 9},
+        "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jobsetID"}],
+    }
+    assert {c.part for c in RA.plan(_line(other), TABLES, SITES, "endpoint").calls} == {
+        "db_read"
+    }
+    panda = _task_panda()
+    got = await RA.answer(line, p, panda.parts(), TABLES)
+    assert [c[0] for c in panda.calls] == ["job_rows", "job_history"]
+    # since None: panda_client.get_task_job_rows sends none, and the server starts at the task's creation
+    assert panda.calls[0][1] == {"task_id": TID, "since": None}
+    # laid out as the task's fetch through the endpoint lays out its jobs, not as a linked entry
+    fetched = RB.build(
+        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="endpoint"),
+        SPELLINGS,
+        TABLES,
+    )
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
+    assert left_out == [] and "linked" not in sections
+    for name in ("job_rows", "job_statuslog", "counts"):
+        assert sections[name] == fetched[name], name
+
+
 async def test_the_key_jobs_files_answer_lays_out_as_the_jobs_fetch_lays_them_out():
     fetched = RB.build(
         await FE.fetch(JOB_Q, TABLES, _job_panda().parts()), SPELLINGS, TABLES
