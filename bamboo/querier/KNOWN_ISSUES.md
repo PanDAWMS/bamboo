@@ -3716,6 +3716,18 @@ the amount (12:25:29.569044, 03:16:37.913168), where the span ended at the write
 said surely false too, from the start value plus 23 h to the move; NT-ready-late's open term no longer says its start
 value is unread; the asks do not move.  Before the start read was hushed (qh) it said its window in 39 lines and three
 logs it left unsearched; qi says none of them.
+*Changed (P132b, 2026-11-26, walk w26 (b), delegated design):* of the arms P132 names as premises -- open arms that may
+write the column earlier than the clock -- those read as not writing in the stay are said and taken out: one the map
+ties to history arms of its function (`stay_value.tied`) whose every pass records a history row, the history holding
+none in the stay (P1's `_history_shows_no_write`, once for each function), or one whose key's selections return no row
+of the object, or whose persisting writes take the row in other states, at the stay's start and at each history row in
+it (I-4's `_selection_false`, `_persisted_false`) (`Rerun._earlier_unwritten`, `not-before-unwritten`).
+HT-pending-late: updateTaskModTimeJEDI 207 and updateTaskStatusByContFeeder_JEDI 1373/1379 by the history,
+kickChildTasks_JEDI 5181 by its parent_tid.  Not read: retryTask_JEDI 5367 and updateTask_JEDI 1441, which walk w26
+rules out by their callers (the map's caller facts, held), and the data carousel's two, which a file's staging decides
+(records only).  Measured (x65, q132g = tree-QP132c against qi = d8d7a4b's tree on HT-pending-late, the one case whose
+output holds P132's line): the line names the four arms so read and leaves the other four as premises; nothing else
+moves, the END and the asks the same.
 
 *Changed (P9's rest, the investigator's u1 NJ-defined-late 6 and walk w2, 2026-11-22, delegated design):* a caller U2
 asked by the key alone whose call sits in a loop (`LoopTarget`) every turn of which prints a line naming columns of the

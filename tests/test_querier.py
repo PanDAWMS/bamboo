@@ -21366,6 +21366,7 @@ def test_p132_a_time_term_holds_only_from_the_stay_start_write_plus_its_amount(t
                       N(arm="any:3", lo=None, hi=None)])
         r._timeline = lambda subject, q: tl if subject == "T.modificationTime" else None
         r._filled = lambda st, q: st
+        r._earlier_unwritten = lambda arms, subject, q: ([], list(arms))
         q = N(subject="T.status", moved=t("2026-11-13 22:58:02.258940"))
         st = lambda tree: N(condition_trees=[N(tree=tree)])
         said = r._earliest_true([st(N(node="all", items=[mod]))], q)
@@ -21393,6 +21394,79 @@ def test_p132_a_time_term_holds_only_from_the_stay_start_write_plus_its_amount(t
         "that off; if none of any:3, old:2, which may write an earlier time, wrote it in the stay (P132)"), got
     assert got["clock only"].endswith("the 1 arm(s) writing the clock in the stay would only put that off (P132)"), got
     assert got["one way only"] is None and got["unfilled"] is None and got["no start"] is None, got
+
+
+def test_p132b_an_earlier_time_arm_the_history_or_its_selections_rule_out_is_no_premise(tmp_path):
+    """P132b (walk w26 (b)): of the open arms that may write a time column earlier than the clock, one the map ties to
+    history arms whose every pass records a history row, none in the stay, is read as not writing (P1, read once for
+    each function, its arms together); one whose selections return no row of the object at the stay's start and at
+    each history row in it is too (I-4's readers); the rest stay premises.  Read asking and saying nothing."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        t = datetime.datetime.fromisoformat
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [
+            {"status": "pending", "time": "2026-11-13 22:37:53", "time_extended": "2026-11-13 22:37:53.967069"},
+            {"status": "scouting", "time": "2026-11-13 22:58:02", "time_extended": "2026-11-13 22:58:02.258940"}]}}
+        q = N(subject="T.status", observed="pending", since=t("2026-11-13 22:37:53.967069"),
+              moved=t("2026-11-13 22:58:02.258940"))
+        col = {"T.modificationTime": [N(owner="p/m.py::modTime", branches=[N(line=207)]),
+                                      N(owner="p/c.py::contFeeder", branches=[N(line=1373), N(line=1379)]),
+                                      N(owner="p/k.py::kickChildren", branches=[N(line=5181)]),
+                                      N(owner="p/u.py::updateTask", branches=[N(line=1441)])],
+               "T.status": [N(owner="p/m.py::modTime", branches=[N(line=205)]),
+                            N(owner="p/c.py::contFeeder", branches=[N(line=1370), N(line=1376)])]}
+        r._subject_writers = lambda subject: col[subject]
+        RR.key_froms = lambda: []
+        r._together_lines = lambda owner, a, b: True
+        tie = {205: {207}, 1370: {1373}, 1376: {1379}}
+        RR.SV.tied = lambda sb, o, status, column, arms, kfs, together: [c for c in arms if c.line in tie.get(sb.line, ())]
+        seen = []
+
+        def history(q, owner, lines):
+            seen.append([owner, lines, r.__dict__.get("_no_asks"), r.__dict__.get("_hushed")])
+            r.say("  said inside")
+            return T.Said("window-not-asked") if owner != "p/u.py::updateTask" else None
+        r._history_shows_no_write = history
+        r.lines, r.depth = [], 1
+        moments = []
+
+        def selection(owner, line, subject, at):
+            moments.append(str(at))
+            return "@5194 parent_tid<>jediTaskID" if owner == "p/k.py::kickChildren" else None
+        r._selection_false = selection
+        r._persisted_false = lambda owner, line, subject, at: None
+        arms = ["contFeeder:1373", "contFeeder:1379", "kickChildren:5181", "modTime:207", "unknown:9", "updateTask:1441"]
+        unwritten, rest = r._earlier_unwritten(arms, "T.modificationTime", q)
+        got = {"unwritten": [[s.kind, s.facts.get("arms") or s.facts.get("arm")] for s in unwritten], "rest": rest,
+               "history": seen, "lines": r.lines, "after": [r.__dict__.get("_no_asks"), r.__dict__.get("_hushed")],
+               "moments": sorted(set(moments))}
+        got["said"] = T.text(T.Said("not-before-unwritten", {"arms": unwritten[-1:]}))
+        # a history row inside the stay is a moment of the selections too
+        r.data["statuslog"]["states"].insert(1, {"status": "pending", "time": "2026-11-13 22:47:00"})
+        moments.clear()
+        r._earlier_unwritten(["kickChildren:5181"], "T.modificationTime", q)
+        got["moments inside"] = sorted(set(moments))
+        got["none"] = r._earlier_unwritten([], "T.modificationTime", q)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["unwritten"] == [["earlier-arm-history", ["contFeeder:1373", "contFeeder:1379"]],
+                                ["earlier-arm-history", ["modTime:207"]],
+                                ["earlier-arm-unselected", "kickChildren:5181"]], got
+    assert got["rest"] == ["unknown:9", "updateTask:1441"], got
+    assert got["history"] == [["p/c.py::contFeeder", [1370, 1376], True, True], ["p/m.py::modTime", [205], True, True]], got
+    assert got["lines"] == [] and got["after"] == [None, None], got
+    assert got["moments"] == ["2026-11-13 22:37:53.967069"], got
+    assert got["said"] == ("; of the arms that may write an earlier time, kickChildren:5181: its key's selections return "
+                           "no row of the object, or the writes persisting what it sets take the row in other states, in "
+                           "the stay: @5194 parent_tid<>jediTaskID (P132b)"), got
+    assert got["moments inside"] == ["2026-11-13 22:37:53.967069", "2026-11-13 22:47:00"], got
+    assert got["none"] == [[], []], got
 
 
 def test_p129_a_term_on_rows_the_rows_file_links_none_of_asks_them_by_its_correlation(tmp_path):

@@ -1349,8 +1349,14 @@ TEMPLATES: dict[str, str] = {
     "held-for-the-row-not-before": ("could hold for the row only from {earliest} on, {before} before the move: {term} needs "
                                     "{column} {amount} old, and the pass that began the stay wrote it at {value} ({print}'s "
                                     "printed bind map on {machine}); the {clock} arm(s) writing the clock in the stay would "
-                                    "only put that off{premises} (P132)"),
+                                    "only put that off{unwritten}{premises} (P132)"),
     "not-before-if-none-of": "; if none of {arms:join=, }, which may write an earlier time, wrote it in the stay",
+    # P132b: of the arms that may write an earlier time, those read as not writing in the stay
+    # (rerun.Rerun._earlier_unwritten)
+    "not-before-unwritten": "; of the arms that may write an earlier time, {arms:join=; }",
+    "earlier-arm-history": "{arms:join=, }: {why}",
+    "earlier-arm-unselected": ("{arm}: its key's selections return no row of the object, or the writes persisting what it "
+                               "sets take the row in other states, in the stay: {why} (P132b)"),
     "held-at-times-not-known-taken-before-unread": "held for the row at times not known; {takes:join=; }",
     "took-it-before": "{func}{lines:join=, } took it before, at {at} on {machine}",
     "took-it-before-uncut": "{func}{lines:join=, } took it before, at {at} on {machine}, in a run of the key's records with no record of its entry row, not cut into passes: which way that pass went is not read (no mark of it to ask its pass by)",

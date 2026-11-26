@@ -20042,16 +20042,95 @@ class Rerun:
                     earliest = tl.first[0] - datetime.timedelta(seconds=v.offset_seconds)
                     earlier = sorted(o.arm for o in tl.opens if o.lo is None or o.lo < datetime.timedelta(0))
                     clock = len(tl.opens) - len(earlier)
+                    unwritten, earlier = self._earlier_unwritten(earlier, subject, q)
                     value, at_line, machine, _ = tl.start_written
                     said = T.Said("held-for-the-row-not-before", {
                         "earliest": f"{earliest:%Y-%m-%d %H:%M:%S.%f}"[:23], "term": leaf.text,
                         "amount": str(datetime.timedelta(seconds=-v.offset_seconds)), "column": subject.partition(".")[2],
                         "value": f"{value:%Y-%m-%d %H:%M:%S.%f}"[:23], "print": at_line, "machine": machine,
                         "before": str(q.moved - earliest).split(".")[0] if q.moved > earliest else "",
-                        "clock": clock, "premises": T.Said("not-before-if-none-of", {"arms": earlier}) if earlier else ""})
+                        "clock": clock,
+                        "unwritten": T.Said("not-before-unwritten", {"arms": unwritten}) if unwritten else "",
+                        "premises": T.Said("not-before-if-none-of", {"arms": earlier}) if earlier else ""})
                     if best is None or earliest < best[0]:
                         best = (earliest, said)
         return best[1] if best else None
+
+    def _earlier_unwritten(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str]]:
+        """P132b (walk w26 (b)): of *arms*, the open arms that may write *subject* earlier than the clock, those read as
+        not writing it in the stay -- one the map ties to arms of the class's history column (:func:`stay_value.tied`: a
+        ``same_pass``, or the statement's one arm of the column), every pass of those recording a history row, the
+        history holding none in the stay (P1's :meth:`_history_shows_no_write` on the history arms:
+        updateTaskModTimeJEDI's 207 by 205's 'tobroken', updateTaskStatusByContFeeder_JEDI's 1373 and 1379 by 1370's and
+        1376's, recorded at 1388); or one whose key's
+        selections return no row of the object, or whose persisting writes take the row in other states, at the stay's
+        start and at each history row in it (I-4's :meth:`_selection_false`, :meth:`_persisted_false`: kickChildTasks_JEDI
+        takes children, ``parent_tid<>jediTaskID``).  Read off the map and the rows at hand, asking and saying nothing.
+        ``(what is said of each one read so, the rest)``: the rest stay premises -- the data carousel's two, whose writes
+        a file's state decides, and one whose callers' conditions on the row only rule it out (updateTask_JEDI 1441's
+        setOldModTime, JobGenerator's at running or scouting alone), which the map does not give."""
+        if not arms:
+            return [], []
+        states = list(((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or [])
+        moments = [q.since, *(t for s in states if q.since < (t := _when(s.get("time_extended") or s["time"])) < q.moved)]
+        unwritten: list[T.Said] = []
+        rest: list[str] = []
+        kept = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
+        self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
+        try:
+            try:
+                writers = self._subject_writers(subject)
+                by_name = {SV._name(j.owner, b.line): (j.owner, b.line) for j in writers for b in j.branches
+                           if b.line is not None}
+                history = [(j.owner, b) for j in self._subject_writers(q.subject) for b in j.branches if b.line is not None]
+                kfs = key_froms()
+            except Stop:
+                return [], list(arms)
+            # the history arms each arm is tied to; P1 read once for each function, its arms together
+            ties: dict[str, set[int]] = {}
+            for name in arms:
+                if name not in by_name:
+                    continue
+                owner, line = by_name[name]
+                columns = [b for j in writers if _bare(j.owner) == _bare(owner) for b in j.branches]
+                try:
+                    found = {sb.line for o, sb in history if _bare(o) == _bare(owner) and any(
+                        c.line == line for c in SV.tied(sb, o, q.subject, subject, columns, kfs, self._together_lines))}
+                except Stop:
+                    found = set()
+                if found:
+                    ties[name] = found
+            by_func: dict[str, list[str]] = {}
+            for name in ties:
+                by_func.setdefault(_bare(by_name[name][0]), []).append(name)
+            recorded: set[str] = set()
+            for names in by_func.values():
+                try:
+                    h = self._history_shows_no_write(q, by_name[names[0]][0], sorted(set().union(*(ties[n] for n in names))))
+                except Stop:
+                    h = None
+                if h is not None:
+                    unwritten.append(T.Said("earlier-arm-history", {"arms": names, "why": h}))
+                    recorded.update(names)
+            for name in arms:
+                if name in recorded:
+                    continue
+                said: T.Said | None = None
+                if name in by_name:
+                    owner, line = by_name[name]
+                    try:
+                        if all(whys := [self._selection_false(owner, line, subject, t)
+                                        or self._persisted_false(owner, line, subject, t) for t in moments]):
+                            said = T.Said("earlier-arm-unselected", {"arm": name, "why": whys[0]})
+                    except Stop:
+                        said = None
+                if said is None:
+                    rest.append(name)
+                else:
+                    unwritten.append(said)
+        finally:
+            self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
+        return unwritten, rest
 
     def _earlier_takes(self, q: Missed) -> tuple[list[T.Said], list[Passes]]:
         """Bundle F, F-1 (out/gm/qk-design.md, bundle F, tmaeno's OK 2026-11-17 15:2x; P25 (ii)): where none of the
