@@ -1015,6 +1015,41 @@ def test_a_default_hop_is_laid_with_the_querier_s_kind_asked(tmp_path, monkeypat
     }
 
 
+def test_a_hop_whose_records_directory_is_not_made_yet_is_laid_with_none(
+    tmp_path, monkeypatch
+):
+    seen = []
+
+    def build_rows(answers, pair, out, records=None):
+        seen.append(records)
+        out.write_text(json.dumps({"about": "hop"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    unmade = tmp_path / "records-h" / "H1"
+    hop = {
+        "name": "H1",
+        "question": {"kind": "late", "subject": "S", "observed": "o", "key": "1"},
+        "inputs": {
+            "answers": str(_write(tmp_path, "a.json", "{}")),
+            "records": str(unmade),
+        },
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    built = json.loads(rows_file.read_text())
+    # the querier reads a path that is not a directory as a file, so none is named
+    assert built["hops"][0]["records"] == [] and seen == [None]
+    assert (
+        f"no records directory made yet, laid with none: H1 ({unmade})"
+        in built["about"]
+    )
+    unmade.mkdir(parents=True)
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    assert json.loads(rows_file.read_text())["hops"][0]["records"] == [str(unmade)]
+
+
 def test_a_case_needs_rows_or_answers(tmp_path):
     path = _case(tmp_path)
     case = json.loads(path.read_text())

@@ -399,17 +399,22 @@ def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[
     """Lay *hops* into *rows_file* as ``hops``: each one's question, its rows (built as the case's are, from its
     answers and its records directory's rows answers, beside *rows_file*; or its own rows file) and its records
     directory, as the querier is handed one by ``--records``.  A hop on another pin than *case*'s is not laid, and
-    the ``about`` says so.  Returns the hops laid."""
+    the ``about`` says so.  A records directory no round has made yet is not named (the querier reads a path that is
+    not a directory as a file: NR-J-7424203630-gshare's run of 2026-11-27 05:51 UTC failed on it), and the ``about``
+    says so.  Returns the hops laid."""
     if not hops:
         return []
     built = json.loads(rows_file.read_text())
-    laid, other = [], []
+    laid, other, unmade = [], [], []
     for hop in hops:
         if hop["pin"] != case["pin"]:
             other.append(f"{hop['name']} (pin {hop['pin']})")
             continue
         i = hop["inputs"]
         records = i.get("records")
+        if records and not Path(records).is_dir():
+            unmade.append(f"{hop['name']} ({records})")
+            records = None
         if "answers" in i:
             hop_rows = build_rows(
                 Path(i["answers"]),
@@ -433,6 +438,12 @@ def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[
         built["about"] += f"  Laid over it: hops {[h['case'] for h in laid]}."
     if other:
         built["about"] += "  Hops not laid, on another pin: " + "; ".join(other) + "."
+    if unmade:
+        built["about"] += (
+            "  Hops with no records directory made yet, laid with none: "
+            + "; ".join(unmade)
+            + "."
+        )
     rows_file.write_text(json.dumps(built, indent=1) + "\n")
     return laid
 
