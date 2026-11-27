@@ -204,9 +204,11 @@ def _shown(routes: list[Route], run, mode: str) -> Route | None:
 
 
 class _Reader:
-    def __init__(self, data: dict, run, mode: str, env: object):
+    def __init__(self, data: dict, run, mode: str, env: object, through: str = ""):
         self.data, self.run, self.mode = data, run, mode
         self.env = env if isinstance(env, E.Env) else E.Env()
+        #: P83 (b2): only the routes through this call (``file:line``), where a value's way comes in by it
+        self.through = through
 
     def held(self, column: str) -> tuple[dict | None, str]:
         section = self.data.get(HELD.get(column, ""))
@@ -281,7 +283,7 @@ class _Reader:
         reading = Reading(E.UNKNOWN)
         decided: dict[str, dict[tuple[str, bool], object]] = {}
         for name, gs in by_name.items():
-            routes = [r for g in gs for r in _routes(g)]
+            routes = [r for g in gs for r in _routes(g) if not self.through or self.through in r.calls]
             if not any(r.column in HELD for r in routes):
                 continue
             shown = _shown(routes, self.run, self.mode)
@@ -351,6 +353,26 @@ def _put(tree: ast.Expression, decided: dict[str, dict[tuple[str, bool], object]
     put = Put().visit(ast.parse(ast.unparse(tree), mode="eval"))
     assert isinstance(put, ast.Expression)
     return ast.fix_missing_locations(put.body)
+
+
+def not_reached(at: str, data: dict, run=None, mode: str = "", env: object = None, through: str = "") -> T.Said | None:
+    """P83 (b2): whether a line (``file:line``) is off the rows: a test deciding it (pathcond's tests on the node, with
+    the arm each keeps it on) read in the held columns of the rows file *data* the other way -- a record
+    (``held-way-not-taken``: the test, where, how it read, the column's section and when it was fetched) -- or None
+    where no test on it reads so.  The tests ``ruled_out`` reads on a change's way, for a value's way instead.
+    *through*: the call the value comes in by -- only the routes through it are read."""
+    placed = _place(at)
+    if placed is None:
+        return None
+    owner, func, node = placed
+    reader = _Reader(data, run, mode, env, through)
+    for test, keeps in pathcond._tests_on(node, func):
+        got = reader.test(owner, ast.unparse(test), test.lineno, None, 1)
+        if got is not None and got.value in (True, False) and got.value is not keeps:
+            return T.Said("held-way-not-taken", {
+                "at": _short(at), "test": ast.unparse(test), "line": f"{_short(owner.partition('::')[0])}:{test.lineno}",
+                "read": got.value, "section": got.section, "as_of": got.as_of})
+    return None
 
 
 def read(owner: str, guard: str, arm: int | None, data: dict, run=None, mode: str = "", env: object = None) -> Reading | None:

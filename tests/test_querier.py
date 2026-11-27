@@ -9445,6 +9445,7 @@ def test_a_status_rows_single_window_whose_judge_chooses_no_writer_is_read_as_on
                 seen = {}
                 r._writers = lambda subject, value, key: ["readings"]
                 r._handed_other = lambda subject, value, readings: readings
+                r._computed_ways = lambda subject, value, readings: readings
                 r._h2_candidates = lambda subject, readings: []
                 r._writer_logs = lambda subject, readings, cands=None: []
                 r._created = lambda holding: None
@@ -10347,6 +10348,7 @@ def test_h2_goes_on_from_a_stand_ins_arm_shown_to_write_read_on_its_callers_run(
 
             r._writers, r._h2_candidates = (lambda subject, value, key: ["readings"]), cands
             r._handed_other = lambda subject, value, readings: readings
+            r._computed_ways = lambda subject, value, readings: readings
             r._writer_logs = lambda subject, readings, cands=None: ["panda-TaskRefiner.log"]
             r._wrote_at = lambda *a, **k: rerun.Wrote(["readings"], answer.question, ["cands"], env, Verdict(caller, 300, "positive", []))
             w = r._which_wrote("JobSpec.jobStatus", "running", "7", {"status": "running", "time": "2026-10-29 04:10:00"})
@@ -12026,6 +12028,114 @@ def test_a_guard_over_a_column_the_rows_file_holds_is_read_in_it_by_the_ways_and
     assert got["a value"][:2] == ["True", [f"m['v'] 3 on run.py:20, anal.py:5, gen.py:4 (held as fetched; {gone})"]]
     # a test over no name whose ways reach a held column is not this reading's
     assert got["no GuardFrom"] is None
+
+
+def test_p83b_a_computed_birth_values_ways_are_read_against_the_held_columns_through_the_arms_own_call(tmp_path):
+    """P83 (b2) (walk W4-d; NR-J-7424203630-gshare 3's read-on): a birth arm whose value is a call's result with several
+    ways (extractCommon:501's get_initial_global_share) has each way read against the rows.  A way chosen under a test
+    heldcol reads the other way in the held column, on the routes through the arm's own call, is off the rows (the
+    task params hold no 'gshare'); a constant other than the value is off; the rest are left.  Another caller of the
+    function handing None (TaskCommando) leaves the test unread unless the routes are the arm's.  A line every way of
+    which is off goes; a value of one way is not this reading's."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandajedi" / "utils.py").write_text(textwrap.dedent("""\
+        def get_initial(tb, tid, spec, m):
+            if 'gshare' in m and tb.ok(m['gshare']):
+                return m['gshare']
+            return tb.pick(spec)
+        """))
+    (corpus / "pandajedi" / "refiner.py").write_text(textwrap.dedent("""\
+        class Refiner:
+            def extract(self, m):
+                self.spec.gshare = get_initial(self.tb, 1, self.spec, m)
+        """))
+    (corpus / "pandajedi" / "commando.py").write_text(textwrap.dedent("""\
+        class Commando:
+            def back(self):
+                self.spec.gshare = get_initial(self.tb, 1, self.spec, None)
+        """))
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import heldcol as HC, mapdump, render as T
+        from bamboo.querier import rerun as RR
+
+        U, F, C, RUN = "pandajedi/utils.py", "pandajedi/refiner.py", "pandajedi/commando.py", "pandajedi/run.py"
+
+        def src(kind, name, route, owner="", column=""):
+            return N(kind=kind, name=name, site_owner=owner, column=column, steps=[], route=list(route), changes=[],
+                     after=[], after_stops=[])
+
+        mapdump._FRAGMENT[:] = [N(
+            guard_froms=[N(owner=f"{U}::get_initial", test_line=2, test="'gshare' in m and tb.ok(m['gshare'])", name="m",
+                           arms=[3], sources=[src("parameter", "m", [], f"{U}::get_initial")])],
+            parameter_froms=[
+                N(owner=f"{U}::get_initial", parameter="m", stops=[], sources=[
+                    src("parameter", "m", [f"{F}:3"], f"{F}::extract"), src("constant", "None", [f"{C}:3"])]),
+                N(owner=f"{F}::extract", parameter="m", stops=[],
+                  sources=[src("rows", "panda:x@9", [f"{RUN}:20"], column="jedi_taskparams.taskparams")])],
+            write_froms=[N(owner=f"{F}::Refiner.extract", line=3, subject="JediTaskSpec.gshare", role="value", sources=[
+                N(kind="parameter", name="m", steps=["['gshare']"], chosen=[f"{U}:3"]),
+                N(kind="constant", name="'Undefined'", steps=[], chosen=[f"{U}:4"]),
+                N(kind="call", name="tb.pick", steps=[".name"], chosen=[f"{U}:4"])])])]
+        none = {"task_params": {"value": {}, "as_of": "2026-11-26 16:22:41"}}
+        held = {"task_params": {"value": {"gshare": "User Analysis"}, "as_of": "2026-11-26 16:22:41"}}
+        said = lambda s: T.text(s) if s is not None else None
+        got = {"through": said(HC.not_reached(f"{U}:3", none, through=f"{F}:3")),
+               "every route": said(HC.not_reached(f"{U}:3", none)),
+               "held": said(HC.not_reached(f"{U}:3", held, through=f"{F}:3")),
+               "the fall-through": said(HC.not_reached(f"{U}:4", none, through=f"{F}:3"))}
+
+        def ways(data, value, sources=None):
+            if sources is not None:
+                mapdump._FRAGMENT[0].write_froms[0].sources = sources
+            q = RR.Rerun.__new__(RR.Rerun)
+            q.data, q.mode, lines = data, "", []
+            q.say = lines.append
+            reading = N(owner=f"{F}::Refiner.extract", lines=[3])
+            kept = q._computed_ways("JediTaskSpec.gshare", value, [reading])
+            return [[k.lines for k in kept], lines]
+
+        got["left"] = ways(none, "User Analysis")
+        got["params held"] = ways(held, "User Analysis")
+        call = mapdump._FRAGMENT[0].write_froms[0].sources[2]
+        param = mapdump._FRAGMENT[0].write_froms[0].sources[0]
+        got["none left"] = ways(none, "Other", mapdump._FRAGMENT[0].write_froms[0].sources[:2])
+        got["one way"] = ways(none, "Other", [call])
+        stepped = N(kind="constant", name="None", steps=[".name"], chosen=[f"{U}:4"], route=[f"{U}:9", f"{F}:7"])
+        at_arm = N(kind="constant", name="None", steps=[".name"], chosen=[f"{U}:4"], route=[f"{U}:9", f"{F}:3"])
+        got["stepped"] = ways(none, "Other", [param, stepped, at_arm])
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    off = ("utils.py:3 is not reached: \"'gshare' in m and tb.ok(m['gshare'])\" at utils.py:2 reads False in the rows "
+           "file's task_params as fetched at 2026-11-26 16:22:41")
+    # on the arm's own call the rows lack 'gshare': the test reads False, so its return is off the rows
+    assert got["through"] == off, got
+    # every route: TaskCommando's None leaves the test unread there, so nothing is decided
+    assert got["every route"] is None, got
+    # the rows hold 'gshare': the presence reads True, tb.ok is not read -- not decided either
+    assert got["held"] is None, got
+    # the fall-through after the if is reached on such rows
+    assert got["the fall-through"] is None, got
+    assert got["left"] == [[[3]], [
+        f"  Refiner.extract:3, a value made with 3 way(s): the parameter m['gshare'] at utils.py:3 ({off}); the constant "
+        "'Undefined' at utils.py:4 (not 'User Analysis') off the rows; left: tb.pick().name at utils.py:4 (P83 (b))"]], got
+    # params holding 'gshare': that way is not off; the constant still is
+    assert got["params held"] == [[[3]], [
+        "  Refiner.extract:3, a value made with 3 way(s): the constant 'Undefined' at utils.py:4 (not 'User Analysis') off "
+        "the rows; left: the parameter m['gshare'] at utils.py:3; tb.pick().name at utils.py:4 (P83 (b))"]], got
+    assert got["none left"] == [[], [
+        f"  Refiner.extract:3, a value made with 2 way(s): every way is off the rows: the parameter m['gshare'] at "
+        f"utils.py:3 ({off}); the constant 'Undefined' at utils.py:4 (not 'Other'); no candidate (P83 (b))"]], got
+    assert got["one way"] == [[[3]], []], got
+    # a constant with steps is not its literal (None.name is no None): not read as other than the value, and said with
+    # its steps and the call it comes by (MR-J-7390438721-destinationDBlock's doGenerate:1786, by 1755 and by 1791)
+    # where that call is not the arm's own line
+    assert got["stepped"] == [[[3]], [
+        f"  Refiner.extract:3, a value made with 3 way(s): the parameter m['gshare'] at utils.py:3 ({off}) off the rows; "
+        "left: the constant None.name at utils.py:4 by the call at refiner.py:7; the constant None.name at utils.py:4 "
+        "(P83 (b))"]], got
 
 
 def test_another_functions_print_of_the_questions_column_answers_a_statement_only_where_the_map_holds_one_object(tmp_path):
@@ -29824,6 +29934,61 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
                                      "the same taskSpec)"), got
     assert got["said"][0].endswith("its row and history asked, to read on (P123)"), got
     assert got["self"] == [] and got["deep"] == [], got
+
+
+def test_p83b_a_copy_made_at_the_rows_birth_is_read_on_as_the_value_read_then(tmp_path):
+    """P83 (b1) (NR-J-7424203630-gshare's read-on on rr13's rows): copy arms writing the job's column as the job is made
+    (``birth_arm``) read the task's value at the job's birth, so the asked question goes on with that time (``read_at``
+    in its next entry), handed to the read-on, whose ``_read_at`` of the asked subject is it -- not the task row's fetch,
+    when the task holds another value.  Copy arms that are no birth keep no time."""
+    out = _ok(_run(tmp_path, """
+        import argparse
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def wf(line, subject, role, kind, name, steps=()):
+            return N(owner="p/JobGenerator.py::doGenerate", line=line, subject=subject, role=role, stops=[],
+                     sources=[N(kind=kind, name=name, line=1197 if kind == "object" else 982, steps=list(steps))])
+        fragment = N(write_froms=[
+            wf(1233, "JobSpec.jediTaskID", "object", "object", "JobSpec"),
+            wf(1233, "JobSpec.jediTaskID", "value", "parameter", "taskSpec", [".jediTaskID"]),
+            wf(1301, "JobSpec.gshare", "object", "object", "JobSpec"),
+            wf(1301, "JobSpec.gshare", "value", "parameter", "taskSpec", [".gshare"])])
+        RR.mapdump.fragment = lambda: fragment
+        RR._references_from = lambda cls: [("JobSpec.jediTaskID", "JediTaskSpec.jediTaskID")] if cls == "JobSpec" else []
+        r = object.__new__(RR.Rerun)
+        r.depth, r.hop = 0, "H1"
+        r.args = N(subject="JobSpec.gshare", key="7", observed="User Analysis")
+        r.data = {"classes": {"job": "JobSpec"}, "rows": {"job": {"jediTaskID": {"value": 53}}}}
+        r.say = lambda s: None
+        r._made_at = lambda cls: "2026-11-14 13:49:42" if cls == "JobSpec" else None
+        handed = []
+        r._hop_entry = lambda q: {"rows": {}, "records": []}
+        r._read_on = lambda question, hop, label="read on", part="P79b", read_at=None: (
+            handed.append(read_at) or ({}, T.Said("h-read-on-end", {"ends": []})))
+        readings = [N(owner="p/JobGenerator.py::JobGeneratorThread.doGenerate", lines=[1301])]
+        got = {}
+        for births in (True, False):
+            RR.birth_arm = lambda o, b, s, births=births: births
+            r.result, r.__dict__["_hops_read"] = {}, {}
+            r._copied_off("JobSpec.gshare", "User Analysis", readings)
+            got[str(births)] = [[e.get("read_at") for e in r.result["next"]], list(handed)]
+            handed.clear()
+        q = object.__new__(RR.Rerun)
+        q.args = argparse.Namespace(subject="JediTaskSpec.gshare", key="53", read_at="2026-11-14 13:49:42")
+        q.data = {"classes": {"task": "JediTaskSpec"},
+                  "rows": {"task": {"gshare": {"value": "Express Analysis", "as_of": "2026-11-26 16:22:41"}}}}
+        got["read at"] = q._read_at("JediTaskSpec.gshare")
+        q.args.read_at = None
+        got["fetched"] = q._read_at("JediTaskSpec.gshare")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["True"] == [["2026-11-14 13:49:42"], ["2026-11-14 13:49:42"]], got
+    assert got["False"] == [[None], [None]], got
+    assert got["read at"] == "2026-11-14 13:49:42" and got["fetched"] == "2026-11-26 16:22:41", got
 
 
 def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_since(tmp_path):

@@ -279,6 +279,7 @@ TEMPLATES: dict[str, str] = {
     "held-gone": "; {gone:join=; }",
     "held-change": "{kind} {key} at {at}",
     "held-change-did-not-run": "{change} did not run: {test!r} at {at} read {read}",
+    "held-way-not-taken": "{at} is not reached: {test!r} at {line} reads {read} in the rows file's {section} as fetched at {as_of}",
     "held-may-be-changed": "may be changed by {changes:join=, }",
     "held-no-section": "the rows file holds no {section}",
     "held-way-part": "a part of the value read ({steps})",

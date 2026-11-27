@@ -362,6 +362,27 @@ def stop_reading(detail: str) -> tuple[list[str], list[str]]:
     return (said[1].split(", ") if said else []), (unread[1].split(", ") if unread else [])
 
 
+def _value_way_said(source, arm: str = "") -> str:
+    """P83 (b2): a value's way, as said -- what it ends at with its steps, the last line choosing it, and the call it
+    comes by (its route's last line) where that is not the arm's own line *arm*: two ways the same but for the call
+    they come by (doGenerate:1786's getDatasetWithID_JEDI, called at 1755 and at 1791) are said apart."""
+    steps = "".join(str(x) for x in getattr(source, "steps", None) or [])
+    chosen = list(getattr(source, "chosen", None) or [])
+    route = list(getattr(source, "route", None) or [])
+    at = chosen[-1].rsplit("/", 1)[-1] if chosen else ""
+    kind, name = str(getattr(source, "kind", "")), str(getattr(source, "name", ""))
+    if kind == "rows":
+        what = f"the rows of {name.rpartition('::')[2]}, {getattr(source, 'column', '')}{steps}"
+    elif kind == "constant":
+        what = f"the constant {name}{steps}"
+    elif kind == "call":
+        what = f"{name}(){steps}"
+    else:
+        what = f"the {kind} {name}{steps}"
+    by = f" by the call at {route[-1].rsplit('/', 1)[-1]}" if route and route[-1] != arm else ""
+    return f"{what} at {at}{by}" if at else f"{what}{by}"
+
+
 def task_jobs(data: dict, cls: str) -> tuple[dict, dict, dict]:
     """``(job_rows, job_statuslog, cut)`` S5 reads of the rows file: its ``job_rows`` and ``job_statuslog``
     (task/get_job_rows' form), or, where it has neither, its collection form (P115, the harness's rr6 rows-r1 of
@@ -7901,6 +7922,7 @@ class Rerun:
                          f"only reads of other values, and no API endpoint (M2): {', '.join(names)}")
                 self.result["left_out_by_reach"] = {"before": before, "reads": list(reach.reads), "owners": names}
         readings = self._handed_other(subject, value, readings)
+        readings = self._computed_ways(subject, value, readings)
         self._copied_off(subject, value, readings)
         attr = subject.split(".")[-1]
 
@@ -9538,6 +9560,56 @@ class Rerun:
                 kept.append(r.model_copy(update={"lines": lines}))
         return kept
 
+    def _computed_ways(self, subject: str, value: str, readings: list) -> list:
+        """P83 (b2) (walk W4-d; out/gm/qk-design.md's P83 (b), delegated design): *readings* less each line whose value
+        the map gives as a call's result with several ways (the WriteFrom of role ``value``, its sources each with the
+        lines that choose it), every way of which is off the rows: a way one of whose lines a test reads the other way
+        in the rows file's held columns (:func:`heldcol.not_reached`, the routes through the arm's own call), or a
+        constant with no steps other than *value* (None.datasetName is no None).  extractCommon:501's
+        get_initial_global_share: the task params' 'gshare' (RefinerUtils:138, under 136's ``'gshare' in
+        task_param_map``, false where task_params has none), the constant 'Undefined' (entity_module:792), and a share
+        leaf's name (796), which is left.  The ways out and the ways left are said; a line with none left goes."""
+        fragment = mapdump.fragment()
+        kept = []
+        for r in readings:
+            lines = []
+            for line in r.lines:
+                values = [w for w in getattr(fragment, "write_froms", None) or [] if _bare(w.owner) == _bare(r.owner)
+                          and w.line == line and w.subject == subject and w.role == "value"]
+                sources = list(values[0].sources) if len(values) == 1 else []
+                if len(sources) < 2 or not all(getattr(s, "chosen", None) for s in sources):
+                    lines.append(line)
+                    continue
+                through = f"{r.owner.partition('::')[0]}:{line}"
+                out: list[str] = []
+                left: list[str] = []
+                for s in sources:
+                    said = _value_way_said(s, through)
+                    why = None
+                    if s.kind == "constant" and not getattr(s, "steps", None):
+                        try:
+                            why = None if ast.literal_eval(str(s.name)) == value else f"not {value!r}"
+                        except (ValueError, SyntaxError):
+                            why = None
+                    if why is None:
+                        why = next((T.text(got) for at in s.chosen
+                                    if (got := HC.not_reached(at, self.data, None, self.mode, None, through))
+                                    is not None), None)
+                    (out if why else left).append(f"{said} ({why})" if why else said)
+                where = f"  {r.owner.split('::')[-1]}:{line}, a value made with {len(sources)} way(s)"
+                if not out:
+                    lines.append(line)
+                elif left:
+                    lines.append(line)
+                    self.say(f"{where}: {'; '.join(out)} off the rows; left: {'; '.join(left)} (P83 (b))")
+                else:
+                    self.say(f"{where}: every way is off the rows: {'; '.join(out)}; no candidate (P83 (b))")
+            if lines == list(r.lines):
+                kept.append(r)
+            elif lines:
+                kept.append(r.model_copy(update={"lines": lines}))
+        return kept
+
     def _copied_off(self, subject: str, value: str, readings: list) -> None:
         """P83 (walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; out/gm/qk-design.md, P83 (a), delegated
         design): a writer of *subject* whose value is one parameter's attribute (the map's WriteFrom of role ``value``:
@@ -9590,14 +9662,20 @@ class Rerun:
                     if not ties or held is None:
                         continue
                     found = copies.setdefault((f"{other}.{got[1]}", str(held), column),
-                                              {"arms": [], "ties": [], "param": got[0]})
+                                              {"arms": [], "ties": [], "param": got[0], "owners": []})
                     found["arms"].append(f"{func}:{line}")
                     found["ties"] += [f"{func}:{n}" for n in ties]
+                    found["owners"].append((r.owner, line))
+        made = self._made_at(subject.partition(".")[0])
         for (copied, key, column), found in copies.items():
             question = {"kind": "asked", "subject": copied, "observed": value, "key": key}
             said = T.Said("copy-of", {"arms": found["arms"], "copied": copied, "key": key, "column": column,
                                       "ties": list(dict.fromkeys(found["ties"])), "param": found["param"]})
-            self.say(T.text(self._go_on(question, {"question": question}, said)))
+            # P83 (b1): copy arms writing the column as the row is made read the other object's value at the row's
+            # birth -- the read-on's question is what wrote it there by then, not what the object holds when fetched
+            births = all(birth_arm(o, _ArmLine(n), subject) for o, n in found["owners"])
+            entry = {"question": question, **({"read_at": made} if births and made else {})}
+            self.say(T.text(self._go_on(question, entry, said)))
 
     def _calls_handing(self, subject: str, value: str, owner: str, line: int) -> dict[str, tuple[list[str], list[str]]] | None:
         """The calls a value of *subject* written at *owner*'s *line* comes in by, where the map's branches there all
@@ -11732,7 +11810,7 @@ class Rerun:
         read = self.__dict__.setdefault("_hops_read", {})
         at = json.dumps(question, sort_keys=True)
         if at not in read:
-            same["read"], read[at] = self._read_on(question, hop)
+            same["read"], read[at] = self._read_on(question, hop, read_at=same.get("read_at"))
         return T.Said("h-next-read", {"next": said, "read": read[at]})
 
     def _hop_entry(self, question: dict) -> dict | None:
@@ -11835,7 +11913,8 @@ class Rerun:
                       "rows of a case of that question, to read on (P123)", "hop")
         return True
 
-    def _read_on(self, question: dict, hop: dict, label: str = "read on", part: str = "P79b") -> tuple[dict, T.Said]:
+    def _read_on(self, question: dict, hop: dict, label: str = "read on", part: str = "P79b",
+                 read_at: str | None = None) -> tuple[dict, T.Said]:
         """P79b (walk w22, the investigator's u28 P79: the hop is read when the case's output says the waited row's own
         END, as its case would): the question an END goes on to (*question*, :meth:`_note_next`'s), walked in this
         process by the same steps, on the rows the harness laid for it (*hop*, the rows file's ``hops`` entry: ``rows``
@@ -11845,14 +11924,16 @@ class Rerun:
         lines go in this run's output, set in under the step that went on to it; its asks join this run's, each naming
         the hop's question (asks.jsonl's ``hop``: the harness records them into the hop's records); its rows asks stay in
         what it found.  One hop deep: its own next is kept, not read.  What it found (as result.json keeps an outcome)
-        and its sentence: its END lines, or where it stopped."""
+        and its sentence: its END lines, or where it stopped.  *read_at* (P83 (b1)): when the asked value was read off
+        the object -- a copy made at the row's birth -- the read-on's time for the value (:meth:`_read_at`), not the
+        hop row's fetch."""
         a = self.args
         records = list(hop.get("records") or []) or list(a.records or [])
         # an asked question (P94: what wrote a column's value) is neither late nor stuck
         sub_args = argparse.Namespace(**{**vars(a), "subject": question["subject"], "observed": question["observed"],
                                           "key": question["key"], "since": question.get("since"),
                                           "late": question["kind"] == "late", "stuck": question["kind"] == "stuck",
-                                          "records": records or None, "rows": "", "hand": ""})
+                                          "records": records or None, "rows": "", "hand": "", "read_at": read_at})
         made = list(A.made)
         try:
             sub = Rerun(sub_args, hop.get("rows") or {}, self.depth + 1)
@@ -11867,7 +11948,9 @@ class Rerun:
         finally:
             A.made[:] = made
         self.say(f"== {self.hop} {label}: {question['kind']} {question['subject']}={question['observed']} of "
-                 f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} ({part})")
+                 f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} ({part})"
+                 + (f", the value as read at {read_at}, the row's birth, where it was copied (P83 (b))"
+                    if read_at else ""))
         # a said text may hold several lines (a judgement's verdicts): each is set in
         for line in "\n".join(sub.lines).split("\n"):
             self.say(f"  | {line}" if line else "  |")
@@ -21394,7 +21477,10 @@ class Rerun:
 
     def _read_at(self, subject: str) -> str | None:
         """When the rows file read *subject*'s value: its cell's ``as_of``, or ``after``'s where the value went there
-        (``held.split``), else when it read the statuslog; None where none says."""
+        (``held.split``), else when it read the statuslog; None where none says.  A read-on of a copied value (P83
+        (b1), ``args.read_at``) reads its subject's value at the copy: the row that copied it was made then."""
+        if (copied := getattr(getattr(self, "args", None), "read_at", None)) and subject == self.args.subject:
+            return cast("str", copied)
         cls, _, attr = subject.partition(".")
         cell = self._row_of(cls).get(attr)
         if isinstance(cell, dict) and cell.get("as_of"):

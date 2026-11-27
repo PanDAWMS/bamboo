@@ -1357,6 +1357,31 @@ Measured (x65, tree-QP129 against q128b, 72 runs, rc 0): three cases move, no ve
 MT-ready-stuck and NT-ready-stuck each say their @3696 (@3694 on pin d) term is carried by JobSpec's jobStatus and ask
 the task's JobSpec rows (one rows ask more each); NT-exhausted-late and NT-staging-late move by the rounds' records
 (rr12's r8, rr13's r7), as they do on 0fb5736.
+*Changed (P83 (b), 2026-11-27, walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; delegated design):* P83
+(a)'s read-on of a copied value read the other object's value over that object's life up to the rows file's fetch
+(NR-J gshare's task: 2026-11-11 16:13:22 .. 2026-11-26 16:22:41), though the job copied it as the job was made; and a
+birth arm whose value is a call's result with several ways (TaskRefinerBase.extractCommon 501's
+get_initial_global_share) was named with its ways unread.  Now (b1): where every arm copying the column is a birth arm
+(`birth_arm`), the read-on reads the value as read at the row's birth (`Rerun._made_at`, handed as `read_at`; the
+read-on's `Rerun._read_at` gives it for its subject), and says so -- NR-J gshare's read-on window ends at the job's
+creation, 2026-11-14 13:49:42, and reassignShare:477's two asks are cut to it.  (b2): in H1, a writer line whose value
+the map gives with two ways or more, each with the lines choosing it (the WriteFrom of role `value`, its sources'
+`chosen`), has each way read against the rows (`Rerun._computed_ways`): off where it is a constant with no steps other
+than the value, or where a test choosing it reads the other way in the rows file's held columns
+(`heldcol.not_reached`, on the routes through the arm's own call only: TaskCommando's caller hands None and leaves
+RefinerUtils:136's test unread on every route).  The ways off and the ways left are said, each with its steps and,
+where it is not the arm's own line, the call it comes by (doGenerate:1786's two getDatasetWithID_JEDI calls); a line
+every way of which is off goes, said as "no candidate".  A constant with steps is not its literal (None.datasetName
+is no None).  On the harness's getshares rows (runs 20261127-065605) NR-J gshare's extractCommon:501 has the task
+params' 'gshare' (RefinerUtils:138 and getTaskParamsWithID_JEDI's rows: 136's test reads False, the task_params
+holding none as fetched at 2026-11-26 16:22:41) and the constant 'Undefined' (792) off, the share leaf's name (796)
+left; H2 still stops at reassignShare's P40b asks.  Not built: which leaf (P138, a map part: the leaves are bound at
+reload_shares:262 to GlobalShares' defaults, not to get_shares' rows).  Measured (x65, the map's 10b479f): q83m
+(tree-QP83B against q129, 72 runs, rc 0): three cases move, no verdict, no ask more or less -- NR-J gshare
+(insertNewJob:3136), NR-J prodUserName (insertNewJob:3082: the constant None off, two calls and job.prodUserID left)
+and MR-J destinationDBlock (doGenerate:1786: its two None constants read as literals); the other 69 say no P83 (b)
+line.  With a constant with steps left (tree-QP83D, the three run again): MR-J destinationDBlock's line goes (no way
+off, as on 5c1a861), NR-J gshare's 3136 None.leave_shares[*].name is left, NR-J prodUserName is as in q83m.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
