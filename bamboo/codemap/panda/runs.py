@@ -1736,6 +1736,16 @@ class _Reader:
                 if level and step is not None
                 else []
             )
+            # A statement the literals the way from the point binds decide against runs on no way from it and lands
+            # nothing: retryTask_JEDI's ``newTaskStatus = taskOldStatus`` hands the status to the UPDATE under ``if
+            # newTaskStatus != taskOldStatus and ...:`` (5368) and to the one in its ``else`` (5385); only the second
+            # runs.
+            kept: list[ast.stmt] = []
+            for one in landed:
+                later, earlier = self._ordered(func, point, one)
+                if not (later and not earlier and _decided_against(func, point, one)):
+                    kept.append(one)
+            landed = kept
             # The bindings making a new object (each callee a class's ``__init__``, as the reach row says):
             # resetDefinedJob's ``job = JobSpec()`` on the side of its count test saying the UPDATE changed a row.
             built = (
@@ -4135,8 +4145,9 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
 def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:
     """Which way *test* goes on every way from *point*: its names hold one literal each there -- bound to it after
     *point* on every way, or held at *point* where a way binds nothing between (:func:`pathcond.held_at`), the
-    arm's own literal where *point* binds the name -- and those decide it (:func:`pathcond.decided`); ``None`` where
-    they do not.  The ways are read within one turn of each loop holding both (:func:`reaching_from`).
+    arm's own literal where *point* binds the name -- and those decide it (:func:`pathcond.decided`), with what two
+    names one assigned the other hold alike (:func:`_same_fixed`); ``None`` where they do not.  The ways are read
+    within one turn of each loop holding both (:func:`reaching_from`).
     ``updatedFlag = True`` on every way from killJob's arms decides ``if updatedFlag:``.  An attribute chain the
     test reads holds a literal as a name does, assigned it by the chain itself (:func:`_chain_literal`): updateJobs'
     ``job.jobStatus = "finished"`` decides ``if job.jobStatus in ["finished", "failed", "cancelled"]:``."""
@@ -4297,53 +4308,109 @@ def _chain_literal(func: ast.AST, point: ast.stmt, test: ast.AST, chain: ast.Att
     return found[0]
 
 
+def _name_literal(func: ast.AST, point: ast.stmt, test: ast.AST, name: str) -> object:
+    """The literal the bare *name* holds where *test* reads it on every way from *point*, within one turn of each
+    loop holding both (:func:`reaching_from`): bound to it after *point* on every way, or held at *point* where a way
+    binds nothing between (:func:`pathcond.held_at`), the arm's own literal where *point* binds the name.  Else
+    :data:`_NO_LITERAL`."""
+    literal: dict[int, object] = {}
+    sites: list[ast.AST] = []
+    for binding in pathcond.bindings(func, name):
+        site = _site_statement(binding.site) if not binding.nested else None
+        if site is not None:
+            sites.append(site)
+            if isinstance(binding.value, ast.Constant) and binding.slot is None:
+                literal[id(site)] = binding.value.value
+    found: list[object] = []
+    # One turn of the loops holding both, as the pass is read: a binding of the next turn is another pass's
+    # (getTasksToExecCommand_JEDI's ``newTaskStatus = "scouting"`` for the next command).
+    for one in reaching_from(point, test, sites):
+        if one is point and id(point) in literal:
+            # The arm binds the name itself: what it holds after the arm is the arm's literal
+            # (getTasksToExecCommand_JEDI's ``newTaskStatus = "running"``), not what the arm reads.
+            found.append(literal[id(point)])
+        elif one is point:
+            if any(site is point for site in sites):
+                # The point binds the name itself to a value no literal says (``_, taskSpec =
+                # self.tbIF.getTaskWithID_JEDI(task_id)``): what it held before the point is not what it holds.
+                return _NO_LITERAL
+            held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
+            if held.kind != pathcond.HELD_CONSTANT:
+                return _NO_LITERAL
+            found.append(held.value)
+        else:
+            if id(one) not in literal:
+                return _NO_LITERAL
+            found.append(literal[id(one)])
+    if not found or any(one != found[0] for one in found):
+        return _NO_LITERAL
+    return found[0]
+
+
+def _held_same(func: ast.AST, point: ast.stmt, test: ast.AST, one: str, other: str) -> bool:
+    """Whether the bare names *one* and *other* hold one object where *test* reads them on every way from *point*,
+    within one turn of each loop holding both (:func:`reaching_from`): every last binding of either reaching *test*
+    -- *point*'s own where a way binds neither between -- assigns one the other (retryTask_JEDI's ``newTaskStatus =
+    taskOldStatus``, neither bound again before ``if newTaskStatus != taskOldStatus and ...:``)."""
+    sites: list[ast.AST] = []
+    aliases: set[int] = set()
+    for name in (one, other):
+        for binding in pathcond.bindings(func, name):
+            site = _site_statement(binding.site) if not binding.nested else None
+            if site is None:
+                continue
+            sites.append(site)
+            if (
+                isinstance(site, ast.Assign)
+                and len(site.targets) == 1
+                and isinstance(site.targets[0], ast.Name)
+                and isinstance(site.value, ast.Name)
+                and {site.targets[0].id, site.value.id} == {one, other}
+            ):
+                aliases.add(id(site))
+    reached = reaching_from(point, test, sites)
+    return bool(reached) and all(id(site) in aliases for site in reached)
+
+
+def _same_fixed(func: ast.AST, point: ast.stmt, test_expr: ast.expr, test: ast.AST) -> dict[str, bool]:
+    """The comparisons of two bare names in *test_expr* that their holding one object decides (:func:`_held_same`),
+    by their text: ``==`` and ``is`` True, ``!=`` and ``is not`` False.  ``==`` is read as Python's for a value equal
+    to itself -- the strings and numbers the corpus compares; a float NaN is not."""
+    fixed: dict[str, bool] = {}
+    for node in ast.walk(test_expr):
+        if not (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot))
+            and isinstance(node.left, ast.Name)
+            and isinstance(node.comparators[0], ast.Name)
+            and node.left.id != node.comparators[0].id
+        ):
+            continue
+        if _held_same(func, point, test, node.left.id, node.comparators[0].id):
+            fixed[ast.unparse(node)] = isinstance(node.ops[0], (ast.Eq, ast.Is))
+    return fixed
+
+
 def _literals_decide(func: ast.AST, point: ast.stmt, test_expr: ast.expr, test: ast.AST) -> Optional[bool]:
     """:func:`_decided_from` of the expression *test_expr* read at the statement *test*: an ``if``'s test, or an
-    ``a if t else b``'s *t* in an assignment."""
+    ``a if t else b``'s *t* in an assignment.  A name or chain holding no literal there is unknown, and the test is
+    decided where what is known settles it (``newTaskStatus != taskOldStatus and newTaskStatus != "exhausted"``
+    False where the first is)."""
     values: dict[str, object] = {}
     chains = _read_chains(test_expr)
     for chain in chains:
         chained = _chain_literal(func, point, test, chain)
-        if chained is _NO_LITERAL:
-            return None
-        values[ast.unparse(chain)] = chained
+        if chained is not _NO_LITERAL:
+            values[ast.unparse(chain)] = chained
     # A name read only as a chain's root needs no literal of its own: the chain holds one.
     rooted = {id(_chain_root(chain)) for chain in chains}
     bare = {node.id for node in ast.walk(test_expr) if isinstance(node, ast.Name) and id(node) not in rooted}
     for name in sorted(bare):
-        literal: dict[int, object] = {}
-        sites: list[ast.AST] = []
-        for binding in pathcond.bindings(func, name):
-            site = _site_statement(binding.site) if not binding.nested else None
-            if site is not None:
-                sites.append(site)
-                if isinstance(binding.value, ast.Constant) and binding.slot is None:
-                    literal[id(site)] = binding.value.value
-        found: list[object] = []
-        # One turn of the loops holding both, as the pass is read: a binding of the next turn is another pass's
-        # (getTasksToExecCommand_JEDI's ``newTaskStatus = "scouting"`` for the next command).
-        for one in reaching_from(point, test, sites):
-            if one is point and id(point) in literal:
-                # The arm binds the name itself: what it holds after the arm is the arm's literal
-                # (getTasksToExecCommand_JEDI's ``newTaskStatus = "running"``), not what the arm reads.
-                found.append(literal[id(point)])
-            elif one is point:
-                if any(site is point for site in sites):
-                    # The point binds the name itself to a value no literal says (``_, taskSpec =
-                    # self.tbIF.getTaskWithID_JEDI(task_id)``): what it held before the point is not what it holds.
-                    return None
-                held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
-                if held.kind != pathcond.HELD_CONSTANT:
-                    return None
-                found.append(held.value)
-            else:
-                if id(one) not in literal:
-                    return None
-                found.append(literal[id(one)])
-        if not found or any(one != found[0] for one in found):
-            return None
-        values[name] = found[0]
-    side = pathcond.decided(test_expr, values)
+        literal = _name_literal(func, point, test, name)
+        if literal is not _NO_LITERAL:
+            values[name] = literal
+    side = pathcond.decided(test_expr, values, _same_fixed(func, point, test_expr, test))
     return side if isinstance(side, bool) else None
 
 

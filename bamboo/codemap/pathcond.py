@@ -999,17 +999,22 @@ def _unannotated(condition: str) -> str:
 UNDECIDED = object()
 
 
-def decided(test: ast.expr, values: dict[str, object]) -> object:
+def decided(test: ast.expr, values: dict[str, object], fixed: Optional[dict[str, bool]] = None) -> object:
     """``True`` or ``False`` where *values* settle *test*, else :data:`UNDECIDED`.
 
     The test read by the one evaluator a run's reader reads it by
     (:func:`bamboo.codemap.evaluate.truth`), its names holding *values*
-    -- the constants a caller hands a flag parameter, by its bare name.
+    -- the constants a caller hands a flag parameter, by its bare name --
+    and the comparisons spelled in *fixed* holding what it says (by their
+    text: ``newTaskStatus != taskOldStatus`` False after ``newTaskStatus =
+    taskOldStatus``).
 
     A test that reads none of those names is decided by its literals alone,
     the same for any values, and that answer is kept on the test: a caller
     asks of every test on a statement's way, most of them not on its flags.
     """
+    if fixed:
+        return _decided(test, values, fixed)
     names = getattr(test, "_decided_names", None)
     if names is None:
         # An attribute chain of a name is held by its text, as the evaluator looks it up (``job.jobStatus``).
@@ -1036,11 +1041,11 @@ def _named_chain(node: ast.Attribute) -> bool:
     return isinstance(value, ast.Name)
 
 
-def _decided(test: ast.expr, values: dict[str, object]) -> object:
+def _decided(test: ast.expr, values: dict[str, object], fixed: Optional[dict[str, bool]] = None) -> object:
     env = evaluate.Env()
     for name, value in values.items():
         env.put(name, value, "handed")
-    result = evaluate.truth(test, {}, env)
+    result = evaluate.truth(test, fixed or {}, env)
     return UNDECIDED if result is evaluate.UNKNOWN else result
 
 

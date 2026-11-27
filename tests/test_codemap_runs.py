@@ -5441,7 +5441,9 @@ def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_wr
     where nothing ran, and its record is under ``if actualNewStatus != taskStatus:``, ``actualNewStatus`` the arm's
     ``newTaskStatus`` for any status but ``"dummy"`` against the status the row was read with: taken where the UPDATE
     landed and changed the value.  updateJobStatus' ``if updatedFlag and oldJobStatus is not None and oldJobStatus !=
-    jobStatus:``, the flag set where the UPDATE changed a row, the row's status read before: the same.  The dummy
+    jobStatus:``, the flag set where the UPDATE changed a row, the row's status read before: the same -- but after
+    ``jobStatus = oldJobStatus`` (T3b) the two names hold one value, the test is False on every way, and the record
+    pairs with nothing: that arm writes the row's status back unchanged.  The dummy
     way's ``SET status=oldStatus`` (4469) writes the row's own old status, which ``actualNewStatus`` holds as
     ``taskOldStatus``: not read as the arm's value."""
     fragment = _build(
@@ -5468,7 +5470,7 @@ def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_wr
 
     t1 = f"{_line(COMMANDS, 'BL_T1')} True"
     assert read("BL_A1", "BL_H1") == (False, False, True, [t1])
-    assert read("BL_A2", "BL_H1") == (False, False, True, [t1])
+    assert not [one for one in _branch(fragment, "BL_A2").history or [] if one.call == _line(COMMANDS, "BL_H1")]
     t3 = f"{_line(COMMANDS, 'BL_T3')} True"
     assert read("BL_A3", "BL_H3") == (False, True, True, [t3])
     assert read("BL_A4", "BL_H3") == (False, True, True, [t3])
@@ -8132,3 +8134,642 @@ def test_a_name_the_point_binds_again_holds_no_literal_it_held_before(tmp_path: 
     fragment = _build(tmp_path, [("rebound", "DBProxy.make", "RB_ARM", "JobSpec.jobStatus")], spec=SPEC, rebound=E2_REBOUND)
     (pair,) = [one for one in _branch(fragment, "RB_ARM").history or [] if one.call == _line(E2_REBOUND, "RB_H1")]
     assert (pair.level, pair.point, pair.taken) == (1, _line(E2_REBOUND, "RB_UP"), False)
+
+
+#: T3b (BL T3, P90): retryTask_JEDI as pin s writes it (task_complex_module.py 4862-5419), with a history writer
+#: stub; its arms bind ``newTaskStatus = taskOldStatus`` and ``newTaskStatus = "exhausted"`` before the record tests.
+T3B_RETRY = r'''
+from typing import Any
+
+from pkg.proxy import DBProxy
+
+
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status")
+
+
+class Retry(DBProxy):
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": None})
+
+    def retryTask_JEDI(
+        self,
+        jediTaskID: int,
+        commStr: str,
+        maxAttempt: int = 5,
+        useCommit: bool = True,
+        statusCheck: bool = True,
+        retryChildTasks: bool = True,
+        discardEvents: bool = False,
+        release_unstaged: bool = False,
+        keep_share_priority: bool = False,
+        ignore_hard_exhausted: bool = False,
+    ) -> tuple[bool | None, str | None, list[int]]:
+        comment = " /* JediDBProxy.retryTask_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"jediTaskID={jediTaskID}")
+        tmpLog.debug(
+            f"start command={commStr} retry_child={retryChildTasks} discard_events={discardEvents} release_unstaged={release_unstaged} keep_share_priority={keep_share_priority} ignore_hard_exhausted={ignore_hard_exhausted}"
+        )
+        newTaskStatus = None
+        retried_tasks: list[Any] = []
+        # check command
+        if commStr not in ["retry", "incexec"]:
+            tmpLog.debug(f"unknown command={commStr}")
+            return False, None, retried_tasks
+        try:
+            # sql to retry files without maxFailure
+            sqlRFO = f"UPDATE {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlRFO += "SET maxAttempt=maxAttempt+:maxAttempt,proc_status=:proc_status "
+            sqlRFO += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status "
+            sqlRFO += "AND keepTrack=:keepTrack AND maxAttempt IS NOT NULL AND maxAttempt<=attemptNr AND maxFailure IS NULL "
+            # sql to retry files with maxFailure
+            sqlRFF = f"UPDATE {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlRFF += "SET maxAttempt=maxAttempt+:maxAttempt,maxFailure=maxFailure+:maxAttempt,proc_status=:proc_status "
+            sqlRFF += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status "
+            sqlRFF += "AND keepTrack=:keepTrack AND maxAttempt IS NOT NULL AND maxFailure IS NOT NULL AND (maxAttempt<=attemptNr OR maxFailure<=failedAttempt) "
+            # sql to reset ramCount
+            sqlRRC = f"UPDATE {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlRRC += "SET ramCount=0 "
+            sqlRRC += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status "
+            sqlRRC += "AND keepTrack=:keepTrack "
+            # sql to count unprocessed files
+            sqlCU = f"SELECT COUNT(*) FROM {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlCU += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status "
+            sqlCU += "AND keepTrack=:keepTrack AND maxAttempt IS NOT NULL AND maxAttempt>attemptNr "
+            sqlCU += "AND (maxFailure IS NULL OR maxFailure>failedAttempt) "
+            # sql to count failed files
+            sqlCF = f"SELECT COUNT(*) FROM {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlCF += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status "
+            sqlCF += "AND keepTrack=:keepTrack AND ((maxAttempt IS NOT NULL AND maxAttempt<=attemptNr) "
+            sqlCF += "OR (maxFailure IS NOT NULL AND maxFailure<=failedAttempt)) "
+            # sql to retry/incexecute datasets
+            sqlRD = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlRD += (
+                "SET status=:status,"
+                "nFilesUsed=(CASE WHEN nFilesUsed-:nDiff-:nRun > 0 THEN nFilesUsed-:nDiff-:nRun ELSE 0 END),"
+                "nFilesFailed=(CASE WHEN nFilesFailed-:nDiff > 0 THEN nFilesFailed-:nDiff ELSE 0 END) "
+            )
+            sqlRD += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+            # sql to reset lost files in datasets
+            sqlRL = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlRL += "SET nFiles=nFiles+nFilesMissing,nFilesToBeUsed=nFilesToBeUsed+nFilesMissing,nFilesMissing=0 "
+            sqlRL += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+            # sql to update task status
+            sqlUTB = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlUTB += "SET status=:status,oldStatus=NULL,modificationtime=:updateTime,errorDialog=:errorDialog,stateChangeTime=CURRENT_DATE "
+            sqlUTB += "WHERE jediTaskID=:jediTaskID "
+            sqlUTN = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlUTN += "SET status=:status,oldStatus=NULL,modificationtime=:updateTime,errorDialog=:errorDialog,"
+            sqlUTN += "stateChangeTime=CURRENT_DATE,startTime=NULL,attemptNr=attemptNr+1,frozenTime=NULL "
+            if not keep_share_priority:
+                sqlUTN += ",currentPriority=taskPriority "
+            sqlUTN += "WHERE jediTaskID=:jediTaskID "
+            # sql to update DEFT task status
+            sqlTT = f"UPDATE {panda_config.schemaDEFT}.T_TASK "
+            sqlTT += "SET status=:status,timeStamp=CURRENT_DATE,start_time=NULL "
+            sqlTT += "WHERE taskID=:jediTaskID AND start_time IS NOT NULL "
+            # sql to discard events
+            sqlDE = f"UPDATE {panda_config.schemaJEDI}.JEDI_Events "
+            sqlDE += "SET status=:newStatus "
+            sqlDE += "WHERE jediTaskID=:jediTaskID "
+            sqlDE += "AND status IN (:esFinished,:esDone) "
+            # sql to reset running files
+            sqlRR = f"UPDATE {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlRR += "SET status=:newStatus,attemptNr=attemptNr+1,maxAttempt=maxAttempt+:maxAttempt,proc_status=:proc_status "
+            sqlRR += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status IN (:oldStatus1,:oldStatus2) "
+            sqlRR += "AND keepTrack=:keepTrack AND maxAttempt IS NOT NULL "
+            # sql to update output/lib/log datasets
+            sqlUO = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlUO += "SET status=:status "
+            sqlUO += "WHERE jediTaskID=:jediTaskID AND type IN (:type1,:type2,:type3) "
+            # start transaction
+            if useCommit:
+                self.conn.begin()
+            self.cur.arraysize = 100000
+            # check task status
+            varMap: dict[str, Any] = {}
+            varMap[":jediTaskID"] = jediTaskID
+            sqlTK = f"SELECT status,oldStatus,attemptNr,prodSourceLabel FROM {panda_config.schemaJEDI}.JEDI_Tasks WHERE jediTaskID=:jediTaskID FOR UPDATE "
+            self.cur.execute(sqlTK + comment, varMap)
+            resTK = self.cur.fetchone()
+            if resTK is None:
+                # task not found
+                msgStr = "task not found"
+                tmpLog.debug(msgStr)
+            else:
+                # check task status
+                taskStatus, taskOldStatus, task_attempt_number, prod_source_label = resTK
+                # limits for attempt
+                task_max_attempt = self.getConfigValue("retry_task", f"TASK_MAX_ATTEMPT_{prod_source_label}", "jedi")
+                job_max_attempt = self.getConfigValue("retry_task", f"JOB_MAX_ATTEMPT_{prod_source_label}", "jedi")
+                max_job_failure_rate = self.getConfigValue("retry_task", f"MAX_JOB_FAILURE_RATE_{prod_source_label}", "jedi")
+                max_failed_hep_score_rate = self.getConfigValue("retry_task", f"MAX_FAILED_HEP_SCORE_RATE_{prod_source_label}", "jedi")
+                max_failed_hep_score_hours = self.getConfigValue("retry_task", f"MAX_FAILED_HEP_SCORE_HOURS_{prod_source_label}", "jedi")
+                min_cpu_efficiency = self.getConfigValue("retry_task", f"MIN_CPU_EFFICIENCY_{prod_source_label}", "jedi")
+                newTaskStatus = None
+                newErrorDialog = None
+                if taskOldStatus == "done" and commStr == "retry" and statusCheck:
+                    # no retry for finished task
+                    msgStr = f"no {commStr} for task in {taskOldStatus} status"
+                    tmpLog.debug(msgStr)
+                    newTaskStatus = taskOldStatus  # T3B_A1
+                    newErrorDialog = msgStr
+                elif taskOldStatus not in JediTaskSpec.statusToIncexec() and statusCheck:
+                    # only tasks in a relevant final status
+                    msgStr = f"no {commStr} since not in relevant final status ({taskOldStatus})"
+                    tmpLog.debug(msgStr)
+                    newTaskStatus = taskOldStatus
+                    newErrorDialog = msgStr
+                else:
+                    # get failure metrics
+                    failure_metrics = get_metrics_module(self).get_task_failure_metrics(jediTaskID, False)
+                    # get scout metrics
+                    try:
+                        scout_metics_ok, scout_metrics, scout_metrics_extra = get_task_utils_module(self).getScoutJobData_JEDI(jediTaskID)
+                    except Exception as e:
+                        tmpLog.debug(f"Failed to get scout metrics: {str(e)} {traceback.format_exc()}")
+                        scout_metics_ok = False
+                        scout_metrics_extra = {}
+                    # check max attempts
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    sqlMAX = "SELECT MAX(c.maxAttempt) "
+                    sqlMAX += "FROM {0}.JEDI_Datasets d, {0}.JEDI_Dataset_Contents c ".format(panda_config.schemaJEDI)
+                    sqlMAX += "WHERE c.jediTaskID=d.jediTaskID AND c.datasetID=d.datasetID "
+                    sqlMAX += f"AND d.jediTaskID=:jediTaskID AND d.type IN ({INPUT_TYPES_var_str}) "
+                    varMap.update(INPUT_TYPES_var_map)
+                    self.cur.execute(sqlMAX + comment, varMap)
+                    resMAX = self.cur.fetchone()
+                    if (
+                        not ignore_hard_exhausted
+                        and task_max_attempt is not None
+                        and task_attempt_number is not None
+                        and task_attempt_number >= task_max_attempt > 0
+                    ):
+                        # too many attempts
+                        msg_str = (
+                            f"This task can no longer continue following the retry attempt because too many task attempts "
+                            f"more than {task_max_attempt} are forbidden. No further retries are accepted."
+                        )
+                        tmpLog.debug(msg_str)
+                        newTaskStatus = "exhausted"  # T3B_A2
+                        newErrorDialog = msg_str
+                    elif (
+                        not ignore_hard_exhausted
+                        and max_failed_hep_score_hours is not None
+                        and failure_metrics
+                        and failure_metrics["failed_hep_score_hour"] is not None
+                        and failure_metrics["failed_hep_score_hour"] >= max_failed_hep_score_hours > 0
+                    ):
+                        # failed HEP score hours are too large
+                        msg_val: Any = str(failure_metrics["failed_hep_score_hour"])
+                        msg_str = (
+                            f"This task can no longer continue following the retry attempt because HEP score hours used by failed jobs "
+                            f"({msg_val} hours) exceed {max_failed_hep_score_hours} hours. No further retries are accepted."
+                        )
+                        tmpLog.debug(msg_str)
+                        newTaskStatus = "exhausted"
+                        newErrorDialog = msg_str
+                    elif (
+                        not ignore_hard_exhausted
+                        and max_failed_hep_score_rate is not None
+                        and failure_metrics
+                        and failure_metrics["failed_hep_score_ratio"] is not None
+                        and failure_metrics["failed_hep_score_ratio"] >= max_failed_hep_score_rate > 0
+                    ):
+                        # failed HEP score hours are too large
+                        msg_val = str(failure_metrics["failed_hep_score_ratio"])
+                        msg_str = (
+                            f"This task can no longer continue following the retry attempt because failed/total HEP score rate "
+                            f"({msg_val}) exceeds {max_failed_hep_score_rate}. No further retries are accepted."
+                        )
+                        tmpLog.debug(msg_str)
+                        newTaskStatus = "exhausted"
+                        newErrorDialog = msg_str
+                    elif (
+                        not ignore_hard_exhausted
+                        and max_job_failure_rate is not None
+                        and failure_metrics
+                        and failure_metrics["single_failure_rate"] is not None
+                        and failure_metrics["single_failure_rate"] >= max_job_failure_rate > 0
+                    ):
+                        # high failure rate
+                        msg_val = str(failure_metrics["single_failure_rate"])
+                        msg_str = (
+                            f"This task can no longer continue following the retry attempt because single job failure rate "
+                            f"({msg_val}) is higher than {max_job_failure_rate}. No further retries are accepted."
+                        )
+                        tmpLog.debug(msg_str)
+                        newTaskStatus = "exhausted"
+                        newErrorDialog = msg_str
+                    elif (
+                        not ignore_hard_exhausted
+                        and job_max_attempt is not None
+                        and resMAX is not None
+                        and resMAX[0] is not None
+                        and resMAX[0] >= job_max_attempt
+                    ):
+                        # too many job attempts
+                        msgStr = f"{commStr} was rejected due to too many attempts ({resMAX[0]} >= {job_max_attempt}) for some jobs"
+                        tmpLog.debug(msgStr)
+                        newTaskStatus = taskOldStatus
+                        newErrorDialog = msgStr
+                    elif (
+                        not ignore_hard_exhausted
+                        and min_cpu_efficiency is not None
+                        and scout_metics_ok
+                        and scout_metrics_extra.get("minCpuEfficiency") is not None
+                        and min_cpu_efficiency > scout_metrics_extra.get("minCpuEfficiency")
+                    ):
+                        # inefficient CPU usage
+                        msg_val = scout_metrics_extra.get("minCpuEfficiency")
+                        msg_str = (
+                            f"This task can no longer continue following the retry attempt because average CPU efficiency across finished jobs "
+                            f"({msg_val}%) is less than {min_cpu_efficiency}%. No further retries are accepted."
+                        )
+                        tmpLog.debug(msg_str)
+                        newTaskStatus = "exhausted"
+                        newErrorDialog = msg_str
+                    else:
+                        # get input datasets
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        sqlDS = "SELECT datasetID,masterID,nFiles,nFilesFinished,nFilesFailed,nFilesUsed,status,state,type,datasetName,nFilesMissing "
+                        sqlDS += f"FROM {panda_config.schemaJEDI}.JEDI_Datasets "
+                        sqlDS += "WHERE jediTaskID=:jediTaskID "
+                        sqlDS += f"AND type IN ({INPUT_TYPES_var_str}) "
+                        varMap.update(INPUT_TYPES_var_map)
+                        self.cur.execute(sqlDS + comment, varMap)
+                        resDS = self.cur.fetchall()
+                        changedMasterList = []
+                        secMap: dict[str, Any] = {}
+                        for (
+                            datasetID,
+                            masterID,
+                            nFiles,
+                            nFilesFinished,
+                            nFilesFailed,
+                            nFilesUsed,
+                            status,
+                            state,
+                            datasetType,
+                            datasetName,
+                            nFilesMissing,
+                        ) in resDS:
+                            if masterID is not None:
+                                if state not in [None, ""]:
+                                    # keep secondary dataset info
+                                    if masterID not in secMap:
+                                        secMap[masterID] = []
+                                    secMap[masterID].append((datasetID, nFilesFinished, status, state, datasetType))
+                                    # update dataset
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":nDiff"] = 0
+                                    varMap[":nRun"] = 0
+                                    varMap[":status"] = "ready"
+                                    tmpLog.debug(f"set status={varMap[':status']} for 2nd datasetID={datasetID}")
+                                    self.cur.execute(sqlRD + comment, varMap)
+                                else:
+                                    # set dataset status to defined to trigger file lookup when state is not set
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":nDiff"] = 0
+                                    varMap[":nRun"] = 0
+                                    varMap[":status"] = "defined"
+                                    tmpLog.debug(f"set status={varMap[':status']} for 2nd datasetID={datasetID}")
+                                    self.cur.execute(sqlRD + comment, varMap)
+                            else:
+                                # set done if no more try is needed
+                                if nFiles == nFilesFinished and status == "failed":
+                                    # update dataset
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":nDiff"] = 0
+                                    varMap[":nRun"] = 0
+                                    varMap[":status"] = "done"
+                                    tmpLog.debug(f"set status={varMap[':status']} for datasetID={datasetID}")
+                                    self.cur.execute(sqlRD + comment, varMap)
+                                # no retry if master dataset successfully finished
+                                if commStr == "retry" and nFiles == nFilesFinished:
+                                    tmpLog.debug(f"no {commStr} for datasetID={datasetID} : nFiles==nFilesFinished")
+                                    continue
+                                # count unprocessed files
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":status"] = "ready"
+                                varMap[":keepTrack"] = 1
+                                self.cur.execute(sqlCU + comment, varMap)
+                                (nUnp,) = self.cur.fetchone()
+                                # update files
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":status"] = "ready"
+                                varMap[":proc_status"] = "ready"
+                                varMap[":maxAttempt"] = maxAttempt
+                                varMap[":keepTrack"] = 1
+                                nDiff = 0
+                                self.cur.execute(sqlRFO + comment, varMap)
+                                nDiff += self.cur.rowcount
+                                self.cur.execute(sqlRFF + comment, varMap)
+                                nDiff += self.cur.rowcount
+                                # reset running files
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":oldStatus1"] = "picked"
+                                if taskOldStatus == "exhausted":
+                                    varMap[":oldStatus2"] = "dummy"
+                                else:
+                                    varMap[":oldStatus2"] = "running"
+                                varMap[":newStatus"] = "ready"
+                                varMap[":proc_status"] = "ready"
+                                varMap[":keepTrack"] = 1
+                                varMap[":maxAttempt"] = maxAttempt
+                                self.cur.execute(sqlRR + comment, varMap)
+                                nRun = self.cur.rowcount
+                                # reset ramCount
+                                if commStr == "incexec":
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":status"] = "ready"
+                                    varMap[":keepTrack"] = 1
+                                    self.cur.execute(sqlRRC + comment, varMap)
+                                    # reset lost files
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":oldStatus1"] = "lost"
+                                    varMap[":oldStatus2"] = "missing"
+                                    varMap[":newStatus"] = "ready"
+                                    varMap[":proc_status"] = "ready"
+                                    varMap[":keepTrack"] = 1
+                                    varMap[":maxAttempt"] = maxAttempt
+                                    self.cur.execute(sqlRR + comment, varMap)
+                                    nLost = self.cur.rowcount
+                                    if nLost > 0 and nFilesMissing:
+                                        varMap = {}
+                                        varMap[":jediTaskID"] = jediTaskID
+                                        varMap[":datasetID"] = datasetID
+                                        self.cur.execute(sqlRL + comment, varMap)
+                                        tmpLog.debug(f"reset nFilesMissing for datasetID={datasetID}")
+                                # no retry if no failed files
+                                if commStr == "retry" and nDiff == 0 and nUnp == 0 and nRun == 0 and state != "mutable":
+                                    tmpLog.debug(f"no {commStr} for datasetID={datasetID} : nDiff/nReady/nRun=0")
+                                    continue
+                                # count failed files which could be screwed up when files are lost
+                                if nDiff == 0 and nRun == 0 and nFilesUsed <= (nFilesFinished + nFilesFailed):
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":status"] = "ready"
+                                    varMap[":keepTrack"] = 1
+                                    self.cur.execute(sqlCF + comment, varMap)
+                                    (newNumFailed,) = self.cur.fetchone()
+                                    nDiff = nFilesFailed - newNumFailed
+                                    tmpLog.debug(f"got nFilesFailed={newNumFailed} while {nFilesFailed} in DB for datasetID={datasetID}")
+                                # update dataset
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":nDiff"] = nDiff
+                                varMap[":nRun"] = nRun
+                                if commStr == "retry":
+                                    varMap[":status"] = "ready"
+                                    tmpLog.debug(f"set status={varMap[':status']} for datasetID={datasetID} diff={nDiff}")
+                                elif commStr == "incexec":
+                                    varMap[":status"] = "toupdate"
+                                self.cur.execute(sqlRD + comment, varMap)
+                                # collect masterIDs
+                                changedMasterList.append(datasetID)
+                                # release unstaged
+                                if release_unstaged:
+                                    get_task_utils_module(self).updateInputDatasetsStaged_JEDI(
+                                        jediTaskID, datasetName.split(":")[0], [datasetName.split(":")[-1]], use_commit=False, by="retry"
+                                    )
+                        # update secondary
+                        for masterID in changedMasterList:
+                            # no secondary
+                            if masterID not in secMap:
+                                continue
+                            # loop over all datasets
+                            for datasetID, nFilesFinished, status, state, datasetType in secMap[masterID]:
+                                # update files
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":status"] = "ready"
+                                varMap[":proc_status"] = "ready"
+                                varMap[":maxAttempt"] = maxAttempt
+                                varMap[":keepTrack"] = 1
+                                nDiff = 0
+                                self.cur.execute(sqlRFO + comment, varMap)
+                                nDiff += self.cur.rowcount
+                                self.cur.execute(sqlRFF + comment, varMap)
+                                nDiff += self.cur.rowcount
+                                # reset running files
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":oldStatus1"] = "picked"
+                                if taskOldStatus == "exhausted":
+                                    varMap[":oldStatus2"] = "dummy"
+                                else:
+                                    varMap[":oldStatus2"] = "running"
+                                varMap[":newStatus"] = "ready"
+                                varMap[":proc_status"] = "ready"
+                                varMap[":keepTrack"] = 1
+                                varMap[":maxAttempt"] = maxAttempt
+                                self.cur.execute(sqlRR + comment, varMap)
+                                nRun = self.cur.rowcount
+                                # reset ramCount
+                                if commStr == "incexec":
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":status"] = "ready"
+                                    varMap[":keepTrack"] = 1
+                                    self.cur.execute(sqlRRC + comment, varMap)
+                                    # reset lost files
+                                    varMap = {}
+                                    varMap[":jediTaskID"] = jediTaskID
+                                    varMap[":datasetID"] = datasetID
+                                    varMap[":oldStatus1"] = "lost"
+                                    varMap[":oldStatus2"] = "missing"
+                                    varMap[":newStatus"] = "ready"
+                                    varMap[":proc_status"] = "ready"
+                                    varMap[":keepTrack"] = 1
+                                    varMap[":maxAttempt"] = maxAttempt
+                                    self.cur.execute(sqlRR + comment, varMap)
+                                    nLost = self.cur.rowcount
+                                    if nLost > 0 and nFilesMissing:
+                                        varMap = {}
+                                        varMap[":jediTaskID"] = jediTaskID
+                                        varMap[":datasetID"] = datasetID
+                                        self.cur.execute(sqlRL + comment, varMap)
+                                        tmpLog.debug(f"reset nFilesMissing for datasetID={datasetID}")
+                                # update dataset
+                                varMap = {}
+                                varMap[":jediTaskID"] = jediTaskID
+                                varMap[":datasetID"] = datasetID
+                                varMap[":nDiff"] = nDiff
+                                varMap[":nRun"] = nRun
+                                if commStr == "incexec" and datasetType == "input":
+                                    varMap[":status"] = "toupdate"
+                                else:
+                                    varMap[":status"] = "ready"
+                                tmpLog.debug(f"set status={varMap[':status']} for associated 2nd datasetID={datasetID}")
+                                self.cur.execute(sqlRD + comment, varMap)
+                        # discard events
+                        if discardEvents:
+                            varMap = {}
+                            varMap[":jediTaskID"] = jediTaskID
+                            varMap[":newStatus"] = EventServiceUtils.ST_discarded
+                            varMap[":esDone"] = EventServiceUtils.ST_done
+                            varMap[":esFinished"] = EventServiceUtils.ST_finished
+                            self.cur.execute(sqlDE + comment, varMap)
+                            nDE = self.cur.rowcount
+                            tmpLog.debug(f"discarded {nDE} events")
+                        # update task
+                        if commStr == "retry":
+                            if changedMasterList != [] or taskOldStatus == "exhausted":
+                                newTaskStatus = JediTaskSpec.commandStatusMap()[commStr]["done"]
+                            else:
+                                # to finalization since no files left in ready status
+                                msgStr = f"no {commStr} since no new/unprocessed files available"
+                                tmpLog.debug(msgStr)
+                                newTaskStatus = taskOldStatus
+                                newErrorDialog = msgStr
+                        else:
+                            # for incremental execution
+                            newTaskStatus = JediTaskSpec.commandStatusMap()[commStr]["done"]
+                # update task
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":status"] = newTaskStatus  # T3B_A3
+                varMap[":errorDialog"] = newErrorDialog
+                if newTaskStatus != taskOldStatus and newTaskStatus != "exhausted":  # T3B_T1
+                    tmpLog.debug(f"set taskStatus={newTaskStatus} from {taskStatus} for command={commStr}")
+                    # set old update time to trigger subsequent process
+                    varMap[":updateTime"] = naive_utcnow() - datetime.timedelta(hours=6)
+                    self.cur.execute(sqlUTN + comment, varMap)
+                    deftStatus = "ready"
+                    self.setSuperStatus_JEDI(jediTaskID, deftStatus)
+                    # update DEFT
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":status"] = deftStatus
+                    self.cur.execute(sqlTT + comment, varMap)
+                    # task status log
+                    self.record_task_status_change(jediTaskID)  # T3B_H1
+                    self.push_task_status_message(None, jediTaskID, newTaskStatus)
+                    # task attempt start log
+                    get_task_utils_module(self).log_task_attempt_start(jediTaskID)
+                    retried_tasks.append(jediTaskID)
+                else:
+                    tmpLog.debug(f"back to taskStatus={newTaskStatus} for command={commStr}")
+                    varMap[":updateTime"] = naive_utcnow()
+                    self.cur.execute(sqlUTB + comment, varMap)
+                    if newTaskStatus == "exhausted":
+                        self.setDeftStatus_JEDI(jediTaskID, newTaskStatus)
+                        self.setSuperStatus_JEDI(jediTaskID, newTaskStatus)
+                    # task status log, also when the task goes back to the status before the command
+                    if newTaskStatus == "exhausted" or newTaskStatus != taskStatus:  # T3B_T2
+                        self.record_task_status_change(jediTaskID)  # T3B_H2
+                # update output/lib/log
+                if newTaskStatus != taskOldStatus and taskStatus != "exhausted" and newTaskStatus != "exhausted":
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":type1"] = "output"
+                    varMap[":type2"] = "lib"
+                    varMap[":type3"] = "log"
+                    varMap[":status"] = "done"
+                    self.cur.execute(sqlUO + comment, varMap)
+                # retry or reactivate child tasks
+                if retryChildTasks and newTaskStatus != taskOldStatus and taskStatus != "exhausted" and newTaskStatus != "exhausted":
+                    _, tmp_retried_tasks = self.retryChildTasks_JEDI(jediTaskID, keep_share_priority=keep_share_priority, useCommit=False)
+                    retried_tasks += tmp_retried_tasks
+            if useCommit:
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+            # return
+            tmpLog.debug("done")
+            return True, newTaskStatus, retried_tasks
+        except Exception:
+            if useCommit:
+                # roll back
+                self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None, None, retried_tasks
+'''
+
+
+def _t3b_pairs(text: str, where: Path, marker: str) -> dict[int, HistoryPair]:
+    fragment = _build(where, [("t3b", "Retry.retryTask_JEDI", marker, "JediTaskSpec.status")], spec=SPEC, proxy=PROXY, t3b=text)
+    return {one.call: one for one in _branch(fragment, marker).history or [] if one.level == 0}
+
+
+def _t3b_variant(old: str, new: str) -> str:
+    assert T3B_RETRY.count(old) == 1, old
+    return T3B_RETRY.replace(old, new)
+
+
+def test_a_name_assigned_another_decides_their_comparison_after_it(tmp_path: Path) -> None:
+    """T3b (BL T3, P90): retryTask_JEDI's ``newTaskStatus = taskOldStatus`` (pin s 4982), neither name bound again
+    before ``if newTaskStatus != taskOldStatus and newTaskStatus != "exhausted":`` (5364): the two hold one value, the
+    test is False on every way from the arm, so the record under it (5377) pairs with nothing, and the one on the
+    other side (5391, under a value-change test) is taken where the arm changed the value.  Not where the row's old
+    status is read again between on one way; not from a statement that binds neither name, with the alias before
+    it."""
+    first, second = _line(T3B_RETRY, "T3B_H1"), _line(T3B_RETRY, "T3B_H2")
+    pairs = _t3b_pairs(T3B_RETRY, tmp_path, "T3B_A1")
+    assert first not in pairs
+    pair = pairs[second]
+    assert (pair.row, pair.taken, pair.taken_if_changed) == (HISTORY_ROW_SAME, False, True)
+    text = _t3b_variant(
+        "                    newTaskStatus = taskOldStatus  # T3B_A1\n",
+        "                    newTaskStatus = taskOldStatus  # T3B_A1\n"
+        '                    if commStr == "incexec":\n'
+        "                        taskOldStatus = self.reread(jediTaskID)\n",
+    )
+    pairs = _t3b_pairs(text, tmp_path / "reread", "T3B_A1")
+    assert (pairs[_line(text, "T3B_H1")].taken, pairs[_line(text, "T3B_H2")].taken_if_changed) == (False, False)
+    pairs = _t3b_pairs(T3B_RETRY, tmp_path / "point", "T3B_A3")
+    assert (pairs[first].taken, pairs[second].taken) == (False, False)
+
+
+def test_the_literals_decide_a_test_where_its_other_names_hold_none(tmp_path: Path) -> None:
+    """T3b (BL T3, P90): retryTask_JEDI's ``newTaskStatus = "exhausted"`` (pin s 5022) decides 5364's ``... and
+    newTaskStatus != "exhausted"`` False and 5390's ``newTaskStatus == "exhausted" or ...`` True, though
+    ``taskOldStatus`` and ``taskStatus`` hold no literal: the record at 5377 pairs with nothing, the one at 5391 is
+    taken.  Not where the arm's literal settles neither."""
+    first, second = _line(T3B_RETRY, "T3B_H1"), _line(T3B_RETRY, "T3B_H2")
+    pairs = _t3b_pairs(T3B_RETRY, tmp_path, "T3B_A2")
+    assert first not in pairs
+    assert (pairs[second].row, pairs[second].taken) == (HISTORY_ROW_SAME, True)
+    text = _t3b_variant('newTaskStatus = "exhausted"  # T3B_A2', 'newTaskStatus = "running"  # T3B_A2')
+    pairs = _t3b_pairs(text, tmp_path / "running", "T3B_A2")
+    assert (pairs[first].taken, pairs[second].taken) == (False, False)
+
+
+def test_an_attribute_the_arm_sets_decides_a_test_whose_other_chain_holds_no_literal(tmp_path: Path) -> None:
+    """T3b's unknown names hold for an attribute chain too: updateJobs' ``job.jobStatus = "finished"`` (E2's arm)
+    decides ``if job.jobStatus in [...] or job.computingSite == "x":`` toward archiveJob though ``job.computingSite``
+    holds no literal -- taken, and updateJob on the other side pairs with nothing."""
+    text = _e2_variant(
+        '                if job.jobStatus in ["finished", "failed", "cancelled"]:\n',
+        '                if job.jobStatus in ["finished", "failed", "cancelled"] or job.computingSite == "x":\n',
+    )
+    archive = _line(text, "E2_C1")
+    pairs = _e2_pairs(text, tmp_path, "E2_A2", "TaskBuffer.updateJobs")
+    assert sorted(pairs) == [archive]
+    assert pairs[archive].taken
