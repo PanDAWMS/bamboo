@@ -51,7 +51,7 @@ def _place(source, context: str) -> tuple:
 
 def ways(owner: str, line: int | None, name: str) -> frozenset[tuple]:
     """The places *name* at *line* of *owner* reaches by the map's records."""
-    return _ways(id(mapdump.fragment()), owner, line, name)
+    return _ways(mapdump.key(mapdump.fragment()), owner, line, name)
 
 
 @functools.lru_cache(maxsize=8192)

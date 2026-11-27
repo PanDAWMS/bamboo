@@ -2534,7 +2534,7 @@ def appended_turns(fn: R.Function, line: int) -> list[tuple[ast.For | ast.AsyncF
         return []
     lo, hi = fn.node.lineno, getattr(fn.node, "end_lineno", None) or fn.node.lineno
     out: list[tuple[ast.For | ast.AsyncFor, int, str]] = []
-    for s in _handed_in(id(fragment)).get((fn.rel, line), []):
+    for s in _handed_in(mapdump.key(fragment)).get((fn.rel, line), []):
         if not getattr(s, "made_empty", "") or len(s.route) != 1 or not lo <= (s.line or 0) <= hi or not s.changes:
             continue
         sites: list[tuple[ast.For | ast.AsyncFor, int, str]] = []

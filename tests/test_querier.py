@@ -176,6 +176,32 @@ def test_no_dump_no_map(tmp_path):
     assert "no map dump is installed" in out
 
 
+def test_a_fragment_freed_does_not_lend_its_key_to_the_next(tmp_path):
+    # the readers cache their indexes under mapdump.key(fragment): fragments made one after another and dropped each
+    # get keys of their own, and a cached index read on the second is the second's, not the first's (test_p96's stubs,
+    # made anew at each call, read the first's index as the allocation fell, 2026-11-27)
+    out = _ok(_run(tmp_path, """
+        import gc, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import heldcol, mapdump
+
+        keys = set()
+        for n in range(200):
+            keys.add(mapdump.key(N(n=n)))
+            gc.collect()
+        firsts = []
+        for owner in ("a.py::f", "b.py::g"):
+            mapdump.fragment = lambda owner=owner: N(guard_froms=[N(owner=owner, test_line=1, test="x", name="x",
+                                                                    arms=[2], sources=[])])
+            firsts.append(sorted(heldcol._maps()[0]))
+            gc.collect()
+        print(json.dumps({"keys": len(keys), "firsts": firsts}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["keys"] == 200, got
+    assert got["firsts"][0] != got["firsts"][1], got
+
+
 def test_the_dump_stays_as_it_was_read(tmp_path):
     # every reader asks the installed dump through mapdump.code_map, which opens no graph client and stores nothing (a
     # store gave each node an id and a valid_for): with the client refused after the install, readers in turn get the

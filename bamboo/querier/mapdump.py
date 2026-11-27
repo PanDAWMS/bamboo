@@ -85,6 +85,19 @@ def fragment():
     return _FRAGMENT[0] if _FRAGMENT else None
 
 
+_KEYED: dict[int, object] = {}  # every fragment ``key`` was asked for, kept alive while the process runs
+
+
+def key(fragment) -> int:
+    """The key a reader caches what it built from *fragment* under (``functools.cache`` on the readers' indexes): its
+    ``id``, with *fragment* kept alive here, so that no later object is made at its address and takes the key.  Keyed
+    by the bare id, a fragment freed and another made in its place were read as one -- the second answered from the
+    first's index (test_p96's stub fragments, made anew at each call, as the allocation fell: 2026-11-27).  A run's
+    readers key the one fragment ``install`` placed, which lives as long as the process: the same keys as before."""
+    _KEYED.setdefault(id(fragment), fragment)
+    return id(fragment)
+
+
 def described() -> str:
     """``dump <path> (sha256 <16>)`` or ``the one stored in Neo4j`` -- for an output's header.
 

@@ -106,7 +106,7 @@ def _index(fragment_id: int) -> tuple[dict, dict]:
 
 def _maps() -> tuple[dict, dict]:
     fragment = mapdump.fragment()
-    return _index(id(fragment)) if fragment is not None else ({}, {})
+    return _index(mapdump.key(fragment)) if fragment is not None else ({}, {})
 
 
 def _key(change) -> str:

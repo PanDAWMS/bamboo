@@ -384,7 +384,7 @@ def _containers_given() -> bool:
     """K-4a' (the map's (D), codemap-xliii c9136d7, x13zo): whether the installed dump gives a container the code spells
     with its elements a source of its own (``KEY_CONTAINER``), its elements' parts beside it."""
     fragment = mapdump.fragment()
-    return fragment is not None and _containers_in(id(fragment))
+    return fragment is not None and _containers_in(mapdump.key(fragment))
 
 
 def _is_container(s: Any) -> bool:
@@ -637,7 +637,7 @@ def _index(fragment_id: int) -> tuple[dict, dict]:
 
 def _maps() -> tuple[dict, dict]:
     fragment = mapdump.fragment()
-    return _index(id(fragment)) if fragment is not None else ({}, {})
+    return _index(mapdump.key(fragment)) if fragment is not None else ({}, {})
 
 
 def call_end(rel: str, test_line: int, call: ast.Call) -> End | None:
@@ -767,7 +767,7 @@ def handler_classes(fn: R.Function) -> dict[int, str]:
     an object of it placed at the handler (EXF: the handler's name some guard reads) -- the handler's fact, whichever
     guard's record holds it."""
     fragment = mapdump.fragment()
-    placed = _objects_placed(id(fragment)) if fragment is not None else {}
+    placed = _objects_placed(mapdump.key(fragment)) if fragment is not None else {}
     return {h.lineno: placed[(fn.rel, h.lineno)] for h in ast.walk(fn.node)
             if isinstance(h, ast.ExceptHandler) and (fn.rel, h.lineno) in placed}
 
@@ -792,7 +792,7 @@ def _field_index(fragment_id: int) -> dict[tuple[str, str], Any]:
 
 def _field_froms() -> dict[tuple[str, str], Any]:
     fragment = mapdump.fragment()
-    return _field_index(id(fragment)) if fragment is not None else {}
+    return _field_index(mapdump.key(fragment)) if fragment is not None else {}
 
 
 def fields_read(test: ast.expr, source: Any, own: set[str]) -> list[str]:
@@ -1069,7 +1069,7 @@ def _calls_in(fragment_id: int) -> tuple[dict, dict]:
 
 def _callers() -> tuple[dict, dict]:
     fragment = mapdump.fragment()
-    return _calls_in(id(fragment)) if fragment is not None else ({}, {})
+    return _calls_in(mapdump.key(fragment)) if fragment is not None else ({}, {})
 
 
 @functools.cache
@@ -1093,7 +1093,7 @@ def sends_into(owner: str) -> tuple[str, ...]:
     source of its ``ParameterFrom`` records the map marks sent (``HeldSource.sent``, SND) -- job_api.kill's from
     Client.py:273, Client.kill_jobs's ``HttpClient.post``.  Empty where nothing is sent into it."""
     fragment = mapdump.fragment()
-    return _sends_in(id(fragment))[0].get(owner, ()) if fragment is not None else ()
+    return _sends_in(mapdump.key(fragment))[0].get(owner, ()) if fragment is not None else ()
 
 
 def def_line(owner: str) -> int:
@@ -1106,7 +1106,7 @@ def calls_into(rel: str, qual: str) -> list[tuple[str, tuple[int, ...]]]:
     the map's ``ReachNode.calls``), with the lines of those calls: into Client.kill_jobs, copyArchive's main at 19 lines
     and add_sub's main at 205."""
     fragment = mapdump.fragment()
-    return list(_sends_in(id(fragment))[1].get((rel, qual), [])) if fragment is not None else []
+    return list(_sends_in(mapdump.key(fragment))[1].get((rel, qual), [])) if fragment is not None else []
 
 
 def _by_the_path(sources: list, entered: tuple[str, ...]) -> tuple[list, list[str]]:
@@ -1217,7 +1217,7 @@ def _uncut(s: Any, whys: list[str] | None = None) -> tuple[str, ...]:
     fragment = mapdump.fragment()
     if not route or not each[0] or fragment is None:
         return each
-    guarded = _guarded(id(fragment))
+    guarded = _guarded(mapdump.key(fragment))
     said = whys if whys is not None else []
     kept: list[str] = []
     for at in each:

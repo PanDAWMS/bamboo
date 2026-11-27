@@ -103,7 +103,7 @@ def functions(rel: str, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDe
     found = [f for f, _ in pathcond.functions_with_owner(tree(rel)) if f.name == bare]
     if bare == name:
         return found
-    line = _names(id(mapdump.fragment()))[1].get(f"{rel}::{name}")
+    line = _names(mapdump.key(mapdump.fragment()))[1].get(f"{rel}::{name}")
     return [f for f in found if (f.lineno == line if line else pathcond.qualified_name(f) == name)]
 
 
@@ -126,15 +126,15 @@ def named(owner: str) -> str:
     as the map's records other than those name it: ``file::function`` where its module defines one function of that
     name, else with what encloses it (``datasetManager.py``'s seven ``run``: ``main.FinisherThr.run`` and the like).
     The dump's word where it says one; otherwise the bare name, as a dump before D-1 named every def."""
-    got = _names(id(mapdump.fragment()))[0].get(owner)
+    got = _names(mapdump.key(mapdump.fragment()))[0].get(owner)
     if got:
         return got
     rel, _, qual = owner.partition("::")
-    if "." in qual and _names(id(mapdump.fragment()))[0]:
+    if "." in qual and _names(mapdump.key(mapdump.fragment()))[0]:
         # a name with what encloses it the reach rows do not hold: the def it names, named as they name it
         found = functions(rel, qual)
         if len(found) == 1:
-            got = _names(id(mapdump.fragment()))[0].get(f"{rel}::{pathcond.qualified_name(found[0])}")
+            got = _names(mapdump.key(mapdump.fragment()))[0].get(f"{rel}::{pathcond.qualified_name(found[0])}")
             if got:
                 return got
     return f"{rel}::{qual.rpartition('.')[2]}"

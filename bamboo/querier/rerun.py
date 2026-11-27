@@ -549,7 +549,7 @@ def _copied_offset(b) -> datetime.timedelta | None:
             or not getattr(b, "copied_from", None):
         return None
     fragment = mapdump.fragment()
-    return _copied_offsets(id(fragment)).get(id(b)) if fragment is not None else None
+    return _copied_offsets(mapdump.key(fragment)).get(id(b)) if fragment is not None else None
 
 
 @functools.cache
@@ -634,7 +634,7 @@ def _handed_excludes(b, owner: str) -> bool:
     every call placed) is one the arm's constants rule out (``Branch.not_run_on``); a way on no such route may run it.
     getTaskWithID_JEDI 1847, under ``if lockTask:``: fourteen ways hand ``pid`` None and ``lockTask`` False; the one
     left, ContentsFeeder.py:156, hands ``self.pid``, bound from a ``pid: str``."""
-    routes, complete = _routes_into(id(mapdump.fragment())).get(owner, (frozenset(), False))
+    routes, complete = _routes_into(mapdump.key(mapdump.fragment())).get(owner, (frozenset(), False))
     ruled = {tuple(r) for r in getattr(b, "not_run_on", None) or []}
     left = []
     for chain, said in SR.none_ways(owner, b.handed.name.rpartition(".")[2]):
@@ -680,7 +680,7 @@ def _branch_runs(owner: str, subject: str, b) -> set[int]:
     holds the subject at the branch's line or one of its ``other_lines`` (prepareTasksToBeFinished_JEDI's lockedBy
     arm at 3839 with 3844: sqlTU's run at 4075, sqlTUU's at 4090)."""
     lines = {b.line, *(getattr(b, "other_lines", None) or [])}
-    return {run for at, run in _write_runs(id(mapdump.fragment())).get((_bare(owner), subject), []) if at & lines}
+    return {run for at, run in _write_runs(mapdump.key(mapdump.fragment())).get((_bare(owner), subject), []) if at & lines}
 
 
 def _landed(fn, sn, i: int, line: int, b, owner: str = "", subject: str = "") -> tuple[bool | None, int]:
@@ -4073,7 +4073,7 @@ def _printed_columns(owner: str, line: int, row, record, cls: str, keys: set[str
     if fragment is None:
         return []
     rel, _, func = _bare(owner).partition("::")
-    holes = _print_holes_of(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2], line))
+    holes = _print_holes_of(mapdump.key(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2], line))
     if not holes:
         return []
     captured = row.capture(record)
@@ -12397,7 +12397,7 @@ class Rerun:
         fragment = mapdump.fragment()
         cols = tuple(sorted(c for c in term.tested if c.partition(".")[0] == cls))
         ident = tuple(sorted(SR.identity_attrs(cls)))
-        prints = _column_prints(id(fragment), cols, ident) if fragment is not None and term.tree is not None and cols and ident else {}
+        prints = _column_prints(mapdump.key(fragment), cols, ident) if fragment is not None and term.tree is not None and cols and ident else {}
         if not prints or not entries:
             self.say(f"{head}, and no print of the map holds {list(cols)} in a run whose mark holds {list(ident)}: not read")
             return
@@ -12494,7 +12494,7 @@ class Rerun:
         if before is None and polar == "NOT EXISTS" and all(h is False for _, h in holds):
             meeting = sorted({k for _, ks, _ in read for k in ks})
             shown = [f"{'/'.join(k)} ({', '.join(f'{a}={v}' for a, v in sorted(state[k].items()))})" for k in meeting[:6]]
-            premises = [T.Said("p96-a-hole-holds-the-row-s-column-bh" if _holes_say_whose_row(id(fragment))
+            premises = [T.Said("p96-a-hole-holds-the-row-s-column-bh" if _holes_say_whose_row(mapdump.key(fragment))
                                else "p96-a-hole-holds-the-row-s-column", {"prints": said_prints}),
                         T.Said("p96-rows-file-columns-unchanged", {"columns": sorted({a for k in meeting for a in fixed[k]
                                                                                        if a in {c.partition('.')[2].lower() for c in term.tested}})}),
@@ -16245,7 +16245,7 @@ class Rerun:
             return []
         rel, _, func = _bare(owner).partition("::")
         keys = self._key_columns(subject, key)
-        holes = _key_hole_lines(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
+        holes = _key_hole_lines(mapdump.key(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
         return sorted(line for line, cols in holes.items() if cols & keys)
 
     def _holding_prints_key(self, owner: str, anchors: list[int], subject: str, key: str, what: str) -> dict:
@@ -16337,7 +16337,7 @@ class Rerun:
             fn = R.function(rel, func, c.lines)
         except (LookupError, ValueError, SyntaxError):
             return []
-        holes = _key_hole_lines(id(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
+        holes = _key_hole_lines(mapdump.key(fragment)).get((rel.rpartition(":")[2], func.rpartition(".")[2]), {})
         out = []
         for line in c.lines:
             stmt = R.statement_at(fn.node, line)
