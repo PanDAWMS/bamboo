@@ -7778,3 +7778,357 @@ def test_a_list_a_comprehension_makes_of_a_loops_element_is_read_as_the_elements
     assert said("str(gen)", "C_GEN") == ([], False)
     assert said("str(mixed[:3])", "C_MIXED") == ([], False)
     assert said("str(ids[:3])", "C_PARAM") == ([], False)
+
+
+#: E2 (P90's rest): UNMERGED's archiveJob under TaskBuffer.updateJobs and Watcher.run, pasted whole from pin s.
+E2_JOBS = UNMERGED + r'''
+
+# E2: TaskBuffer.updateJobs (pin s TaskBuffer.py 614-669) and Watcher (pin s Watcher.py 27-204) as pin s writes
+# them, over a DBProxy holding archiveJob above and a stub updateJob that records the job's history.
+from contextlib import contextmanager
+from typing import Generator
+
+
+class DBProxy(JobComplexModule):
+    def hasDoneEvents(self, jediTaskID, PandaID, job):
+        return True
+
+    def updateJob(self, job, inJobsDefined, oldJobStatus=None, extraInfo=None):
+        sql = f"UPDATE ATLAS_PANDA.jobsActive4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        self.cur.execute(sql, job.valuesMap(onlyChanged=True))
+        self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)
+        return True
+
+
+class DBProxyPool:
+    @contextmanager
+    def get(self) -> Generator[DBProxy, None, None]:
+        yield DBProxy()
+
+
+class TaskBuffer:
+    proxyPool: DBProxyPool
+
+    # update overall job information
+    def updateJobs(
+        self,
+        jobs: list[JobSpec],
+        inJobsDefined: bool,
+        oldJobStatusList: list[str | None] | None = None,
+        extraInfo: dict[str, Any] | None = None,
+        async_dataset_update: bool = False,
+    ) -> list[bool]:
+        # get DB proxy
+        with self.proxyPool.get() as proxy:
+            # loop over all jobs
+            returns = []
+            for idxJob, job in enumerate(jobs):
+                # update DB
+                if oldJobStatusList is not None and idxJob < len(oldJobStatusList):
+                    oldJobStatus = oldJobStatusList[idxJob]
+                else:
+                    oldJobStatus = None
+                # check for jumbo jobs
+                if EventServiceUtils.isJumboJob(job):
+                    if job.jobStatus in ["defined", "assigned", "activated"]:
+                        pass
+                    else:
+                        # check if there are done events
+                        hasDone = proxy.hasDoneEvents(
+                            job.jediTaskID,  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                            job.PandaID,  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                            job,
+                        )
+                        if hasDone:
+                            job.jobStatus = "finished"  # E2_A2
+                        else:
+                            if job.pilotErrorCode in [1144, "1144"]:
+                                job.jobStatus = "cancelled"
+                            else:
+                                job.jobStatus = "failed"
+                            if job.taskBufferErrorDiag in ["", "NULL", None]:
+                                job.taskBufferErrorDiag = f"set {job.jobStatus} since no successful events"
+                                job.taskBufferErrorCode = ErrorCode.EC_EventServiceNoEvent
+                if job.jobStatus in ["finished", "failed", "cancelled"]:
+                    if async_dataset_update and job.jediTaskID not in [None, "NULL"]:
+                        async_params = {
+                            "exec_order": 0,
+                            "PandaID": job.PandaID,
+                            "jediTaskID": job.jediTaskID,
+                        }
+                    else:
+                        async_params = None
+                    ret = proxy.archiveJob(job, inJobsDefined, extraInfo=extraInfo, async_params=async_params)  # E2_C1
+                    if async_params is not None and ret:
+                        proxy.async_update_datasets(job.PandaID)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                else:
+                    ret = proxy.updateJob(job, inJobsDefined, oldJobStatus=oldJobStatus, extraInfo=extraInfo)  # E2_C2
+                returns.append(ret)
+        return returns
+
+
+class Watcher(threading.Thread):
+    # constructor
+    def __init__(
+        self,
+        taskBuffer: TaskBuffer,
+        pandaID: int,
+        single: bool = False,
+        sleepTime: int = 360,
+        sitemapper: SiteMapper | None = None,
+    ) -> None:
+        threading.Thread.__init__(self)
+        self.pandaID = pandaID
+        self.taskBuffer = taskBuffer
+        self.sleepTime = sleepTime
+        self.single = single
+        self.siteMapper = sitemapper
+        self.logger = LogWrapper(_logger, str(pandaID))
+
+    # main
+    def run(self) -> None:
+        try:
+            while True:
+                self.logger.debug("start")
+                # query job
+                job = self.taskBuffer.peekJobs(
+                    [self.pandaID],
+                    fromDefined=False,
+                    fromArchived=False,
+                    fromWaiting=False,
+                )[0]
+                # check job status
+                if job is None:
+                    self.logger.debug("escape : not found")
+                    return
+                self.logger.debug(f"in {job.jobStatus}")
+                if job.jobStatus not in [
+                    "running",
+                    "sent",
+                    "starting",
+                    "holding",
+                    "stagein",
+                    "stageout",
+                ]:
+                    if job.jobStatus == "transferring" and (job.prodSourceLabel in ["user", "panda"] or job.jobSubStatus not in [None, "NULL", ""]):
+                        pass
+                    else:
+                        self.logger.debug(f"escape : wrong status {job.jobStatus}")
+                        return
+                # time limit
+                timeLimit = naive_utcnow() - datetime.timedelta(minutes=self.sleepTime)
+                if job.modificationTime < timeLimit or (job.endTime != "NULL" and job.endTime < timeLimit):
+                    self.logger.debug(f"{job.jobStatus} lastmod:{str(job.modificationTime)} endtime:{str(job.endTime)}")
+                    destDBList = []
+                    if job.jobStatus == "sent":
+                        # sent job didn't receive reply from pilot within 30 min
+                        job.jobDispatcherErrorCode = ErrorCode.EC_SendError
+                        job.jobDispatcherErrorDiag = "Sent job didn't receive reply from pilot within 30 min"
+                    elif job.exeErrorDiag == "NULL" and job.pilotErrorDiag == "NULL":
+                        # lost heartbeat
+                        if job.jobDispatcherErrorDiag == "NULL":
+                            if job.endTime == "NULL":
+                                # normal lost heartbeat
+                                job.jobDispatcherErrorCode = ErrorCode.EC_Watcher
+                                job.jobDispatcherErrorDiag = f"lost heartbeat : {str(job.modificationTime)}"
+                            else:
+                                if job.jobStatus == "holding":
+                                    job.jobDispatcherErrorCode = ErrorCode.EC_Holding
+                                elif job.jobStatus == "transferring":
+                                    job.jobDispatcherErrorCode = ErrorCode.EC_Transferring
+                                else:
+                                    job.jobDispatcherErrorCode = ErrorCode.EC_Timeout
+                                job.jobDispatcherErrorDiag = f"timeout in {job.jobStatus} : last heartbeat at {str(job.endTime)}"
+                            # get worker
+                            workerSpecs = self.taskBuffer.getWorkersForJob(job.PandaID)
+                            if len(workerSpecs) > 0:
+                                workerSpec = workerSpecs[0]
+                                if workerSpec.status in [
+                                    "finished",
+                                    "failed",
+                                    "cancelled",
+                                    "missed",
+                                ]:
+                                    job.supErrorCode = SupErrors.error_codes["WORKER_ALREADY_DONE"]
+                                    job.supErrorDiag = f"worker already {workerSpec.status} at {str(workerSpec.endTime)} with {workerSpec.diagMessage}"
+                                    job.supErrorDiag = JobSpec.truncateStringAttr("supErrorDiag", job.supErrorDiag)
+                    else:
+                        # job recovery failed
+                        job.jobDispatcherErrorCode = ErrorCode.EC_Recovery
+                        job.jobDispatcherErrorDiag = f"job recovery failed for {self.sleepTime / 60} hours"
+                    # set job status
+                    job.jobStatus = "failed"  # E2_A1
+                    # set endTime for lost heartbeat
+                    if job.endTime == "NULL":
+                        # normal lost heartbeat
+                        job.endTime = job.modificationTime
+                    # set files status
+                    for file in job.Files:
+                        if file.type == "output" or file.type == "log":
+                            file.status = "failed"
+                            if file.destinationDBlock not in destDBList:
+                                destDBList.append(file.destinationDBlock)
+                    # event service
+                    if EventServiceUtils.isEventServiceJob(job) and not EventServiceUtils.isJobCloningJob(job):
+                        eventStat = self.taskBuffer.getEventStat(job.jediTaskID, job.PandaID)
+                        # set sub status when no successful events
+                        if EventServiceUtils.ST_finished not in eventStat:
+                            job.jobSubStatus = "es_heartbeat"
+                    # update job
+                    self.taskBuffer.updateJobs([job], False)  # E2_C3
+                    # start closer
+                    if job.jobStatus == "failed":
+                        source = "jobDispatcherErrorCode"
+                        error_code = job.jobDispatcherErrorCode
+                        error_diag = job.jobDispatcherErrorDiag
+                        errors = [
+                            {
+                                "source": source,
+                                "error_code": error_code,
+                                "error_diag": error_diag,
+                            }
+                        ]
+
+                        try:
+                            self.logger.debug("Watcher will call job_failure_postprocessing")
+                            retryModule.job_failure_postprocessing(self.taskBuffer, job.PandaID, errors, job.attemptNr)
+                            self.logger.debug("job_failure_postprocessing is back")
+                        except Exception as e:
+                            self.logger.debug(f"job_failure_postprocessing excepted and needs to be investigated ({e}): {traceback.format_exc()}")
+
+                        # updateJobs was successful and it failed a job with taskBufferErrorCode
+                        try:
+                            self.logger.debug("Watcher.run will peek the job")
+                            job_tmp = self.taskBuffer.peekJobs(
+                                [job.PandaID],
+                                fromDefined=False,
+                                fromArchived=True,
+                                fromWaiting=False,
+                            )[0]
+                            if job_tmp.taskBufferErrorCode:
+                                source = "taskBufferErrorCode"
+                                error_code = job_tmp.taskBufferErrorCode
+                                error_diag = job_tmp.taskBufferErrorDiag
+                                errors = [
+                                    {
+                                        "source": source,
+                                        "error_code": error_code,
+                                        "error_diag": error_diag,
+                                    }
+                                ]
+                                # only the retry rules here, not the whole postprocessing: the error
+                                # classification reads the errors off the job spec rather than from
+                                # this list, so the call above has already run it on this same job,
+                                # and increase_max_failure() adds one to maxFailure each time
+                                self.logger.debug("Watcher.run 2 will call apply_retrial_rules")
+                                retryModule.apply_retrial_rules(
+                                    self.taskBuffer,
+                                    job_tmp,
+                                    errors,
+                                    job_tmp.attemptNr,
+                                )
+                                self.logger.debug("apply_retrial_rules 2 is back")
+                        except IndexError:
+                            pass
+                        except Exception as e:
+                            self.logger.error(f"apply_retrial_rules 2 excepted and needs to be investigated ({e}): {traceback.format_exc()}")
+
+                        cThr = Closer(self.taskBuffer, destDBList, job)
+                        cThr.run()
+                    self.logger.debug("done")
+                    return
+                # single action
+                if self.single:
+                    return
+                # sleep
+                time.sleep(60 * self.sleepTime)
+        except Exception as e:
+            self.logger.error(f"run() : {str(e)} {traceback.format_exc()}")
+            return
+'''
+
+
+def _e2_pairs(text: str, where: Path, marker: str, owner: str) -> dict[int, HistoryPair]:
+    defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
+    archived = EntityNode(name="jobsarchived4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsArchived4"])
+    fragment = _build(where, [("e2", owner, marker, "JobSpec.jobStatus")], [*ENTITIES, defined, archived], spec=SPEC, e2=text)
+    return {one.call: one for one in _branch(fragment, marker).history or [] if one.level == 0}
+
+
+def _e2_variant(old: str, new: str) -> str:
+    assert E2_JOBS.count(old) == 1, old
+    return E2_JOBS.replace(old, new)
+
+
+def test_a_one_element_display_hands_its_object_whole_to_the_loop_over_it(tmp_path: Path) -> None:
+    """E2 (P90's rest): Watcher.run's ``job.jobStatus = "failed"`` and ``self.taskBuffer.updateJobs([job], False)``
+    as pin s writes them (Watcher.py 117 / 135): updateJobs binds each element of ``jobs`` in turn (``for idxJob, job
+    in enumerate(jobs)``), the display's one element is the arm's job, and archiveJob records ``job.PandaID``: the
+    row is the arm's.  Not where the display holds another element, nor where updateJobs changes the list first."""
+    call = _line(E2_JOBS, "E2_C3")
+    pair = _e2_pairs(E2_JOBS, tmp_path, "E2_A1", "Watcher.run")[call]
+    assert (pair.order, pair.row, pair.same_why) == ("after", HISTORY_ROW_SAME, "")
+    assert pair.taken
+    for name, text in (
+        ("two", _e2_variant("self.taskBuffer.updateJobs([job], False)", "self.taskBuffer.updateJobs([job, self.other], False)")),
+        (
+            "changed",
+            _e2_variant(
+                "            returns = []\n            for idxJob, job in enumerate(jobs):",
+                "            returns = []\n            jobs.append(self.other)\n            for idxJob, job in enumerate(jobs):",
+            ),
+        ),
+    ):
+        pair = _e2_pairs(text, tmp_path / name, "E2_A1", "Watcher.run")[_line(text, "E2_C3")]
+        assert (pair.row, pair.same_why.startswith("handed as jobs[0]")) == (HISTORY_ROW_CAN, True), name
+
+
+def test_an_attribute_the_arm_sets_to_a_literal_decides_the_test_on_it_after_the_arm(tmp_path: Path) -> None:
+    """E2 (P90's rest, BL's T3 for this shape): TaskBuffer.updateJobs' ``job.jobStatus = "finished"`` (pin s 645)
+    decides ``if job.jobStatus in ["finished", "failed", "cancelled"]:`` toward archiveJob at 663: that pair is taken,
+    and updateJob at 667, on the other side, runs on no way from the arm -- no pair.  Not where a call handed the job
+    runs between the arm and the test: it may set the attribute."""
+    archive, update = _line(E2_JOBS, "E2_C1"), _line(E2_JOBS, "E2_C2")
+    pairs = _e2_pairs(E2_JOBS, tmp_path, "E2_A2", "TaskBuffer.updateJobs")
+    assert sorted(pairs) == [archive]
+    pair = pairs[archive]
+    assert (pair.row, pair.taken, pair.taken_if_landed, pair.taken_if_changed) == (HISTORY_ROW_SAME, True, True, True)
+    text = _e2_variant(
+        '                            job.jobStatus = "finished"  # E2_A2\n',
+        '                            job.jobStatus = "finished"  # E2_A2\n                            proxy.checkClonedJob(job)\n',
+    )
+    archive, update = _line(text, "E2_C1"), _line(text, "E2_C2")
+    pairs = _e2_pairs(text, tmp_path / "call", "E2_A2", "TaskBuffer.updateJobs")
+    assert sorted(pairs) == [archive, update]
+    assert (pairs[archive].taken, pairs[update].taken) == (False, False)
+
+
+#: E2: a caller's call on the way to the arm binds a name the test after it reads.
+E2_REBOUND = """\
+from pkg.spec import JobSpec
+
+
+class DBProxy:
+    def note_change(self, panda_id, status):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": panda_id, ":jobStatus": status})
+
+    def make(self, job: JobSpec) -> JobSpec:
+        job.jobStatus = "closed"  # RB_ARM
+        return job
+
+    def outer(self, job: JobSpec):
+        made = None
+        made = self.make(job)  # RB_UP
+        if not made:
+            self.note_change(job.PandaID, job.jobStatus)  # RB_H1
+"""
+
+
+def test_a_name_the_point_binds_again_holds_no_literal_it_held_before(tmp_path: Path) -> None:
+    """JediJobGeneratorMsgProcPlugin.process's shape (pin s 82 / 110-111): ``taskSpec = None``, then the call on the
+    way to the arm binds it again (``_, taskSpec = self.tbIF.getTaskWithID_JEDI(task_id)``) -- ``if not taskSpec:``
+    after it is not decided by the ``None`` held before: the pair under it is kept and not taken."""
+    fragment = _build(tmp_path, [("rebound", "DBProxy.make", "RB_ARM", "JobSpec.jobStatus")], spec=SPEC, rebound=E2_REBOUND)
+    (pair,) = [one for one in _branch(fragment, "RB_ARM").history or [] if one.call == _line(E2_REBOUND, "RB_H1")]
+    assert (pair.level, pair.point, pair.taken) == (1, _line(E2_REBOUND, "RB_UP"), False)

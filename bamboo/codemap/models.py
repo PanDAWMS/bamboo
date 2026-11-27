@@ -673,7 +673,9 @@ class HistoryPair(BaseModel):
     on the way to the arm.  The call at ``call`` is in one pass with the
     point: one runs after the other with no run started between them and no
     turn of a loop holding both, read by
-    :func:`~bamboo.codemap.reaching.reaching`.  The walk up stops on
+    :func:`~bamboo.codemap.reaching.reaching`; a call after the point under an ``if`` those
+    literals decide against it (as for *taken*) is in none, and pairs with nothing: updateJobs'
+    ``job.jobStatus = "finished"`` never reaches ``updateJob`` at 667.  The walk up stops on
     each way at the first level with a pair, and does not take a way the
     values its calls hand rule out (``setErrDiag(diag)`` leaves ``append``
     False, so its append arm pairs only with callers handing it True); the
@@ -752,7 +754,9 @@ class HistoryPair(BaseModel):
             "reach is another object's record: archiveJob's of its downstream jobs at 1392 beside the job's own at "
             "1850; the row is read on the reached ones, *carries*' keys); each "
             "call up from the arm hands the object whole, as the receiver or a parameter the function below binds "
-            "again on no way before its statement on the way; the caller binds the path the way starts by again on "
+            "again on no way before its statement on the way, or the one element of a list or tuple display the "
+            "callee's loop over the parameter binds (``updateJobs([job], False)``), the parameter changed in place "
+            "nowhere in it; the caller binds the path the way starts by again on "
             "no way between the point and the call; each step down hands the parameter itself, bound again on no way "
             "before the next step, an alias only where it has one binding; the writer is keyed by the parameter's "
             "key attribute or the key itself.  ``alias tmpTaskSpec bound otherwise`` (TaskRefiner: ``tmpTaskSpec = "
@@ -849,7 +853,8 @@ class HistoryPair(BaseModel):
             "as *order* says -- with no test, ``return`` or ``raise`` that can skip it; a statement raises only "
             "where a ``raise`` says so, and an ``if`` holding the call whose test the literals every way from the "
             "point binds decide toward it skips nothing (killJob's ``updatedFlag = True`` before ``if "
-            "updatedFlag:``).  Above level 0, "
+            "updatedFlag:``; an attribute chain the way assigns a literal, with no call handed its root between, "
+            "as well: updateJobs' ``job.jobStatus = \"finished\"`` before ``if job.jobStatus in [...]:``).  Above level 0, "
             "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
             "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
         ),

@@ -179,6 +179,7 @@ from bamboo.codemap import trace as trace_mod
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.models import (
     BIND_ALIAS,
+    BIND_ELEMENT,
     BIND_FILL,
     BIND_RESULT,
     HANDED_BOUND,
@@ -1716,6 +1717,10 @@ class _Reader:
             after, before = self._ordered(func, point, site)
             if not (after or before):
                 continue
+            if after and not before and _decided_against(func, point, site):
+                # The literals the way from the point binds decide a test holding the call against it: the pass never
+                # runs it (updateJobs' finished / cancelled / failed go to archiveJob at 663, never updateJob at 667).
+                continue
             file = self.funcs[owner][0] if owner in self.funcs else ""
             taken = (after and _runs_on_every_way(func, point, site)) or (
                 before and _passes(flow.passes_before, point, [site])
@@ -2131,7 +2136,8 @@ class _Reader:
         way (:meth:`_handed_up`); the caller binds the path the way starts by again on no way between the point and
         the call, in either order (as :meth:`_in_place`), nor writes it where it is an attribute chain; each step
         down hands the parameter itself, bound again on no way from the callee's entry to its next step -- an alias
-        only where it has one binding; an alias stepped back, the held object's key set from a value (archiveJob's
+        only where it has one binding, or the one element of a list display the callee's loop over the parameter
+        binds (:meth:`_one_element_turn`); an alias stepped back, the held object's key set from a value (archiveJob's
         ``dJob.PandaID`` from ``downID`` at 1371), where neither is bound again before the call --; and the writer is
         keyed by the held name's key attribute, or by the held
         key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
@@ -2158,7 +2164,10 @@ class _Reader:
             if one is not None
         ]
         here = owner
+        past = -1
         for index, one in enumerate(steps):
+            if index <= past:
+                continue
             if one.kind == _KEYED:
                 if _unversioned(one.path) not in (held, f"{held}.{key}"):
                     return f"keyed by {one.path} at {one.owner}:{one.line}"
@@ -2170,9 +2179,15 @@ class _Reader:
                     return f"{held} bound again between"
                 taken = _unversioned(one.path)
                 name, _dot, rest = taken.partition(".")
+                after = steps[index + 1] if index + 1 < len(steps) else None
+                turned = self._one_element_turn(one, after, held, taken)
+                if turned:
+                    # ``updateJobs([job], False)``: the one element of the display is what each turn of the
+                    # callee's loop over it holds.
+                    held, here, past = turned, one.callee, index + 1
+                    continue
                 if not name.isidentifier() or rest not in ("", key):
                     return f"handed as {taken} at {one.owner}:{one.line}"
-                after = steps[index + 1] if index + 1 < len(steps) else None
                 callee = self.funcs.get(one.callee)
                 then = (
                     mustprints._statement_at(callee[1], after.line)
@@ -2218,6 +2233,48 @@ class _Reader:
                 continue
             return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
         return f"no key at {here}"
+
+    def _one_element_turn(self, call: _WayStep, after: Optional[_WayStep], held: str, taken: str) -> str:
+        """The name the callee's loop binds the held object to, where *call* hands it as the one element of a list or
+        tuple display (``self.taskBuffer.updateJobs([job], False)``, the way's ``jobs[0]``) and the next step is the
+        callee's ``for`` over that parameter -- itself or ``enumerate`` of it -- binding the element: its one turn
+        holds the object.  Empty where the parameter is bound again in the callee before the loop, or changed in place
+        anywhere in it (a method called on it, a store into it, an augmented assignment, handed to a call): read
+        without order, as a container's change."""
+        match = re.fullmatch(r"(\w+)\[0\]", taken)
+        caller = self.funcs.get(call.owner)
+        callee = self.funcs.get(call.callee)
+        if (
+            match is None
+            or after is None
+            or after.kind != BIND_ELEMENT
+            or after.owner != call.callee
+            or caller is None
+            or callee is None
+        ):
+            return ""
+        parameter = match.group(1)
+        node = next(
+            (
+                one
+                for one in walk(caller[1])
+                if isinstance(one, ast.Call)
+                and one.lineno <= call.line <= (one.end_lineno or one.lineno)
+                and _handed_display(one, callee[1], parameter, held)
+            ),
+            None,
+        )
+        loop = mustprints._statement_at(callee[1], after.line)
+        if node is None or not isinstance(loop, (ast.For, ast.AsyncFor)):
+            return ""
+        iterated = loop.iter
+        if isinstance(iterated, ast.Call) and _called(iterated) == "enumerate" and len(iterated.args) == 1:
+            iterated = iterated.args[0]
+        if not (isinstance(iterated, ast.Name) and iterated.id == parameter):
+            return ""
+        if _bound_before(callee[1], parameter, loop) or _changed_in_place(callee[1], parameter, loop):
+            return ""
+        return _unversioned(after.path)
 
     def _handed_up(self, arm: "_Arm", step: Optional[_Step]) -> tuple[str, str]:
         """The path the caller holds the arm's object by, where each call up from the arm hands it whole -- the
@@ -4080,15 +4137,180 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
     *point* on every way, or held at *point* where a way binds nothing between (:func:`pathcond.held_at`), the
     arm's own literal where *point* binds the name -- and those decide it (:func:`pathcond.decided`); ``None`` where
     they do not.  The ways are read within one turn of each loop holding both (:func:`reaching_from`).
-    ``updatedFlag = True`` on every way from killJob's arms decides ``if updatedFlag:``."""
+    ``updatedFlag = True`` on every way from killJob's arms decides ``if updatedFlag:``.  An attribute chain the
+    test reads holds a literal as a name does, assigned it by the chain itself (:func:`_chain_literal`): updateJobs'
+    ``job.jobStatus = "finished"`` decides ``if job.jobStatus in ["finished", "failed", "cancelled"]:``."""
     return _literals_decide(func, point, test.test, test)
+
+
+def _handed_display(call: ast.Call, callee: ast.AST, parameter: str, held: str) -> bool:
+    """Whether *call* hands *callee*'s *parameter* a list or tuple display whose one element is *held*: by keyword,
+    or by position (``self`` not counted for a method called on a receiver)."""
+    args = getattr(callee, "args", None)
+    if not isinstance(args, ast.arguments):
+        return False
+    names = [one.arg for one in [*args.posonlyargs, *args.args]]
+    if names and names[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
+        names = names[1:]
+    given: Optional[ast.expr] = next((one.value for one in call.keywords if one.arg == parameter), None)
+    if given is None and parameter in names and names.index(parameter) < len(call.args):
+        given = call.args[names.index(parameter)]
+        if any(isinstance(one, ast.Starred) for one in call.args[: names.index(parameter) + 1]):
+            return False
+    return (
+        isinstance(given, (ast.List, ast.Tuple))
+        and len(given.elts) == 1
+        and not isinstance(given.elts[0], ast.Starred)
+        and ast.unparse(given.elts[0]) == held
+    )
+
+
+def _changed_in_place(func: ast.AST, name: str, loop: ast.stmt) -> bool:
+    """Whether *func* may change the container *name* holds, other than by the *loop* reading it: a method called on
+    it, a store into an item or a slice of it, an augmented assignment of it, the name handed to a call."""
+    for node in walk(func):
+        if pathcond.enclosing_function(node) is not func:
+            continue
+        if isinstance(node, ast.Call):
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            if isinstance(receiver, ast.Name) and receiver.id == name:
+                return True
+            handed = [*node.args, *(one.value for one in node.keywords)]
+            if any(isinstance(one, ast.Name) and one.id == name for one in handed) and not (
+                node is getattr(loop, "iter", None) and _called(node) == "enumerate"
+            ):
+                return True
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if isinstance(node.value, ast.Name) and node.value.id == name:
+                return True
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            return True
+    return False
+
+
+def _decided_against(func: ast.AST, point: ast.stmt, site: ast.stmt) -> bool:
+    """Whether an ``if`` holding *site* and not *point* goes the other way on every way from *point*
+    (:func:`_decided_from`): *site* then runs on none."""
+    node: ast.AST = site
+    for holder in pathcond.ancestors(site):
+        if holder is func:
+            break
+        if isinstance(holder, ast.If) and not _under(point, holder) and holder is not point:
+            side = _decided_from(func, point, holder)
+            if side is not None and side is not _in_block(node, holder.body):
+                return True
+        node = holder
+    return False
+
+
+def _pure_chain(node: ast.AST) -> bool:
+    """Whether *node* is an attribute chain of a name -- ``job.jobStatus``, ``self.job.jobStatus`` -- with no call or
+    subscript in it."""
+    if not isinstance(node, ast.Attribute):
+        return False
+    value = node.value
+    while isinstance(value, ast.Attribute):
+        value = value.value
+    return isinstance(value, ast.Name)
+
+
+def _chain_root(node: ast.Attribute) -> ast.Name:
+    value = node.value
+    while isinstance(value, ast.Attribute):
+        value = value.value
+    assert isinstance(value, ast.Name)
+    return value
+
+
+def _read_chains(test_expr: ast.expr) -> list[ast.Attribute]:
+    """The attribute chains of a name *test_expr* reads (:func:`_pure_chain`), each the longest one: ``job.jobStatus``,
+    not ``job``; one read as a method (``job.isCancelled()``) is a call, not a chain read."""
+    found = []
+    for node in ast.walk(test_expr):
+        if not _pure_chain(node):
+            continue
+        parent = getattr(node, "parent", None)
+        if isinstance(parent, ast.Attribute) and _pure_chain(parent):
+            continue
+        if isinstance(parent, ast.Call) and parent.func is node:
+            continue
+        found.append(node)
+    return found  # type: ignore[return-value]
+
+
+def _hands_root(call: ast.Call, roots: set[str]) -> bool:
+    """Whether *call* is handed one of *roots*: as its receiver's root (``job.reset()``, ``job.Files.append(f)``)
+    or anywhere in an argument."""
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    while isinstance(receiver, (ast.Attribute, ast.Subscript)):
+        receiver = receiver.value
+    if isinstance(receiver, ast.Name) and receiver.id in roots:
+        return True
+    return any(
+        isinstance(node, ast.Name) and node.id in roots
+        for argument in [*call.args, *(one.value for one in call.keywords)]
+        for node in ast.walk(argument)
+    )
+
+
+_NO_LITERAL = object()
+
+
+def _chain_literal(func: ast.AST, point: ast.stmt, test: ast.AST, chain: ast.Attribute) -> object:
+    """The literal *chain* holds where *test* reads it on every way from *point*, within one turn of each loop holding
+    both (:func:`reaching_from`): the last binding on each way an assignment of the chain itself to a literal --
+    *point*'s own, the arm's -- with the chain's root and every shorter chain bound on no way after it, and no call
+    there handed the root (the receiver of a method, an argument): a call may set the attribute.  Else
+    :data:`_NO_LITERAL`, and so where a way binds nothing between: what the chain held at *point* is not read."""
+    text = ast.unparse(chain)
+    root = _chain_root(chain).id
+    literal: dict[int, object] = {}
+    sites: list[ast.AST] = []
+    for statement in _chain_assigned(func, text):
+        sites.append(statement)
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.value, ast.Constant)
+        ):
+            literal[id(statement)] = statement.value.value
+    sites += _own_binding_sites(func, root)
+    shorter = chain.value
+    while isinstance(shorter, ast.Attribute):
+        sites += _chain_assigned(func, ast.unparse(shorter))
+        shorter = shorter.value
+    for node in walk(func):
+        if isinstance(node, ast.Call) and _hands_root(node, {root}) and pathcond.enclosing_function(node) is func:
+            holding = next((one for one in pathcond.ancestors(node) if isinstance(one, ast.stmt)), None)
+            if holding is test:
+                # The test's own call runs before the chain is read there.
+                return _NO_LITERAL
+            if holding is not None and holding is not point:
+                sites.append(holding)
+    found: list[object] = []
+    for one in reaching_from(point, test, sites):
+        if id(one) not in literal:
+            return _NO_LITERAL
+        found.append(literal[id(one)])
+    if not found or any(one != found[0] for one in found):
+        return _NO_LITERAL
+    return found[0]
 
 
 def _literals_decide(func: ast.AST, point: ast.stmt, test_expr: ast.expr, test: ast.AST) -> Optional[bool]:
     """:func:`_decided_from` of the expression *test_expr* read at the statement *test*: an ``if``'s test, or an
     ``a if t else b``'s *t* in an assignment."""
     values: dict[str, object] = {}
-    for name in sorted({node.id for node in ast.walk(test_expr) if isinstance(node, ast.Name)}):
+    chains = _read_chains(test_expr)
+    for chain in chains:
+        chained = _chain_literal(func, point, test, chain)
+        if chained is _NO_LITERAL:
+            return None
+        values[ast.unparse(chain)] = chained
+    # A name read only as a chain's root needs no literal of its own: the chain holds one.
+    rooted = {id(_chain_root(chain)) for chain in chains}
+    bare = {node.id for node in ast.walk(test_expr) if isinstance(node, ast.Name) and id(node) not in rooted}
+    for name in sorted(bare):
         literal: dict[int, object] = {}
         sites: list[ast.AST] = []
         for binding in pathcond.bindings(func, name):
@@ -4106,6 +4328,10 @@ def _literals_decide(func: ast.AST, point: ast.stmt, test_expr: ast.expr, test: 
                 # (getTasksToExecCommand_JEDI's ``newTaskStatus = "running"``), not what the arm reads.
                 found.append(literal[id(point)])
             elif one is point:
+                if any(site is point for site in sites):
+                    # The point binds the name itself to a value no literal says (``_, taskSpec =
+                    # self.tbIF.getTaskWithID_JEDI(task_id)``): what it held before the point is not what it holds.
+                    return None
                 held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
                 if held.kind != pathcond.HELD_CONSTANT:
                     return None

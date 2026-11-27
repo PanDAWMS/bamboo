@@ -1012,7 +1012,12 @@ def decided(test: ast.expr, values: dict[str, object]) -> object:
     """
     names = getattr(test, "_decided_names", None)
     if names is None:
-        names = frozenset(node.id for node in walk(test) if isinstance(node, ast.Name))
+        # An attribute chain of a name is held by its text, as the evaluator looks it up (``job.jobStatus``).
+        names = frozenset(
+            node.id if isinstance(node, ast.Name) else ast.unparse(node)
+            for node in walk(test)
+            if isinstance(node, ast.Name) or (isinstance(node, ast.Attribute) and _named_chain(node))
+        )
         test._decided_names = names  # type: ignore[attr-defined]
     if not names.isdisjoint(values):
         return _decided(test, values)
@@ -1021,6 +1026,14 @@ def decided(test: ast.expr, values: dict[str, object]) -> object:
         alone = _decided(test, {})
         test._decided_alone = alone  # type: ignore[attr-defined]
     return alone
+
+
+def _named_chain(node: ast.Attribute) -> bool:
+    """Whether *node* is an attribute chain of a name, with no call or subscript in it."""
+    value = node.value
+    while isinstance(value, ast.Attribute):
+        value = value.value
+    return isinstance(value, ast.Name)
 
 
 def _decided(test: ast.expr, values: dict[str, object]) -> object:
