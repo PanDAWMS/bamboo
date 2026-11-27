@@ -8329,6 +8329,240 @@ def test_a_part_of_a_parameter_is_an_item_or_field_of_it_or_of_a_loop_s_target_o
     ]
 
 
+#: D1's shape: insertNewJob from pin s 3517 (the dynamic events' insert) to the end of its ``except`` (3667), in its
+#: ``try``, with a function of a loop's turn beside it for a print on an ``else`` side.
+_D1_JOBS = r'''
+import re
+
+from pandaserver.taskbuffer import EventServiceUtils
+
+
+class JobComplexModule:
+    def insertNewJob(self, job, user, serNum, weight=0.0, priorityOffset=0, userVO=None, toPending=False, origEsJob=False, eventServiceInfo=None, oldPandaIDs=None, relationType=None, fileIDPool=[], origSpecialHandling=None, unprocessedMap=None, prio_reduction=True, no_late_bulk_exec=True, extracted_sqls=None, new_jobset_id=None):
+        comment = " /* DBProxy.insertNewJob */"
+        tmp_log = self.create_tagged_logger(comment, f"<JediTaskID={job.jediTaskID} idPool={len(fileIDPool)}")
+        try:
+            # insert events for dynamic number of events
+            if dynFileMap != {}:
+                # insert new ranges
+                sqlJediEvent = (
+                    f"INSERT INTO {panda_config.schemaJEDI}.JEDI_Events "
+                    "(jediTaskID,datasetID,PandaID,fileID,attemptNr,status,"
+                    "job_processID,def_min_eventID,def_max_eventID,processed_upto_eventID) "
+                    "VALUES(:jediTaskID,:datasetID,:pandaID,:fileID,:attemptNr,:eventStatus,"
+                    ":processID,:startEvent,:lastEvent,:processedEvent) "
+                )
+                varMaps = []
+                for tmpLFN in dynFileMap:
+                    dynFiles = dynFileMap[tmpLFN]
+                    for (
+                        tmpJediTaskID,
+                        tmpDatasetID,
+                        tmpFileID,
+                        tmpAttemptNr,
+                    ) in dynFiles:
+                        varMap = {
+                            ":jediTaskID": tmpJediTaskID,
+                            ":datasetID": tmpDatasetID,
+                            ":pandaID": job.PandaID,
+                            ":fileID": tmpFileID,
+                            ":attemptNr": tmpAttemptNr + 1,  # to avoid 0
+                            ":eventStatus": EventServiceUtils.ST_discarded,
+                            ":processID": dynLfnIdMap[tmpLFN],
+                            ":processedEvent": -1,
+                            ":startEvent": 0,
+                            ":lastEvent": 0,
+                        }
+                        varMaps.append(varMap)
+                if no_late_bulk_exec:
+                    self.cur.executemany(sqlJediEvent + comment, varMaps)
+                elif extracted_sqls is not None:
+                    extracted_sqls["dynamic"] = {"sql": sqlJediEvent + comment, "vars": varMaps}
+                tmp_log.debug(f"{job.PandaID} inserted {len(varMaps)} dyn events jediTaskID:{job.jediTaskID}")
+            # update t_task
+            if useJEDI and job.prodSourceLabel not in ["panda"] and job.processingType != "pmerge":
+                varMap = {":jediTaskID": job.jediTaskID, ":nJobs": 1}
+                schemaDEFT = panda_config.schemaDEFT
+                sqlTtask = f"UPDATE {schemaDEFT}.T_TASK SET total_req_jobs=total_req_jobs+:nJobs,timestamp=CURRENT_DATE WHERE taskid=:jediTaskID "
+                if no_late_bulk_exec:
+                    tmp_log.debug(sqlTtask + comment + str(varMap))
+                    self.cur.execute(sqlTtask + comment, varMap)
+                elif extracted_sqls is not None:
+                    extracted_sqls["t_task"] = {"sql": sqlTtask + comment, "vars": [varMap]}
+                tmp_log.debug(f"{job.PandaID} updated T_TASK jediTaskID:{job.jediTaskID}")
+            # metadata
+            if job.prodSourceLabel in ["user", "panda"] and job.metadata != "":
+                sqlMeta = "INSERT INTO ATLAS_PANDA.metaTable (PandaID,metaData) VALUES (:PandaID,:metaData)"
+                varMap = {":PandaID": job.PandaID, ":metaData": job.metadata}
+                tmp_log.debug(f"{job.PandaID} inserting meta jediTaskID:{job.jediTaskID}")
+                if no_late_bulk_exec:
+                    self.cur.execute(sqlMeta + comment, varMap)
+                elif extracted_sqls is not None:
+                    extracted_sqls["meta"] = {"sql": sqlMeta + comment, "vars": [varMap]}
+                tmp_log.debug(f"{job.PandaID} inserted meta jediTaskID:{job.jediTaskID}")
+            # job parameters
+            if job.prodSourceLabel not in ["managed"]:
+                job.jobParameters = re.sub("\$JOBSETID", jobsetID_str, job.jobParameters)
+                try:
+                    job.jobParameters = re.sub("\$JEDITASKID", strJediTaskID, job.jobParameters)
+                except Exception:
+                    pass
+            sqlJob = "INSERT INTO ATLAS_PANDA.jobParamsTable (PandaID,jobParameters) VALUES (:PandaID,:param)"
+            varMap = {":PandaID": job.PandaID, ":param": job.jobParameters}
+            tmp_log.debug(f"{job.PandaID} inserting jobParam jediTaskID:{job.jediTaskID}")
+            if no_late_bulk_exec:
+                self.cur.execute(sqlJob + comment, varMap)
+            elif extracted_sqls is not None:
+                extracted_sqls["jobparams"] = {"sql": sqlJob + comment, "vars": [varMap]}
+            tmp_log.debug(f"{job.PandaID} inserted jobParam jediTaskID:{job.jediTaskID}")
+            # update input
+            if (
+                useJEDI
+                and not EventServiceUtils.isJumboJob(job)
+                and job.computingSite != EventServiceUtils.siteIdForWaitingCoJumboJobs
+                and not (EventServiceUtils.isEventServiceJob(job) and not origEsJob)
+            ):
+                # the ids below are columns carrying the "NULL" sentinel, see spec_column.py
+                get_task_event_module(self).updateInputStatusJedi(
+                    job.jediTaskID,  # type: ignore[arg-type]
+                    job.PandaID,  # type: ignore[arg-type]
+                    "queued",
+                    no_late_bulk_exec=no_late_bulk_exec,
+                    extracted_sqls=extracted_sqls,
+                )
+            # record retry history
+            if oldPandaIDs is not None and len(oldPandaIDs) > 0:
+                tmp_log.debug(f"{job.PandaID} recording history nOld={len(oldPandaIDs)} jediTaskID:{job.jediTaskID}")
+                self.recordRetryHistoryJEDI(job.jediTaskID, job.PandaID, oldPandaIDs, relationType, no_late_bulk_exec, extracted_sqls)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                tmp_log.debug(f"{job.PandaID} recorded history jediTaskID:{job.jediTaskID}")
+            # record jobset
+            if origEsJob:
+                self.recordRetryHistoryJEDI(
+                    job.jediTaskID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    job.PandaID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    [job.jobsetID],  # type: ignore[list-item]  # "NULL" sentinel, see spec_column.py
+                    EventServiceUtils.relationTypeJS_ID,
+                    no_late_bulk_exec,
+                    extracted_sqls,
+                )
+                # record jobset history
+                if oldPandaIDs is not None and len(oldPandaIDs) > 0:
+                    # get old jobsetID
+                    for oldPandaID in oldPandaIDs:
+                        oldJobsetID = self.getJobsetIDforPandaID(oldPandaID, job.jediTaskID)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                        if oldJobsetID is not None:
+                            self.recordRetryHistoryJEDI(
+                                job.jediTaskID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                                job.jobsetID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                                [oldJobsetID],
+                                EventServiceUtils.relationTypeJS_Retry,
+                                no_late_bulk_exec,
+                                extracted_sqls,
+                            )
+            # record jobset mapping for event service
+            if EventServiceUtils.isEventServiceJob(job) and EventServiceUtils.isResurrectConsumers(job.specialHandling):
+                self.recordRetryHistoryJEDI(
+                    job.jediTaskID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    job.jobsetID,  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+                    [job.PandaID],  # type: ignore[list-item]  # "NULL" sentinel, see spec_column.py
+                    EventServiceUtils.relationTypeJS_Map,
+                    no_late_bulk_exec,
+                    extracted_sqls,
+                )
+            # record status change in the same transaction as the insert, or queue it for the bulk insert
+            self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job, no_late_bulk_exec=no_late_bulk_exec, extracted_sqls=extracted_sqls)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+            if no_late_bulk_exec:
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                tmp_log.debug(f"{job.PandaID} all OK jediTaskID:{job.jediTaskID}")
+                self.push_job_status_message(job, job.PandaID, job.jobStatus, job.jediTaskID, origSpecialHandling)  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+            if unprocessedMap is not None:
+                return True, unprocessedMap
+            return True
+        except Exception:
+            # error
+            self.dump_error_message(tmp_log)
+            if not no_late_bulk_exec:
+                # some changes for the job, such as the input files set to running with its PandaID, were
+                # executed in the bulk transaction already. raise so that the whole bulk is rolled back
+                # rather than committed without the job
+                raise
+            # roll back
+            self._rollback()
+            if unprocessedMap is not None:
+                return False, unprocessedMap
+            return False
+
+    def turns(self, rows, flag):
+        tmp_log = self.create_tagged_logger("turns")
+        for row in rows:
+            if flag:
+                tmp_log.debug(f"on {row}")
+            else:
+                tmp_log.debug(f"off {row}")
+'''
+
+
+def _d1_prints(tmp_path):
+    """:data:`_D1_JOBS`'s modules and FunctionPrintsNodes, as the build reads them (:func:`trace.function_prints`)."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import FunctionPrintsNode, SourceModule
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_D1_JOBS)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    modules = [SourceModule(package="pandaserver", rel_path=rel, tree=parsed[1], source=_D1_JOBS, blob_sha=blob_sha(_D1_JOBS))]
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+        )
+        for found in trace.function_prints({"pandaserver": tmp_path / "pandaserver"}, [rel])
+    ]
+    return prints, modules
+
+
+def test_a_print_says_every_test_whose_branch_holds_it_and_the_side(tmp_path):
+    """P87 (D1): insertNewJob's print at 3560 sits under 3555's ``useJEDI and ...`` and 3559's ``no_late_bulk_exec``,
+    3564 under 3555 alone, 3650 under 3646 (not under 3648's ``if not self._commit():``, whose body only raises);
+    a print in the ``try`` under no ``if`` says none.  In a loop's turn, the ``else`` side and the loop are said."""
+    from bamboo.codemap.models import EnclosingTest
+    from bamboo.codemap.panda import exitkeeps
+
+    prints, modules = _d1_prints(tmp_path)
+    found = exitkeeps.attach_print_tests(prints, modules)
+    tests = {statement.line: statement.tests for node in prints for statement in node.statements}
+    use_jedi = EnclosingTest(
+        line=_x_line(_D1_JOBS, "if useJEDI and job.prodSourceLabel not in"),
+        test="useJEDI and job.prodSourceLabel not in ['panda'] and (job.processingType != 'pmerge')",
+    )
+    late = _x_line(_D1_JOBS, "tmp_log.debug(sqlTtask + comment + str(varMap))")
+    committed = _x_line(_D1_JOBS, "all OK jediTaskID")
+    loop = _x_line(_D1_JOBS, "for row in rows:")
+
+    assert found == sum(1 for one in tests.values() if one)
+    assert tests[late] == [use_jedi, EnclosingTest(line=late - 1, test="no_late_bulk_exec")]
+    assert tests[_x_line(_D1_JOBS, "updated T_TASK jediTaskID")] == [use_jedi]
+    assert tests[committed] == [EnclosingTest(line=_x_line(_D1_JOBS, "# commit") - 1, test="no_late_bulk_exec")]
+    assert tests[_x_line(_D1_JOBS, "inserting jobParam jediTaskID")] == []
+    assert tests[_x_line(_D1_JOBS, 'tmp_log.debug(f"on {row}")')] == [EnclosingTest(line=loop + 1, test="flag", loop=loop)]
+    assert tests[_x_line(_D1_JOBS, 'tmp_log.debug(f"off {row}")')] == [
+        EnclosingTest(line=loop + 1, test="flag", orelse=True, loop=loop)
+    ]
+
+
 _BEYOND = '''
 class TaskModule:
     def fetch(self, jediTaskID, lockTask=False):

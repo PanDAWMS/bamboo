@@ -1554,6 +1554,24 @@ def _tests(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) 
     return found[::-1]
 
 
+def attach_print_tests(function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]) -> int:
+    """Fill each print's :attr:`~bamboo.codemap.models.PrintStatement.tests`: every ``if`` of its function whose branch
+    holds it, outermost first (:func:`_tests`), the statement located as the loop prints locate it
+    (:func:`mustprints._statement_at`).  Returns how many prints an ``if`` holds."""
+    trees = {module.rel_path: module.tree for module in modules}
+    found = 0
+    for node in function_prints:
+        tree = trees.get(node.owner.partition("::")[0])
+        if tree is None:
+            continue
+        for statement in node.statements:
+            func = mustprints._function_at(tree, statement.line)
+            held = mustprints._statement_at(func, statement.line) if func is not None else None
+            statement.tests = _tests(held) if held is not None else []
+            found += bool(statement.tests)
+    return found
+
+
 def _enclosing(test: ast.If, orelse: bool) -> EnclosingTest:
     loops = flow.loops_around(test)
     return EnclosingTest(

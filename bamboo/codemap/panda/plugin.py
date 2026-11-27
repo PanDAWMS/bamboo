@@ -1075,6 +1075,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # And for each loop holding prints, which a turn prints at most once, every turn, or unless it leaves early.
         looped = mustprints.attach_loop_prints(fragment.function_prints, self._modules)
         logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
+        # And for each print, the tests whose branches hold it: which way each went on a pass that printed it.
+        tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)

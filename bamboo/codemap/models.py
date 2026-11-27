@@ -8812,6 +8812,16 @@ class PrintStatement(BaseModel):
             "close, the rows' ``prefix_hole`` says."
         ),
     )
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` of the function whose branch holds the call, outermost first, with the side it sits on and "
+            "the loop around it (:class:`EnclosingTest`, as :attr:`ExitKeeps.tests` says an exit's): "
+            "``insertNewJob``'s print at 3560 (pin s) sits under 3555 ``useJEDI and ...`` and 3559 "
+            "``no_late_bulk_exec``, its print at 3564 under 3555 alone -- a pass printing 3564 and not 3560 went "
+            "past 3559 on its false side.  Empty where no ``if`` holds it."
+        ),
+    )
 
 
 #: :attr:`RunKey.columns` for a mark the logger stamps with the time it was made.
