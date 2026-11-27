@@ -21524,6 +21524,111 @@ def test_p129_a_term_on_rows_the_rows_file_links_none_of_asks_them_by_its_correl
     assert got["no value"] == [[], []], got
 
 
+def test_p129_a_terms_carriers_rows_are_read_from_job_rows_as_linked_and_asked_where_the_rows_file_has_none(tmp_path):
+    """P129's rest (the investigator's u32 Q4, HT-scouting-late 3): a term carried by another class's history (@3696's
+    NOT EXISTS on the task's datasets, carried by the task's jobs) reads that class's rows by the schema's one-step
+    reference to the row's identity (JobSpec.jediTaskID -> JediTaskSpec.jediTaskID).  The rows file's job_rows and
+    job_statuslog (task/get_job_rows' form) are read as its linked JobSpec rows: the same END as the linked form, the
+    reading said, the term's own rows not asked.  Where neither form holds them, they are asked -- a collection of
+    JobSpec by that reference, place ``linked`` -- before the term's own rows; the term's own class and a class reached
+    in two steps are not asked as carriers."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.codemap.models import Anchor, HistoryCall, ReachCall, ReachNode
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        tree = N(node="all", items=[N(node="null", subject="JediDatasetSpec.masterID", items=[], values=[]),
+                                    N(node="compare", subject="JediDatasetSpec.nFilesToBeUsed", items=[],
+                                      values=[N(columns=["JediDatasetSpec.nFilesFinished"])])], subject="", values=[])
+        rows = N(op="not exists", correlated=["JediDatasetSpec.jediTaskID=JediTaskSpec.jediTaskID"], tree=tree)
+        term = N(node="other", text="NOT EXISTS (...)", rows=rows, items=[], subject="", values=[])
+        site = N(owner="t.py::M.sel", name="panda:t.py::sel@10", selects=["JediTaskSpec.status=running"],
+                 condition_trees=[N(tree=N(node="all", items=[term], subject="", values=[]))])
+        junctions = [N(subject="JediDatasetSpec.nFilesFinished", owner="j.py::J.propagate")]
+
+        def node(owner, to, values):
+            return ReachNode(map_id="m", derived_from="v", name=owner, owner=owner, function=owner.rpartition(".")[2],
+                             anchor=Anchor(package="p", file="j.py", line_start=1),
+                             calls=[ReachCall(callee="x()", to=t, line=1) for t in to],
+                             history=[HistoryCall(line=1, subject="JobSpec.jobStatus", values=values)] if values else [])
+
+        graph = [node("j.py::J.archive", ["j.py::J.propagate"], ["finished", "failed"]), node("j.py::J.propagate", [], [])]
+        RR.mapdump._FRAGMENT[:] = [N(reach_graph=graph)]
+        RR.mapdump.fragment = lambda: N(read_sites=[site], junctions=junctions, reach_graph=graph)
+        RR._identity_attrs = lambda cls: {"JediTaskSpec": ["JediTaskSpec.jediTaskID"], "JobSpec": ["JobSpec.PandaID"]}.get(cls, [])
+        RR.referencing = lambda cls: ({"JobSpec.jediTaskID": ["jobsactive4.jeditaskid -> jedi_tasks.jeditaskid"],
+                                       "JediDatasetSpec.jediTaskID": ["jedi_datasets.jeditaskid -> jedi_tasks.jeditaskid"],
+                                       "FileSpec.jediTaskID": ["filestable4.jeditaskid -> jedi_dataset_contents.jeditaskid",
+                                                               "jedi_dataset_contents.jeditaskid -> jedi_tasks.jeditaskid"]}
+                                      if cls == "JediTaskSpec" else {})
+
+        class Stopped(Exception):
+            pass
+
+        def rerun(data):
+            q = RR.Rerun.__new__(RR.Rerun)
+            q.args = N(observed="running", key="100", subject="JediTaskSpec.status")
+            q.result, q.hop, q.rows_asks = {}, "H", {}
+            q.logs = N(needs_window=True)
+            q.data = data
+            q._row_value = lambda s, q_=None: 100
+            said, ends = [], []
+            q.say = said.append
+            q.end = lambda what: ends.append(T.text(what))
+
+            def need(what, cond, code=None):
+                if not cond:
+                    raise Stopped(code, T.text(what))
+                return cond
+            q.need = need
+            return q, said, ends
+
+        h = lambda *xs: [{"status": s, "time": a[:19], "time_extended": a, "host": "h1.x"} for s, a in xs]
+        hist = {"1": h(("running", "2026-01-01 00:10:00"), ("finished", "2026-01-01 01:00:00")),
+                "2": h(("activated", "2026-01-01 00:05:00"), ("running", "2026-01-01 03:00:00"),
+                       ("failed", "2026-01-01 04:00:00"), ("failed", "2026-01-01 04:00:05"))}
+        jobs = [{"PandaID": 1, "creationTime": "2026-01-01T00:01:00"}, {"PandaID": 2, "creationTime": "2026-01-01T00:02:00"}]
+        moved = [{"status": "running", "time": "2026-01-01 00:00:30", "time_extended": "2026-01-01 00:00:30.0"},
+                 {"status": "prepared", "time": "2026-01-01 04:00:35", "time_extended": "2026-01-01 04:00:35.0"}]
+        forms = {
+            "linked": {"statuslog": {"states": moved},
+                       "linked": [{"class": "JobSpec", "via": {"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"},
+                                   "asked": [100], "rows": jobs}],
+                       "statuslogs": {"JobSpec": {"key": "JobSpec.PandaID", "by_key": hist}}},
+            "job_rows": {"statuslog": {"states": moved},
+                         "job_rows": {"source": "R", "as_of": "2026-01-02 00:00:00",
+                                      "rows": [{**{k.lower(): v for k, v in j.items()}, "tbl": "jobsArchived4", "t_final": None}
+                                               for j in jobs]},
+                         "job_statuslog": {"source": "R", "by_pandaid": hist}},
+            "none": {"statuslog": {"states": moved}}}
+        got = {}
+        for name, data in forms.items():
+            q, said, ends = rerun(data)
+            ok = q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", "2026-01-01 04:00:35", None, "sel")
+            got[name] = [ok, ends, said, list(q.rows_asks.values())]
+        print(json.dumps(got, default=str))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    linked, rows, none = got["linked"], got["job_rows"], got["none"]
+    # the linked form's END and its next question's hop ask (P123), no collection asked
+    assert linked[0] is True and linked[1] and [a["place"] for a in linked[3]] == ["hop"], linked
+    reading = ("H: sel@10's NOT EXISTS term is carried by JobSpec's jobStatus (archive): the rows file's job_rows and "
+               "job_statuslog (R) read as its linked JobSpec rows by JediTaskSpec.jediTaskID -> JobSpec.jediTaskID (P129)")
+    assert rows == [True, linked[1], [reading, *linked[2]], linked[3]], rows
+    assert none[0] is False and none[1] == [], none
+    assert none[2][0] == ("H: sel@10's NOT EXISTS term is carried by JobSpec's jobStatus (archive): the rows file links no "
+                          "JobSpec rows of the row by JediTaskSpec.jediTaskID -> JobSpec.jediTaskID: asked (P129)"), none
+    assert none[3][0] == {
+        "rows": {"kind": "collection", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 100}}, "attr": None,
+                 "entity": "JobSpec", "where": {"jediTaskID": 100},
+                 "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"}]},
+        "step": "H", "why": "sel@10's NOT EXISTS term is carried by JobSpec's jobStatus (archive), whose rows the rows file "
+                            "does not link by JediTaskSpec.jediTaskID -> JobSpec.jediTaskID (P129)", "place": "linked"}, none
+    assert [a["rows"]["entity"] for a in none[3]] == ["JobSpec", "JediDatasetSpec"], none
+
+
 def test_p94_a_time_written_in_the_window_is_asked_what_wrote_it_in_the_same_run(tmp_path):
     """P94 (the investigator's u25a NJ-defined-stuck 7): a term's column written in the window (modificationTime
     10:03:55) is asked what wrote it -- the asked mode's question on that column and value, the case's key -- walked in

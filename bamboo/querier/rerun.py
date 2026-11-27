@@ -388,6 +388,24 @@ def task_jobs(data: dict, cls: str) -> tuple[dict, dict, dict]:
     return {"rows": rows, **kept}, {"by_pandaid": by_pandaid, **kept}, dict(entry.get("not_read") or {})
 
 
+def linked_jobs(data: dict, via: dict[str, str], value: str) -> tuple[dict, dict] | None:
+    """P129's rest: :func:`task_jobs` the other way -- the rows file's ``job_rows`` and ``job_statuslog``
+    (task/get_job_rows' form: the jobs of the rows file's own task, every page) as what H reads, the ``linked`` entry
+    of class JobSpec by *via* (the row's identity -> the JobSpec column the schema says references it) asked for
+    *value*, and ``statuslogs['JobSpec']`` keyed by the job's identity.  The columns as job_rows has them (lower
+    case), less its ``tbl`` and ``t_final``.  None where the rows file holds no job_rows rows."""
+    job_rows, job_log = data.get("job_rows") or {}, data.get("job_statuslog") or {}
+    if not job_rows.get("rows"):
+        return None
+    ident = _identity_attrs("JobSpec")
+    kept = {k: job_rows.get(k) for k in ("as_of", "clock", "source")}
+    rows = [{k: v for k, v in r.items() if k not in ("tbl", "t_final")} for r in job_rows["rows"]]
+    held = {k: job_log.get(k) for k in ("as_of", "clock", "source", "retained_from")}
+    by_key = {str(pid): {"states": list(states or []), **held} for pid, states in (job_log.get("by_pandaid") or {}).items()}
+    return ({"class": "JobSpec", "via": dict(via), "asked": [value], "rows": rows, **kept},
+            {"key": ident[0] if len(ident) == 1 else "JobSpec.PandaID", "by_key": by_key})
+
+
 def at_one_moment(counts: list[dict], tables: list[str]) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, int]]:
     """The rows file's counts (``table``, ``jobStatus``, ``n``, all of one moment) against reading 2's assumption in
     S5: what *tables* hold, the jobs among them in FINAL_STATES, the jobs not yet final outside them, and the jobs
@@ -11747,6 +11765,57 @@ class Rerun:
             asked += via
         return asked
 
+    def _term_carrier_rows(self, term: HOP.Term, entries: list[dict], statuslogs: dict) -> tuple[list[dict], dict]:
+        """P129's rest (the investigator's u32 Q4, HT-scouting-late 3: @3696's term is carried by the task's jobs):
+        the rows of each class whose history the term's carriers record (:func:`hop.carriers` of the term's columns
+        for the class's status, ``PT.history_of_class``), tied to the row by a column of that class the schema says
+        references the row's identity in one step (:func:`referencing`: JobSpec.jediTaskID -> JediTaskSpec.jediTaskID),
+        where that identity is a column the term correlates on -- the rows H reads beside the term's own.  For a class
+        the rows file links no rows of: the rows file's job_rows and job_statuslog of its own row (:func:`linked_jobs`,
+        task/get_job_rows' form) where it holds them, read as linked by that reference; else asked as
+        :meth:`_ask_term_rows` asks, place ``linked``.  ``(the entries read so, statuslogs with their histories)``."""
+        fragment = mapdump.fragment()
+        held = {str(e.get("class", "")) for e in entries}
+        inner = {s.partition(".")[0] for s in term.inner}
+        outers = {o for _, o in term.correlation}
+        extra: list[dict] = []
+        logs = dict(statuslogs)
+        own_cls = self.args.subject.partition(".")[0]
+        for outer_cls in sorted({o.partition(".")[0] for o in outers}):
+            ident = _identity_attrs(outer_cls)
+            value = self._row_value(ident[0]) if len(ident) == 1 and ident[0] in outers else None
+            if value is None:
+                continue
+            for column, steps in sorted(referencing(outer_cls).items()):
+                cls = column.partition(".")[0]
+                if len(steps) != 1 or cls in inner or cls in held or cls == outer_cls:
+                    continue
+                hist = PT.history_of_class(cls)
+                car = (HOP.carriers(getattr(fragment, "junctions", None) or [], getattr(fragment, "reach_graph", None) or [],
+                                    term.tested, hist.subject) if hist is not None else None)
+                if hist is None or car is None:
+                    continue
+                via = {"from": ident[0], "to": column}
+                said_via = f"{ident[0]} -> {column}"
+                carriers = ", ".join(o.split("::")[-1] for o, _ in car.carriers)
+                got = linked_jobs(self.data, via, value) if cls == "JobSpec" and outer_cls == own_cls else None
+                if got is not None:
+                    extra.append(got[0])
+                    old = logs.get(cls) or {}
+                    logs[cls] = {**got[1], **old, "by_key": {**got[1]["by_key"], **(old.get("by_key") or {})}}
+                    self.say(f"H: {term.where}'s {term.polarity} term is carried by {cls}'s {hist.subject.partition('.')[2]} "
+                             f"({carriers}): the rows file's job_rows and job_statuslog ({got[0].get('source')}) read as "
+                             f"its linked {cls} rows by {said_via} (P129)")
+                    continue
+                key = {n: v for n in (x.partition(".")[2] for x in ident) if (v := self._row_value(f"{outer_cls}.{n}")) is not None}
+                self.ask_rows({"kind": "collection", "row": {"entity": outer_cls, "key": key}, "attr": None, "entity": cls,
+                               "where": {column.partition(".")[2]: value}, "via": [via]},
+                              f"{term.where}'s {term.polarity} term is carried by {cls}'s {hist.subject.partition('.')[2]} "
+                              f"({carriers}), whose rows the rows file does not link by {said_via} (P129)", "linked")
+                self.say(f"H: {term.where}'s {term.polarity} term is carried by {cls}'s {hist.subject.partition('.')[2]} "
+                         f"({carriers}): the rows file links no {cls} rows of the row by {said_via}: asked (P129)")
+        return extra, logs
+
     def _ask_next_rows(self, question: dict) -> bool:
         """P123 (the investigator's u30 / u31: MT-scouting-late 3, MT-scouting-stuck 4, HT-running-late 3,
         MT-aborting-late 4, MJ-defined-stuck 4 go on to a job's stay and stop there): a next question (:meth:`_note_next`'s)
@@ -12142,14 +12211,18 @@ class Rerun:
             outers = {o for _, o in term.correlation}
             entries = [e for e in linked if str((e.get("via") or {}).get("from", "")) in outers
                        and str(self._row_value(str(e["via"]["from"]))) in {str(a) for a in e.get("asked") or []}]
-            if not entries:
+            # P129's rest: the carriers' rows first -- the rows file's job_rows stand for linked JobSpec rows as the
+            # linked form does, so the term's own rows are asked only where neither form holds any
+            carried, term_logs = self._term_carrier_rows(term, entries, statuslogs)
+            if not entries and not carried:
                 asked = self._ask_term_rows(term)
                 self.say(f"H: {term.where}'s {term.polarity} term on {', '.join(inner_cls)}: the rows file links no rows of the row "
                          f"by {', '.join(sorted(outers))}: not read"
                          + (f"; its rows asked by {', '.join(asked)} (P129)" if asked else ""))
+            entries = [*entries, *carried]
             for cls in sorted({str(e.get("class", "")) for e in entries}):
                 hist = PT.history_of_class(cls)
-                log = statuslogs.get(cls) or {}
+                log = term_logs.get(cls) or {}
                 # some tables' rows only: the last row to reach the values, or a row not reaching them, may be in a
                 # table not read -- read as no rows linked, as when the whole ask was refused
                 skipped = _not_read([e for e in entries if e.get("class") == cls])
@@ -12193,9 +12266,12 @@ class Rerun:
                 # nFilesFailed only where its attempts ran out, its count closing when its merge job ends, so a merging
                 # row is waited on, the premise said (MT-scouting-stuck's 8 beside the 2 running)
                 on_side: dict[str, tuple[frozenset[str], set[str], dict[str, set[str]]]] = {}
+                # P129's rest: a row made after the move was not waited on, so its carried values are not read (the
+                # reading counts it as made later) -- a task's jobs fetched whole run to thousands of rows
+                born_by = [k for k, born in made.items() if born is None or born <= moved]
                 for col in sorted(term.tested):
-                    results = [self._carried_values(fragment, car, {col}, hist.subject, own_rows.get(k)) for k in made]
-                    col_moving = frozenset().union(*(r[0] for r in results)) if made else frozenset(car.values)
+                    results = [self._carried_values(fragment, car, {col}, hist.subject, own_rows.get(k)) for k in born_by]
+                    col_moving = frozenset().union(*(r[0] for r in results)) if born_by else frozenset(car.values)
                     # a value moving on some row with no read premise moves with none; else its premises, said (CDF-2)
                     free = {v for r in results for v in r[0] if v not in r[2]}
                     premised: dict[str, set[str]] = {}

@@ -1334,6 +1334,29 @@ row).  NR-J cloud's task row was asked already as P14's row ask (H3); it is aske
 fetching one row twice.  An asked question on a task's gshare, run alone on NT-registered-late's rows (a probe of what
 the read-on says), names extractCommon:501 in a pass writing the task's history row and stops at reassignShare:477
 (K37), as the job's question does: the value's ways are (b)'s.
+*Changed (P129's rest, 2026-11-27, the investigator's u32 Q4 and u36 HT-scouting-late 3; delegated design):* H read
+a term's rows only from the rows file's `linked`, and where none was linked asked only the term's own correlated rows
+(HT-scouting-late's JediDatasetSpec), not the rows that carry the term: @3696's NOT EXISTS on the task's datasets turns
+as the task's jobs end (`hop.carriers`: archiveJob, finalizePendingJobs, killJob record JobSpec.jobStatus).  Its
+held map ask said the map has no tie between a task and its jobs; that was wrong -- the dump's schema references
+(TableRecord.references, `referencing`) hold JobSpec.jediTaskID -> JediTaskSpec.jediTaskID, and P83 (a) already read
+them -- and is withdrawn.  Now, for each class whose history the term's carriers record, tied to the row by a column
+the schema says references the row's identity in one step, where that identity is a column the term correlates on
+(`Rerun._term_carrier_rows`): the rows file's `job_rows` and `job_statuslog` of its own row (task/get_job_rows' form,
+the harness's rr13 answer for HT-scouting-late) are read as its linked JobSpec rows by that reference, with
+`statuslogs['JobSpec']` keyed by the job's identity (`linked_jobs`, `task_jobs` the other way), the reading said; else
+the rows are asked, a collection of the class by the reference, place `linked`.  The term's own rows are asked only
+where neither form holds any carrier rows.  The carried values are read only on the rows made by the move: a row made
+after it was not waited on (the reading still counts it as made later), and a task's 6384 jobs read whole took the
+case from 60 s to 17 min.  Checked: HT-running-late on its rows with the linked JobSpec rows and their statuslog taken
+out, job_rows and job_statuslog left, reads the same END, the reading line added (tree-QP128B loses the END there);
+HT-scouting-late on rr13's rows reaches an END in H -- @3696's term held at 2026-11-13 23:13:43.442, when the last of
+the task's 3 jobs made by the move finished, 38.2 s before prepare moved the task (6381 jobs made later not read) --
+and goes on to the job whose merging stay overlapped the wait longest (70 s; tree-QP128B stops at U2 as before).
+Measured (x65, tree-QP129 against q128b, 72 runs, rc 0): three cases move, no verdict -- HT-scouting-late,
+MT-ready-stuck and NT-ready-stuck each say their @3696 (@3694 on pin d) term is carried by JobSpec's jobStatus and ask
+the task's JobSpec rows (one rows ask more each); NT-exhausted-late and NT-staging-late move by the rounds' records
+(rr12's r8, rr13's r7), as they do on 0fb5736.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
