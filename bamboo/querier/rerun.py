@@ -7922,6 +7922,7 @@ class Rerun:
                          f"only reads of other values, and no API endpoint (M2): {', '.join(names)}")
                 self.result["left_out_by_reach"] = {"before": before, "reads": list(reach.reads), "owners": names}
         readings = self._handed_other(subject, value, readings)
+        readings = self._arms_not_reached(readings)
         readings = self._computed_ways(subject, value, readings)
         self._copied_off(subject, value, readings)
         attr = subject.split(".")[-1]
@@ -9565,6 +9566,33 @@ class Rerun:
                 else:
                     self.say(f"{where}: every call into it hands another value than {value!r}: {'; '.join(other)}; "
                              f"no candidate (P40(a))")
+            if lines == list(r.lines):
+                kept.append(r)
+            elif lines:
+                kept.append(r.model_copy(update={"lines": lines}))
+        return kept
+
+    def _arms_not_reached(self, readings: list) -> list:
+        """P38 (ii) (the investigator's u31 NR-T-53640847-mergeRamCount 2; delegated design): *readings* less each line
+        a test deciding it reads the other way in the rows file's held columns (:func:`heldcol.not_reached` on the line
+        itself, every route into its function read): the arm is off the rows, as P83 (b2) reads a value's way.
+        extractCommon:217 writes mergeRamCount under 216's ``'mergeRamCount' in taskParamMap``, false where the task's
+        params hold no such key -- the hand rules it out so, where H2 kept it on every statuslog row and asked its logs
+        by the bare key.  The held columns are the task's params alone (``heldcol.HELD``), as fetched: a later write of
+        them is not read, and the line says when they were fetched.  A reading left with no line goes; a rows file
+        holding no held section decides nothing, and every reading is kept as it is."""
+        data = getattr(self, "data", None) or {}
+        if not any(isinstance(data.get(section), dict) for section in HC.HELD.values()):
+            return readings
+        kept = []
+        for r in readings:
+            lines = []
+            for line in r.lines:
+                got = HC.not_reached(f"{r.owner.partition('::')[0]}:{line}", data, None, getattr(self, "mode", ""), None)
+                if got is None:
+                    lines.append(line)
+                else:
+                    self.say(f"  {r.owner.split('::')[-1]}:{line}: {T.text(got)}: no candidate (P38 (ii))")
             if lines == list(r.lines):
                 kept.append(r)
             elif lines:

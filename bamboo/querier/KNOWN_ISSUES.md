@@ -1382,6 +1382,18 @@ reload_shares:262 to GlobalShares' defaults, not to get_shares' rows).  Measured
 and MR-J destinationDBlock (doGenerate:1786: its two None constants read as literals); the other 69 say no P83 (b)
 line.  With a constant with steps left (tree-QP83D, the three run again): MR-J destinationDBlock's line goes (no way
 off, as on 5c1a861), NR-J gshare's 3136 None.leave_shares[*].name is left, NR-J prodUserName is as in q83m.
+*Changed (P38 (ii), 2026-11-27, the investigator's u31 NR-T-53640847-mergeRamCount 1 and 2; delegated design):* H2
+kept extractCommon:217 (JediTaskSpec.mergeRamCount, under 216's `'mergeRamCount' in taskParamMap`) on every
+statuslog row of NR-T mergeRamCount and asked its logs by the bare key, though the task's params hold no such key --
+the hand rules it out so.  The held map ask (the parameter's way to the task's params as a record) was not needed:
+x65s's ParameterFrom takes extractCommon's taskParamMap to jedi_taskparams.taskparams, and 216's GuardFrom is there.
+Now, in H1, a writer line a test decides, which reads the other way in the rows file's held columns
+(`heldcol.not_reached` on the line itself, every route into its function read), goes, said with the test, where it
+is, and when the section was fetched (`Rerun._arms_not_reached`, before P83 (b2)'s `_computed_ways`); a reading left
+with no line goes.  The held columns are the task's params alone (`heldcol.HELD`), as fetched: a later write of them
+is not read.  On NR-T mergeRamCount: 217 goes, H2 reads setScoutJobData_JEDI:1217 alone, 344 -> 163 asks.
+Measured (x65, the map's 10b479f): q38ii (tree-QP38IIA, against qr136, 72 runs, rc 0): NR-T mergeRamCount alone
+moves (its 217 line, 344 -> 163 asks), as its single run said; no other case says a P38 (ii) line.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

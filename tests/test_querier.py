@@ -9461,6 +9461,7 @@ def test_a_status_rows_single_window_whose_judge_chooses_no_writer_is_read_as_on
                 seen = {}
                 r._writers = lambda subject, value, key: ["readings"]
                 r._handed_other = lambda subject, value, readings: readings
+                r._arms_not_reached = lambda readings: readings
                 r._computed_ways = lambda subject, value, readings: readings
                 r._h2_candidates = lambda subject, readings: []
                 r._writer_logs = lambda subject, readings, cands=None: []
@@ -10364,6 +10365,7 @@ def test_h2_goes_on_from_a_stand_ins_arm_shown_to_write_read_on_its_callers_run(
 
             r._writers, r._h2_candidates = (lambda subject, value, key: ["readings"]), cands
             r._handed_other = lambda subject, value, readings: readings
+            r._arms_not_reached = lambda readings: readings
             r._computed_ways = lambda subject, value, readings: readings
             r._writer_logs = lambda subject, readings, cands=None: ["panda-TaskRefiner.log"]
             r._wrote_at = lambda *a, **k: rerun.Wrote(["readings"], answer.question, ["cands"], env, Verdict(caller, 300, "positive", []))
@@ -12152,6 +12154,61 @@ def test_p83b_a_computed_birth_values_ways_are_read_against_the_held_columns_thr
         f"  Refiner.extract:3, a value made with 3 way(s): the parameter m['gshare'] at utils.py:3 ({off}) off the rows; "
         "left: the constant None.name at utils.py:4 by the call at refiner.py:7; the constant None.name at utils.py:4 "
         "(P83 (b))"]], got
+
+
+def test_p38ii_an_arm_whose_guard_reads_the_other_way_in_the_task_params_is_no_candidate(tmp_path):
+    """P38 (ii) (the investigator's u31 NR-T-53640847-mergeRamCount 2): an H1 writer line a test decides, which reads
+    the other way in the rows file's task params (extractCommon:217 under 216's ``'mergeRamCount' in taskParamMap``,
+    the params holding no such key), is off the rows and goes, said with the test and the fetch; the function's other
+    lines stay, and a reading left with none goes.  Where the params hold the key, nothing is decided."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandajedi" / "refiner.py").write_text(textwrap.dedent("""\
+        class Refiner:
+            def extract(self, m):
+                if 'mergeRamCount' in m:
+                    self.spec.mergeRamCount = m['mergeRamCount']
+                self.spec.other = 1
+        """))
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump
+        from bamboo.querier import rerun as RR
+
+        F, RUN = "pandajedi/refiner.py", "pandajedi/run.py"
+
+        class Reading(N):
+            def model_copy(self, update):
+                return Reading(**{**vars(self), **update})
+
+        def src(kind, name, route, owner="", column=""):
+            return N(kind=kind, name=name, site_owner=owner, column=column, steps=[], route=list(route), changes=[],
+                     after=[], after_stops=[])
+
+        mapdump._FRAGMENT[:] = [N(
+            guard_froms=[N(owner=f"{F}::extract", test_line=3, test="'mergeRamCount' in m", name="m", arms=[4],
+                           sources=[src("parameter", "m", [], f"{F}::extract")])],
+            parameter_froms=[N(owner=f"{F}::extract", parameter="m", stops=[],
+                               sources=[src("rows", "panda:x@9", [f"{RUN}:20"], column="jedi_taskparams.taskparams")])],
+            write_froms=[])]
+        none = {"task_params": {"value": {"nEvents": 1}, "as_of": "2026-11-15 09:47:17"}}
+        held = {"task_params": {"value": {"mergeRamCount": 2000}, "as_of": "2026-11-15 09:47:17"}}
+
+        def arms(data, lines):
+            q = RR.Rerun.__new__(RR.Rerun)
+            q.data, q.mode, said = data, "", []
+            q.say = said.append
+            kept = q._arms_not_reached([Reading(owner=f"{F}::Refiner.extract", lines=lines)])
+            return [[k.lines for k in kept], said]
+
+        print(json.dumps({"none": arms(none, [4, 5]), "held": arms(held, [4, 5]), "alone": arms(none, [4])}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    off = ("  Refiner.extract:4: refiner.py:4 is not reached: \"'mergeRamCount' in m\" at refiner.py:3 reads False in "
+           "the rows file's task_params as fetched at 2026-11-15 09:47:17: no candidate (P38 (ii))")
+    assert got["none"] == [[[5]], [off]], got
+    assert got["held"] == [[[4, 5]], []], got
+    assert got["alone"] == [[], [off]], got
 
 
 def test_another_functions_print_of_the_questions_column_answers_a_statement_only_where_the_map_holds_one_object(tmp_path):
