@@ -62,6 +62,7 @@ from typing import (
     Iterator,
     NamedTuple,
     Optional,
+    Sequence,
     TypeGuard,
     cast,
 )
@@ -71,11 +72,13 @@ from pydantic import BaseModel
 from bamboo.codemap import callfacts, objects, pathcond, values
 from bamboo.codemap.astwalk import derived, walk
 from bamboo.codemap.calls import (
+    HANDS_PART,
     UNSET,
     Calls,
     CallSite,
     Placed,
     Recorded,
+    Route,
     Target,
     Types,
     bare_name,
@@ -176,6 +179,7 @@ from bamboo.codemap.models import (
     ReachNode,
     ReadingStop,
     ReadSiteNode,
+    RouteRuledOut,
     RowFall,
     RowKeySource,
     RowLoop,
@@ -3941,27 +3945,30 @@ def routes_ruling_out(
 ) -> list[list[list[str]]]:
     """For each arm of *func*, given as the lines it writes on, the routes into *func* whose constants rule out every
     one of those lines (:func:`pathcond.ruled_out_by`), each spelled as :attr:`CallReading.chain` spells a route --
-    read as a read site's routes are (:attr:`CallReading.not_run`).  ``getTaskWithID_JEDI``'s ``lockedBy=:newLockedBy``
-    under ``if lockTask:`` runs on no route handing ``lockTask`` the default ``False``.  A route not listed may run
-    the arm: one whose constants decide nothing, and one the routes do not reach (:meth:`Calls.routes`' stops)."""
+    read as a read site's routes are (:attr:`CallReading.not_run`), on through a part of a caller's parameter
+    (:meth:`Calls.routes`' *parts*), and with them each route ruled out at one of its calls, which never enters *func*
+    (:func:`_route_ruled_out`).  ``getTaskWithID_JEDI``'s ``lockedBy=:newLockedBy`` under ``if lockTask:`` runs on no
+    route handing ``lockTask`` the default ``False``.  A route not listed may run the arm: one whose constants decide
+    nothing, and one the routes do not reach (:meth:`Calls.routes`' stops)."""
     found: list[list[list[str]]] = [[] for _ in arms]
-    tested = _flag_parameters(func)
-    if not tested or not arms:
+    if not arms:
         return found
+    tested = _flag_parameters(func)
     statements: dict[int, list[ast.stmt]] = {}
     for node in walk(func):
         if isinstance(node, ast.stmt) and enclosing_function(node) is func:
             statements.setdefault(node.lineno, []).append(node)
     owned = calls.types.method_class(file, func)
     target = Target(file, func, owned[1] if owned else None)
-    routes, _stops = calls.routes(target)
+    routes, _stops = calls.routes(target, parts=True)
     for route in routes:
-        constants = _route_constants(calls, target, route.sites, tested)
-        if not constants:
+        shut = _route_ruled_out(calls, route) >= 0
+        constants = _route_constants(calls, target, route.sites, tested) if tested and not shut else {}
+        if not constants and not shut:
             continue
         for at, lines in enumerate(arms):
             written = [statement for line in lines for statement in statements.get(line, ())]
-            if written and all(pathcond.ruled_out_by(statement, func, constants) for statement in written):
+            if written and (shut or all(pathcond.ruled_out_by(statement, func, constants) for statement in written)):
                 found[at].append(list(route.chain))
     return found
 
@@ -4439,16 +4446,37 @@ def read_side(
             return
         owned = calls.types.method_class(file, func)
         target = Target(file, func, owned[1] if owned else None)
-        found, stops = calls.routes(target)
+        found, stops = calls.routes(target, parts=True)
         if len(found) > watch["most_routes"][1]:  # type: ignore[index]
             watch["most_routes"] = (owner, len(found))
         into = frozenset(f"{site.file}:{site.call.lineno}" for site in calls.callers(target))
         tested = _flag_parameters(func)
         own = route_reading(func, file)
         records: dict[int, list[CallReading]] = {line: [] for line in lines}
-        for route in found:
+        hops = _part_hops(calls, target, found)
+        # Per line, whether each route is out by what lies on the function's side of its first part hop.
+        near: dict[int, list[bool]] = {line: [] for line in lines}
+        for route, hop in zip(found, hops, strict=True):
             constants = _route_constants(calls, target, route.sites, tested)
             stamped = _route_stamped(calls, target, route.sites, tested - constants.keys(), attributes)
+            named = {name: repr(value) for name, value in constants.items()}
+            opened = [f"{site.file}:{site.call.lineno} -- {why}" for site in route.sites if (why := calls.opened(site))]
+            shut = _route_ruled_out(calls, route)
+            if shut >= 0:
+                # The route never enters the function: no statement of it runs there, nothing to read.
+                for line in lines:
+                    records[line].append(
+                        CallReading(
+                            chain=list(route.chain),
+                            constants=named,
+                            stamped=stamped,
+                            not_run=True,
+                            open=opened,
+                            ruled_out_at=_call_at(route.sites[shut]),
+                        )
+                    )
+                    near[line].append(shut < hop)
+                continue
             routing.update(chain=route.chain, into=into, func=func, handed=_route_handed(target, route.sites, calls))
             try:
                 if stamped:
@@ -4466,9 +4494,8 @@ def read_side(
                     here = route_reading(func, file)
             finally:
                 routing.update(chain=None, into=frozenset(), func=None, handed=None)
-            named = {name: repr(value) for name, value in constants.items()}
-            opened = [f"{site.file}:{site.call.lineno} -- {why}" for site in route.sites if (why := calls.opened(site))]
             for line in lines:
+                near[line].append(line not in here)
                 if line not in here:
                     records[line].append(
                         CallReading(chain=list(route.chain), constants=named, stamped=stamped, not_run=True, open=opened)
@@ -4483,10 +4510,13 @@ def read_side(
                         chain=list(route.chain), constants=named, stamped=stamped, as_statement=True, open=opened
                     )
                 records[line].append(read)
+        whole = calls.routes(target)[1]
+        beyond: dict[tuple[str, ...], list[str]] = {}
         for line in lines:
             kept = statements[(owner, line)]
+            counted = _stops_counted(calls, found, hops, near[line], whole, beyond)
             statements[(owner, line)] = kept._replace(
-                call_readings=tuple(records[line]), callers_complete=not stops, callers_stop=tuple(stops)
+                call_readings=tuple(records[line]), callers_complete=not counted, callers_stop=tuple(stops)
             )
 
     def route_reading(func, file: str) -> dict[int, CallReading]:
@@ -9975,37 +10005,123 @@ def _holding(tree: ast.AST, line: int) -> Optional[ast.FunctionDef | ast.AsyncFu
 
 
 def attach_routes(key_froms: Iterable[KeyFrom], calls: Optional[Calls]) -> None:
-    """Fill each KeyFrom's :attr:`~KeyFrom.routes`, :attr:`~KeyFrom.routes_open` and :attr:`~KeyFrom.out_on`: the
-    routes of calls into its function, whether a call by the function's name is placed nowhere, and the routes on
-    which no place its write runs from runs -- each ruled out by the constants the route hands the function's flag
-    parameters, as a read site's route says its statement is not run (``CallReading.not_run``, :func:`sql.at_call`).
-    Without *calls*, nothing is filled."""
+    """Fill each KeyFrom's :attr:`~KeyFrom.routes`, :attr:`~KeyFrom.routes_open`, :attr:`~KeyFrom.out_on` and
+    :attr:`~KeyFrom.ruled_out_on`: the routes of calls into its function (on through a part of a caller's parameter,
+    :meth:`Calls.routes`' *parts*), whether a call by the function's name is placed nowhere, the routes on which no
+    place its write runs from runs -- each ruled out by the constants the route hands the function's flag parameters,
+    as a read site's route says its statement is not run (``CallReading.not_run``, :func:`sql.at_call`), or a route
+    never entering the function --, and those that never do (:func:`_route_ruled_out`).  Without *calls*, nothing is
+    filled."""
     if calls is None:
         return
-    held: dict[int, tuple[ast.AST, list[tuple[list[str], dict[str, object]]], bool]] = {}
+    held: dict[int, _Routed] = {}
     for record in key_froms:
         if record._runs is None:
             continue
         func, places = record._runs
         found = held.get(id(func))
-        if found is None or found[0] is not func:
+        if found is None or found.func is not func:
             owned = calls.types.method_class(record.file, func)
             target = Target(record.file, func, owned[1] if owned else None)
-            routes, stops = calls.routes(target)
+            routes, _stops = calls.routes(target, parts=True)
             tested = _flag_parameters(func)
-            found = held[id(func)] = (
+            found = held[id(func)] = _Routed(
                 func,
-                [(list(route.chain), _route_constants(calls, target, route.sites, tested)) for route in routes],
-                bool(stops),
+                routes,
+                [_route_constants(calls, target, route.sites, tested) for route in routes],
+                [_route_ruled_out(calls, route) for route in routes],
+                _part_hops(calls, target, routes),
+                calls.routes(target)[1],
+                {},
             )
-        _func, constants_by_route, opened = found
-        record.routes = len(constants_by_route)
-        record.routes_open = opened
-        record.out_on = [
-            chain
-            for chain, constants in constants_by_route
-            if constants and places and all(pathcond.ruled_out_by(place, func, constants) for place in places)
+        by_constants = [
+            bool(constants and places and all(pathcond.ruled_out_by(place, func, constants) for place in places))
+            for constants in found.constants
         ]
+        record.routes = len(found.routes)
+        record.routes_open = bool(
+            _stops_counted(
+                calls,
+                found.routes,
+                found.hops,
+                [ruled or 0 <= shut < hop for ruled, shut, hop in zip(by_constants, found.shut, found.hops, strict=True)],
+                found.whole,
+                found.beyond,
+            )
+        )
+        record.out_on = [
+            list(route.chain) for route, ruled, shut in zip(found.routes, by_constants, found.shut, strict=True)
+            if ruled or shut >= 0
+        ]
+        record.ruled_out_on = [
+            RouteRuledOut(chain=list(route.chain), at=_call_at(route.sites[shut]))
+            for route, shut in zip(found.routes, found.shut, strict=True)
+            if shut >= 0
+        ]
+
+
+class _Routed(NamedTuple):
+    """:func:`attach_routes`' reading of one function's routes, for every KeyFrom of it: the routes (with *parts*),
+    each one's constants, the index of the call it is ruled out at (-1 where none) and of its first part hop (-1 where
+    none) (:func:`_route_ruled_out`, :func:`_part_hops`), the stops of the routes without parts, and the stops beyond
+    each part hop as :func:`_stops_counted` reads them."""
+
+    func: ast.AST
+    routes: list[Route]
+    constants: list[dict[str, object]]
+    shut: list[int]
+    hops: list[int]
+    whole: list[str]
+    beyond: dict[tuple[str, ...], list[str]]
+
+
+def _part_hops(calls: Calls, target: Target, routes: Sequence[Route]) -> list[int]:
+    """For each of *routes* into *target*, the index of its first call handing its callee only a part of one of its own
+    function's parameters (:data:`~bamboo.codemap.calls.HANDS_PART`), the route going on past it; -1 where every call
+    it goes on past hands one whole."""
+    found = []
+    for route in routes:
+        into, hop = target, -1
+        for index, site in enumerate(route.sites[:-1]):
+            if calls.hands_on(site, into, parts=True) == HANDS_PART:
+                hop = index
+                break
+            owned = calls.types.method_class(site.file, site.func)
+            into = Target(site.file, site.func, owned[1] if owned else None)
+        found.append(hop)
+    return found
+
+
+def _stops_counted(
+    calls: Calls,
+    routes: Sequence[Route],
+    hops: Sequence[int],
+    near: Sequence[bool],
+    whole: Sequence[str],
+    beyond: dict[tuple[str, ...], list[str]],
+) -> list[str]:
+    """The stops of *routes* (:meth:`Calls.routes` with *parts*) that may hide a way the function runs on: those of its
+    routes without parts, *whole*, the target's own and its whole forwarders'; and those beyond a part hop (*hops*)
+    where a route through that call may run -- one not out by what lies on the function's side of the hop (*near*: its
+    constants, a call before the hop ruled out).  Constants never cross a part (:meth:`Calls.route_constant`), so where
+    every route through the hop is out on this side, so is every route a caller not placed beyond it would make.
+    *beyond* holds each hop's stops, read once (keyed by the chain up to the hop)."""
+    stops = list(whole)
+    every: dict[tuple[str, ...], tuple[CallSite, int, bool]] = {}
+    for route, hop, out in zip(routes, hops, near, strict=True):
+        if hop < 0:
+            continue
+        key = tuple(route.chain[: hop + 1])
+        site, _hop, all_out = every.get(key, (route.sites[hop], hop, True))
+        every[key] = (site, hop, all_out and out)
+    for key, (site, hop, all_out) in every.items():
+        if all_out:
+            continue
+        if key not in beyond:
+            owned = calls.types.method_class(site.file, site.func)
+            beyond[key] = calls.routes(Target(site.file, site.func, owned[1] if owned else None), hop + 1, parts=True)[1]
+        stops.extend(one for one in beyond[key] if one not in stops)
+    return stops
 
 
 def _object_writes(key_froms: list[KeyFrom], junctions: list[JunctionNode]) -> None:
@@ -10543,6 +10659,31 @@ def _function_tested(func: ast.AST) -> list[str]:
         except AttributeError:
             pass
     return held
+
+
+def _route_ruled_out(calls: Calls, route: Route) -> int:
+    """The index in *route* (the call into its function first) of its first call its own function never makes on the
+    constants the calls after it hand -- an ``if`` holding it, an ``if`` before it that leaves
+    (:func:`pathcond.ruled_out_by`), each function's parameters read as a route's are (:func:`_route_constants`):
+    TaskBuffer.storeJobs' 455 under ``if not bulk_job_insert:`` on JobGenerator 845's route, which hands ``True``.  The
+    route never runs.  -1 where none is."""
+    for index, site in enumerate(route.sites[:-1]):
+        func = site.func
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        tested = set(_function_tested(func))
+        if not tested:
+            continue
+        owned = calls.types.method_class(site.file, func)
+        constants = _route_constants(calls, Target(site.file, func, owned[1] if owned else None), route.sites[index + 1 :], tested)
+        if constants and pathcond.ruled_out_by(_statement_of(site.call), func, constants):
+            return index
+    return -1
+
+
+def _call_at(site: CallSite) -> str:
+    """``file:line`` of the call *site*, as a route's chain spells it."""
+    return f"{site.file}:{site.call.lineno}"
 
 
 def _ruled_out_on(reading: _Reading, call: ast.Call, entered: Target, route: tuple[CallSite, ...]) -> bool:

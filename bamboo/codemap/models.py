@@ -1635,8 +1635,9 @@ class Branch(BaseModel):
             ":attr:`CallReading.chain` spells one (the call into the owner first): the arm never runs on them "
             "(:func:`bamboo.codemap.panda.recognizers.sqlwrite.routes_ruling_out`, as :attr:`CallReading.not_run` "
             "says it of a read site).  ``getTaskWithID_JEDI``'s ``lockedBy`` arm under ``if lockTask:`` is not run "
-            "on the routes handing ``lockTask`` the default ``False``.  A route not listed may run it: one whose "
-            "constants decide nothing, one the routes do not reach.  Sorted."
+            "on the routes handing ``lockTask`` the default ``False``.  A route ruled out at one of its calls "
+            "(:attr:`CallReading.ruled_out_at`), which never enters the owner, is here too.  A route not listed may "
+            "run it: one whose constants decide nothing, one the routes do not reach.  Sorted."
         ),
     )
     count_prints: list[CountPrint] = Field(
@@ -3145,6 +3146,16 @@ class CallReading(BaseModel):
         ),
     )
     not_run: bool = Field(default=False, description="The route's constants rule the statement out: it never runs on this route.")
+    ruled_out_at: str = Field(
+        default="",
+        description=(
+            "``file:line`` of the first call of *chain* its own function never makes on this route: the constants the "
+            "calls after it hand rule it out there (an ``if`` holding it, an ``if`` before it that leaves) -- "
+            "``TaskBuffer.storeJobs``' 455 under ``if not bulk_job_insert:``, ``JobGenerator`` 845 handing ``True``.  "
+            "The route never runs at all; *not_run* is set and the reading carries no fields.  Empty where every call "
+            "of the route may run."
+        ),
+    )
     open: list[str] = Field(
         default_factory=list,
         description=(
@@ -3178,13 +3189,14 @@ class CallReading(BaseModel):
         description=(
             "For each term picking the statement's rows by a parameter of its function (or its item, or an element "
             "of it), what the route's last call hands for it -- a reader holding an object filled from these rows "
-            "by a way through that call takes the key from here.  Empty for a statement with no such term."
+            "by a way through that call takes the key from here.  Empty for a statement with no such term, and on a "
+            "route the statement never runs on (*not_run*)."
         ),
     )
 
 
 #: :class:`CallReading`'s fields that say which route, not what it reads.
-CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "as_statement", "open", "keys"})
+CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "ruled_out_at", "as_statement", "open", "keys"})
 
 #: :attr:`ReadSiteNode.result`: rows of the statement's tables, values computed from them, or the one and the other.
 RESULT_ROWS = "rows"
@@ -3613,16 +3625,21 @@ class ReadSiteNode(BaseNode):
     callers_complete: bool = Field(
         default=False,
         description=(
-            "Every call spelled with the name of the statement's function, and "
-            "of each forwarder a route passes through, is placed -- so "
-            "``call_readings`` is every way the statement is run from the "
-            "corpus.  A call placed open is in the list, its route marked "
-            "(:attr:`CallReading.open`).  ``False`` can be "
+            "Every way the statement may run is in ``call_readings``: every "
+            "call spelled with the name of the statement's function, and of "
+            "each forwarder a route passes through, is placed -- but beyond a "
+            "call handing only a part of a parameter (``Calls.routes``' "
+            "*parts*) where every route through that call is not run by what "
+            "lies on the function's side of it (its constants, a call before "
+            "it ruled out): no constant crosses a part, so a route a call not "
+            "placed beyond it would make is not run either.  *callers_stop* "
+            "lists those calls too.  A call placed open is in the list, its "
+            "route marked (:attr:`CallReading.open`).  ``False`` can be "
             "said of a complete list, a call by the same name to another "
-            "function counting against it; ``True`` is never said of an "
-            "incomplete one.  The corpus is the one the map reads: a test "
-            "module is not read, so a call from one neither makes a route "
-            "nor counts against the list."
+            "function counting against it; ``True`` is never said of a list "
+            "missing a way the statement may run.  The corpus is the one the "
+            "map reads: a test module is not read, so a call from one neither "
+            "makes a route nor counts against the list."
         ),
     )
     callers_stop: list[str] = Field(
@@ -5295,6 +5312,20 @@ class KeptHop(BaseModel):
     _down: Optional[tuple] = PrivateAttr(default=None)
 
 
+class RouteRuledOut(BaseModel):
+    """A route of calls into a function that never runs (:attr:`KeyFrom.ruled_out_on`, as
+    :attr:`CallReading.ruled_out_at` says it of a read)."""
+
+    chain: list[str] = Field(..., description="``file:line`` of each call of the route, the call into the function first.")
+    at: str = Field(
+        ...,
+        description=(
+            "``file:line`` of the first call of *chain* its own function never makes on the constants the calls after "
+            "it hand (an ``if`` holding it, an ``if`` before it that leaves)."
+        ),
+    )
+
+
 class KeyFrom(BaseModel):
     """Where one row-naming term of a statement was filled from: the rows it lands on, and who named them.
 
@@ -5559,8 +5590,12 @@ class KeyFrom(BaseModel):
     routes_open: bool = Field(
         default=False,
         description=(
-            "Whether a route may be missing from *routes*: a call by the function's name placed nowhere, or the "
-            "function reached from outside the corpus (``Calls.missed``)."
+            "Whether a route the write may run on may be missing from *routes*: a call by the function's name, or "
+            "by a forwarder's, placed nowhere, or the function reached from outside the corpus (``Calls.missed``) -- "
+            "beyond a call handing only a part of a parameter (``Calls.routes``' *parts*), only where a route "
+            "through that call is not in *out_on* by what lies on the function's side of it (the constants it "
+            "hands, a call before it ruled out): no constant crosses a part, so every route a call not placed "
+            "beyond it would make is out too."
         ),
     )
     out_on: list[list[str]] = Field(
@@ -5571,7 +5606,17 @@ class KeyFrom(BaseModel):
             "flush's call, an object's uses) is ruled out by the constants the route hands the function's flag "
             "parameters -- an ``if`` holding it, an ``if`` before it that leaves.  A flag the function binds again "
             "rules nothing out.  All of *routes* with *routes_open* false: no placed caller runs it (``retryJob``'s "
-            "old-row ``UPDATE`` under ``if not getNewPandaID``, every caller handing ``True``)."
+            "old-row ``UPDATE`` under ``if not getNewPandaID``, every caller handing ``True``).  A route ruled out at "
+            "one of its calls (*ruled_out_on*) is here too: the function is never entered on it."
+        ),
+    )
+    ruled_out_on: list["RouteRuledOut"] = Field(
+        default_factory=list,
+        description=(
+            "Of *routes*, those ruled out at one of their own calls (:class:`RouteRuledOut`): a call of the route its "
+            "function never makes on the constants the calls after it hand, so the route never runs -- "
+            "``insertNewJob``'s write by ``TaskBuffer.storeJobs`` 455 from ``JobGenerator`` 845, which hands "
+            "``bulk_job_insert=True`` to 455's ``if not bulk_job_insert:``.  Each is in *out_on* as well."
         ),
     )
     #: The binds to read *sources* from, ``(func, file, [sql.Bind])``; the step after the reach record reads them.

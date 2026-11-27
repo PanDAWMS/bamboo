@@ -7512,3 +7512,1027 @@ def test_an_item_taken_inside_and_returned_by_a_route_over_two_tables_is_their_a
         ["JobSpec.jobStatus"],
         [],
     )
+
+
+#: P87's shape, pin s: TaskBuffer.storeJobs whole (206-558) -- insertNewJob at 455 under ``if not bulk_job_insert:``,
+#: bulk_insert_new_jobs at 510 under ``if bulk_job_insert:`` --, the proxy from ``self.proxyPool.get()`` (DBProxyPool,
+#: OraDBProxy's DBProxy over JobComplexModule as there), JobGenerator's submit (829-863, the call at 845 handing
+#: ``bulk_job_insert=True``) and job_api.submit's call (742, no flag handed).  bulk_insert_new_jobs is pin s's
+#: 3670-3697, ending at its call into insertNewJob; insertNewJob keeps its parameters and the job's statement run under
+#: ``if no_late_bulk_exec:`` or stored under ``elif extracted_sqls is not None:`` (3198-3202), and reads a row as
+#: 3168 does.
+_P87_BUFFER = """\
+import re
+import traceback
+from typing import Any
+
+from pandaserver.taskbuffer.DBProxyPool import DBProxyPool
+from pandaserver.taskbuffer.JobSpec import JobSpec
+
+
+class TaskBuffer:
+    proxyPool: DBProxyPool
+
+    # store Jobs into DB
+    def storeJobs(
+        self,
+        jobs: list[JobSpec],
+        user: str | None,
+        joinThr: bool = False,
+        fqans: list[str] = [],
+        hostname: str = "",
+        checkSpecialHandling: bool = True,
+        toPending: bool = False,
+        oldPandaIDs: list[list[int]] | None = None,
+        relationType: str | None = None,
+        userVO: str = "atlas",
+        esJobsetMap: dict[Any, Any] | None = None,
+        getEsJobsetMap: bool = False,
+        unprocessedMap: dict[Any, Any] | None = None,
+        bulk_job_insert: bool = False,
+        trust_user: bool = False,
+    ) -> Any:
+        try:
+            tmpLog = LogWrapper(_logger, f"storeJobs <{CoreUtils.clean_user_id(user)} nJobs={len(jobs)}>")
+            tmpLog.debug(f"start toPending={toPending}")
+            # check quota for priority calculation
+            weight = 0.0
+            userJobID = -1
+            userJobsetID: int | None = -1
+            userStatus = True
+            priorityOffset = 0
+            userCountry = None
+            siteMapper = self.get_site_mapper()
+
+            # check ban user
+            if not trust_user and len(jobs) > 0:
+                # get DB proxy
+                with self.proxyPool.get() as proxy:
+                    # check user status
+                    tmpStatus = proxy.checkBanUser(user, jobs[0].prodSourceLabel)
+                # return if DN is blocked
+                if not tmpStatus:
+                    tmpLog.debug(f"end 1 since DN {user} is blocked")
+                    if getEsJobsetMap:
+                        return [], None, unprocessedMap
+                    return []
+
+            tmpLog.debug("checked ban user")
+            # set parameters for user jobs
+            if (
+                len(jobs) > 0
+                and (jobs[0].prodSourceLabel in JobUtils.analy_sources + JobUtils.list_ptest_prod_sources)
+                and (not jobs[0].processingType in ["merge", "unmerge"])
+            ):
+                # get DB proxy
+                with self.proxyPool.get() as proxy:
+                    # get JobID and status
+                    userJobID, userJobsetID, userStatus = proxy.getUserParameter(
+                        user,
+                        jobs[0].jobDefinitionID,  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                        jobs[0].jobsetID,
+                    )
+
+                # extract country group
+                for tmpFQAN in fqans:
+                    match = re.search("^/atlas/([^/]+)/", tmpFQAN)
+                    if match is not None:
+                        tmpCountry = match.group(1)
+                        # use country code or usatlas
+                        if len(tmpCountry) == 2:
+                            userCountry = tmpCountry
+                            break
+                        # usatlas
+                        if tmpCountry in ["usatlas"]:
+                            userCountry = "us"
+                            break
+            tmpLog.debug("set user job parameters")
+
+            # return if DN is blocked
+            if not userStatus:
+                tmpLog.debug(f"end 2 since {user} DN is blocked")
+                if getEsJobsetMap:
+                    return [], None, unprocessedMap
+                return []
+            # extract VO
+            for tmpFQAN in fqans:
+                match = re.search("^/([^/]+)/", tmpFQAN)
+                if match is not None:
+                    userVO = match.group(1)
+                    break
+
+            # get number of jobs currently in PandaDB
+            serNum = 0
+            userDefinedWG = False
+            validWorkingGroup = False
+            usingBuild = False
+            withProdRole = False
+            workingGroup = None
+            prio_reduction = True
+            if len(jobs) > 0 and (jobs[0].prodSourceLabel in JobUtils.analy_sources) and (not jobs[0].processingType in ["merge", "unmerge"]):
+                # extract user's working group from FQANs
+                userWorkingGroupList = []
+                for tmpFQAN in fqans:
+                    match = re.search("/([^/]+)/Role=production", tmpFQAN)
+                    if match is not None:
+                        userWorkingGroupList.append(match.group(1))
+                # check workingGroup
+                if jobs[0].workingGroup not in ["", None, "NULL"]:
+                    userDefinedWG = True
+                    # check with FQANs
+                    if jobs[0].workingGroup in userWorkingGroupList:
+                        validWorkingGroup = True
+                # using build for analysis
+                if jobs[0].prodSourceLabel == "panda":
+                    usingBuild = True
+                # get priority parameters for user
+                (
+                    withProdRole,
+                    workingGroup,
+                    priorityOffset,
+                    serNum,
+                    weight,
+                    prio_reduction,
+                ) = self.getPrioParameters(jobs, user, fqans, userDefinedWG, validWorkingGroup)
+                tmpLog.debug(f"workingGroup={jobs[0].workingGroup} serNum={serNum} weight={weight} pOffset={priorityOffset} reduction={prio_reduction}")
+            tmpLog.debug("got prio parameters")
+            # get DB proxy
+            with self.proxyPool.get() as proxy:
+                tmpLog.debug("got proxy")
+                # get total number of files
+                totalNumFiles = 0
+                for job in jobs:
+                    totalNumFiles += len(job.Files)
+                # bulk fetch PandaIDs
+                new_panda_ids = proxy.bulk_fetch_panda_ids(len(jobs))
+                tmpLog.debug("got PandaIDs")
+                # bulk fetch fileIDs
+                fileIDPool = []
+                if totalNumFiles > 0:
+                    fileIDPool = sorted(proxy.bulkFetchFileIDsPanda(totalNumFiles))
+                # loop over all jobs
+                ret = []
+                newJobs = []
+                if esJobsetMap is None:
+                    esJobsetMap = {}
+                try:
+                    tmpLog.debug(f"jediTaskID={jobs[0].jediTaskID} len(esJobsetMap)={len(esJobsetMap)} nJobs={len(jobs)}")
+                except Exception:
+                    pass
+                job_ret_list = []
+                params_for_bulk_insert = []
+                special_handling_list = []
+                num_original_event_service_jobs = 0
+                for idxJob, job in enumerate(jobs):
+                    # set PandaID
+                    job.PandaID = new_panda_ids[idxJob]
+                    # set JobID. keep original JobID when retry
+                    if (
+                        userJobID != -1
+                        and job.prodSourceLabel in JobUtils.analy_sources
+                        and (job.attemptNr in [0, "0", "NULL"] or (job.jobExecutionID not in [0, "0", "NULL"]) or job.lockedby == "jedi")
+                        and (not jobs[0].processingType in ["merge", "unmerge"])
+                    ):
+                        job.jobDefinitionID = userJobID
+                    # set jobsetID
+                    if job.prodSourceLabel in JobUtils.analy_sources + JobUtils.list_ptest_prod_sources:
+                        job.jobsetID = userJobsetID
+                    # set relocation flag
+                    if job.computingSite != "NULL" and job.relocationFlag != 2:
+                        job.relocationFlag = 1
+                    # protection agains empty jobParameters
+                    if job.jobParameters in ["", None, "NULL"]:
+                        job.jobParameters = " "
+                    # set country group and nJobs (=taskID)
+                    if job.prodSourceLabel in JobUtils.analy_sources:
+                        if job.lockedby != "jedi":
+                            job.countryGroup = userCountry
+                        # set workingGroup
+                        if not validWorkingGroup:
+                            if withProdRole:
+                                # set country group if submitted with production role
+                                job.workingGroup = workingGroup
+                            else:
+                                if userDefinedWG:
+                                    # reset invalid working group
+                                    job.workingGroup = None
+                        # set nJobs (=taskID)
+                        if usingBuild:
+                            tmpNumBuild = 1
+                            tmpNunRun = len(jobs) - 1
+                        else:
+                            tmpNumBuild = 0
+                            tmpNunRun = len(jobs)
+                        # encode
+                        job.taskID = tmpNumBuild + (tmpNunRun << 1)
+                    # set hostname
+                    if hostname != "":
+                        job.creationHost = hostname
+
+                    # process and set the job_label
+                    if not job.job_label or job.job_label not in (
+                        JobUtils.PROD_PS,
+                        JobUtils.ANALY_PS,
+                    ):
+                        tmpSiteSpec = siteMapper.getSite(job.computingSite)
+                        queue_type = tmpSiteSpec.type
+                        if queue_type == "analysis":
+                            job.job_label = JobUtils.ANALY_PS
+                        elif queue_type == "production":
+                            job.job_label = JobUtils.PROD_PS
+                        elif queue_type == "unified":
+                            if job.prodSourceLabel in JobUtils.analy_sources:
+                                job.job_label = JobUtils.ANALY_PS
+                            else:
+                                # set production as default if not specified and neutral prodsourcelabel
+                                job.job_label = JobUtils.PROD_PS
+                        else:  # e.g. type = special
+                            job.job_label = JobUtils.PROD_PS
+
+                    # extract file info, change specialHandling for event service
+                    origSH = job.specialHandling
+                    (
+                        eventServiceInfo,
+                        job.specialHandling,
+                        esIndex,
+                    ) = EventServiceUtils.decodeFileInfo(job.specialHandling)
+                    origEsJob = False
+                    if eventServiceInfo != {}:
+                        # set jobsetID
+                        if esIndex in esJobsetMap:
+                            job.jobsetID = esJobsetMap[esIndex]
+                        else:
+                            origEsJob = True
+                            num_original_event_service_jobs += 1
+                            esJobsetMap[esIndex] = None
+                        # sort files since file order is important for positional event number
+                        job.sortFiles()
+                    if oldPandaIDs is not None and len(oldPandaIDs) > idxJob:
+                        jobOldPandaIDs = oldPandaIDs[idxJob]
+                    else:
+                        jobOldPandaIDs = None
+                    # check events for jumbo jobs
+                    isOK = True
+                    if EventServiceUtils.isJumboJob(job):
+                        hasReadyEvents = proxy.hasReadyEvents(job.jediTaskID)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                        if hasReadyEvents is False:
+                            isOK = False
+                    # insert job to DB
+                    if not isOK:
+                        # skip since there is no ready event
+                        job.PandaID = None
+                    if not bulk_job_insert:
+                        tmp_ret_i = proxy.insertNewJob(
+                            job,
+                            user,
+                            serNum,
+                            weight,
+                            priorityOffset,
+                            userVO,
+                            toPending,
+                            origEsJob,
+                            eventServiceInfo,
+                            oldPandaIDs=jobOldPandaIDs,
+                            relationType=relationType,
+                            fileIDPool=fileIDPool,
+                            origSpecialHandling=origSH,
+                            unprocessedMap=unprocessedMap,
+                            prio_reduction=prio_reduction,
+                        )
+                        if unprocessedMap is not None:
+                            tmp_ret_i, unprocessedMap = tmp_ret_i
+                    else:
+                        # keep parameters for late bulk execution
+                        params_for_bulk_insert.append(
+                            [
+                                [job, user, serNum, weight, priorityOffset, userVO, toPending],
+                                {
+                                    "origEsJob": origEsJob,
+                                    "eventServiceInfo": eventServiceInfo,
+                                    "oldPandaIDs": jobOldPandaIDs,
+                                    "relationType": relationType,
+                                    "fileIDPool": fileIDPool,
+                                    "origSpecialHandling": origSH,
+                                    "unprocessedMap": unprocessedMap,
+                                    "prio_reduction": prio_reduction,
+                                },
+                                {"esIndex": esIndex},
+                            ]
+                        )
+                        special_handling_list.append(origSH)
+                        tmp_ret_i = True
+                    if tmp_ret_i and origEsJob and not bulk_job_insert:
+                        # mapping of jobsetID for event service
+                        esJobsetMap[esIndex] = job.jobsetID
+                    job_ret_list.append([job, tmp_ret_i])
+                    serNum += 1
+                    try:
+                        fileIDPool = fileIDPool[len(job.Files) :]
+                    except Exception:
+                        fileIDPool = []
+                # bulk insert
+                if bulk_job_insert:
+                    # get jobset IDs for event service jobs
+                    if num_original_event_service_jobs > 0:
+                        new_jobset_ids = proxy.bulk_fetch_panda_ids(num_original_event_service_jobs)
+                    else:
+                        new_jobset_ids = []
+                    tmp_ret, job_ret_list, es_jobset_map = proxy.bulk_insert_new_jobs(
+                        jobs[0].jediTaskID,  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                        params_for_bulk_insert,
+                        new_jobset_ids,
+                        special_handling_list,
+                    )
+                    if not tmp_ret:
+                        raise RuntimeError("bulk job insert failed")
+                    # update esJobsetMap
+                    esJobsetMap.update(es_jobset_map)
+
+                # check returns
+                for job, tmp_ret_i in job_ret_list:
+                    if not tmp_ret_i:
+                        # reset if failed
+                        job.PandaID = None
+                    else:
+                        # append
+                        newJobs.append(job)
+                    if job.prodSourceLabel in JobUtils.analy_sources + JobUtils.list_ptest_prod_sources:
+                        ret.append((job.PandaID, job.jobDefinitionID, {"jobsetID": job.jobsetID}))
+                    else:
+                        ret.append((job.PandaID, job.jobDefinitionID, job.jobName))
+            # set up dataset
+            if not toPending:
+                if joinThr:
+                    thr = Setupper(
+                        self,
+                        newJobs,
+                    )
+                    thr.start()
+                    thr.join()
+                else:
+                    # cannot use 'thr =' because it may trigger garbage collector
+                    Setupper(
+                        self,
+                        newJobs,
+                    ).start()
+            # return jobIDs
+            tmpLog.debug("end successfully")
+            if getEsJobsetMap:
+                return ret, esJobsetMap, unprocessedMap
+            return ret
+        except Exception as e:
+            tmpLog.error(f"{str(e)} {traceback.format_exc()}")
+            errStr = "ERROR: ServerError with storeJobs"
+            if getEsJobsetMap:
+                return errStr, None, unprocessedMap
+            return errStr
+"""
+
+_P87_POOL = """\
+from collections.abc import Generator
+from contextlib import contextmanager
+
+from pandaserver.taskbuffer import OraDBProxy as DBProxy
+
+
+class DBProxyPool:
+    @contextmanager
+    def get(self) -> Generator["DBProxy.DBProxy", None, None]:
+        proxy = self.getProxy()
+        try:
+            yield proxy
+        finally:
+            self.putProxy(proxy)
+"""
+
+_P87_PROXY = """\
+from pandaserver.taskbuffer.db_proxy_mods import job_complex_module
+
+
+class DBProxy(job_complex_module.JobComplexModule):
+    pass
+"""
+
+_P87_JOBS = """\
+from typing import Any
+
+from pandaserver.taskbuffer.JobSpec import JobSpec
+
+
+class JobComplexModule:
+    def insertNewJob(
+        self,
+        job: JobSpec,
+        user: str | None,
+        serNum: int | None,
+        weight: float = 0.0,
+        priorityOffset: int = 0,
+        userVO: str | None = None,
+        toPending: bool = False,
+        origEsJob: bool = False,
+        eventServiceInfo: dict[str, Any] | None = None,
+        oldPandaIDs: list[int] | None = None,
+        relationType: str | None = None,
+        fileIDPool: list[int] = [],
+        origSpecialHandling: str | None = None,
+        unprocessedMap: dict[str, Any] | None = None,
+        prio_reduction: bool = True,
+        no_late_bulk_exec: bool = True,
+        extracted_sqls: dict[str, Any] | None = None,
+        new_jobset_id: int | None = None,
+    ) -> Any:
+        comment = " /* DBProxy.insertNewJob */"
+        originPandaID = None
+        if oldPandaIDs is not None and len(oldPandaIDs) > 0:
+            varMap = {":jediTaskID": job.jediTaskID, ":pandaID": oldPandaIDs[0]}
+            sqlOrigin = "SELECT originPandaID FROM ATLAS_PANDA.JEDI_Job_Retry_History WHERE jediTaskID=:jediTaskID AND newPandaID=:pandaID "
+            self.cur.execute(sqlOrigin + comment, varMap)  # READ ORIGIN
+            resOrigin = self.cur.fetchone()
+            if resOrigin is not None:
+                (originPandaID,) = resOrigin
+        sql1 = "UPDATE ATLAS_PANDA.jobsDefined4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID "
+        varMap = {":PandaID": job.PandaID, ":jobStatus": "defined"}
+        # insert job
+        if no_late_bulk_exec:
+            self.cur.execute(sql1 + comment, varMap)  # RUN JOB
+        elif extracted_sqls is not None:
+            extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [varMap]}  # STORE JOB
+        return True
+
+    def bulk_insert_new_jobs(
+        self, jedi_task_id: int, arg_list: list[Any], new_jobset_id_list: list[Any], special_handling_list: list[Any]
+    ) -> tuple[bool, Any, Any]:
+        comment = " /* DBProxy.bulk_insert_new_jobs */"
+        tmp_log = self.create_tagged_logger(comment, f"jediTaskID={jedi_task_id}")
+        try:
+            start_time = naive_utcnow()
+            tmp_log.debug("start")
+            sql_key_list = ["job", "event", "file", "dynamic", "t_task", "meta", "jobparams", "retry_history", "state_change", "jedi_input"]
+            self.conn.begin()
+            return_list = []
+            extracted_sqls: dict[str, Any] = {}
+            es_jobset_map = {}
+            for args, kwargs, extra_params in arg_list:
+                tmp_extracted_sqls: dict[str, Any] = {}
+                new_kwargs = {
+                    "no_late_bulk_exec": False,
+                    "extracted_sqls": tmp_extracted_sqls,
+                }
+                if kwargs.get("origEsJob"):
+                    new_kwargs["new_jobset_id"] = new_jobset_id_list.pop(0)
+                    if extra_params["esIndex"]:
+                        es_jobset_map[extra_params["esIndex"]] = new_kwargs["new_jobset_id"]
+                elif kwargs.get("eventServiceInfo"):
+                    if extra_params["esIndex"] in es_jobset_map:
+                        new_kwargs["new_jobset_id"] = es_jobset_map[extra_params["esIndex"]]
+                kwargs.update(new_kwargs)
+                ret = self.insertNewJob(*args, **kwargs)
+
+                return_list.append(ret)
+            return True, return_list, es_jobset_map
+        except Exception:
+            return False, None, None
+"""
+
+_P87_GENERATOR = """\
+from typing import Any
+
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class JobGeneratorThread:
+    taskBufferIF: TaskBuffer
+
+    def runImpl(self):
+        taskSpec, inputChunk, pandaJobs, oldPandaIDs, readyToSubmitJob, tmpLog = self.prepared()
+        if readyToSubmitJob:
+            # type of relation
+            if inputChunk.isMerging:
+                relationType = "merge"
+            else:
+                relationType = "retry"
+            # submit
+            fqans = taskSpec.makeFQANs()
+            tmpLog.info(f"submit njobs={len(pandaJobs)} jobs with FQAN={','.join(str(fqan) for fqan in fqans)}")
+            tmpLog.debug(main_stop_watch.get_elapsed_time(f"{len(pandaJobs)} job submission"))
+            iJobs = 0
+            nJobsInBunch = 500
+            resSubmit = []
+            esJobsetMap: dict[str, Any] = {}
+            unprocessedMap: dict[str, Any] = {}
+            while iJobs < len(pandaJobs):
+                tmpResSubmit, esJobsetMap, unprocessedMap = self.taskBufferIF.storeJobs(
+                    pandaJobs[iJobs : iJobs + nJobsInBunch],
+                    taskSpec.userName,
+                    fqans=fqans,
+                    toPending=True,
+                    oldPandaIDs=oldPandaIDs[iJobs : iJobs + nJobsInBunch],
+                    relationType=relationType,
+                    esJobsetMap=esJobsetMap,
+                    getEsJobsetMap=True,
+                    unprocessedMap=unprocessedMap,
+                    bulk_job_insert=True,
+                    trust_user=True,
+                )
+                if isinstance(tmpResSubmit, str):
+                    tmpLog.error(f"failed to store jobs with {tmpResSubmit}")
+                    break
+                resSubmit += tmpResSubmit
+                self.taskBufferIF.lockTask_JEDI(taskSpec.jediTaskID, self.pid)  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                iJobs += nJobsInBunch
+"""
+
+_P87_API = """\
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+global_task_buffer: TaskBuffer = None  # type: ignore[assignment]
+
+
+def submit(req, jobs):
+    user = get_dn(req)
+    fqans = get_fqan(req)
+    host = req.get_remote_host()
+    job_specs = JobUtils.load_jobs_json(jobs)
+    user_vo = "atlas"
+    # store jobs
+    ret = global_task_buffer.storeJobs(job_specs, user, fqans=fqans, hostname=host, userVO=user_vo)
+    return ret
+"""
+
+
+def _p87(tmp_path):
+    """:data:`_P87_BUFFER` and the rest through :func:`sqlwrite.attach_routes` and the read side: insertNewJob's
+    KeyFroms by their line, its read statement, and ``at(source, text)``, the ``file:line`` of *text* in a fixture."""
+    from bamboo.codemap.panda.recognizers.progress import spec_attributes
+
+    files = {
+        "pandaserver/taskbuffer/JobSpec.py": _SPECS,
+        "pandaserver/taskbuffer/TaskBuffer.py": _P87_BUFFER,
+        "pandaserver/taskbuffer/DBProxyPool.py": _P87_POOL,
+        "pandaserver/taskbuffer/OraDBProxy.py": _P87_PROXY,
+        "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": _P87_JOBS,
+        "pandajedi/jediorder/JobGenerator.py": _P87_GENERATOR,
+        "pandaserver/api/v1/job_api.py": _P87_API,
+    }
+    modules, calls, record = _keyed_corpus(tmp_path, files)
+    attributor = attribution.SpecAttributor(spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sqlwrite.attach_key_sources([], junctions, calls, record, key_froms=froms, read_sites=[])
+        sqlwrite.attach_routes(froms, calls)
+        side = sqlwrite.read_side(modules, attributor, calls)
+    (read,) = side.statements.values()
+    rels = {text: rel for rel, text in files.items()}
+
+    def at(source: str, text: str) -> str:
+        return f"{rels[source]}:{_x_line(source, text)}"
+
+    return {one.statement: one for one in froms}, read, at
+
+
+def _p87_routes(at):
+    """P87's four routes into insertNewJob: storeJobs' call at 455 on JobGenerator's and on job_api's, and
+    bulk_insert_new_jobs' at 3697 on storeJobs' 510 on each."""
+    direct = at(_P87_BUFFER, "tmp_ret_i = proxy.insertNewJob(")
+    bulk = [at(_P87_JOBS, "ret = self.insertNewJob(*args, **kwargs)"), at(_P87_BUFFER, "= proxy.bulk_insert_new_jobs(")]
+    generator = at(_P87_GENERATOR, "= self.taskBufferIF.storeJobs(")
+    api = at(_P87_API, "ret = global_task_buffer.storeJobs(")
+    return [direct, generator], [direct, api], [*bulk, generator], [*bulk, api]
+
+
+def test_a_route_whose_call_its_own_function_never_makes_is_out_and_says_where(tmp_path):
+    """P87 (B1): storeJobs calls insertNewJob at 455 under ``if not bulk_job_insert:``, and JobGenerator's 845 hands
+    ``bulk_job_insert=True`` -- that route never enters insertNewJob, whatever insertNewJob's own tests read; job_api's
+    742 hands no flag, so 455 runs on it and 510, under ``if bulk_job_insert:``, does not.  Each write is out on both
+    such routes and says the call each is ruled out at (``ruled_out_on``).  The run under ``if no_late_bulk_exec:`` is
+    out too on the bulk route, which hands it ``False`` (3697), and the stored one on 455's job_api route, which
+    leaves it ``True``: those routes enter the function."""
+    froms, _read, at = _p87(tmp_path)
+    generator_direct, api_direct, generator_bulk, api_bulk = _p87_routes(at)
+    run, stored = froms[_x_line(_P87_JOBS, "# RUN JOB")], froms[_x_line(_P87_JOBS, "# STORE JOB")]
+    ruled_out = [
+        (generator_direct, at(_P87_BUFFER, "tmp_ret_i = proxy.insertNewJob(")),
+        (api_bulk, at(_P87_BUFFER, "= proxy.bulk_insert_new_jobs(")),
+    ]
+
+    assert (run.routes, run.routes_open) == (stored.routes, stored.routes_open) == (4, False)
+    assert sorted(run.out_on) == sorted([generator_direct, generator_bulk, api_bulk])
+    assert sorted(stored.out_on) == sorted([generator_direct, api_direct, api_bulk])
+    for one in (run, stored):
+        assert sorted((entry.chain, entry.at) for entry in one.ruled_out_on) == sorted(ruled_out)
+
+
+def test_a_read_on_a_route_ruled_out_at_a_call_is_not_run_and_carries_nothing(tmp_path):
+    """The read under ``if oldPandaIDs is not None`` on P87's routes: on the two ruled out at a call (455 on
+    JobGenerator's, 510 on job_api's) its statement is not run, the reading says where and carries no field; on the
+    two entering insertNewJob it is read as the statement is."""
+    from bamboo.codemap.models import CallReading
+
+    _froms, read, at = _p87(tmp_path)
+    generator_direct, api_direct, generator_bulk, api_bulk = _p87_routes(at)
+    by_chain = {tuple(one.chain): one for one in read.call_readings}
+
+    assert sorted(by_chain) == sorted(map(tuple, [generator_direct, api_direct, generator_bulk, api_bulk]))
+    for chain, call in ((generator_direct, "tmp_ret_i = proxy.insertNewJob("), (api_bulk, "= proxy.bulk_insert_new_jobs(")):
+        reading = by_chain[tuple(chain)]
+        assert reading == CallReading(
+            chain=chain, constants=reading.constants, stamped=reading.stamped, not_run=True, ruled_out_at=at(_P87_BUFFER, call)
+        )
+    for chain in (api_direct, generator_bulk):
+        assert (by_chain[tuple(chain)].not_run, by_chain[tuple(chain)].ruled_out_at, by_chain[tuple(chain)].as_statement) == (
+            False,
+            "",
+            True,
+        )
+
+
+def test_a_route_goes_on_through_a_part_of_a_callers_parameter_where_a_call_s_way_is_asked(tmp_path):
+    """B1b: bulk_insert_new_jobs hands insertNewJob a loop's target over its ``arg_list`` (``*args, **kwargs``), and
+    storeJobs hands bulk_insert_new_jobs ``jobs[0].jediTaskID``: with *parts* the route goes on out to storeJobs'
+    callers.  Without, as the readers asking a route's constants alone read it, it stops at 3697."""
+    from bamboo.codemap.calls import Target
+
+    files = {
+        "pandaserver/taskbuffer/JobSpec.py": _SPECS,
+        "pandaserver/taskbuffer/TaskBuffer.py": _P87_BUFFER,
+        "pandaserver/taskbuffer/DBProxyPool.py": _P87_POOL,
+        "pandaserver/taskbuffer/OraDBProxy.py": _P87_PROXY,
+        "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": _P87_JOBS,
+        "pandajedi/jediorder/JobGenerator.py": _P87_GENERATOR,
+        "pandaserver/api/v1/job_api.py": _P87_API,
+    }
+    modules, calls, _record = _keyed_corpus(tmp_path, files)
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+    (tree,) = [module.tree for module in modules if module.rel_path == rel]
+    func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "insertNewJob")
+    target = Target(rel, func, "JobComplexModule")
+    _generator_direct, _api_direct, generator_bulk, api_bulk = _p87_routes(
+        lambda source, text: f"{next(rel for rel, one in files.items() if one is source)}:{_x_line(source, text)}"
+    )
+
+    with sql.across_calls(calls):
+        whole, _stops = calls.routes(target)
+        parted, _stops = calls.routes(target, parts=True)
+    bulk_call = generator_bulk[0]
+    assert [list(route.chain) for route in whole if route.chain[0] == bulk_call] == [[bulk_call]]
+    assert sorted(list(route.chain) for route in parted if route.chain[0] == bulk_call) == sorted([generator_bulk, api_bulk])
+
+
+_PEEKED = '''
+class TaskModule:
+    def fetch(self, jediTaskID, getNew):
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        varMap[":status"] = "ready"
+        if not getNew:
+            sqlU = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlU + comment, varMap)
+
+    def tasks(self, jediTaskID, isPeeking):
+        if isPeeking:
+            return None
+        self.fetch(jediTaskID, False)  # FETCH
+
+    def daily(self):
+        self.tasks(1, True)  # PEEK
+        self.tasks(2, False)  # TAKE
+'''
+
+
+def test_a_route_is_ruled_out_at_a_call_an_if_before_it_leaves_ahead_of(tmp_path):
+    """getTasksToBeProcessed_JEDI's shape (pin s 3282, ``if isPeeking: return`` above its calls): ``tasks`` never
+    reaches its call into ``fetch`` on ``daily``'s first call, which hands ``isPeeking`` true, though ``fetch``'s write
+    runs on what the call hands it.  The route goes out through ``jediTaskID`` handed whole, no part asked."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _PEEKED})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sqlwrite.attach_key_sources([], junctions, calls, record, key_froms=froms, read_sites=[])
+        sqlwrite.attach_routes(froms, calls)
+
+    (write,) = froms
+    fetch, peek = (f"{rel}:{_x_line(_PEEKED, mark)}" for mark in ("# FETCH", "# PEEK"))
+    assert (write.routes, write.out_on) == (2, [[fetch, peek]])
+    assert [(entry.chain, entry.at) for entry in write.ruled_out_on] == [([fetch, peek], fetch)]
+
+
+_PART_HOP = '''
+class TaskModule:
+    def inner(self, jediTaskID, flag):
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        varMap[":status"] = "ready"
+        if flag:
+            sqlS = "SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlS + comment, varMap)
+        if not flag:
+            sqlC = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlC + comment, varMap)
+
+    def middle(self, opts, go):
+        if go:
+            self.inner(opts[0], opts[1])  # INNER
+
+    def outer(self, task):
+        self.middle(task, task[2])  # MIDDLE
+
+    def daily(self):
+        self.outer([1, True, False])  # OUTER
+'''
+
+
+def test_a_part_handed_on_a_route_hands_no_constant(tmp_path):
+    """The route into ``inner`` goes on through ``opts[0]`` to ``outer`` and ``daily``, whose display holds ``flag``
+    true and ``go`` false -- a list display, which a parameter handed whole carries on (:class:`calls.Displayed`).  A
+    part hands no constant on: ``flag`` is not read true, so the write is not out on the route and the read under ``if
+    flag:`` is read on it with no constant, and ``go`` is not read false, so ``middle``'s call is not ruled out."""
+    from bamboo.codemap.calls import Target
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _PART_HOP})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sqlwrite.attach_key_sources([], junctions, calls, record, key_froms=froms, read_sites=[])
+        sqlwrite.attach_routes(froms, calls)
+        side = sqlwrite.read_side(modules, attributor, calls)
+        (tree,) = [module.tree for module in modules if module.rel_path == rel]
+        func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "inner")
+        (route,), _stops = calls.routes(Target(rel, func, "TaskModule"), parts=True)
+
+    chain = [f"{rel}:{_x_line(_PART_HOP, mark)}" for mark in ("# INNER", "# MIDDLE", "# OUTER")]
+    (write,) = froms
+    assert (write.routes, write.out_on, write.ruled_out_on) == (1, [], [])
+    assert list(route.chain) == chain
+    assert sqlwrite._route_constants(calls, Target(rel, func, "TaskModule"), route.sites, {"flag"}) == {}
+    ((reading,),) = [statement.call_readings for statement in side.statements.values()]
+    assert (reading.chain, reading.constants, reading.not_run, reading.ruled_out_at) == (chain, {}, False, "")
+
+
+def test_a_part_of_a_parameter_is_an_item_or_field_of_it_or_of_a_loop_s_target_over_it():
+    """What a route goes on through with *parts*: an item or field of a parameter, a loop's target over one (or a
+    method's value of one) and a part of that, either side of a spread's ``IfExp``.  Not the parameter whole (a
+    route goes on through it anyway), one the function binds again, a local, a loop over a local, a call's value."""
+    from bamboo.codemap.calls import _part_of_parameter
+
+    func = _function(
+        "def f(self, jobs, arg_list, specs, flag, rebound):\n"
+        "    rebound = []\n"
+        "    local = {}\n"
+        "    for args, kwargs, extra in arg_list:\n"
+        "        pass\n"
+        "    for key, spec in specs.items():\n"
+        "        pass\n"
+        "    for one in local:\n"
+        "        pass\n"
+        "    for item in rebound:\n"
+        "        pass\n"
+    )
+
+    def part(text: str) -> bool:
+        return _part_of_parameter(ast.parse(text, mode="eval").body, func)
+
+    assert [
+        text
+        for text in (
+            "jobs[0].jediTaskID",
+            "jobs.x",
+            "args",
+            "kwargs['job']",
+            "spec.name",
+            "args[0] if len(args) > 0 else kwargs['job']",
+            "None if flag else jobs[0]",
+            "jobs",
+            "rebound[0]",
+            "local['a']",
+            "one",
+            "len(jobs)",
+            "flag",
+            "item",
+        )
+        if part(text)
+    ] == [
+        "jobs[0].jediTaskID",
+        "jobs.x",
+        "args",
+        "kwargs['job']",
+        "spec.name",
+        "args[0] if len(args) > 0 else kwargs['job']",
+        "None if flag else jobs[0]",
+    ]
+
+
+_BEYOND = '''
+class TaskModule:
+    def fetch(self, jediTaskID, lockTask=False):
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        if lockTask:
+            varMap[":status"] = "locked"
+            sqlL = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlL + comment, varMap)
+            sqlS = "SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlS + comment, varMap)
+
+    def fetch2(self, jediTaskID, lockTask=False):
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        if lockTask:
+            varMap[":status"] = "locked"
+            sqlL2 = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlL2 + comment, varMap)
+            sqlS2 = "SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlS2 + comment, varMap)
+
+    def fetch3(self, jediTaskID, lockTask=False):
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        if lockTask:
+            varMap[":status"] = "locked"
+            sqlL3 = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlL3 + comment, varMap)
+            sqlS3 = "SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID "
+            self.cur.execute(sqlS3 + comment, varMap)
+
+    def post(self, task):
+        self.fetch(task.jediTaskID)  # HOP1
+
+    def post2(self, task):
+        self.fetch2(task.jediTaskID, task.lock)  # HOP2
+
+    def post3(self, task, go):
+        if go:
+            self.fetch3(task.jediTaskID, True)  # HOP3
+
+    def daily(self, task):
+        self.post(task)  # X1
+        self.post2(task)  # X2
+        self.post3(task, False)  # X3
+
+    def weekly(self, task):
+        self.post(task)  # Y1
+
+
+def outside(proxy, task):
+    proxy.post(task)
+    proxy.post2(task)
+    proxy.post3(task, True)
+'''
+
+
+def _beyond(tmp_path):
+    """:data:`_BEYOND` through :func:`sqlwrite.attach_routes`, the read side and the arms' ``not_run_on``: the KeyFroms and
+    the read statements by the variable of their text, the junctions, and ``at(mark)``, the ``file:line`` of a mark."""
+    from bamboo.codemap.panda import plugin
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _BEYOND})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sqlwrite.attach_key_sources([], junctions, calls, record, key_froms=froms, read_sites=[])
+        sqlwrite.attach_routes(froms, calls)
+        side = sqlwrite.read_side(modules, attributor, calls)
+        plugin._attach_not_run_on(junctions, calls)
+    lines = _BEYOND.split("\n")
+
+    def variable(line: int) -> str:
+        return lines[line - 1].split("execute(")[1].split(" ")[0]
+
+    def at(mark: str) -> str:
+        return f"{rel}:{_x_line(_BEYOND, mark)}"
+
+    writes = {variable(one.statement): one for one in froms}
+    reads = {variable(line): statement for (_owner, line), statement in side.statements.items()}
+    return writes, reads, junctions, at
+
+
+def test_a_caller_not_placed_beyond_a_part_leaves_the_routes_complete_where_every_route_is_out_on_this_side(tmp_path):
+    """getTaskDatasetsWithID_JEDI 197's shape (B1b's (b)): ``post`` hands ``fetch`` a field of its ``task`` and no
+    ``lockTask``, so both routes through it (``daily``'s and ``weekly``'s) leave the write under ``if lockTask:`` out by
+    ``fetch``'s own default; a call of ``post`` on a receiver of no declared class may make another route, and that
+    route is out too -- no constant crosses the part.  The write still never runs, and the read beside it has every way
+    it may run; the stop is said."""
+    writes, reads, _junctions, at = _beyond(tmp_path)
+
+    lock = writes["sqlL"]
+    assert (lock.routes, lock.routes_open) == (2, False)
+    assert sorted(lock.out_on) == sorted([[at("# HOP1"), at("# X1")], [at("# HOP1"), at("# Y1")]])
+    assert reads["sqlS"].callers_complete is True
+    assert any(stop.startswith("post:") for stop in reads["sqlS"].callers_stop)
+
+
+def test_a_caller_not_placed_beyond_a_part_opens_the_routes_where_a_route_through_it_may_run(tmp_path):
+    """The counter-cases: ``post2``'s route runs the write (``lockTask`` a field of ``task``, no constant), so a route
+    a caller not placed beyond ``post2`` makes may run it too; ``post3``'s route is out only at ``post3``'s own call
+    under ``if go:`` (``daily`` hands ``go`` false), and a caller not placed beyond it may hand ``True``."""
+    writes, reads, _junctions, at = _beyond(tmp_path)
+
+    run, beyond = writes["sqlL2"], writes["sqlL3"]
+    assert (run.routes, run.routes_open, run.out_on) == (1, True, [])
+    assert (beyond.routes, beyond.routes_open, beyond.out_on) == (1, True, [[at("# HOP3"), at("# X3")]])
+    assert [(one.chain, one.at) for one in beyond.ruled_out_on] == [([at("# HOP3"), at("# X3")], at("# HOP3"))]
+    assert (reads["sqlS2"].callers_complete, reads["sqlS3"].callers_complete) == (False, False)
+
+
+def test_an_arm_s_routes_not_run_are_spelled_as_the_read_beside_it_spells_its_routes(tmp_path):
+    """``Branch.not_run_on`` and ``CallReading.chain`` spell one route alike, on through a part (the querier matches
+    them exactly): the ``status`` arm under ``if lockTask:`` is not run on the routes through ``post`` the read beside it
+    is not run on, and on the route ruled out at ``post3``'s call, which never enters ``fetch3``."""
+    _writes, reads, junctions, at = _beyond(tmp_path)
+    arms = {junction.owner.rpartition("::")[2]: [branch.not_run_on for branch in junction.branches] for junction in junctions}
+
+    for function, read in (("fetch", "sqlS"), ("fetch3", "sqlS3")):
+        not_run = sorted(reading.chain for reading in reads[read].call_readings if reading.not_run)
+        assert arms[function] == [not_run]
+    assert arms["fetch"] == [sorted([[at("# HOP1"), at("# X1")], [at("# HOP1"), at("# Y1")]])]
+    assert arms["fetch3"] == [[[at("# HOP3"), at("# X3")]]]
+
+
+def test_a_field_of_a_method_s_own_self_is_no_part_a_route_goes_on_through():
+    """B1b's (a): in a method, ``self``'s fields and items, and a loop's target over one, are the object's state, not a
+    part of a parameter; ``cls``'s too.  A static method's first parameter, and any other function's, is a parameter
+    like the rest."""
+    from bamboo.codemap.calls import _part_of_parameter
+
+    tree = ast.parse(
+        "class C:\n"
+        "    def m(self, jobs):\n"
+        "        for one in self.items:\n"
+        "            pass\n"
+        "        for job in jobs:\n"
+        "            pass\n"
+        "    @classmethod\n"
+        "    def k(cls, jobs):\n"
+        "        pass\n"
+        "    @staticmethod\n"
+        "    def s(jobs, other):\n"
+        "        pass\n"
+        "def f(self, jobs):\n"
+        "    pass\n"
+    )
+    attach_parents(tree)
+    funcs = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+    def part(name: str, text: str) -> bool:
+        return _part_of_parameter(ast.parse(text, mode="eval").body, funcs[name])
+
+    assert [
+        (name, text)
+        for name, text in (
+            ("m", "self.x"),
+            ("m", "self.x[0]"),
+            ("m", "one"),
+            ("m", "one.name"),
+            ("m", "job.name"),
+            ("m", "jobs[0]"),
+            ("k", "cls.x"),
+            ("k", "jobs[0]"),
+            ("s", "jobs[0]"),
+            ("f", "self.x"),
+        )
+        if part(name, text)
+    ] == [("m", "job.name"), ("m", "jobs[0]"), ("k", "jobs[0]"), ("s", "jobs[0]"), ("f", "self.x")]
+
+
+#: B1b's (c): a read of :data:`tests.test_codemap_rowkeys.PROXY`'s shape under a flag, called with it false and true.
+_ACTIVE_OF = '''
+    def activeOf(self, name, onlyActive=False):
+        varMap = {}
+        varMap[":name"] = name
+        if onlyActive:
+            self.cur.execute("SELECT vuid,status FROM ATLAS_PANDA.Datasets WHERE name=:name", varMap)
+            return self.cur.fetchall()
+        return []
+
+
+def actives(proxy: DBProxy, name):
+    proxy.activeOf(name, False)  # A_OFF
+    proxy.activeOf(name, True)  # A_ON
+'''
+
+
+def test_a_route_a_read_never_runs_on_carries_no_key(tmp_path, monkeypatch):
+    """B1b's (c): ``activeOf``'s read runs under ``if onlyActive:``; on the route handing ``False`` it never runs and
+    prints nothing a key could be matched against, so its reading carries none -- the route handing ``True`` keeps what
+    its call hands for ``name=:name``."""
+    from tests import test_codemap_rowkeys as rowkeys
+
+    monkeypatch.setitem(rowkeys.FILES, "proxy", rowkeys.PROXY + _ACTIVE_OF)
+    fragment = rowkeys._built(tmp_path)
+    (site,) = [one for one in fragment.read_sites if one.owner == f"{rowkeys.PACKAGE}/proxy.py::activeOf"]
+    by_call = {reading.chain[-1]: reading for reading in site.call_readings}
+    text = rowkeys.PROXY + _ACTIVE_OF
+    off, on = (by_call[f"{rowkeys.PACKAGE}/proxy.py:{rowkeys._line(text, mark)}"] for mark in ("A_OFF", "A_ON"))
+
+    assert (off.not_run, off.keys) == (True, [])
+    assert (on.not_run, [(key.column, key.expression) for key in on.keys]) == (False, [("DatasetSpec.name", "name")])

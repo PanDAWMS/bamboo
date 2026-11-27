@@ -5756,14 +5756,15 @@ def _route_keys(
     where no display there gives the item or element (``criteria`` with ``['name']``); where a call of the route
     hands no parameter of its caller alone, what that call hands, read in its function
     (``_get_datasets_with_unprocessed_inputs``' route through TaskCommando 3434, which hands its own
-    ``jediTaskID``).  The parameters and fields they end at are read on (:meth:`_Reader.queue`)."""
+    ``jediTaskID``).  The parameters and fields they end at are read on (:meth:`_Reader.queue`).  A route the statement
+    never runs on (:attr:`CallReading.not_run`) has none: no run on it prints a value to match them against."""
     for site in read_sites:
         owner, _, line = site.name.rpartition("@")
         columns = terms.get((site.owner, int(line))) if line.isdigit() else None
         if not columns:
             continue
         for reading in site.call_readings:
-            if not reading.chain:
+            if not reading.chain or reading.not_run:
                 continue
             where, _, at = reading.chain[-1].rpartition(":")
             tree = trees.get(where)

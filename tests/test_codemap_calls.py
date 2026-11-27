@@ -1485,7 +1485,7 @@ def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not
     # added later is compared without anyone listing it.
     compared = {name for name in CallReading.model_fields if name not in CALL_READING_ROUTE}
     assert compared == {"tables", "selects", "excludes", "consults", "refuses", "restricts", "condition_trees"}
-    assert CALL_READING_ROUTE == {"chain", "constants", "stamped", "not_run", "as_statement", "open", "keys"}
+    assert CALL_READING_ROUTE == {"chain", "constants", "stamped", "not_run", "ruled_out_at", "as_statement", "open", "keys"}
 
 
 def test_a_call_requiring_several_conditions_reads_each_as_a_tree_of_its_own(tmp_path):

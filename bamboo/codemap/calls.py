@@ -384,6 +384,11 @@ MODULE_SCOPE = "module-scope"
 
 #: How :meth:`Calls.missed` says a function is called from nowhere in the corpus.
 _OUTSIDE = "no call in the corpus names it -- reached from outside"
+
+#: :meth:`Calls.hands_on`: a call handing its callee one of its own function's parameters whole, and one handing only a
+#: part of one.
+HANDS_WHOLE = "whole"
+HANDS_PART = "part"
 #: ... and that the calls naming it all land outside the corpus.
 _LANDS_OUTSIDE = "no call this reading places lands at it"
 #: ... and that its class is held as a value something may build from -- :meth:`Calls.read_as_value`.
@@ -2290,7 +2295,7 @@ class Calls:
     #: How many calls out a route goes, the call into the function counted.
     ROUTE_HOPS = 4
 
-    def routes(self, target: Target, depth: int = 0) -> tuple[list["Route"], list[str]]:
+    def routes(self, target: Target, depth: int = 0, parts: bool = False) -> tuple[list["Route"], list[str]]:
         """Every route of calls into *target*, and why the list may miss some (:meth:`missed`).
 
         A route starts at a call placed at *target* and goes on outward while
@@ -2300,23 +2305,24 @@ class Calls:
         where the values are written down, or where the caller's own callers
         are unknown.  Up to :data:`ROUTE_HOPS` calls out, from every call
         placed at *target*, however many there are.
+
+        With *parts*, also while it hands *target* a part of one
+        (:func:`_part_of_parameter`): ``bulk_insert_new_jobs``'
+        ``insertNewJob(*args, **kwargs)`` over its ``arg_list``, out to
+        ``TaskBuffer.storeJobs`` and the callers handing it its ``jobs``.  A
+        part hands no constant on: :meth:`route_constant` follows a parameter
+        handed whole only.  For the readers asking which way a call is made
+        (:class:`~bamboo.codemap.models.CallReading`, ``KeyFrom.out_on``), not
+        those asking a route's constants alone.
         """
         sites = self.callers(target)
         stops = list(self.missed(target))
         found: list[Route] = []
         for site in sites:
-            handed = self.handed(site, target)
-            filled = self.filled(site, target)
-            forwards = any(
-                isinstance(value, ast.Name)
-                and name in filled
-                and value.id in _parameter_names(site.func)
-                and not _rebinds(site.func, value.id)
-                for name, value in handed.items()
-            )
+            forwards = self.hands_on(site, target, parts)
             if forwards and depth + 1 < self.ROUTE_HOPS:
                 owned = self.types.method_class(site.file, site.func)
-                outer, more = self.routes(Target(site.file, site.func, owned[1] if owned else None), depth + 1)
+                outer, more = self.routes(Target(site.file, site.func, owned[1] if owned else None), depth + 1, parts)
                 if not outer:
                     # The forwarder is the route's outermost function: what
                     # it hands on is its parameters' values, unfixed, and no
@@ -2328,6 +2334,24 @@ class Calls:
                     continue
             found.append(Route((site,)))
         return found, stops
+
+    def hands_on(self, site: CallSite, target: Target, parts: bool = False) -> str:
+        """How the call *site* hands *target* a parameter of its own function: :data:`HANDS_WHOLE` where it hands one
+        unchanged, never bound again; with *parts*, :data:`HANDS_PART` where it hands only a part of one
+        (:func:`_part_of_parameter`); else empty -- the call is where a route of :meth:`routes` ends."""
+        handed = self.handed(site, target)
+        filled = self.filled(site, target)
+        if any(
+            isinstance(value, ast.Name)
+            and name in filled
+            and value.id in _parameter_names(site.func)
+            and not _rebinds(site.func, value.id)
+            for name, value in handed.items()
+        ):
+            return HANDS_WHOLE
+        if parts and any(value is not None and _part_of_parameter(value, site.func) for value in handed.values()):
+            return HANDS_PART
+        return ""
 
     def missed(self, target: Target) -> list[str]:
         """Why the calls placed at *target* may not be every call reaching it; empty where they are.
@@ -2840,6 +2864,57 @@ def tested_parameters(statement: ast.AST, func: ast.AST) -> list[str]:
             if isinstance(name, ast.Name) and name.id in parameters and not _rebinds(func, name.id)
         }
     )
+
+
+def _part_of_parameter(value: ast.AST, func: ast.AST) -> bool:
+    """Whether *value*, handed at a call in *func*, is a part of one of *func*'s own parameters it never binds again:
+    an item or a field of it (``jobs[0].jediTaskID``), a loop's target over it or a part of that (``for args, kwargs,
+    extra_params in arg_list``, then ``args[0]``), or a spread's item of those (:func:`spread_items`' ``args[0] if
+    len(args) > 0 else kwargs["job"]``).  A method's own ``self`` or ``cls`` is no such parameter (:func:`_own_object`):
+    its fields are the object's state, which :class:`~bamboo.codemap.models.FieldFrom` reads, not what the caller's
+    arguments hand in."""
+    if isinstance(value, ast.IfExp):
+        return _part_of_parameter(value.body, func) or _part_of_parameter(value.orelse, func)
+    node, stepped = value, False
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node, stepped = node.value, True
+    if not isinstance(node, ast.Name):
+        return False
+    parameters = _parameter_names(func) - _own_object(func)
+    if node.id in parameters:
+        return stepped and not _rebinds(func, node.id)
+    return node.id in _loop_targets_over(func, parameters)
+
+
+def _own_object(func: ast.AST) -> set[str]:
+    """The name a method's own ``self`` or ``cls`` takes -- the first positional parameter of a function defined in a
+    class body, no ``staticmethod`` --, as a set; empty for any other function."""
+    args = getattr(func, "args", None)
+    if args is None or not isinstance(getattr(func, "parent", None), ast.ClassDef) or _is_static(func):
+        return set()
+    first = (*args.posonlyargs, *args.args)[:1]
+    return {first[0].arg} if first else set()
+
+
+def _loop_targets_over(func: ast.AST, parameters: set[str]) -> set[str]:
+    """The names *func*'s own loops bind to the elements of one of *parameters* (or a part of one, a method's value
+    of one: ``arg_list.items()``) that *func* never binds again."""
+    held = getattr(func, "_loop_targets_over", None)
+    if held is None:
+        held = set()
+        for node in own_nodes(func):
+            if not isinstance(node, (ast.For, ast.AsyncFor)):
+                continue
+            root = node.iter
+            while isinstance(root, (ast.Subscript, ast.Attribute, ast.Call)):
+                root = root.func if isinstance(root, ast.Call) else root.value
+            if isinstance(root, ast.Name) and root.id in parameters and not _rebinds(func, root.id):
+                held |= {one.id for one in ast.walk(node.target) if isinstance(one, ast.Name)}
+        try:
+            func._loop_targets_over = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return held
 
 
 def _rebinds(func: ast.AST, name: str) -> bool:
