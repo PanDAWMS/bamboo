@@ -4334,6 +4334,10 @@ def _name_literal(func: ast.AST, point: ast.stmt, test: ast.AST, name: str) -> o
                 # The point binds the name itself to a value no literal says (``_, taskSpec =
                 # self.tbIF.getTaskWithID_JEDI(task_id)``): what it held before the point is not what it holds.
                 return _NO_LITERAL
+            tested = _tested_literal(func, point, name, sites)
+            if tested is not _NO_LITERAL:
+                found.append(tested)
+                continue
             held = pathcond.held_at(func, name, point)  # type: ignore[arg-type]
             if held.kind != pathcond.HELD_CONSTANT:
                 return _NO_LITERAL
@@ -4345,6 +4349,41 @@ def _name_literal(func: ast.AST, point: ast.stmt, test: ast.AST, name: str) -> o
     if not found or any(one != found[0] for one in found):
         return _NO_LITERAL
     return found[0]
+
+
+def _tested_literal(func: ast.AST, at: ast.AST, name: str, sites: Sequence[ast.AST]) -> object:
+    """The literal the bare *name* holds at the statement *at* by an ``if`` holding it that compares the name with
+    one -- *at* in the body of ``if name == C:``, or in the ``else`` of ``if name != C:`` -- with no binding of it among *sites* on a way from that test to *at*, within one
+    turn of each loop holding both (:func:`reaching_from`): getTasksToExecCommand_JEDI's dummy way, 4469 under the
+    ``else`` of ``if newTaskStatus != "dummy":``; archiveJob's arms under ``elif retEvS == 0:``.  Read at the point
+    of a way that binds the name no more before the test it decides (:func:`_name_literal`).  The nearest such
+    ``if``; else :data:`_NO_LITERAL`."""
+    node: ast.AST = at
+    for holder in pathcond.ancestors(at):
+        if holder is func:
+            break
+        if isinstance(holder, ast.If):
+            literal = _compared_literal(holder.test, name, _in_block(node, holder.body))
+            if literal is not _NO_LITERAL and all(one is holder for one in reaching_from(holder, at, sites)):
+                return literal
+        node = holder
+    return _NO_LITERAL
+
+
+def _compared_literal(test: ast.expr, name: str, on_body: bool) -> object:
+    """The literal *test* says the bare *name* holds on its body (*on_body*) or its ``else``: ``name == C`` on the
+    body, ``name != C`` on the ``else``, either side of the operator."""
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1):
+        return _NO_LITERAL
+    left, right = test.left, test.comparators[0]
+    if isinstance(right, ast.Name) and isinstance(left, ast.Constant):
+        left, right = right, left
+    if not (isinstance(left, ast.Name) and left.id == name and isinstance(right, ast.Constant)):
+        return _NO_LITERAL
+    op = test.ops[0]
+    if isinstance(op, ast.Eq) and on_body or isinstance(op, ast.NotEq) and not on_body:
+        return right.value
+    return _NO_LITERAL
 
 
 def _held_same(func: ast.AST, point: ast.stmt, test: ast.AST, one: str, other: str) -> bool:

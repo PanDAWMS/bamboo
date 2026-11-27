@@ -8773,3 +8773,54 @@ def test_an_attribute_the_arm_sets_decides_a_test_whose_other_chain_holds_no_lit
     pairs = _e2_pairs(text, tmp_path, "E2_A2", "TaskBuffer.updateJobs")
     assert sorted(pairs) == [archive]
     assert pairs[archive].taken
+
+
+def test_an_if_comparing_a_name_with_a_literal_gives_it_that_literal_on_its_side(tmp_path: Path) -> None:
+    """RV-d (P90): retryTask_JEDI's ``self.setSuperStatus_JEDI(jediTaskID, newTaskStatus)`` under ``if newTaskStatus
+    == "exhausted":`` (pin s 5386 / 5388): the name holds "exhausted" there, nothing binds it before 5390's
+    ``newTaskStatus == "exhausted" or ...``, so the record at 5391 is taken.  Not where the test reads ``in``, nor
+    where the name is bound again between the test and the arm."""
+    arm = "                        self.setSuperStatus_JEDI(jediTaskID, newTaskStatus)\n"
+    marked = arm.rstrip("\n") + "  # RVD_A1\n"
+    text = _t3b_variant(arm, marked)
+    assert _t3b_pairs(text, tmp_path, "RVD_A1")[_line(text, "T3B_H2")].taken
+    for name, old, new in (
+        (
+            "in",
+            '                    if newTaskStatus == "exhausted":\n                        self.setDeftStatus_JEDI',
+            '                    if newTaskStatus in ["exhausted"]:\n                        self.setDeftStatus_JEDI',
+        ),
+        ("bound", marked, "                        newTaskStatus = self.next(newTaskStatus)\n" + marked),
+    ):
+        assert text.count(old) == 1, name
+        variant = text.replace(old, new)
+        assert not _t3b_pairs(variant, tmp_path / name, "RVD_A1")[_line(variant, "T3B_H2")].taken, name
+
+
+def test_the_else_of_a_name_unequal_to_a_literal_gives_it_that_literal() -> None:
+    """RV-d: getTasksToExecCommand_JEDI's dummy way as pin s writes it -- ``sqlTU += "SET status=oldStatus,"`` (4469)
+    in the ``else`` of ``if newTaskStatus != "dummy":`` -- holds ``newTaskStatus == "dummy"``; the body's ``sqlTU +=
+    "SET status=:status,"`` holds no literal of it.  And ``if commandStr == "resume":`` gives its body "resume", not
+    its ``else``."""
+    tree = ast.parse(COMMANDS)
+    pathcond.attach_parents(tree)
+    func = next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "getTasksToExecCommand_JEDI")
+
+    def statement(line: int) -> ast.stmt:
+        return next(one for one in ast.walk(func) if isinstance(one, ast.stmt) and one.lineno == line)
+
+    sites = [one.site for one in pathcond.bindings(func, "newTaskStatus") if not one.nested]
+    dummy = statement(_line(COMMANDS, "BL_A6"))
+    assert runs._tested_literal(func, dummy, "newTaskStatus", sites) == "dummy"
+    body = statement(next(n for n, one in enumerate(COMMANDS.split("\n"), 1) if one.strip() == 'sqlTU += "SET status=:status,"'))
+    assert runs._tested_literal(func, body, "newTaskStatus", sites) is runs._NO_LITERAL
+    # ``if commandStr == "resume":`` (4535) gives its body the literal, not its ``else``.
+    sites = [one.site for one in pathcond.bindings(func, "commandStr") if not one.nested]
+    lines = COMMANDS.split("\n")
+    resume = statement(next(n for n, one in enumerate(lines, 1) if one.strip() == 'newJobStatus = "activated"'))
+    pause = statement(next(n for n, one in enumerate(lines, 1) if one.strip() == 'newJobStatus = "throttled"'))
+    assert runs._tested_literal(func, resume, "commandStr", sites) == "resume"
+    assert runs._tested_literal(func, pause, "commandStr", sites) is runs._NO_LITERAL
+    # Another name's comparison says nothing of this one.
+    sites = [one.site for one in pathcond.bindings(func, "newTaskStatus") if not one.nested]
+    assert runs._tested_literal(func, resume, "newTaskStatus", sites) is runs._NO_LITERAL
