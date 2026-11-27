@@ -1063,6 +1063,38 @@ def _keys_joined(way: _Way) -> list[_Way]:
     return found
 
 
+def _chains_read(test: ast.expr, name: str) -> list[list[str]]:
+    """The attribute steps *test* reads *name* by (:attr:`GuardFrom.chains`): each attribute chain spelled *name*
+    and then attributes only, the longest of those nested in one another -- a method called on one ends it at the
+    receiver (``task.site.split(",")`` reads ``.site``) --, once each in the order the test spells them."""
+    found: list[list[str]] = []
+    prefix = f"{name}."
+    spelled = sorted(
+        (node for node in walk(test) if isinstance(node, ast.Attribute)),
+        key=lambda one: (one.lineno, one.col_offset),
+    )
+    for node in spelled:
+        parent = getattr(node, "parent", None)
+        if isinstance(parent, ast.Call) and parent.func is node:
+            continue  # a method: the chain read ends at its receiver
+        if isinstance(parent, ast.Attribute):
+            method = getattr(parent, "parent", None)
+            if not (isinstance(method, ast.Call) and method.func is parent):
+                continue  # inside a longer chain
+        steps: list[str] = []
+        value: ast.expr = node
+        while isinstance(value, ast.Attribute):
+            steps.insert(0, f".{value.attr}")
+            value = value.value
+            if ast.unparse(value) == name:
+                break
+        if not ast.unparse(node).startswith(prefix) or ast.unparse(value) != name:
+            continue
+        if steps not in found:
+            found.append(steps)
+    return found
+
+
 def _valueless(change: "_Change") -> "_Change":
     """*change*, a put on a container kept beside its read elements: its value left out where it has ways -- a fact
     of its sources, read on the element ways beside the container --, kept where it is constants only, the store's
@@ -5963,6 +5995,7 @@ def guard_froms(
                 name=read,
                 sources=sources,
                 stops=stops,
+                chains=_chains_read(reads, read),
             )
         return guard
 

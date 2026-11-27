@@ -8992,6 +8992,19 @@ class GuardFrom(BaseModel):
     )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    chains: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The attribute steps the test reads *name* by, each chain once and the longest only, in the order the "
+            "test spells them: ``share.prodsourcelabel is not None and ... re.match(share.prodsourcelabel, "
+            "task.prodSourceLabel)`` at ``compare_share_task`` 731 reads ``share`` by ``[\".prodsourcelabel\"]`` -- "
+            "a reader takes them on from each way's end (a :class:`FieldFrom` of the class it ends at), and decides "
+            "the test by its text with those values (:mod:`bamboo.codemap.evaluate`).  A chain ends at the "
+            "receiver of a method called on it and before a subscript: ``task.site.split(\",\")`` reads "
+            "``[\".site\"]`` and ``task.Files[0].status`` ``[\".Files\"]``, so a method called on the name, "
+            "or a name subscripted first, reads none; empty where the test reads the name whole only."
+        ),
+    )
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(

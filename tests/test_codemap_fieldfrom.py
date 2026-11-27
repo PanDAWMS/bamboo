@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import ast
 import textwrap
 from pathlib import Path
 
 import pytest
 
 from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import reach
+from bamboo.codemap import pathcond, reach
 from bamboo.codemap.gates import (
     guard_fields_are_read,
     guard_parameters_are_read,
@@ -854,3 +855,77 @@ def test_the_gate_finds_a_record_for_each_field_a_conditions_runnable_reads(
     lost = runnable_fields_are_read(missing)
     assert not lost.passed
     assert [one.rpartition(": ")[2] for one in lost.failures] == [f"{RESULT_CLASS}.status_code"]
+
+
+
+#: F2: EntityModule.compare_share_task as pin s writes it (entity_module.py 726-759), dedented to a module function.
+F2_COMPARE_SHARE_TASK = textwrap.dedent(r'''
+    def compare_share_task(self, share: GlobalShares.Share, task: JediTaskSpec) -> bool:
+        """
+        Logic to compare the relevant fields of share and task.
+        Return: False if some condition does NOT match. True if all conditions match.
+        """
+        if share.prodsourcelabel is not None and task.prodSourceLabel is not None and re.match(share.prodsourcelabel, task.prodSourceLabel) is None:
+            return False
+
+        working_group = task.workingGroup
+        if working_group is None:
+            working_group = " "
+
+        if share.workinggroup is not None and working_group is not None and re.match(share.workinggroup, working_group) is None:
+            return False
+
+        if share.campaign is not None and task.campaign and re.match(share.campaign, task.campaign) is None:
+            return False
+
+        if share.processingtype is not None and task.processingType is not None and re.match(share.processingtype, task.processingType) is None:
+            return False
+
+        if share.transpath is not None and task.transPath is not None and re.match(share.transpath, task.transPath) is None:
+            return False
+
+        if share.rtype is not None and task.site is not None:
+            try:
+                site = task.site.split(",")[0]  # if task assigned to more than one site, take the first one
+                rtype_site = self.get_rtype_site(site)
+                if rtype_site and re.match(share.rtype, rtype_site) is None:
+                    return False
+            except Exception:
+                return False
+
+        return True
+''')
+
+
+def test_a_guard_says_the_attribute_steps_its_test_reads_its_name_by(built: MapFragment) -> None:
+    """F2 (P138): a guard's test reads its name by attribute chains a reader takes on from the name's ways --
+    ``self.attempt_nr is not None`` reads ``self`` by ``.attempt_nr``."""
+    assert _guard(built, GEN, "A0", "self").chains == [[".attempt_nr"]]
+
+
+def test_the_chains_of_compare_share_task_s_tests_name_each_side_s_attribute() -> None:
+    """compare_share_task's tests as pin s writes them: each reads the share and the task by their attributes, one
+    each side, so a reader with a GLOBAL_SHARES row and a task decides them by text; a method called on a chain ends it
+    at its receiver (``task.site.split(",")`` reads ``.site``), and a method called on the name, or a chain through a
+    subscript, reads none."""
+    tree = ast.parse(F2_COMPARE_SHARE_TASK)
+    pathcond.attach_parents(tree)
+    tests = {node.test.lineno: node.test for node in ast.walk(tree) if isinstance(node, ast.If)}
+    read = {
+        (line, name): heldfrom._chains_read(test, name)
+        for line, test in tests.items()
+        for name in ("share", "task", "working_group", "rtype_site")
+    }
+    first = min(tests)
+    assert read[(first, "share")] == [[".prodsourcelabel"]]
+    assert read[(first, "task")] == [[".prodSourceLabel"]]
+    assert read[(first + 7, "share")] == [[".workinggroup"]]
+    assert read[(first + 7, "working_group")] == []
+    assert read[(first + 19, "task")] == [[".site"]]
+    assert read[(first + 19, "share")] == [[".rtype"]]
+    counter = ast.parse(
+        "task.isFoo() or taskMap['a'].b or task.site.split(',')[0] == x.task.site or task.Files[0].status", mode="eval"
+    )
+    pathcond.attach_parents(counter)
+    assert heldfrom._chains_read(counter.body, "task") == [[".site"], [".Files"]]
+    assert heldfrom._chains_read(counter.body, "taskMap") == []
