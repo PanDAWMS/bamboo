@@ -3339,6 +3339,23 @@ q83a and q137) on all 72: no line is P136's -- in no case was the row written be
 takes and the move.  Before that condition (q136, stopped), the d set's MT-scouting-late and MT-scouting-stuck read
 their moving passes off the records (each its own run, the turn 0 s after its start; three lines for
 prepareTasksToBeFinished_JEDI's three selects): the lines it removes.
+*Changed (P136b, 2026-11-27, the investigator's u35 NT-registered-late 4, read as P136's hop case on rr13's r6;
+delegated design):* P136 read the moving pass only where H2 chose the mover.  On P136's hop case (p136dry's
+HT-pending-late-p136: NT-registered-late's rows and records, through rr13's r6) H2 chose none and left one arm --
+reactivatePendingTasks_JEDI's, which a late question goes on with (K38) -- and the pass that moved the row was not
+read: the case went past H2 and stopped at U2.  Now, for a late question where H2 chose no mover and its possibilities
+leave one arm, that arm's verdict is read as a chosen mover's (`Rerun._row_at` -> `_turn_lists` and `_moving_turn`
+with *left*): its moving pass alone, the turns H2 said being read already.  On the hop case: the moving pass of
+reactivatePendingTasks_JEDI, its turn at 2026-11-15 03:03:17,372 on the start row's host, asks when its pass read its
+list (its mark printed at 4663 before its select at 4695) from the start of the pending stay, 02:42:10, to the turn:
+one ask more at H2, one string, on that machine.  The run still stops at U2 on pre_action's ask (the key alone, at the
+move's second).  Measured (x65, the map's 10b479f): qr136 (tree-QP136D, with P83 (b) as committed and the record
+fix below, against q83m, 72 runs, rc 0): no line is P136b's.
+*Changed (a records path not made yet, 2026-11-27, the harness's rr13):* a read-on whose hop entry named a records
+directory the harness had not made yet failed with FileNotFoundError (NR-J-7424203630-gshare's first run on rr13's
+rows, 05:51 UTC: records-h/HR-T-53606611-gshare was made at 05:55).  Now `RecordedLogs` reads a path that does not
+exist as holding no records and keeps its name (`missing`), and the read-on's header says "its records ... not
+found, read as holding none".  No run of the 72 names such a path.
 
 *Changed (W22, 2026-11-23, the investigator's u26 NR-J-7425287514-VO 1):* where H-3 leaves no reading of the map
 that can have written a statuslog row recorded on a server (P97), H2 said "the writer is outside the map's readings"

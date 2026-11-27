@@ -919,6 +919,22 @@ def test_p107_the_record_door_reads_the_asked_strings_own_lines_alone_where_aske
     assert note == "the asked strings' own lines alone: no run made whole (P107)", note
 
 
+def test_the_record_door_reads_a_records_path_not_made_yet_as_holding_none(tmp_path):
+    """A hop's records directory laid before a round made it (rr13's records-h/HR-T-53606611-gshare at 05:51) is read as
+    holding no record and kept as missing, beside the paths that hold records, instead of failing the run."""
+    out = _ok(_run(tmp_path, f"""
+        import json
+        from pathlib import Path
+        from bamboo.querier.recorded import RecordedLogs
+        made = Path({str(tmp_path)!r}) / "made"
+        made.mkdir()
+        (made / "records-r1.jsonl").write_text("")
+        door = RecordedLogs([str(made), str(Path({str(tmp_path)!r}) / "not-yet")])
+        print(json.dumps([[p.name for p in door.files], [Path(p).name for p in door.missing]]))
+        """))
+    assert json.loads(out.splitlines()[-1]) == [["records-r1.jsonl"], ["not-yet"]]
+
+
 def test_the_record_door_asks_the_marks_that_do_not_hold_the_key_a_round_later(tmp_path):
     out = _ok(
         _run(
@@ -30060,6 +30076,7 @@ def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_sin
         got["found"] = list(said)
         said.clear()
         asked.clear()
+        full = list(r.data["statuslog"]["states"])
         r.data["statuslog"]["states"] = [r.data["statuslog"]["states"][0], row]
         r._turn_lists(j, "JediTaskSpec.status", row)
         got["no-race"] = [list(said), list(asked)]
@@ -30067,6 +30084,12 @@ def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_sin
         j.turns = []
         r._turn_lists(j, "JediTaskSpec.status", row)
         got["none"] = [list(said), list(asked)]
+        # P136b: no mover chosen, one arm left (K38's): its moving pass is read as a chosen one's, H2's turns not again
+        said.clear()
+        r.data["statuslog"]["states"] = full
+        j.turns = [own]
+        r._turn_lists(j, "JediTaskSpec.status", row, chosen)
+        got["left"] = list(said)
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -30084,6 +30107,7 @@ def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_sin
         "since, before its move: registered at 2026-11-15 03:03:28.945 on m7, pending at 2026-11-15 03:06:37.916 on m7 "
         "(P136)"], got
     assert got["no-race"] == [[], []] and got["none"] == [[], []], got
+    assert got["left"] == got["found"], got
 
 
 def test_p128_a_caller_handing_only_an_empty_container_every_arm_rules_out_is_excluded(tmp_path):

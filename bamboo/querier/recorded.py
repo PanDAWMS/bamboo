@@ -486,7 +486,10 @@ class RecordedLogs:
 
     def __init__(self, paths: list[str]) -> None:
         self._records: dict[str, dict] = {}
-        files = [f for p in paths for f in (sorted(Path(p).glob("records-r*.jsonl")) if Path(p).is_dir() else [Path(p)])]
+        #: the paths given that do not exist (a hop's records directory laid before a round made it): read as none
+        self.missing: list[str] = [str(p) for p in paths if not Path(p).exists()]
+        files = [f for p in paths if Path(p).exists()
+                 for f in (sorted(Path(p).glob("records-r*.jsonl")) if Path(p).is_dir() else [Path(p)])]
         #: the files read, a directory's records-r*.jsonl in order (result.json's inputs)
         self.files: list[Path] = files
         by_ask: dict[str, list[tuple[Path, int, dict]]] = {}

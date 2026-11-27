@@ -8849,6 +8849,13 @@ class Rerun:
         out += self._rewritten(subject, maybe, out)
         for p in out:
             self.say(f"  {'wrote' if p.wrote else 'may have written'}: {p.arm}" + (f" ({'; '.join(p.premises)})" if p.premises else ""))
+        # P136b: a late question's mover where H2 chose none and left one arm (K38's, which the walk goes on with): the
+        # pass that moved the row is read as P136 reads a chosen mover's
+        late = getattr(getattr(self, "args", None), "late", False)
+        if late and getattr(j, "chosen", None) is None and len({p.arm for p in out}) == 1:
+            left = getattr(getattr(out[0], "branch", None), "chosen", None)
+            if left is not None:
+                self._turn_lists(j, subject, state, left)
         return out
 
     def _possibilities(self, left: list[Possible]) -> dict[str, list[Possible]]:
@@ -9177,7 +9184,7 @@ class Rerun:
                                     "outcome": outcome})))
         return out
 
-    def _turn_lists(self, j, subject: str, row: dict | None = None) -> None:
+    def _turn_lists(self, j, subject: str, row: dict | None = None, left: Any = None) -> None:
         """P82's rest (u1 NT-registered-late 4, walk W4-b; u33; out/gm/qk-design.md, P82's rest, delegated design): for
         each turn H2 said (``Judgement.turns``) -- a run of another function's mark read as a turn of the candidate's
         loop for the key (``which_ran.turn_of``) -- when the candidate's pass read the list the turn came from.  The
@@ -9203,9 +9210,13 @@ class Rerun:
         pending at 03:06:37.916 before its write at .930.  Only where a row was written between the start of the stay
         its select takes and the move: else a list read in that stay held the row as the move found it (MT-scouting-
         late's prepareTasksToBeFinished_JEDI, its pass its own run); nothing is said for it where no such stay is or
-        no mark head is read.  A turn of the mover's own function inside that run is the moving pass, read once."""
-        turns = list(getattr(j, "turns", None) or [])
-        moving = self._moving_turn(j, row)
+        no mark head is read.  A turn of the mover's own function inside that run is the moving pass, read once.
+
+        P136b (NT-registered-late 4's start, read as a hop on rr13's r6): *left*, the verdict of the one arm H2 left
+        where it chose none (K38's, which a late question goes on with): its moving pass alone is read, as a chosen
+        mover's -- the turns H2 said were read already."""
+        turns = [] if left is not None else list(getattr(j, "turns", None) or [])
+        moving = self._moving_turn(j, row, left)
         fragment = mapdump.fragment()
         history = PT.history_of_class(subject.partition(".")[0])
         states = sorted(((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or [],
@@ -9343,12 +9354,12 @@ class Rerun:
                 {"first": first[:23], "last": last[11:23], "log": run.log.name, "via": both[0].split("::")[-1],
                  "callee": t.by.split("::")[-1].rpartition(".")[2], "mover": chosen.candidate.func.rpartition(".")[2]})
 
-    def _moving_turn(self, j: Any, row: dict | None) -> TurnSeen | None:
+    def _moving_turn(self, j: Any, row: dict | None, left: Any = None) -> TurnSeen | None:
         """P136: the pass that moved the row, as a turn -- the run H2 chose the mover by (``Judgement.runs`` of the
         chosen candidate), its first record on its machine in its log, or the moving row's time where that record
         comes after it (the log clock read as the database's within the windows' slack); None where H2 chose none or
-        its run holds no record."""
-        chosen = getattr(j, "chosen", None)
+        its run holds no record.  *left* (P136b): the one arm H2 left, where it chose none."""
+        chosen = getattr(j, "chosen", None) or left
         if chosen is None:
             return None
         c = chosen.candidate
@@ -11950,7 +11961,9 @@ class Rerun:
         self.say(f"== {self.hop} {label}: {question['kind']} {question['subject']}={question['observed']} of "
                  f"{question['key']}{' since ' + question['since'] if question.get('since') else ''} ({part})"
                  + (f", the value as read at {read_at}, the row's birth, where it was copied (P83 (b))"
-                    if read_at else ""))
+                    if read_at else "")
+                 + (f"; its records {', '.join(Path(m).name for m in missing)} not found, read as holding none"
+                    if (missing := getattr(sub.logs, "missing", None)) else ""))
         # a said text may hold several lines (a judgement's verdicts): each is set in
         for line in "\n".join(sub.lines).split("\n"):
             self.say(f"  | {line}" if line else "  |")
