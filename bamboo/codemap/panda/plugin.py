@@ -63,6 +63,7 @@ from bamboo.codemap.panda import (
     mustprints,
     objects,
     offrow,
+    orderdraw,
     promotion,
     readback,
     rowgates,
@@ -1082,6 +1083,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
+        # The random draws deciding the order of each container a function builds.
+        drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
+        logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "

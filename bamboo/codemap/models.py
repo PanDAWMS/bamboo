@@ -6718,6 +6718,38 @@ class TurnRun(BaseModel):
     )
 
 
+class OrderDraw(BaseModel):
+    """The random draws that decide the order of a container a function binds (:mod:`bamboo.codemap.panda.orderdraw`).
+
+    ``_make_dicts_tasks_datasets_with_unprocessed_inputs`` builds ``jedi_task_id_list`` (1925) one task per group in
+    turn: the groups in the order ``random.shuffle`` drew at 2010, the express group's task first where
+    ``random.randint`` says so at 2024, a group's tasks in the order the shuffle at 2001 drew.  An item's place in it is
+    drawn anew on each run: a reader of a way ending at the container (made at *line* in *owner*) says the place is in
+    no record, and where it is drawn.
+    """
+
+    owner: str = Field(description="``file::function``, as :func:`bamboo.codemap.panda.heldfrom.owner_of` spells it.")
+    name: str = Field(description="The name the function binds the container to.")
+    line: int = Field(
+        description=(
+            "The binding's line: a name bound more than once has a record for each binding with a draw, the shuffles "
+            "and puts that binding reaches."
+        )
+    )
+    draws: list[str] = Field(
+        description=(
+            "Each draw deciding the order of its items, as ``line random.<call>``, sorted by line: a shuffle of it; "
+            "for a put into it, a draw of a container a loop holding the put walks in order, of a container its "
+            "value is taken from by position, or in a test holding the put; for a container the binding makes, a "
+            "draw in a test holding the binding or of what it takes its order from (``list(d.keys())``, "
+            "``x[:1000]``, a concatenation).  What a value takes its order from: the container itself, the first "
+            "argument of ``enumerate`` / ``list`` / ``tuple`` / ``reversed`` / ``iter``, each of ``zip``'s, the "
+            "receiver of ``.items()`` / ``.keys()`` / ``.values()`` / ``.copy()``, a slice's container, a "
+            "concatenation's operands, a comprehension's iterables; ``sorted(...)`` and ``range(...)`` none."
+        )
+    )
+
+
 class LoopTarget(BaseModel):
     """A loop of a function :attr:`MapFragment.exit_keeps` reads, and the names each turn binds
     (:mod:`bamboo.codemap.panda.exitkeeps`): ``for jediTaskID, dsList in task_ds_list`` binds ``jediTaskID`` and
@@ -6744,6 +6776,17 @@ class LoopTarget(BaseModel):
             "the turn (its line within the loop) went with those runs: the ``JediFileSpec`` made at 2670 and returned "
             "goes with the ``modificationTime`` UPDATE of its job group at 2679.  A run under an ``if``, or in a "
             "nested loop, is in none."
+        ),
+    )
+    order_draws: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where what a ``for`` walks in order (as :attr:`OrderDraw.draws` says) is a container whose order random "
+            "draws decide: each draw, ``file:line random.<call>``, sorted -- of the bindings of it reaching the loop "
+            "in its own function, and of the containers its value reader reads it to through the calls its way came "
+            "back by (:class:`OrderDraw`).  getTasksToBeProcessed_JEDI's 3297 walks ``jedi_task_id_list``, made at "
+            "1925 by _make_dicts_tasks_datasets_with_unprocessed_inputs, so an item's turn is drawn at 2001, 2010 and "
+            "2024 and is in no record.  Empty where none is read."
         ),
     )
 
@@ -7009,6 +7052,13 @@ class MapFragment(BaseModel):
         description=(
             "Each loop of a function :attr:`exit_keeps` reads and the names it binds (:class:`LoopTarget`), in the "
             "order of the files and lines."
+        ),
+    )
+    order_draws: list[OrderDraw] = Field(
+        default_factory=list,
+        description=(
+            "Each binding of a container in a function whose items' order a random draw decides (:class:`OrderDraw`), "
+            "in the order of the files, functions, names and bindings."
         ),
     )
     change_points: list[ChangePoint] = Field(

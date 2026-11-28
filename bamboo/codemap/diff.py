@@ -468,6 +468,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: each loop of a function exit_keeps reads and the names it binds -- see "
         "LoopTarget; a dump's section compare reads them"
     ),
+    "order_draws": (
+        "records beside the nodes, not nodes: each container a function builds whose order a random draw decides -- "
+        "see OrderDraw; a dump's section compare reads them"
+    ),
     "change_points": (
         "records beside the nodes, not nodes: where each change a guard's ways list runs, read as a point -- see "
         "ChangePoint; a dump's section compare reads them"
