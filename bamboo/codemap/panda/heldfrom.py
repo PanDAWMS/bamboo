@@ -336,6 +336,39 @@ def _status_element(func: ast.AST, value: ast.expr) -> Optional[ast.expr]:
     return None
 
 
+def _handed_first(returned: ast.Return, first: ast.Name) -> bool:
+    """Whether *first* is the first element of the tuple *returned* hands back itself (``return to_skip, ...``), not
+    of a tuple a returned name is bound to elsewhere."""
+    return isinstance(returned.value, ast.Tuple) and bool(returned.value.elts) and returned.value.elts[0] is first
+
+
+def _returned_name_literal(func: ast.AST, name: ast.Name) -> Any:
+    """The literal the bare *name* holds where a ``return`` hands it back first: every binding of it reaching the
+    return binds a literal to it alone by ``=``, and the tests holding the return rule out every other of those
+    literals there (:func:`pathcond.ruled_out_at`).  ``_read_task_with_unprocessed_inputs`` returns ``to_skip,
+    orig_task_spec, ...`` at 2151 under 2148's ``if to_skip:``, with to_skip bound ``False`` at 2134 and ``True`` at
+    2146: ``True``; at 2126, after 2123's ``to_skip = True`` alone, ``True``.  :data:`UNRESOLVED` where a parameter
+    or something computed may reach it, or two literals are left."""
+    arguments = getattr(func, "args", None)
+    if not isinstance(arguments, ast.arguments):
+        return UNRESOLVED
+    sites = [one.site for one in pathcond.bindings(func, name.id) if not one.nested]
+    literals: dict[tuple[type, Any], Any] = {}
+    for site in reaching(name, [arguments, *sites]):
+        targets = pathcond.targets_of(site) if isinstance(site, (ast.Assign, ast.AnnAssign)) else []
+        value = pathcond.written_value(site) if targets else None
+        if not (
+            len(targets) == 1
+            and isinstance(targets[0], ast.Name)
+            and targets[0].id == name.id
+            and isinstance(value, ast.Constant)
+        ):
+            return UNRESOLVED
+        literals[(type(value.value), value.value)] = value.value
+    kept = [one for one in literals.values() if not pathcond.ruled_out_at(name, func, name.id, one)]
+    return kept[0] if len(kept) == 1 else UNRESOLVED
+
+
 def _returns_from(func: ast.AST) -> list[tuple[ast.expr, Optional[ast.Return]]]:
     """Each value *func* hands back (:func:`~bamboo.codemap.calls.returns`), with its ``return`` where *func* has more
     than one: a way that left the callee by one of several came from it as from one of several bindings
@@ -3667,6 +3700,8 @@ class _Reader:
                     continue
                 first = _status_element(target.func, value)
                 status = self.constants.value(target.file, target.func, first) if first is not None else UNRESOLVED
+                if status is UNRESOLVED and isinstance(first, ast.Name) and _handed_first(returned, first):
+                    status = _returned_name_literal(target.func, first)
                 found[f"{target.file}:{returned.lineno}"] = status
         if all(one is UNRESOLVED for one in found.values()):
             found.clear()
