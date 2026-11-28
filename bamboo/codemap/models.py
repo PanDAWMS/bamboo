@@ -5031,7 +5031,12 @@ class HeldSource(KeySource):
             "each holds a stop ``uncarried`` in *value_stops* (``getTasksToBeProcessed_JEDI`` 3491 appends "
             "``(task_spec, cloudName, input_chunk)`` to an item of ``return_map`` that ``return_list`` holds: the "
             "object made at 2130 carries the store of ``.userName`` at 2272, *via* 3360, not the row it stored).  A "
-            "value nothing changes in place by itself -- a literal, a column's value, through nothing -- carries none."
+            "value nothing changes in place by itself -- a literal, a column's value, through nothing -- carries none, "
+            "and no change reaches it: where a reader takes a way's end on through the records to such values -- a "
+            "field through its FieldFrom and the ParameterFroms behind it, an object's *elements*, a container's puts "
+            "(:attr:`made_empty`) --, the way's changes do not apply to them.  TaskRefinerThread.runImpl's "
+            "``taskStatus``, ``self.taskList`` [.dataList, [*], [2]], is getTasksToRefine_JEDI's literal "
+            "``'registered'`` or a row's status: its escape into ``impl.taskSpec.status`` at 220 changes neither."
         ),
     )
     after: list["AfterChange"] = Field(
@@ -5190,7 +5195,10 @@ class HeldChange(BaseModel):
     """One place the object a :class:`HeldSource`'s way holds may be changed in place before the read
     (:func:`bamboo.codemap.panda.changes.object_changes`): ``taskParamMap["transPath"] = ...`` at
     ``AtlasAnalTaskRefiner.extractCommon`` 60, before its call of the base's ``extractCommon``, whose guard reads
-    ``'transPath' in taskParamMap``.  Whether it ran is the reader's to decide, by the tests it sits under."""
+    ``'transPath' in taskParamMap``.  Whether it ran is the reader's to decide, by the tests it sits under.  It
+    changes nothing of a literal or a column's value taken through nothing, which no change in place reaches
+    (:attr:`HeldSource.changes`): an escape of such a value hands it where it is not followed, and leaves it as it
+    is."""
 
     at: str = Field(description="``file:line`` of the change.")
     kind: str = Field(description=f"How: one of {', '.join(HELD_CHANGES)}.")

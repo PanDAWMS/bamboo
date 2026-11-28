@@ -9644,3 +9644,123 @@ def test_an_inner_put_a_stored_element_carries_by_identity_has_its_value_not_rea
         walk(one.sources)
     assert {one.kind for one in carried} == {"inner", "method"}
     assert [one.value for one in carried] == [[] for _ in carried]
+
+
+# P145: getTasksToRefine_JEDI's shape (task_standalone_module 1129-1388) -- a list made empty, appended a new task's
+# tuple with the literal 'registered' and a selected task's tuple with its row's status --, handed to a ListWithLock
+# (TaskRefiner 65-80) a thread takes one turn's tuples from (129-135), storing the status in a spec and handing it in a
+# list to a write (220-226).
+P145_PROXY = """\
+class TaskStandaloneModule:
+    def getTasksToRefine_JEDI(self, vo):
+        retTaskIDs = []
+        self.cur.execute("SELECT taskid,parent_tid FROM ATLAS_DEFT.T_TASK WHERE vo=:vo ", {":vo": vo})
+        resList = self.cur.fetchall()
+        for jediTaskID, parent_tid in resList:
+            retTaskIDs.append((jediTaskID, None, "registered", parent_tid))  # NEW
+        self.cur.execute("SELECT jediTaskID,splitRule,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:vo ", {":vo": vo})
+        resList = self.cur.fetchall()
+        for jediTaskID, splitRule, taskStatus, parent_tid in resList:
+            retTaskIDs.append((jediTaskID, splitRule, taskStatus, parent_tid))  # SELECTED
+        return retTaskIDs
+
+    def updateTask_JEDI(self, jediTaskID, oldStatus):
+        pass
+"""
+P145_LIST = """\
+import threading
+
+
+class ListWithLock:
+    def __init__(self, dataList):
+        self.lock = threading.Lock()
+        self.dataList = dataList
+        self.dataIndex = 0
+
+    def get(self, num):
+        self.lock.acquire()
+        retList = self.dataList[self.dataIndex : self.dataIndex + num]
+        self.dataIndex += len(retList)
+        self.lock.release()
+        return retList
+"""
+P145_REFINER = """\
+from pandajedi.jedicore.ThreadUtils import ListWithLock
+from pandaserver.taskbuffer.db_proxy_mods.task_standalone_module import TaskStandaloneModule
+
+
+class TaskRefiner:
+    def __init__(self, taskBufferIF: TaskStandaloneModule):
+        self.taskBufferIF = taskBufferIF
+
+    def start(self, vo, impl):
+        tmpList = self.taskBufferIF.getTasksToRefine_JEDI(vo)
+        taskList = ListWithLock(tmpList)
+        thr = TaskRefinerThread(taskList, self.taskBufferIF)
+        thr.runImpl(impl)
+
+
+class TaskRefinerThread:
+    def __init__(self, taskList: ListWithLock, taskBufferIF: TaskStandaloneModule):
+        self.taskList = taskList
+        self.taskBufferIF = taskBufferIF
+
+    def runImpl(self, impl):
+        taskList = self.taskList.get(10)
+        for jediTaskID, splitRule, taskStatus, parent_tid in taskList:
+            impl.taskSpec.status = taskStatus  # ESCAPE
+            self.taskBufferIF.updateTask_JEDI(jediTaskID, oldStatus=[taskStatus])  # UPDATE
+"""
+
+
+def _p145(tmp_path) -> dict:
+    """The ParameterFroms of P145's shape: the thread's taskList and the write's oldStatus."""
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_standalone_module.py"
+    listing = "pandajedi/jedicore/ThreadUtils.py"
+    refiner = "pandajedi/jediorder/TaskRefiner.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {proxy: P145_PROXY, listing: P145_LIST, refiner: P145_REFINER})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    trees = {module.rel_path: module.tree for module in modules}
+
+    def function(rel: str, name: str, cls: str) -> ast.FunctionDef:
+        owner = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.ClassDef) and node.name == cls)
+        return next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    asked = [
+        (refiner, function(refiner, "__init__", "TaskRefinerThread"), "taskList"),
+        (proxy, function(proxy, "updateTask_JEDI", "TaskStandaloneModule"), "oldStatus"),
+    ]
+    with sql.across_calls(calls):
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms([], sites, trees, calls, record, parameters=asked)
+    return {one.parameter: one for one in parameters if one.parameter in ("taskList", "oldStatus")}
+
+
+def test_a_turn_s_list_item_read_through_the_records_ends_at_values_no_change_in_place_reaches(tmp_path):
+    """P145: the write's oldStatus is the turn's ``taskStatus``, ``self.taskList`` [.dataList, [*], [2]], with the
+    escape of that value into ``impl.taskSpec.status`` (ESCAPE) on the way.  Read on through the records -- the
+    thread's taskList, a ListWithLock whose elements are the list it was made with, a list made empty whose puts
+    hold the tuples (NEW, SELECTED) --, item [2] is the literal 'registered' or the row's status: values no change in
+    place reaches, so the escape changes neither (HeldSource.changes)."""
+    found = _p145(tmp_path)
+    refiner = "pandajedi/jediorder/TaskRefiner.py"
+    proxy = "pandaserver/taskbuffer/db_proxy_mods/task_standalone_module.py"
+
+    (way,) = [one for one in found["oldStatus"].sources if one.kind == "self_field"]
+    assert (way.name, way.steps) == ("self.taskList", [".dataList", "[*]", "[2]"])
+    assert [(one.at, one.kind, one.what) for one in way.changes] == [
+        (f"{refiner}:{_x_line(P145_REFINER, '# ESCAPE')}", "escaped", "impl.taskSpec.status")
+    ]
+
+    ((wrapper,),) = [[one for one in found["taskList"].sources if one.kind == "object"]]
+    (element,) = wrapper.elements
+    assert (element.name, element.made_empty) == ("[]", "collection")
+    values, stays = heldfrom.held_elements(element, "[*]")
+    assert not stays
+    items = [one for one in values if one.paths == ["[2]"]]
+    assert sorted((one.kind, one.name if one.kind == "constant" else one.column) for one in items) == [
+        ("constant", "'registered'"),
+        ("rows", "jedi_tasks.status"),
+    ]
+    assert {one.at[0] if one.at else "" for one in items if one.kind == "constant"} == {f"{proxy}:{_x_line(P145_PROXY, '# NEW')}"}
+    assert [(one.steps, one.through, one.changes) for one in items] == [([], [], []), ([], [], [])]
