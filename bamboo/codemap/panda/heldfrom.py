@@ -109,6 +109,7 @@ from bamboo.codemap.models import (
     THROUGH_CONVERTED,
     THROUGH_COPY,
     THROUGH_DECODED,
+    THROUGH_PART,
     THROUGH_TEXT,
     THROUGH_UNKNOWN,
     UNTOUCHED_FILLED,
@@ -1767,6 +1768,35 @@ def _literal_element(literal: Optional[ast.expr], index: int) -> Optional[ast.ex
     return None
 
 
+#: The functions of :mod:`re`, and the methods of a compiled pattern, whose match takes parts of a text
+#: (:meth:`_Reader._regex_part`).
+_REGEX_MATCHES = ("search", "match", "fullmatch")
+
+
+def _regex_constant(pattern: ast.expr, flags: list[ast.expr], types: Any, file: str) -> bool:
+    """Whether *pattern* is a string constant and each of *flags* a constant or ``re.<FLAG>``s joined by ``|``."""
+
+    def flag(node: ast.expr) -> bool:
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            return True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return flag(node.left) and flag(node.right)
+        held = types.library_class(file, node) if isinstance(node, (ast.Name, ast.Attribute)) else None
+        return held is not None and held[0] == "re"
+
+    return isinstance(pattern, ast.Constant) and isinstance(pattern.value, str) and all(flag(one) for one in flags)
+
+
+def _compiled_pattern(func: ast.AST, name: str, tree: Optional[ast.AST]) -> Optional[ast.Call]:
+    """The one call *name* is bound to in *func*, or, where *func* binds it nowhere, at the top of its module."""
+    sites = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if not sites and tree is not None and name not in _parameters(func):
+        sites = [one for one in pathcond.bindings(tree, name) if not one.nested]
+    if len(sites) != 1 or not isinstance(sites[0].value, ast.Call):
+        return None
+    return sites[0].value
+
+
 #: The most sources one record the reader fills keeps as they are (:meth:`_Reader.said`): past it, the ways ending
 #: alike through the same f-strings are one source, and past it still, a stop ``sources_capped`` with the count.  On
 #: pin s the largest records hold 866 (a GuardFrom of doBrokerage) and 1,500 (a ParameterFrom of setErrDiag); a print
@@ -2563,6 +2593,10 @@ class _Reader:
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
             # A slice of a list or a text is one of its kind holding what it holds, not an element: the value itself.
             return self.read(expr.value, at, file, func, selves=selves)
+        if isinstance(expr, ast.Subscript):
+            parted = self._regex_part(expr, file, func, selves=selves)
+            if parted is not None:
+                return parted
         if isinstance(expr, (ast.Subscript, ast.Attribute)) and not (
             isinstance(expr.value, ast.Name) and expr.value.id in ("self", "cls")
         ):
@@ -3421,6 +3455,10 @@ class _Reader:
         what it yields (:meth:`_yielded`) -- the element a loop over it takes, the value a ``with`` over it enters
         (:meth:`_entered`) --, else a stop.  With *field*, the ways of that field of it, read in the callee at its
         returns (:meth:`_returned_field`)."""
+        parted = self._regex_part(call, file, func, selves=selves)
+        if parted is not None:
+            # A part of a text -- a match's group --, no call of the corpus: an element of it is the caller's step.
+            return self._of_field(parted, field)
         placed = self.calls.callees(file, func, call, bound=selves)
         here = f"{file}:{call.lineno}"
         if placed.targets:
@@ -3929,6 +3967,106 @@ class _Reader:
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "super":
             return [_Way(KEY_SELF_FIELD, name="self", line=call.lineno, site_owner=self.class_owner(file, func))]
         return self.read(value, call, file, func, selves=selves)
+
+    def _regex_part(
+        self, expr: ast.expr, file: str, func: ast.AST, selves: _Selves = ()
+    ) -> Optional[list[_Way]]:
+        """The ways of *expr* where it takes a part of a regex match's text -- ``M.group(n)``, ``M.group()``,
+        ``M.groups()`` or ``M[n]``, *M* the match or the one binding of a name to it (:meth:`_regex_match`) --: the
+        text's ways, through the match spelled with its pattern, flags and group, the text ``_``
+        (:data:`THROUGH_PART`): storeJobs' ``userVO = match.group(1)`` after ``match = re.search("^/([^/]+)/",
+        tmpFQAN)`` is a part of ``tmpFQAN``, an element of ``fqans``.  The pattern is not run.  ``None`` for any
+        other expression, and where the pattern or a flag is no constant or the name has more than one binding."""
+        if isinstance(expr, ast.Call):
+            called = expr.func
+            if not (
+                isinstance(called, ast.Attribute)
+                and called.attr in ("group", "groups")
+                and not expr.keywords
+                and all(isinstance(one, ast.Constant) for one in expr.args)
+            ):
+                return None
+            receiver = called.value
+        elif isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant):
+            receiver = expr.value
+        else:
+            return None
+        made = receiver
+        if isinstance(receiver, ast.Name):
+            if receiver.id in _parameters(func):
+                return None
+            sites = [one for one in pathcond.bindings(func, receiver.id) if not one.nested]
+            if len(sites) != 1 or not isinstance(sites[0].value, ast.Call):
+                return None
+            made = sites[0].value
+        if not isinstance(made, ast.Call):
+            return None
+        matched = self._regex_match(made, file, func)
+        if matched is None:
+            return None
+        spelled_match, text = matched
+        if isinstance(expr, ast.Call):
+            spelled = ast.Call(
+                func=ast.Attribute(value=spelled_match, attr=expr.func.attr, ctx=ast.Load()),  # type: ignore[attr-defined]
+                args=list(expr.args),
+                keywords=[],
+            )
+        else:
+            spelled = ast.Subscript(value=spelled_match, slice=expr.slice, ctx=ast.Load())  # type: ignore[assignment]
+        taken = _Through(ast.unparse(spelled), f"{file}:{expr.lineno}", THROUGH_PART)
+        return [
+            one._replace(through=(taken._replace(steps=len(one.steps)),) + one.through)
+            for one in self.read(text, expr, file, func, selves=selves)
+        ]
+
+    def _regex_match(self, made: ast.Call, file: str, func: ast.AST) -> Optional[tuple[ast.expr, ast.expr]]:
+        """``(the match spelled with its text as _, the text)`` where *made* is ``re.search(P, T, flags)`` (or
+        ``re.match`` / ``re.fullmatch``) or ``R.search(T)`` (``.match`` / ``.fullmatch``) on a name bound once, in the
+        function or the module, to ``re.compile(P, flags)`` -- spelled so: the pattern a string constant, each flag a
+        constant or ``re.<FLAG>`` joined by ``|``; ``None`` otherwise."""
+        types = self.calls.types
+        called = made.func
+        library = types.library_class(file, called)
+        if library is not None and library[0] == "re" and library[1] in _REGEX_MATCHES:
+            if len(made.args) < 2 or made.keywords or any(isinstance(one, ast.Starred) for one in made.args):
+                return None
+            pattern, text, flags = made.args[0], made.args[1], made.args[2:]
+            if not _regex_constant(pattern, flags, types, file):
+                return None
+            spelled = ast.Call(
+                func=ast.Attribute(value=ast.Name(id="re", ctx=ast.Load()), attr=library[1], ctx=ast.Load()),
+                args=[pattern, ast.Name(id="_", ctx=ast.Load()), *flags],
+                keywords=[],
+            )
+            return spelled, text
+        if not (
+            isinstance(called, ast.Attribute)
+            and called.attr in _REGEX_MATCHES
+            and isinstance(called.value, ast.Name)
+            and len(made.args) == 1
+            and not made.keywords
+            and not isinstance(made.args[0], ast.Starred)
+        ):
+            return None
+        compiled = _compiled_pattern(func, called.value.id, types.tree(file))
+        if compiled is None or types.library_class(file, compiled.func) != ("re", "compile"):
+            return None
+        if compiled.keywords or not compiled.args or not _regex_constant(compiled.args[0], compiled.args[1:], types, file):
+            return None
+        spelled = ast.Call(
+            func=ast.Attribute(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="re", ctx=ast.Load()), attr="compile", ctx=ast.Load()),
+                    args=list(compiled.args),
+                    keywords=[],
+                ),
+                attr=called.attr,
+                ctx=ast.Load(),
+            ),
+            args=[ast.Name(id="_", ctx=ast.Load())],
+            keywords=[],
+        )
+        return spelled, made.args[0]
 
     def _through(self, call: ast.Call, file: str, func: ast.AST) -> Optional[_Through]:
         """A call outside the corpus that is handed one positional argument -- a function or a module's

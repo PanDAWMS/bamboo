@@ -9208,3 +9208,156 @@ def test_a_record_past_the_cap_keeps_each_end_once_per_f_string_it_is_made_throu
     assert [step.call for step in weight.through] == ["float", "f''"]
     capped = read(7)
     assert (capped.sources, [one.kind for one in capped.way_stops]) == ([], ["sources_merged", "sources_capped"])
+
+
+#: BB-4's shape (pin s TaskBuffer.storeJobs 288-292, JediTaskSpec.makeFQANs 931-941, JobGenerator 836 / 845):
+#: storeJobs takes its VO from the first path segment of an FQAN, a regex group of an element of ``fqans``.
+BB4_SPEC = """\
+class JediTaskSpec:
+    def __init__(self):
+        self.vo = None
+        self.workingGroup = None
+
+    def makeFQANs(self):
+        if self.workingGroup is not None:
+            fqan = f"/{self.vo}/{self.workingGroup}/Role=production"  # PROD
+        else:
+            if self.vo is not None:
+                fqan = f"/{self.vo}/Role=NULL"  # NULL
+            else:
+                return []
+        return [fqan]
+"""
+
+BB4_BUFFER = """\
+import re
+
+PAT = re.compile("x([0-9]+)", re.I)
+
+
+class TaskBuffer:
+    def storeJobs(self, jobs, user, fqans=[], userVO="atlas"):
+        for tmpFQAN in fqans:
+            match = re.search("^/([^/]+)/", tmpFQAN)
+            if match is not None:
+                userVO = match.group(1)  # GROUP
+                break
+        print(f"{userVO}")  # PRINT
+
+    def others(self, text, pattern):
+        a, b = re.match("([a-z]+)-([a-z]+)", text).groups()  # GROUPS
+        c = re.search("a(b)", text, re.I | re.M)[1]  # ITEM
+        d = PAT.match(text).group(1)  # COMPILED
+        e = re.search(pattern, text).group(1)  # OPEN
+        m = re.match("y", text)
+        if a:
+            m = re.match("z", text)
+        f = m.group(0)  # TWICE
+        g = re.match("([a-z]+)-([a-z]+)", text).groups()[1]  # GROUPS_ITEM
+        print(f"{a} {b} {c} {d} {e} {f} {g}")  # OTHERS
+"""
+
+BB4_GENERATOR = """\
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class Generator:
+    taskBufferIF: TaskBuffer
+
+    def run(self, taskSpec: JediTaskSpec, jobs):
+        fqans = taskSpec.makeFQANs()
+        self.taskBufferIF.storeJobs(jobs, taskSpec.userName, fqans=fqans)  # STORE
+"""
+
+
+def _bb4(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]):
+    """:data:`BB4_BUFFER` and the rest: the holes *expressions* of *owner*'s print at *mark*, read by
+    :func:`heldfrom.hole_ways`, and the reader after, its parameters read on (``reader.parameters``)."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandaserver/taskbuffer/TaskBuffer.py"
+    files = {
+        "pandaserver/taskbuffer/JediTaskSpec.py": BB4_SPEC,
+        rel: BB4_BUFFER,
+        "pandajedi/jediorder/Generator.py": BB4_GENERATOR,
+    }
+    modules, calls, record = _keyed_corpus(tmp_path, files)
+    trees = {module.rel_path: module.tree for module in modules}
+    holes = {expression: SkeletonHole(expression=expression, prints="token") for expression in expressions}
+    statement = SimpleNamespace(line=_x_line(BB4_BUFFER, mark), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes.values()))])
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=f"{rel}::TaskBuffer.{owner}", runs=[], statements=[statement])],
+        key_froms=[],
+        entities=[],
+    )
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), trees)
+        heldfrom.hole_ways(fragment, reader, trees)
+        reader.queue([source for hole in holes.values() for source in hole.sources])
+        reader.settle()
+    return holes, reader
+
+
+def _parts(source) -> list[tuple[str, str, int]]:
+    return [(one.call, one.gives, one.after_steps) for one in source.through]
+
+
+def test_a_regex_group_is_a_part_of_the_text_it_takes_it_from(tmp_path):
+    """BB-4 (P58): storeJobs' ``userVO = match.group(1)`` after ``match = re.search("^/([^/]+)/", tmpFQAN)`` is a part
+    of ``tmpFQAN``, an element of ``fqans``: the way goes on to the parameter through the match spelled with its
+    pattern and group, the text ``_`` (gives ``part``, taken after the element step) -- and so ``fqans`` is read, to
+    JobGenerator's ``taskSpec.makeFQANs()``: f-strings of the task's ``vo`` and ``workingGroup``.  The pattern is not
+    run."""
+    holes, reader = _bb4(tmp_path, "storeJobs", "# PRINT", ("userVO",))
+
+    parted = [one for one in holes["userVO"].sources if one.kind == "parameter" and one.name == "fqans"]
+    assert [(one.steps, _parts(one)) for one in parted] == [
+        (["[*]"], [("re.search('^/([^/]+)/', _).group(1)", "part", 1)])
+    ]
+    (fqans,) = [one for one in reader.parameters.values() if one.parameter == "fqans"]
+    made = f"pandaserver/taskbuffer/JediTaskSpec.py:{_x_line(BB4_SPEC, '# PROD')}"
+    assert ("parameter", "taskSpec", [".vo"], [("f''", made)]) in [
+        (one.kind, one.name, one.steps, [(step.call, step.at) for step in one.through]) for one in fqans.sources
+    ]
+
+
+def _bb4_others(tmp_path, *names: str) -> dict[str, list]:
+    """The sources of ``others``' holes *names*, as (kind, name, steps, the through's call, gives, after_steps)."""
+    holes, _reader = _bb4(tmp_path, "others", "# OTHERS", names)
+    return {name: [(one.kind, one.name, one.steps, _parts(one)) for one in holes[name].sources] for name in names}
+
+
+def test_a_regex_match_s_groups_is_a_tuple_of_parts_indexed_after_it(tmp_path):
+    """``.groups()`` is a tuple of parts of the text: the index taken after it stays on the way (``a, b``: ``[0]``,
+    ``[1]`` past the through; ``.groups()[1]`` the same)."""
+    said = _bb4_others(tmp_path, "a", "b", "g")
+    groups = "re.match('([a-z]+)-([a-z]+)', _).groups()"
+
+    assert said == {
+        "a": [("parameter", "text", ["[0]"], [(groups, "part", 0)])],
+        "b": [("parameter", "text", ["[1]"], [(groups, "part", 0)])],
+        "g": [("parameter", "text", ["[1]"], [(groups, "part", 0)])],
+    }
+
+
+def test_a_regex_match_s_item_is_a_part_with_its_flags(tmp_path):
+    """``M[1]`` is ``M.group(1)``, the flags spelled with the pattern (``re.I | re.M``)."""
+    said = _bb4_others(tmp_path, "c")
+
+    assert said == {"c": [("parameter", "text", [], [("re.search('a(b)', _, re.I | re.M)[1]", "part", 0)])]}
+
+
+def test_a_compiled_pattern_s_match_is_read_with_the_compile_s_pattern_and_an_unread_one_stays_a_call(tmp_path):
+    """A compiled pattern's ``.match`` is spelled with the module's ``re.compile`` pattern and flags; a pattern no
+    constant spells and a match bound twice stay the call they were (``KEY_CALL``).  Each spelling parses."""
+    said = _bb4_others(tmp_path, "d", "e", "f")
+
+    assert said == {
+        "d": [("parameter", "text", [], [("re.compile('x([0-9]+)', re.I).match(_).group(1)", "part", 0)])],
+        "e": [("call", "re.search(pattern, text).group", [], [])],
+        "f": [("call", "m.group", [], [])],
+    }
+    assert ast.parse("re.compile('x([0-9]+)', re.I).match(_).group(1)", mode="eval")

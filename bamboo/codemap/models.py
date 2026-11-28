@@ -4582,6 +4582,9 @@ THROUGH_ONE = "one"
 THROUGH_TELLS = "tells"
 THROUGH_UNKNOWN = "unknown"
 THROUGH_ADDED = "added"
+#: And a part of a text a regex match takes -- ``re.search("^/([^/]+)/", tmpFQAN).group(1)`` --, the match spelled
+#: with its pattern, flags and group, the text ``_`` (:attr:`HeldThrough.call`); the pattern is not run.
+THROUGH_PART = "part"
 #: Why a row-naming term's values were not read (:attr:`KeyFrom.unread`); the last, a flush call's term the method
 #: fills with values no argument of the call brings -- its own rows, a field of its own ``self``.
 KEY_NO_MAP = "no bind map"
