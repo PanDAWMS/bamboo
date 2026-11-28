@@ -1414,17 +1414,29 @@ def unborn_junctions(junctions: list, subject: str) -> list:
 
 
 def on_rows(junctions: list) -> list:
-    """*junctions* without the branches the map says write no row (``Branch.off_row``, ix's OS): the arm assigns on an
-    object the records prove no write of its class's tables holds, or none takes whole or by the attribute -- a spec
-    the function makes and drops, as ``getTaskWithJumbo_JEDI``'s useJumbo.  No writer of the row's value, as H1's
-    readings and ``reach.moving_off`` already read it; a junction left with no branch goes, its owner no writer.  A
-    dump built before OS says none."""
+    """*junctions* without the branches the map says leave no value of theirs in the row's column (the map's
+    ``models.writes_its_value``): one that writes no row (``Branch.off_row``, ix's OS: the arm assigns on an object the
+    records prove no write of its class's tables holds, or none takes whole or by the attribute -- a spec the function
+    makes and drops, as ``getTaskWithJumbo_JEDI``'s useJumbo); one every write of which takes the row only where the
+    column holds its value already (``Branch.unchanged``); and, P61 (the map's RV-b part (3), 6478f45), one writing back
+    what its row held, locked from the read with nothing between (``Branch.read_back``: _check_task_with_unprocessed_inputs'
+    2306 / 2346, the status _read_task_with_unprocessed_inputs read FOR UPDATE NOWAIT).  No writer of the row's value,
+    as H1's readings and ``reach.moving_off`` already read it; a junction left with no branch goes, its owner no
+    writer.  A dump built before a field says none of it."""
     out = []
     for j in junctions:
-        kept = [b for b in j.branches if not getattr(b, "off_row", None)]
+        kept = [b for b in j.branches if _writes_its_value(b)]
         if kept or not j.branches:
             out.append(_with_branches(j, kept))
     return out
+
+
+def _writes_its_value(b) -> bool:
+    """The map's ``models.writes_its_value`` read by getattr, so that a dump built before a field and a test's
+    stand-in branch keep the arm: not off_row, not unchanged, not a locked read-back with nothing between."""
+    back = getattr(b, "read_back", None)
+    return (not getattr(b, "off_row", None) and getattr(b, "unchanged", None) is None
+            and not (back is not None and getattr(back, "locked", False) and not getattr(back, "between", None)))
 
 
 def _with_branches(j, kept: list):

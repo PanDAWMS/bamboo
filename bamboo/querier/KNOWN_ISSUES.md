@@ -1494,6 +1494,19 @@ prodUserName moves, its END "its row is written by job_complex_module.py::insert
 object's way: job_complex_module.py::insertNewJob:3200 (its write ruled out on every way through JobGenerator.py:845,
 the call the run came in by (read by the service the run ran in))" and its value line keeping the ways through 845
 (15 left out); NR-J-7425287514-VO's value line narrows by the 845 its recorder read named.  No ask changes.
+*Changed (P61's writers, 2026-11-28, the map's RV-b part (3) = 6478f45):* the writers' filter behind S1's movers and H2
+(`on_rows`) dropped off_row arms alone.  It now keeps an arm by the map's `models.writes_its_value`, read by getattr
+(`_writes_its_value`): not off_row, not unchanged, and not a write back of what its row held, locked from the read with
+nothing between.  MT-ready-stuck: _check_task_with_unprocessed_inputs keeps 2279 alone (2304 / 2344 write back the
+status _read_task_with_unprocessed_inputs read FOR UPDATE NOWAIT) and is read as not having run (judgement 3);
+TaskRefiner's runImpl loses its unchanged arms 220 / 257 / 317.  P61's stage still waits on the order the map reads
+(BB-5).
+Measured (x79): qx79p61 (tree-QX79P61, against qx79p87s, 72 runs, rc 0): 35 move, none in its last END / STOP
+line.  _check_task_with_unprocessed_inputs, left with 2280 (pin d 2279), is read as not having run where it stood
+before (by its logs, judgement 3, or its history, P1): in 26 cases the movers not ruled out go 181 -> 155.
+TaskRefiner's runImpl loses its unchanged arms 220 / 257 / 317 wherever it is listed.  Three cases ask 4 more log
+reads (HT-pending-late 2, HT-scouting-late 1, MT-aborting-late 1): the single arm's prints, asked as the P1 mover
+reading asks them, with the history deciding meanwhile.  The other 141 asks files are the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

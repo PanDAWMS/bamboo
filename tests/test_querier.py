@@ -30637,6 +30637,28 @@ def test_p87s_a_shown_run_came_in_by_the_call_its_service_starts(tmp_path):
     assert got["ways"] == [True, True, True, False, False], got
 
 
+def test_p61_on_rows_keeps_an_arm_by_the_maps_writes_its_value(tmp_path):
+    """P61 (the map's RV-b part (3), 6478f45): the writers' arms that leave no value of theirs in the row's column go --
+    off_row, unchanged, and a write back of what the row held, locked from the read with nothing between
+    (_check_task_with_unprocessed_inputs' 2306 / 2346); a read-back with a statement between stays, and so does a
+    branch with none of the fields (a dump before them, a stand-in); a junction left with no branch goes."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        b = lambda line, **kw: N(line=line, **kw)
+        j1 = N(owner="tcm.py::_check_task", branches=[
+            b(2279), b(2306, read_back=N(locked=True, between=[])), b(2346, read_back=N(locked=True, between=["x:1"])),
+            b(2350, read_back=N(locked=False, between=[])), b(2400, unchanged=N(why="x")), b(2410, off_row=N(why="y"))])
+        j2 = N(owner="tcm.py::only_back", branches=[b(10, read_back=N(locked=True, between=[]))])
+        got = rerun.on_rows([j1, j2])
+        print(json.dumps([[j.owner, [x.line for x in j.branches]] for j in got]))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == [["tcm.py::_check_task", [2279, 2346, 2350]]], got
+
+
 def test_rg_an_atom_read_from_either_of_two_statements_is_a_read_atom(tmp_path):
     """RG (the map's 943c974): a fetched local whose rows are of whichever of two statements ran carries its read
     sites in ``ConditionAtom.reads``, its ``read`` empty; the querier's read-atom readers take it as one, and say a
