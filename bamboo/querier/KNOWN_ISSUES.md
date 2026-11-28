@@ -1507,6 +1507,20 @@ before (by its logs, judgement 3, or its history, P1): in 26 cases the movers no
 TaskRefiner's runImpl loses its unchanged arms 220 / 257 / 317 wherever it is listed.  Three cases ask 4 more log
 reads (HT-pending-late 2, HT-scouting-late 1, MT-aborting-late 1): the single arm's prints, asked as the P1 mover
 reading asks them, with the history deciding meanwhile.  The other 141 asks files are the same.
+*Changed (rr16's asks, 2026-11-28, the harness's check of d10c402's asks, delegated design):* P95's caller-judged
+reading (`_caller_judged`) asked a callee's logs by the bare key whatever the callee prints, so a print that names no
+object of the key's class was asked for nothing: HT-pending-late's getTypicalNumInput_JEDI, whose runs are marked
+"vo= label= queue=" and whose 1046 prints "done -> {retMap}".  It now asks only where `key_finds_print` holds: the
+callee's runs mark the identity of the key's class (`key_marks`), or the print's own line has a hole of it (the map's
+prints of the callee, by line).  Where the class has no identity or the map holds no prints of the callee, it asks as
+before.  S1 and the late absence reading (`_late_absence`) pass the question's class.
+Measured (x79): qx79af (tree-QX79AF, against qx79p61, 72 runs, rc 0): 6 move, none in its last END / STOP line.
+HT-pending-late-53640847 loses the bare-key ask of panda-JediDBProxy.log over 22:27:53-22:58:02 (29 -> 28).
+MT-finishing-late, NT-finishing-late and NT-exhausted-late lose the window line said for getTypicalNumInput_JEDI's
+print at 1045 / 1046.  NT-scouting-late and NJ-merging-late say their window (once per hop, window and machine) for
+isValidMergeJob's print at 1991, whose runs are marked by PandaID, where getUserParameter's 3004 (holes
+jobDefinitionID, jobsetID and the DN) said it first.  HT-scouting-late-53640847's asks file holds the same 28 asks in
+another order; the other asks files are the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

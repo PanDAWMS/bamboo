@@ -27846,7 +27846,7 @@ def test_p95_a_callers_test_read_off_its_callees_print_says_why_a_mover_did_not_
         gfs[CA] = [lengths]
         got["computed"] = said()
         gfs[CA] = [good]
-        r._callers_judged = lambda owner, key, windows, owners: [T.Said("judged-held", {"n": 1, "values": ["v"]})]
+        r._callers_judged = lambda owner, key, windows, owners, cls="": [T.Said("judged-held", {"n": 1, "values": ["v"]})]
         r._late_ran, r._history_shows_no_write = (), lambda q, owner, lines, stuck=False: None
         RR.prints_nothing = lambda owner, lines: True
 
@@ -30657,6 +30657,37 @@ def test_p61_on_rows_keeps_an_arm_by_the_maps_writes_its_value(tmp_path):
         """))
     got = json.loads(out.splitlines()[-1])
     assert got == [["tcm.py::_check_task", [2279, 2346, 2350]]], got
+
+
+def test_rr16_a_print_no_line_of_which_can_hold_the_key_is_not_asked(tmp_path):
+    """The harness's rr16 check (HT-pending-late, P95's caller-judged reading): a callee's print is asked by the key
+    only where a line of it can hold the key -- its runs' mark holds the identity of the key's class, or the print's
+    own line a hole of it.  getTypicalNumInput_JEDI, marked "vo= label= queue=" and printing "done -> {retMap}" at
+    1046, is not asked; a hole on another line of the function does not count; no identity or no prints: asked."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import rows as R
+
+        rerun._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"] if cls == "JediTaskSpec" else []
+        marks = {"a::marked": ("x < jediTaskID=1 >",)}
+        rerun.key_marks = lambda o, line, cls, key: marks.get(o, ())
+        st = lambda line, cols: N(line=line, rows=[N(holes=[N(columns=cols)])])
+        prints = {"a::typical": N(statements=[st(977, []), st(1046, [])]),
+                  "a::named": N(statements=[st(10, ["JediTaskSpec.jediTaskID"])]),
+                  "a::other_line": N(statements=[st(10, []), st(11, ["JediTaskSpec.jediTaskID"])]),
+                  "a::marked": N(statements=[st(5, [])])}
+        R._prints_of = lambda o, lines=(): prints.get(o)
+        cases = {"typical": ("a::typical", 1046), "named": ("a::named", 10), "other line": ("a::other_line", 10),
+                 "marked": ("a::marked", 5), "no prints": ("a::none", 5)}
+        got = {k: rerun.key_finds_print(o, line, "JediTaskSpec", "1") for k, (o, line) in cases.items()}
+        got["no identity"] = rerun.key_finds_print("a::typical", 1046, "Other", "1")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"typical": False, "named": True, "other line": False, "marked": True, "no prints": True,
+                   "no identity": True}, got
 
 
 def test_rg_an_atom_read_from_either_of_two_statements_is_a_read_atom(tmp_path):

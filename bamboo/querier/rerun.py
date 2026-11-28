@@ -4457,6 +4457,22 @@ def marks_holding(owner: str, line: int, holds: Callable[[Any], bool], value: st
     return tuple(sorted(out))
 
 
+def key_finds_print(owner: str, line: int, cls: str, key: str) -> bool:
+    """Whether asking *owner*'s logs by *key* (an object of *cls*) can find its print at *line*: its runs' mark holds
+    the identity of *cls* (:func:`key_marks`), or the print's own line has a hole of it (the map's prints of the
+    function).  False where neither -- getTypicalNumInput_JEDI's runs are marked "vo= label= queue=", and its 1046
+    prints "done -> {retMap}", so no line of it names a task (the harness's rr16 check, 2026-11-28); True where the
+    class has no identity or the map holds no prints of the function."""
+    ident = set(_identity_attrs(cls))
+    if not ident or key_marks(owner, line, cls, key):
+        return True
+    found = R._prints_of(owner, [line])
+    if found is None:
+        return True
+    return any(ident & set(getattr(h, "columns", None) or []) for st in getattr(found, "statements", None) or []
+               if getattr(st, "line", None) == line for r in st.rows or [] for h in getattr(r, "holes", None) or [])
+
+
 def cut_runs(runs: dict[str, list], names: list[str], owner: str) -> set[tuple[str, str]]:
     """``(machine, mark)`` of *owner*'s runs among *runs* of the logs *names* that the door read from the key's records
     alone, as cut (``Log.partial``: another row's calls, rnd14 (a); a method no step asked): the lines of such a run
@@ -11150,7 +11166,7 @@ class Rerun:
             if not passes and entry["verdict"] in ("did-not-run", "no-run-found"):
                 # P95: why it did not run, where a caller's test on the way to it reads what a callee printed of the key
                 judged: list = []
-                self._say_judged(owner, q.key, asking, rest, owners, judged, entry["reasons"])
+                self._say_judged(owner, q.key, asking, rest, owners, judged, entry["reasons"], q.subject.partition(".")[0])
                 for j in judged:
                     self.say(f"  {owner.split('::')[-1]}: {T.text(j)}")
             if (not passes and entry["verdict"] in ("did-not-run", "no-run-found")) or entry["verdict"] == "unkeyed":
@@ -19307,7 +19323,8 @@ class Rerun:
             return None
         return value, f"{cdef.name}'s print at {line}, its hole {expression}, at {hits[0].span}"
 
-    def _callers_judged(self, owner: str, key: str, windows: list[W.Asking], owners: Owners | None) -> list[T.Said]:
+    def _callers_judged(self, owner: str, key: str, windows: list[W.Asking], owners: Owners | None,
+                        cls: str = "") -> list[T.Said]:
         """P95 (u25a NJ-defined-stuck 9, walk w9's W9-c; the map's AL, AV): for the mover *owner* with no run of *key*
         found in *windows*, each caller's test on the way to its call reaching the mover whose name the map's
         ``GuardFrom`` reads back through one call whose callee prints what it gives (``HeldPrinted``) -- copyArchive's
@@ -19332,20 +19349,20 @@ class Rerun:
                         for ln in call.lines or [call.line]}
                 for g in guards:
                     calls = sorted(set(g.calls or []) & into)
-                    if calls and (said := self._caller_judged(caller, g, calls, mover, key, windows, owners)) is not None:
+                    if calls and (said := self._caller_judged(caller, g, calls, mover, key, windows, owners, cls)) is not None:
                         out.append(said)
         return out
 
     def _say_judged(self, owner: str, key: str, asking: W.Asking, rest: W.Asking | None, owners: Owners | None,
-                    said: list, reasons: list) -> None:
+                    said: list, reasons: list, cls: str = "") -> None:
         """P95 beside a mover's no-run verdict, L2's and S1's alike: each of :meth:`_callers_judged`'s readings said and
         kept as a reason."""
-        for judged in self._callers_judged(owner, key, [w for w in (asking, rest) if w is not None], owners):
+        for judged in self._callers_judged(owner, key, [w for w in (asking, rest) if w is not None], owners, cls):
             said.append(judged)
             reasons.append({"code": "P95", "record": judged})
 
     def _caller_judged(self, caller: str, g, calls: list[int], mover: str, key: str, windows: list[W.Asking],
-                       owners: Owners | None) -> T.Said | None:
+                       owners: Owners | None, cls: str = "") -> T.Said | None:
         """:meth:`_callers_judged` for one test *g* of *caller* on the way to its *calls* into *mover*."""
         sources = list(getattr(g, "sources", None) or [])
         printed = [s for s in sources if getattr(s, "printed", None)]
@@ -19362,6 +19379,10 @@ class Rerun:
             return None
         line = int(cline)
         callee = f"{crel}::{cdef.name}"
+        # the callee's runs are asked by the key: where no line of its print can hold the key (*cls*'s identity in
+        # neither its runs' mark nor the print's holes), no ask could find it, and the print is not read
+        if cls and not key_finds_print(callee, line, cls, key):
+            return None
         try:
             cfn = R.function(crel, cdef.name, within=[line])
             test = ast.parse(E.strip_annotation(g.test), mode="eval").body
@@ -20796,7 +20817,7 @@ class Rerun:
                 if unwritten is not None:
                     said.append(unwritten)
                     reasons.append({"code": "K15", "record": unwritten})
-                    self._say_judged(owner, key, asking, rest, owners(), said, reasons)
+                    self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
                     return "did not run", {**static, **held}
                 return verdict, {"window": {"held": None, "why": T.Said("window-not-asked")}, **static}
         entry: dict = {"verdict": None, "reasons": [], "premises": None}
@@ -20804,7 +20825,7 @@ class Rerun:
         self._keep_unanswered(missed)
         reasons += entry["reasons"]
         if not passes and entry["verdict"] == "no-run-found" and unwritten is None:
-            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
         if passes:
             # a mover that ran is followed on its own, as S1 follows a stuck value's: why its passes in the stay did not
             # move the value (analyzer handover qk-design.md (M), M3)
@@ -20818,10 +20839,10 @@ class Rerun:
         elif unwritten is not None and entry["verdict"] != "did-not-run":
             said.append(unwritten)
             reasons.append({"code": "K15", "record": unwritten})
-            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
             return "did not run", {**(entry["premises"] or {}), **held}
         elif entry["verdict"] == "did-not-run":
-            self._say_judged(owner, key, asking, rest, owners(), said, reasons)
+            self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
         elif entry["verdict"] == "asks-unanswered":
             said.append(T.Said("asks-of-its-logs-not-recorded", {"n": len({ask.key for ask, _ in missed}), "why": asking.why}))
             reasons.append({"code": "asks", "record": said[-1]})
