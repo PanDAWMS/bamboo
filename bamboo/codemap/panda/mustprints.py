@@ -2579,18 +2579,17 @@ def _turn_prints(func: ast.AST, place: ast.stmt, turn: Optional[ast.AST], prints
     reached = {line for line, ways in zip(lines, on[: len(statements)], strict=True) if ways}
     exits = sorted({jump.lineno for jump, ways in zip(jumps, on[len(statements) :], strict=True) if ways})
     ends = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
-    # A run that set the place entered the handlers around it -- ContentsFeeder's 308 is in an ``except`` --, and
-    # raised into no other (:func:`flow.passes_after`'s reading).
-    entered_handlers = [
-        one
-        for one in pathcond.ancestors(place)
-        if isinstance(one, ast.ExceptHandler) and flow._under(one, func)
-    ]
+    # A run that set the place entered the handlers around it -- ContentsFeeder's 308 is in an ``except`` -- or, where
+    # only a raise into one comes to it, those a way from which comes to it (getLatestDBRelease's bindings after a
+    # ``try`` whose body goes on to the next turn), and raised into no other (:func:`flow.passes_after`'s reading).
+    entered_handlers = flow.entered_at(place)
+    # The turn's own end (round its loop, or out and in again) is an end too.
     after = [
         line
         for line, one in inside.items()
         if line in reached
         and not any(reaching_each(ends, [place], [one], entered=[place], once=once, raised=entered_handlers))
+        and not (turn is not None and flow.turn_ends_short(place, one, turn, raised=entered_handlers))
         and not reaching_end(func, [place], [one], entered=[place], once=once, raised=entered_handlers)
     ]
     started = reaching_each(statements, start, entered=entered, once=once)

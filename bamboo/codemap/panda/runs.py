@@ -4135,7 +4135,9 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
     ``raise`` or its end -- killJob's
     arm in a turn of its table loop reaches the ``if updatedFlag:`` after the loop by its ``break``.  *standing*:
     the ways on which *first*'s write stands -- not one ending in a ``raise`` a handler of the function rolls back
-    (:func:`transactions.rolled_back_raises`)."""
+    (:func:`transactions.rolled_back_raises`).  Read as :func:`flow.passes_after` reads: with the handlers a run at
+    *first* entered and no other (:func:`flow.entered_at`), and ``False`` where no way from *first* comes to *then* so
+    read."""
     loops = flow.loops_around(first)
     undone = transactions.rolled_back_raises(func) if standing else frozenset()
     ends = [
@@ -4143,16 +4145,15 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
     ]
     if loops and (then is loops[0] or _under(then, loops[0])):
         return _passes(flow.passes_after, first, then)
+    # *first* in a loop that does not hold *then* (keepJob's file loop, inside the retry loop holding its ``if
+    # updatedFlag:``): one turn of each loop holding both, the inner ones round as often as they go.
     holding = flow.turn_loops(first, then)
-    if holding:
-        # *first* in a loop that does not hold *then* (keepJob's file loop, inside the retry loop holding its ``if
-        # updatedFlag:``): one turn of each loop holding both, the inner ones round as often as they go.
-        if any(reaching_each(ends, [first], [then], entered=[first], once=holding, raised=())):
-            return False
-        return not reaching_end(func, [first], [then], entered=[first], once=holding, raised=())
-    if any(reaching_each(ends, [first], [then], entered=[first], raised=())):
+    raised = flow.ways_on(first, then, ends, once=holding)
+    if raised is None:
         return False
-    return not reaching_end(func, [first], [then], entered=[first], raised=())
+    if holding and flow.turn_ends_short(first, then, holding[0], raised=raised):
+        return False
+    return not reaching_end(func, [first], [then], entered=[first], once=holding, raised=raised)
 
 
 def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:

@@ -188,10 +188,11 @@ def passes_after(first: ast.stmt, then: ast.stmt, *, raised: Sequence[ast.Except
     task_status=...`` after its ``tmpTaskSpec.status`` arm on every way.  A *then* outside that turn -- past the
     loop, in its ``else`` -- is passed in no turn of it.
 
-    Read for a run that entered none of the handlers but *raised* (none by default), as a reader of a run with no
-    handler's mark reads it: a statement raises only into them (:func:`reaching`'s *raised*), and a ``raise``
-    statement ends its way short of *then*.  With every statement able to raise, almost no print would follow every
-    way."""
+    Read for a run that entered no handler but *raised* (none by default) and those a run at *first* entered
+    (:func:`entered_at`), as a reader of a run with no other handler's mark reads it: a statement raises only into
+    them (:func:`reaching`'s *raised*), and a ``raise`` statement ends its way short of *then*.  With every
+    statement able to raise, almost no print would follow every way.  Where no way from *first* comes to *then* so
+    read, the answer is ``False``: a pass read nowhere passes nothing for sure."""
     _one_function(first, then)
     func = _scope(first)
     if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -200,9 +201,84 @@ def passes_after(first: ast.stmt, then: ast.stmt, *, raised: Sequence[ast.Except
     if loops and not any(then is one or _under(then, one) for one in loops[0].body):  # type: ignore[attr-defined]
         return False
     ends = [node for node in _own(func) if isinstance(node, (ast.Return, ast.Raise))]
-    if any(reaching_each(ends, [first], [then], entered=[first], once=loops, raised=raised)):
+    held = ways_on(first, then, ends, once=loops, raised=raised)
+    if held is None:
         return False
-    return not reaching_end(func, [first], [then], entered=[first], once=loops, raised=raised)
+    if loops and turn_ends_short(first, then, loops[0], raised=held):
+        return False
+    return not reaching_end(func, [first], [then], entered=[first], once=loops, raised=held)
+
+
+def turn_ends_short(first: ast.stmt, then: ast.stmt, turn: ast.AST, *, raised: Sequence[ast.ExceptHandler] = ()) -> bool:
+    """Whether a way on from *first* ends *turn*'s turn short of *then*: it comes to the first statement of *turn*'s
+    body again -- round its back edge, or out of the loop and in again through a loop around it -- without passing
+    *then*.  The loops around *first* go round as often as they may here: the readers that go round them once see no
+    end of the turn there, and where the function cannot end from *first* (a daemon's ``while True`` around it) they
+    would find every statement "passed"."""
+    body = getattr(turn, "body", None) or []
+    return bool(body) and any(reaching_each([body[0]], [first], [then], entered=[first], raised=raised))
+
+
+def ways_on(
+    first: ast.stmt,
+    then: ast.stmt,
+    ends: Sequence[ast.AST],
+    *,
+    once: Sequence[ast.AST] = (),
+    raised: Sequence[ast.ExceptHandler] = (),
+) -> Optional[list[ast.ExceptHandler]]:
+    """The handlers the ways on from *first* are read with (:func:`entered_at`), where a way on from *first* comes to
+    *then* and none comes to one of *ends* (``return`` / ``raise`` statements) without passing it, the loops *once*
+    gone round once; ``None`` where not.  The every-way readers' first two questions, asked in one read: a *first* no
+    way so read comes to *then* from claims nothing.  A *then* that is itself one of *ends* is passed by coming to it:
+    getDatasetMetaData's error print is followed by its ``return`` on every way.  Read with *raised* and the handlers
+    around *first* first; only where no way from *first* comes to anything at all is it asked which other handlers a
+    run at *first* entered."""
+    ends = [one for one in ends if one is not then]
+    held = _with(raised, handlers_around(first))
+    found = reaching_each([then, *ends], [first], [then], entered=[first], once=once, raised=held)
+    if not found[0] and not any(found[1:]):
+        entered = entered_at(first, raised)
+        if len(entered) > len(held):
+            held = entered
+            found = reaching_each([then, *ends], [first], [then], entered=[first], once=once, raised=held)
+    return held if found[0] and not any(found[1:]) else None
+
+
+def entered_at(first: ast.stmt, raised: Sequence[ast.ExceptHandler] = ()) -> list[ast.ExceptHandler]:
+    """The handlers a run at *first* is read as having entered: *raised* and the ``except`` handlers whose body holds
+    *first* (:func:`handlers_around`: getTasksToRefine_JEDI's 1276, in the handler of a ``try`` in another handler,
+    entered both); where no run entering only those comes to *first* -- a statement after a ``try`` whose body leaves
+    on every way (getLatestDBRelease's bindings after the ``try`` going on to the next turn, getFilesInDataset's
+    error read after its two handlers) --, every handler of its function.  A run there entered one of them at least;
+    the ways read with all of them entered hold the ways of any such run."""
+    func = _scope(first)
+    held = _with(raised, handlers_around(first))
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or reaching(
+        first, [func.args], entered=[func.args], raised=held
+    ):
+        return held
+    return _with(held, (one for one in _own(func) if isinstance(one, ast.ExceptHandler)))
+
+
+def handlers_around(node: ast.AST) -> list[ast.ExceptHandler]:
+    """The ``except`` handlers whose body holds *node* in its function, inside out: a run at *node* entered each."""
+    found: list[ast.ExceptHandler] = []
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, _SCOPES):
+        if isinstance(current, ast.ExceptHandler):
+            found.append(current)
+        current = getattr(current, "parent", None)
+    return found
+
+
+def _with(held: Sequence[ast.ExceptHandler], more: Iterable[ast.ExceptHandler]) -> list[ast.ExceptHandler]:
+    """*held* and those of *more* not among them, in order."""
+    found = list(held)
+    for one in more:
+        if not any(one is mine for mine in found):
+            found.append(one)
+    return found
 
 
 def turn_loops(first: ast.stmt, then: ast.stmt) -> list[ast.AST]:
