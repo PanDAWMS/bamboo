@@ -1423,6 +1423,11 @@ mergeRamCount asks the life by setScoutJobData_JEDI's mark, 163 -> 1.  P140 and 
 HT-pending-late-p136 (P136's hop case on rr13's rows, a single run) ends on L5.  Off the 72, NR-J gshare's task hop
 on the harness's getshares rows loses reassignShare, then asks extractCommon:501's TaskRefiner log on 551 statuslog
 rows by the bare key (P145: the walk w30 narrows them by the refine turn's list and writes; it waits on the map).
+*Fixed (P81b's ask machine, 2026-11-28, the harness's rr15 check):* a stood write's pass was asked on the machine's
+short name, which a timeline write (`TL.Write.machine`) keeps for the words; the log list names machines in full, so the
+recorder would have read nothing.  It is asked on `TL.Write.host`, the machine as the write's record names it.
+NT-toabort-late's L2 ask changes only its machine; NT-throttled-late's is answered by round 1's record of another ask,
+whose file covers its window, so it is no longer asked.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

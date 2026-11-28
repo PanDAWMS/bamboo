@@ -60,7 +60,10 @@ class Write:
     arms: tuple[str, ...]
     #: the print, "func:line"
     where: str
+    #: the machine's short name, for the words and for comparing with other short names
     machine: str
+    #: the machine as the print's record names it -- the log list's name, which an ask of its logs must carry
+    host: str = ""
 
 
 @dataclass(frozen=True)

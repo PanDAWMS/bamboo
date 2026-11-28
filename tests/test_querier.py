@@ -29245,7 +29245,8 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
                                                              list(asking.strings)]), answer["a"])[1]
         r._keep_unanswered = lambda missed: kept.append(len(missed))
         at = datetime.datetime(2026, 11, 14, 0, 36, 12, 670000)
-        writes = [N(at=at, arms=("lockTask_JEDI:2755",), how=TL.RAN, machine="m1.example")]
+        # a TL.Write's shape: the short name for the words, the record's name for the ask (the harness's rr15 check)
+        writes = [TL.Write(at, at, at, TL.RAN, ("lockTask_JEDI:2755",), "lockTask_JEDI:2759", "m1", "m1.example")]
         stood = ((at, "lockTask_JEDI:2755", ("jg.py:920",), (), (), "status", "toabort"),)
         q = N(subject="JediTaskSpec.lockedTime")
         said = lambda: [T.text(s) for s in r._stood_passes("JediTaskSpec.lockedTime", q, stood, writes)]

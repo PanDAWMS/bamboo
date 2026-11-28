@@ -21924,7 +21924,8 @@ class Rerun:
 
         out: list[T.Said] = []
         for at, arm, *_ in stood:
-            w = next((x for x in writes if x.at == at and arm in x.arms and x.how == TL.RAN and x.machine), None)
+            # asked on the machine as the write's record names it (``TL.Write.host``): the log list knows no short name
+            w = next((x for x in writes if x.at == at and arm in x.arms and x.how == TL.RAN and x.host), None)
             j = by_name.get(arm)
             if w is None or j is None:
                 continue
@@ -21954,7 +21955,7 @@ class Rerun:
                 start, end = f"{at - W.SLACK:%Y-%m-%d %H:%M:%S}", f"{at + W.SLACK:%Y-%m-%d %H:%M:%S}"
                 head = {"at": f"{at:%H:%M:%S.%f}"[:12], "caller": caller, "lines": lines,
                         "machine": w.machine.split(".")[0]}
-                asking = W.Asking((start, end), w.machine, T.Said("for-the-stood-write-s-pass", {**head, "start": start,
+                asking = W.Asking((start, end), w.host, T.Said("for-the-stood-write-s-pass", {**head, "start": start,
                                                                                                 "end": end}),
                                   tuple(marks_holding(owner, line, holds, self.args.key)) or (self.args.key,))
                 runs, missed, holes = self._ask(self.args.key, names, asking)
@@ -22184,7 +22185,7 @@ class Rerun:
             lo, hi = min(v[0] for v in vals), max(v[1] for v in vals)
             ran = all(how == TL.RAN for _, how, _ in arms) and (len(arms) == 1 or (len(set(vals)) == 1 and vals[0] != (TL.LOW, TL.HIGH)))
             writes.append(TL.Write(at, lo, hi, TL.RAN if ran else TL.REACHED, tuple(n for n, _, _ in arms), where,
-                                   machine.split(".")[0]))
+                                   machine.split(".")[0], machine))
         if not nulls and (birth := self._birth_write(subject, q, before, arms_by_name, since, begun)) is not None:
             # F-5: the row made in the window before the stay began, its birth arms writing the clock then
             writes = sorted([*writes, birth], key=lambda w: (w.at, w.where))
