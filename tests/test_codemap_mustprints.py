@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Optional
+
+import pytest
 
 from bamboo.codemap import pathcond, trace
 from bamboo.codemap.gates import must_prints_resolve
@@ -15,6 +18,7 @@ from bamboo.codemap.models import (
     MUST_PART_MARK,
     MUST_PART_MESSAGE,
     MUST_ROW_WRITTEN,
+    MUST_VALUE_WRITTEN,
     Anchor,
     Branch,
     FunctionPrintsNode,
@@ -63,11 +67,12 @@ def _build(
     key_froms: tuple[KeyFrom, ...] = (),
     declared: dict[str, set[str]] = DECLARED,
     with_calls: bool = False,
+    outcomes: Optional[dict[str, str]] = None,
 ) -> MapFragment:
     """Read *text* as the build does and attach must prints to one junction per (owner, marker) of *arms*.
 
     *others* are the markers of the writes the first arm's branch also stands for.  *with_calls*: with the corpus's
-    calls, as the build reads them.
+    calls, as the build reads them.  *outcomes*: a branch's outcome by its marker (the marker itself by default).
     """
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
@@ -109,7 +114,7 @@ def _build(
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=_line(text, marker)),
             branches=[
                 Branch(
-                    outcome=marker,
+                    outcome=(outcomes or {}).get(marker, marker),
                     line=_line(text, marker),
                     other_lines=[_line(text, other) for other in others]
                     if index == 0
@@ -1687,3 +1692,212 @@ def test_an_sql_arm_reads_the_terms_of_the_statements_writing_its_subject(tmp_pa
     assert sorted({(n.expression, n.column, n.row, n.part) for n in branch.must_names or []}) == [
         ("jediTaskID", "JobSpec.jediTaskID", MUST_ROW_WRITTEN, MUST_PART_MARK)
     ], branch.must_hole
+
+
+#: MiscStandaloneModule.changeTaskPriorityPanda as pin s writes it (120-140), cut: the logger marked with the task, the
+#: new priority printed, the key bind and the priority bind filled from the parameters, the JEDI_Tasks UPDATE run.
+SV_PRIORITY = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def changeTaskPriorityPanda(self, jediTaskID, newPriority):
+    comment = " /* DBProxy.changeTaskPriorityPanda */"
+    tmp_log = self.create_tagged_logger(comment, f"<jediTaskID={jediTaskID}>")
+    tmp_log.debug(f"newPrio={newPriority}")  # P
+    sqlT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+    self.conn.begin()
+    varMap = {}
+    varMap[":jediTaskID"] = jediTaskID  # K
+    varMap[":newPriority"] = newPriority  # W
+    self.cur.execute(sqlT + comment, varMap)  # X
+"""
+
+#: JobComplexModule.archiveJob as pin s writes it (1495-1509), cut: the HS06 seconds and the gCO2 values computed,
+#: printed, and set on the job where not None.
+SV_ARCHIVE = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def archiveJob(self, job, fromJobsDefined):
+    tmp_log = self.create_tagged_logger(" /* DBProxy.archiveJob */", f"PandaID={job.PandaID}")
+    hs06sec = self.calculate_hs06sec(job)
+    tmp_log.debug(f"calculated hs06sec {hs06sec}")  # P
+    if hs06sec is not None:
+        job.hs06sec = hs06sec  # A
+    gco2_regional, gco2_global = get_entity_module(self).set_co2_emissions(job.PandaID, in_active=True)
+    tmp_log.debug(f"calculated gCO2 regional {gco2_regional} and global {gco2_global}")  # Q
+    if gco2_regional is not None:
+        job.gco2_regional = gco2_regional  # B
+"""
+
+
+def _sv_priority_term(text: str) -> KeyFrom:
+    """``jediTaskID=:jediTaskID`` of the UPDATE at X, writing the priority at W, its bind filled at K."""
+    return KeyFrom(
+        owner=f"{FILE}::changeTaskPriorityPanda",
+        file=FILE,
+        statement=_line(text, "X"),
+        table="JEDI_Tasks",
+        term="jediTaskID=:jediTaskID",
+        writes={"JediTaskSpec.currentPriority": [_line(text, "W")]},
+        sources=[KeySource(kind="parameter", line=_line(text, "K"), name="jediTaskID", paths=["()"])],
+    )
+
+
+def _sv_values(fragment: MapFragment) -> list[tuple[str, str, str, str, str]]:
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert branch.must_names is not None, branch.must_hole
+    return sorted(
+        (one.expression, one.column, one.row, one.why, one.value) for one in branch.must_names if one.value
+    )
+
+
+def test_a_print_of_the_value_an_sql_arm_binds_names_the_value_written(tmp_path: Path) -> None:
+    """``newPrio={newPriority}`` before ``varMap[":newPriority"] = newPriority``: the line says the priority the run
+    set.  It names no row."""
+    fragment = _build(
+        tmp_path,
+        SV_PRIORITY,
+        ("changeTaskPriorityPanda", "W"),
+        subject="JediTaskSpec.currentPriority",
+        key_froms=(_sv_priority_term(SV_PRIORITY),),
+        declared={**DECLARED, "JediTaskSpec": {"jediTaskID", "currentPriority"}},
+        outcomes={"W": "runtime(newPriority)"},
+    )
+    assert _sv_values(fragment) == [("newPriority", "JediTaskSpec.currentPriority", "", "", MUST_VALUE_WRITTEN)]
+
+
+@pytest.mark.parametrize(
+    ("label", "old", "new"),
+    [
+        (
+            "the value bound again between",
+            '    self.conn.begin()\n',
+            '    self.conn.begin()\n    newPriority = min(newPriority, 1000)\n',
+        ),
+        (
+            "a bind map's literal",
+            '    varMap = {}\n    varMap[":jediTaskID"] = jediTaskID  # K\n    varMap[":newPriority"] = newPriority  # W\n',
+            '    varMap = {":jediTaskID": jediTaskID, ":newPriority": newPriority}  # W\n',
+        ),
+    ],
+)
+def test_a_value_bound_again_after_its_print_is_said_with_why(label: str, old: str, new: str, tmp_path: Path) -> None:
+    """Bound again between the print and the bind, the printed priority may not be the one written: said with why.
+    Filled in the bind map's literal (reassignShare's ``var_map = {":gshare": gshare}``), it is the same value."""
+    text = SV_PRIORITY.replace(old, new)
+    assert text != SV_PRIORITY
+    key = "W" if label == "a bind map's literal" else "K"
+    fragment = _build(
+        tmp_path,
+        text,
+        ("changeTaskPriorityPanda", "W"),
+        subject="JediTaskSpec.currentPriority",
+        key_froms=(
+            KeyFrom(
+                owner=f"{FILE}::changeTaskPriorityPanda",
+                file=FILE,
+                statement=_line(text, "X"),
+                table="JEDI_Tasks",
+                term="jediTaskID=:jediTaskID",
+                writes={"JediTaskSpec.currentPriority": [_line(text, "W")]},
+                sources=[KeySource(kind="parameter", line=_line(text, key), name="jediTaskID", paths=["()"])],
+            ),
+        ),
+        declared={**DECLARED, "JediTaskSpec": {"jediTaskID", "currentPriority"}},
+        outcomes={"W": "runtime(newPriority)"},
+    )
+    why = mustprints.WHY_VALUE_UNSHOWN if label == "the value bound again between" else ""
+    assert _sv_values(fragment) == [("newPriority", "JediTaskSpec.currentPriority", "", why, MUST_VALUE_WRITTEN)]
+
+
+@pytest.mark.parametrize(("arm", "subject", "value", "print_"), [("A", "JobSpec.hs06sec", "hs06sec", "P"), ("B", "JobSpec.gco2_regional", "gco2_regional", "Q")])
+def test_a_print_of_the_value_an_attribute_arm_sets_names_the_value_written(
+    arm: str, subject: str, value: str, print_: str, tmp_path: Path
+) -> None:
+    """``calculated hs06sec {hs06sec}`` before ``job.hs06sec = hs06sec``; the gCO2 line before ``job.gco2_regional =
+    gco2_regional``.  A literal outcome has no such name."""
+    fragment = _build(
+        tmp_path,
+        SV_ARCHIVE,
+        ("archiveJob", arm),
+        subject=subject,
+        declared={"JobSpec": {"PandaID", "hs06sec", "gco2_regional"}},
+        outcomes={arm: f"runtime({value})"},
+    )
+    assert _sv_values(fragment) == [(value, subject, "", "", MUST_VALUE_WRITTEN)]
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert _line(SV_ARCHIVE, print_) in (branch.must_prints or [])
+    literal = _build(
+        tmp_path,
+        SV_ARCHIVE,
+        ("archiveJob", arm),
+        subject=subject,
+        declared={"JobSpec": {"PandaID", "hs06sec", "gco2_regional"}},
+    )
+    assert _sv_values(literal) == []
+
+
+#: JediDBProxy insertFilesForDataset_JEDI's dataset status as pin s writes it (1136-1145, 1209-1217), cut: the master
+#: dataset's status read where the dataset is not the master, printed, and bound to the status bind where it is known.
+SV_MASTER = """\
+import logging
+
+logger = logging.getLogger("m")
+
+
+def insertFilesForDataset_JEDI(self, datasetSpec, jediTaskID):
+    tmpLog = MsgWrapper(logger, f"<jediTaskID={jediTaskID}>")
+    masterStatus = None
+    if not datasetSpec.isMaster():
+        self.cur.execute(sqlMS + comment, {":datasetID": datasetSpec.masterID})
+        resMS = self.cur.fetchone()
+        (masterStatus,) = resMS
+    tmpLog.debug(f"masterStatus={masterStatus}")  # P
+    varMap = {}
+    varMap[":jediTaskID"] = jediTaskID  # K
+    if datasetSpec.isMaster() or masterStatus is None:
+        tmpLog.debug(f"using datasetSpec.status={datasetSpec.status}")
+        varMap[":status"] = datasetSpec.status
+    else:
+        tmpLog.debug(f"using masterStatus={masterStatus}")  # Q
+        varMap[":status"] = masterStatus  # W
+    self.cur.execute(sqlU + comment, varMap)  # X
+"""
+
+
+def test_a_print_row_read_with_a_literal_names_no_value(tmp_path: Path) -> None:
+    """``masterStatus={masterStatus}`` is also read as the row ``masterStatus={None}``, for the binding to ``None``:
+    that hole holds the literal, not the status the arm binds.  The two prints name the value written."""
+    fragment = _build(
+        tmp_path,
+        SV_MASTER,
+        ("insertFilesForDataset_JEDI", "W"),
+        subject="JediDatasetSpec.status",
+        key_froms=(
+            KeyFrom(
+                owner=f"{FILE}::insertFilesForDataset_JEDI",
+                file=FILE,
+                statement=_line(SV_MASTER, "X"),
+                table="JEDI_Datasets",
+                term="jediTaskID=:jediTaskID",
+                writes={"JediDatasetSpec.status": [_line(SV_MASTER, "W")]},
+                sources=[KeySource(kind="parameter", line=_line(SV_MASTER, "K"), name="jediTaskID", paths=["()"])],
+            ),
+        ),
+        declared={**DECLARED, "JediDatasetSpec": {"jediTaskID", "status"}},
+        outcomes={"W": "runtime(masterStatus)"},
+    )
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert sorted(set(branch.must_prints or []) & {_line(SV_MASTER, "P"), _line(SV_MASTER, "Q")}) == [
+        _line(SV_MASTER, "P"),
+        _line(SV_MASTER, "Q"),
+    ]
+    assert _sv_values(fragment) == [
+        ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
+        ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
+    ]

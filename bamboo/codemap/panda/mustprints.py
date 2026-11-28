@@ -77,6 +77,7 @@ from bamboo.codemap.models import (
     MUST_PART_ELEMENT,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
+    MUST_VALUE_WRITTEN,
     WRITE_OBJECT,
     AfterPrint,
     Branch,
@@ -127,6 +128,10 @@ WHY_REBOUND = (
 WHY_KEY_UNSHOWN = (
     "the hole reads the written row's key, but this reading cannot show it holds the value the write counts:"
     " the key or the name holding it can be bound again, or changed by a call, between them"
+)
+WHY_VALUE_UNSHOWN = (
+    "the hole reads the value the arm writes, but this reading cannot show it holds what the arm's statement reads:"
+    " the value or the name holding it can be bound again, or changed by a call, between them"
 )
 NAMES_NOT_ATTRIBUTE = (
     "names: the arm does not write the subject as an attribute of an object"
@@ -439,6 +444,7 @@ def _attach(
                 marks,
                 maps_read,
             )
+            names += _value_names(site, junction.subject, branch.outcome, lines, statements[id(site.func)], holes)
             each.append(names)
             afters.append(
                 _after_prints(
@@ -884,22 +890,23 @@ def _sites(
 
 
 def _agreed(each: list[list[MustName]]) -> list[MustName]:
-    """The names every write of a branch has, said to hold the row only where every one says so."""
+    """The names every write of a branch has, said to hold the row -- or the value written -- only where every one
+    says so."""
     first, rest = each[0], each[1:]
     agreed: list[MustName] = []
     for name in first:
-        key = (name.line, name.expression, name.column, name.part)
+        key = (name.line, name.expression, name.column, name.part, name.value)
         others = [
             [
                 held
                 for held in names
-                if (held.line, held.expression, held.column, held.part) == key
+                if (held.line, held.expression, held.column, held.part, held.value) == key
             ]
             for names in rest
         ]
         if not all(others):
             continue
-        if name.row and all(held[0].row for held in others):
+        if _held(name) and all(_held(held[0]) for held in others):
             agreed.append(name)
         else:
             agreed.append(
@@ -1478,6 +1485,80 @@ def _map_holds_key_after(func: ast.AST, key: _Key, printed: ast.stmt) -> bool:
         if statement is not None:
             sites.append(statement)
     return not flow.changed_between(key.at, printed, sites)
+
+
+def _held(name: MustName) -> bool:
+    """Whether *name* is said to hold what it names: the written row's column, or the value written."""
+    return not name.why if name.value else bool(name.row)
+
+
+def _arm_value(statement: ast.stmt, outcome: str) -> Optional[ast.expr]:
+    """What *statement*, an arm, writes where its outcome is a run-time value read there: the right side of
+    ``job.jobStatus = jobStatus`` or of ``varMap[":status"] = status``, or the entry of a bind map's literal
+    ``var_map = {":gshare": gshare}`` -- the one the outcome spells (``runtime(gshare)``)."""
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target, value = statement.targets[0], statement.value
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        target, value = statement.target, statement.value
+    else:
+        return None
+    if isinstance(target, (ast.Attribute, ast.Subscript)):
+        candidates = [value]
+    elif isinstance(target, ast.Name) and isinstance(value, ast.Dict):
+        candidates = [
+            one
+            for entry, one in zip(value.keys, value.values, strict=True)
+            if isinstance(entry, ast.Constant) and isinstance(entry.value, str)
+        ]
+    else:
+        return None
+    found = [one for one in candidates if outcome == f"runtime({ast.unparse(one)})"]
+    return found[0] if len(found) == 1 else None
+
+
+def _value_names(
+    site: _Site,
+    subject: str,
+    outcome: str,
+    lines: list[int],
+    statements: dict[int, Optional[ast.stmt]],
+    holes: dict[tuple[str, int], list[str]],
+) -> list[MustName]:
+    """The holes of the must prints holding the value the arm writes to *subject* (:attr:`MustName.value`): a hole
+    of the message reading what the arm's statement reads for its run-time outcome (:func:`_arm_value`) -- spelled
+    so, or a name bound to it -- said known where it holds that value there (:func:`_holds_key`, the value read
+    as a key is), else with why (:data:`WHY_VALUE_UNSHOWN`).  ``reassignShare``'s ``to gshare={gshare}`` at 441
+    before ``var_map = {":gshare": gshare}``.  A hole that is a literal -- a row of the print read with a value the
+    name is bound to, ``masterStatus={None}`` -- holds that literal, not the run's value."""
+    value = _arm_value(site.statement, outcome)
+    if value is None:
+        return []
+    key = _Key(subject, value, site.statement)
+    names: list[MustName] = []
+    for line in lines:
+        printed = statements.get(line)
+        if printed is None:
+            continue
+        for expression in dict.fromkeys(holes.get((site.owner, line), ())):
+            if _literal(expression):
+                continue
+            if _holds_key(site.func, key, printed, expression):
+                names.append(MustName(line=line, expression=expression, column=subject, value=MUST_VALUE_WRITTEN))
+            elif _spells_key(site.func, key, expression):
+                names.append(
+                    MustName(
+                        line=line, expression=expression, column=subject, why=WHY_VALUE_UNSHOWN, value=MUST_VALUE_WRITTEN
+                    )
+                )
+    return names
+
+
+def _literal(expression: str) -> bool:
+    """Whether a hole's *expression* is a literal: ``None``, ``'running'``."""
+    try:
+        return isinstance(ast.parse(expression, mode="eval").body, ast.Constant)
+    except SyntaxError:
+        return False
 
 
 def _spells_key(func: ast.AST, key: _Key, expression: str) -> bool:

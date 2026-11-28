@@ -429,6 +429,8 @@ MUST_PART_MESSAGE = "message"
 MUST_PART_MARK = "mark"
 MUST_PART_BIND = "bind"
 MUST_PART_ELEMENT = "element"
+#: :attr:`MustName.value`: the hole holds the value the arm writes to its column, not the column as it was.
+MUST_VALUE_WRITTEN = "written"
 
 
 class MustName(BaseModel):
@@ -456,10 +458,17 @@ class MustName(BaseModel):
         default="",
         description=(
             f"{MUST_ROW_WRITTEN!r}: the row the arm writes.  Empty when the "
-            "hole is not known to hold it, with ``why``."
+            "hole is not known to hold it, with ``why``; empty for a name of the value written (*value*), which "
+            "names no row."
         ),
     )
-    why: str = Field(default="", description="Why the hole is not known to hold the written row's column.")
+    why: str = Field(
+        default="",
+        description=(
+            "Why the hole is not known to hold the written row's column -- or, for a name of the value written "
+            "(*value*), that value; empty where it is known to."
+        ),
+    )
     part: str = Field(
         default=MUST_PART_MESSAGE,
         description=(
@@ -477,6 +486,16 @@ class MustName(BaseModel):
         default="",
         description=(
             f"The printed map's key, ``:jediTaskID`` of a bind map, where *part* is {MUST_PART_BIND!r}."
+        ),
+    )
+    value: str = Field(
+        default="",
+        description=(
+            f"{MUST_VALUE_WRITTEN!r}: the hole holds the value the arm writes to *column*, the branch's run-time "
+            "outcome, as the arm's statement reads it -- reassignShare prints ``to gshare={gshare}`` at 441 before "
+            "``var_map = {\":gshare\": gshare}`` sets ``jedi_tasks.gshare``: the line says which share the run "
+            "wrote.  Empty: the column as the print read it, for the column the arm writes the value before the "
+            "write."
         ),
     )
 
