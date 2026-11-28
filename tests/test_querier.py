@@ -30659,6 +30659,42 @@ def test_p61_on_rows_keeps_an_arm_by_the_maps_writes_its_value(tmp_path):
     assert got == [["tcm.py::_check_task", [2279, 2346, 2350]]], got
 
 
+def test_p61_order_a_loop_whose_order_random_draws_decide_says_each_call_drew_it(tmp_path):
+    """P61-order (walk w15-b (iv), the map's BB-5): S3's END says where the row stood in the loop's order is drawn
+    anew by each call, naming the draws, where the map's LoopTarget for the callee's loop (owned as file::function,
+    the loop's own line) holds order_draws; another loop's draws or a line elsewhere leave the old words."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        o = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py::getTasksToBeProcessed_JEDI"
+        d = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py:"
+        RR.mapdump.fragment = lambda: N(loop_targets=[
+            N(owner=o, line=3297, order_draws=[d + "2001 random.shuffle", d + "2010 random.shuffle",
+                                                d + "2024 random.randint"]),
+            N(owner=o, line=3400, order_draws=[]), N(owner=o + "_x", line=3297, order_draws=[d + "9 random.shuffle"])])
+        got = {"3297": RR.loop_order(o, 3297), "3400": RR.loop_order(o, 3400), "3298": RR.loop_order(o, 3298)}
+        facts = {"caller": "JobGenerator.runImpl", "places": 2, "callee": "getTasksToBeProcessed_JEDI", "n": 3,
+                 "unit": "call(s)", "placed": "", "machines": 1, "first": "a", "last": "b", "loop": 3297, "over": "x",
+                 "rows": [3325], "names": ["jediTaskID"], "early": "", "exits": ["3521 i_tasks >= nTasks"],
+                 "came": "", "how": ""}
+        got["drawn"] = T.text(T.Said("selections-left-before-the-row-drawn", facts | {"draws": got["3297"]}))
+        got["old"] = T.text(T.Said("selections-left-before-the-row", facts))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["3297"] == ["task_complex_module.py:2001 random.shuffle", "task_complex_module.py:2010 random.shuffle",
+                           "task_complex_module.py:2024 random.randint"], got
+    assert got["3400"] == [] and got["3298"] == [], got
+    assert got["drawn"].endswith("; where the row stood in its order each call drew anew (task_complex_module.py:2001 "
+                                 "random.shuffle, task_complex_module.py:2010 random.shuffle, task_complex_module.py:"
+                                 "2024 random.randint), and no record holds it"), got["drawn"]
+    assert got["old"].endswith("; where the row stood in its order is not read"), got["old"]
+    assert got["drawn"].split("; where the row")[0] == got["old"].split("; where the row")[0], got
+
+
 def test_rr16_a_print_no_line_of_which_can_hold_the_key_is_not_asked(tmp_path):
     """The harness's rr16 check (HT-pending-late, P95's caller-judged reading): a callee's print is asked by the key
     only where a line of it can hold the key -- its runs' mark holds the identity of the key's class, or the print's

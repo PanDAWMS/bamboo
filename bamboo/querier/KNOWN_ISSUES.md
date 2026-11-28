@@ -1538,6 +1538,16 @@ statuslog row(s)" where another arm kept them); the committed code counts per ar
 NR-T-53655760-ramCount and NR-T-53653646-userName (tree-QX79AFP145), only that line moves.  The walk's case,
 NR-J-7424203630-gshare on the harness's getshares rows (11-27), run alone: extractCommon:501 keeps 1 of its 551 rows,
 the 'defined' row ending the task's registered stay, and its asks go 551 -> 1; its last STOP (H2, K37) does not move.
+*Changed (P61-order, 2026-11-28, walk w15-b (iv), NT-ready-late 2, the map's BB-5 = 30506bd, delegated design):* S3's
+END ("selections-left-before-the-row") said where the row stood in the loop's order "is not read".  The map's
+LoopTarget.order_draws reads the random draws deciding the order a loop walks its container in:
+getTasksToBeProcessed_JEDI's 3297 walks the list _make_dicts_tasks_datasets_with_unprocessed_inputs makes in the order
+the 2001 / 2010 shuffles and the 2024 randint draw.  `loop_order` reads them for the callee's loop (owner as
+file::function, the loop's own line), and S3's END takes the kind "selections-left-before-the-row-drawn": where the row
+stood in its order each call drew anew (the draws), and no record holds it.  Where the map reads no draws, the END
+keeps its words (the old kind, so a record of it renders as before).
+Measured (x81, the map's 0539df2): qx81b (tree-QX81B = tree-x81 + this and rr16's asks B, against qx81, 72 runs, rc 0):
+NT-ready-late's last END moves by that phrase alone (also run alone, v81o).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

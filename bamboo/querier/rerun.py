@@ -2228,6 +2228,19 @@ def _turns_loop(fragment: Any, owner: str, calls: list[int]) -> tuple[Any, set[i
     return (loops[0], every) if every else None
 
 
+def loop_order(owner: str, line: int) -> list[str]:
+    """P61-order (walk w15-b (iv); the map's BB-5, 30506bd): the random draws that decide the order the loop at *line*
+    of *owner* (``file::function``, :func:`heldfrom.owner_of`'s spelling) walks its container in, as the map's
+    ``LoopTarget.order_draws`` reads them, each ``file.py:line random.<call>`` -- getTasksToBeProcessed_JEDI's 3297
+    walks the list _make_dicts_tasks_datasets_with_unprocessed_inputs makes in the order 2001 / 2010 shuffle and 2024
+    draws.  An item's turn in such a loop is drawn anew by each call and in no record.  Empty where the map reads none
+    (or holds no loop targets)."""
+    targets = getattr(mapdump.fragment(), "loop_targets", None) or []
+    return list(dict.fromkeys(str(d).rpartition("/")[2] for lt in targets
+                              if str(getattr(lt, "owner", "")) == owner and getattr(lt, "line", None) == line
+                              for d in getattr(lt, "order_draws", None) or []))
+
+
 def _take_loop(fn: R.Function, names: set[str]) -> tuple[Any, list[R.Row], list[tuple[int, str]]] | None:
     """S3 (out/gm/qk-design.md, batch S; LTN, codemap 1ea7d95 / a13230f): *fn*'s ``for`` loop over the rows' keys (a
     LoopTarget binding one of *names*) every way of whose turn ends after a print naming the target -- the map's
@@ -17490,9 +17503,10 @@ class Rerun:
         tagged logger's mark holds the call's time).  Its loop over the rows' keys whose every turn prints a row
         naming the key before it can end (:func:`_take_loop`: 3297, 3325 'skipping' or 3329 'getting') tells, for a
         call whose records name the row but hold no such row's: it listed the row and left that loop before the row's
-        turn, by one of the loop's exits (3521 ``i_tasks >= nTasks``, 3529 ``memory_exceed``) -- which one, and where
-        the row stood in the loop's order, are not read.  The calls that came to the row's turn are named.  An END
-        and True; False, said why, where it does not read so."""
+        turn, by one of the loop's exits (3521 ``i_tasks >= nTasks``, 3529 ``memory_exceed``) -- which one is not
+        read.  Where the row stood in the loop's order is said drawn anew by each call where the map reads the draws
+        deciding it (:func:`loop_order`, P61-order), else not read.  The calls that came to the row's turn are named.
+        An END and True; False, said why, where it does not read so."""
         sels, why = AG.selections_of(c.owner, fn.node.lineno)
         callees = {s.callee for s in sels}
         # C1's own why was said; only places of several functions are S3's to say
@@ -17563,7 +17577,8 @@ class Rerun:
             self.say(f"(S3) not read: each of {callee}'s {len(came)} {unit} naming the row in the stay came to its turn in "
                      f"the loop at {loop.lineno}; why each did not hand it on is not read here")
             return False
-        self.end(T.Said("selections-left-before-the-row", {
+        draws = loop_order(f"{rel}::{qual.rpartition('.')[2]}", loop.lineno)
+        self.end(T.Said("selections-left-before-the-row-drawn" if draws else "selections-left-before-the-row", {
             "caller": c.owner.split("::")[-1], "places": len(sels), "callee": callee, "n": len(left), "unit": unit,
             "placed": self._calls_placed(found[0], callee, calls, sels),
             "machines": len({m for m, _, _ in left}), "first": min(f for _, f, _ in left)[:23],
@@ -17573,7 +17588,8 @@ class Rerun:
             "exits": [words for _, words in exits],
             "came": T.Said("calls-at-the-row-s-turn", {"items": [
                 T.Said("a-call-at-the-row-s-turn", {"machine": m.split(".")[0], "at": at[:23]})
-                for m, at in sorted(came, key=lambda x: x[1])]}) if came else "", "how": cut["how"]}))
+                for m, at in sorted(came, key=lambda x: x[1])]}) if came else "", "how": cut["how"]}
+            | ({"draws": draws} if draws else {})))
         return True
 
     @staticmethod
