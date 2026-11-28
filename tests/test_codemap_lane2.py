@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import json
 
 from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
@@ -8770,3 +8771,440 @@ def test_a_route_a_read_never_runs_on_carries_no_key(tmp_path, monkeypatch):
 
     assert (off.not_run, off.keys) == (True, [])
     assert (on.not_run, [(key.column, key.expression) for key in on.keys]) == (False, [("DatasetSpec.name", "name")])
+
+
+#: BD-2's shape (pin s JediMaster.py 30-118, ProcessUtils.py 12-22): the master starts each agent's module by its
+#: name through its own ``launcher``, JobGenerator's through ``ProcessWrapper``; the agents' fields come from a recorded
+#: ``procConfig`` list's items.
+BD2_CONFIG = "class _SectionClass:\n    pass\n\njobgen: _SectionClass\n"
+
+BD2_RECORD = {
+    "instance": "one",
+    "values": [
+        {"file": "pandajedi/jediconfig/jedi_config.py", "name": "jobgen", "value": {"procConfig": "atlas:managed:1:WORLD"}}
+    ],
+}
+
+BD2_UTILS = """\
+import multiprocessing
+
+
+class ProcessWrapper(multiprocessing.Process):
+    def __init__(self, target, args):
+        multiprocessing.Process.__init__(self, target=self.wrappedMain)
+        self.target = target
+        self.args = args
+
+    def wrappedMain(self):
+        while True:
+            proc = multiprocessing.Process(target=self.target, args=self.args)
+            proc.start()
+            proc.join()
+"""
+
+BD2_MASTER = """\
+import multiprocessing
+
+from pandajedi.jediconfig import jedi_config
+from pandajedi.jedicore.ProcessUtils import ProcessWrapper
+
+
+class JediMaster:
+    def launcher(self, moduleName, *args, **kwargs):
+        mod = __import__(moduleName)
+        for subModuleName in moduleName.split(".")[1:]:
+            mod = getattr(mod, subModuleName)
+        print(f"{moduleName}: start")
+        mod.launcher(*args, **kwargs)  # INNER
+
+    def convParams(self, itemStr):
+        items = itemStr.split(":")
+        newItems = []
+        for item in items:
+            newItems.append(item)
+        return newItems
+
+    def start(self, channel):
+        for itemStr in jedi_config.jobgen.procConfig.split(";"):
+            items = self.convParams(itemStr)
+            vo = items[0]
+            cloud = items[3]
+            cycle = items[4] if len(items) > 4 else None
+            if not isinstance(cloud, list):
+                cloud = [cloud]
+            proc = ProcessWrapper(target=self.launcher, args=("pandajedi.jediorder.JobGenerator", channel, vo, cloud, cycle))  # GEN
+            proc.start()
+        proc = multiprocessing.Process(target=self.launcher, args=("pandajedi.jediorder.TaskRefiner", channel, "atlas"))  # REFINE
+        proc.start()
+"""
+
+BD2_GENERATOR = """\
+class JobGenerator:
+    def __init__(self, channel, vos, cloudList):
+        self.cloudList = cloudList
+
+
+def launcher(channel, vos, cloudList, loopCycle):
+    return JobGenerator(channel, vos, cloudList)
+"""
+
+BD2_REFINER = "def launcher(channel, vos):\n    return vos\n"
+
+BD2_LOOPS = """\
+import multiprocessing
+
+
+def loop(a, b, c):
+    return a
+
+
+def run_one(x):
+    args = (x, 1, 2)
+    multiprocessing.Process(target=loop, args=args).start()  # ONE
+
+
+def run_any(x, rest):
+    multiprocessing.Process(target=loop, args=rest).start()  # ANY
+"""
+
+_BD2_FILES = {
+    "pandajedi/jediconfig/jedi_config.py": BD2_CONFIG,
+    "pandajedi/jedicore/ProcessUtils.py": BD2_UTILS,
+    "pandajedi/jediorder/JediMaster.py": BD2_MASTER,
+    "pandajedi/jediorder/JobGenerator.py": BD2_GENERATOR,
+    "pandajedi/jediorder/TaskRefiner.py": BD2_REFINER,
+    "pandajedi/jediorder/loops.py": BD2_LOOPS,
+}
+
+
+def _bd2(tmp_path, master: str = BD2_MASTER):
+    """:data:`_BD2_FILES` (the master's text *master*) written under *tmp_path*: their modules, the corpus's calls read
+    with :data:`BD2_RECORD`, the reach record, and ``target(file, name)``, the Target of a function or method."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.calls import Target
+    from bamboo.codemap.panda import plugin
+
+    files = {**_BD2_FILES, "pandajedi/jediorder/JediMaster.py": master}
+    for rel in files:
+        for parent in (tmp_path / rel).parents:
+            if parent == tmp_path:
+                break
+            parent.mkdir(parents=True, exist_ok=True)
+            (parent / "__init__.py").touch()
+    modules = []
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+        modules.append(_module(text, rel))
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(BD2_RECORD))
+    recorded, _stamp = calls_mod.read_recorded(record_file)
+    calls = sqlwrite.corpus_calls(modules, {"pandajedi": tmp_path / "pandajedi"}, recorded)
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+
+    def target(rel: str, name: str) -> Target:
+        (tree,) = [module.tree for module in modules if module.rel_path == rel]
+        func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
+        owned = calls.types.method_class(rel, func)
+        return Target(rel, func, owned[1] if owned else None)
+
+    return modules, calls, record, target
+
+
+def test_a_started_target_is_called_where_its_starter_is_built_on_its_thread(tmp_path):
+    """BD-2's R1: ``multiprocessing.Process(target=self.launcher, args=(...))`` calls ``self.launcher(...)`` on the
+    process it starts, at the construction's line, handing *args*' items by position; so does ``ProcessWrapper``,
+    built on a ``Process`` and starting what it is handed so.  The call runs on another thread or process
+    (:attr:`Placed.thread`); the inner ``Process(target=self.target, ...)`` of the wrapper names no definition and is
+    no call."""
+    _modules, calls, _record, target = _bd2(tmp_path)
+    master = "pandajedi/jediorder/JediMaster.py"
+    launcher = target(master, "launcher")
+
+    sites = calls.callers(launcher)
+    assert sorted(site.call.lineno for site in sites) == [_x_line(BD2_MASTER, "# GEN"), _x_line(BD2_MASTER, "# REFINE")]
+    assert all(calls.callees(site.file, site.func, site.call).thread for site in sites)
+    (generated,) = [site for site in sites if site.call.lineno == _x_line(BD2_MASTER, "# GEN")]
+    assert ast.unparse(calls.handed(generated, launcher)["moduleName"]) == "'pandajedi.jediorder.JobGenerator'"
+    assert calls.every_call().get("target", []) == []
+
+
+def test_a_launcher_by_a_module_s_name_calls_the_module_each_call_names(tmp_path):
+    """BD-2's R2: ``JediMaster.launcher`` imports the module its first parameter names and calls its ``launcher``
+    with its own ``*args, **kwargs``; each call handing a constant naming a corpus module calls that module's
+    ``launcher`` with the arguments after the name -- JobGenerator's from the ``ProcessWrapper`` line, TaskRefiner's
+    from the ``Process`` line, each with its own arguments.  The call inside, placed nowhere, says why and is no stop
+    for a module's ``launcher``: every call of the master's is read."""
+    from bamboo.codemap.calls import UNPLACED_BY_MODULE
+
+    _modules, calls, _record, target = _bd2(tmp_path)
+    generator = target("pandajedi/jediorder/JobGenerator.py", "launcher")
+    refiner = target("pandajedi/jediorder/TaskRefiner.py", "launcher")
+
+    (site,) = calls.callers(generator)
+    assert site.call.lineno == _x_line(BD2_MASTER, "# GEN")
+    assert calls.callees(site.file, site.func, site.call).thread
+    assert {name: ast.unparse(value) for name, value in calls.handed(site, generator).items()} == {
+        "channel": "channel",
+        "vos": "vo",
+        "cloudList": "cloud",
+        "loopCycle": "cycle",
+    }
+    (refined,) = calls.callers(refiner)
+    assert {name: ast.unparse(value) for name, value in calls.handed(refined, refiner).items()} == {
+        "channel": "channel",
+        "vos": "'atlas'",
+    }
+    assert calls.missed(generator) == calls.missed(refiner) == []
+    master = target("pandajedi/jediorder/JediMaster.py", "launcher")
+    inner = next(
+        node for node in ast.walk(master.func) if isinstance(node, ast.Call) and node.lineno == _x_line(BD2_MASTER, "# INNER")
+    )
+    assert calls.callees(master.file, master.func, inner).unplaced == UNPLACED_BY_MODULE
+
+
+def test_a_launcher_handed_a_name_it_cannot_read_leaves_its_module_call_a_stop(tmp_path):
+    """The counter-case: a call of the master's ``launcher`` handing a name no constant spells -- ``again(name)`` --
+    may start any module's ``launcher``, so the call inside stays a stop for each, by its reason."""
+    from bamboo.codemap.calls import UNPLACED_BY_MODULE
+
+    named = BD2_MASTER + "\n    def again(self, name):\n        self.launcher(name, None)\n"
+    _modules, calls, _record, target = _bd2(tmp_path, named)
+
+    (stop,) = calls.missed(target("pandajedi/jediorder/JobGenerator.py", "launcher"))
+    assert UNPLACED_BY_MODULE in stop
+
+
+def test_a_starter_s_args_by_a_name_are_read_by_position_only_through_one_display(tmp_path):
+    """``args=`` a name is handed as ``*name``: ``run_one``'s ``args = (x, 1, 2)`` is read by position, ``b`` the
+    constant 1; ``run_any``'s parameter ``rest`` holds positions no reading says, and no constant reaches ``loop``'s
+    parameters from it."""
+    from bamboo.codemap.calls import UNSET
+
+    _modules, calls, _record, target = _bd2(tmp_path)
+    loop = target("pandajedi/jediorder/loops.py", "loop")
+    by_line = {site.call.lineno: site for site in calls.callers(loop)}
+    one, rest = by_line[_x_line(BD2_LOOPS, "# ONE")], by_line[_x_line(BD2_LOOPS, "# ANY")]
+
+    assert {name: ast.unparse(value) for name, value in calls.handed(one, loop).items()} == {"a": "x", "b": "1", "c": "2"}
+    assert calls.route_constant("b", loop, (one,)) == 1
+    assert not [value for value in calls.handed(rest, loop).values() if isinstance(value, ast.Constant)]
+    assert [calls.route_constant(name, loop, (rest,)) for name in ("a", "b", "c")] == [UNSET, UNSET, UNSET]
+
+
+def test_a_launched_parameter_ends_at_the_recorded_process_list_s_field(tmp_path):
+    """BD-2's process field: JobGenerator's ``launcher``'s ``cloudList`` is what the master's ``GEN`` line hands,
+    ``cloud``: the field ``[3]`` of the items of the recorded ``jobgen`` list the loop walks -- read nowhere but in
+    ``process_items`` --, or a list holding that field at ``[0]`` (``cloud = [cloud]``).  ``vos`` is the field
+    ``[0]``; ``loopCycle`` the field ``[4]`` or ``None`` -- the field is the subscript, not its statement."""
+    from bamboo.codemap.astwalk import walk as tree_walk
+
+    modules, calls, record, target = _bd2(tmp_path)
+    generator = target("pandajedi/jediorder/JobGenerator.py", "launcher")
+    trees = {module.rel_path: module.tree for module in modules}
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        _guards, parameters, *_rest = heldfrom.guard_froms(
+            junctions,
+            sites,
+            trees,
+            calls,
+            record,
+            parameters=[(generator.file, generator.func, name) for name in ("cloudList", "vos", "loopCycle")],
+        )
+    by = {one.parameter: one for one in parameters if one.owner.endswith("JobGenerator.py::launcher")}
+    loop = next(node for node in tree_walk(trees["pandajedi/jediorder/JediMaster.py"]) if isinstance(node, ast.For) and isinstance(node.iter, ast.Call))
+    field = ("process_field", "pandajedi/jediconfig/jedi_config.py::jobgen", "pandajedi/jediorder/JediMaster.py", loop.lineno)
+
+    clouds = by["cloudList"].sources
+    assert sorted(
+        (one.kind, one.name, one.site_owner, one.site_line, one.steps, one.paths) for one in clouds if one.kind != "container"
+    ) == [(*field, ["[3]"], []), (*field, ["[3]"], ["[0]"])]
+    assert [(one.kind, one.name) for one in clouds if one.kind == "container"] == [("container", "[cloud]")]
+    assert [(one.kind, one.name, one.site_owner, one.site_line, one.steps) for one in by["vos"].sources] == [(*field, ["[0]"])]
+    assert sorted((one.kind, one.steps) for one in by["loopCycle"].sources) == [("constant", []), ("process_field", ["[4]"])]
+
+
+def test_a_print_hole_naming_no_column_is_read_to_its_ways(tmp_path):
+    """BD-2's 627 half (H1): a hole keycolumns names no column -- JobGeneratorThread.runImpl's ``cloud={cloudName}``,
+    ``cloudName`` a position of the loop's item -- is read at the print by the reader every hole is, to the field
+    and its steps the call beside it hands on."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    text = (
+        "class Thread:\n"
+        "    def __init__(self, inputList):\n"
+        "        self.inputList = inputList\n"
+        "\n"
+        "    def runImpl(self, log):\n"
+        "        for tmpInputItem in self.inputList:\n"
+        "            taskSpec, cloudName, inputChunk = tmpInputItem\n"
+        "            log.info(f'cloud={cloudName}')  # PRINT\n"
+    )
+    rel = "pandajedi/jediorder/Gen.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: text})
+    trees = {module.rel_path: module.tree for module in modules}
+    hole = SkeletonHole(expression="cloudName", prints="token")
+    line = _x_line(text, "# PRINT")
+    statement = SimpleNamespace(line=line, runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=f"{rel}::Thread.runImpl", runs=[], statements=[statement])],
+        key_froms=[],
+        entities=[],
+    )
+    with sql.across_calls(calls):
+        heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, [], set(), trees), trees)
+
+    assert [(one.kind, one.name, one.steps) for one in hole.sources] == [("self_field", "self.inputList", ["[*]", "[1]"])]
+
+
+def test_a_record_with_more_sources_than_the_reader_keeps_says_how_many(tmp_path):
+    """BD-2's cap, the reader's for every record it fills (:meth:`heldfrom._Reader.said`): a print hole whose value
+    ends at more sources than the reader keeps, ending alike nowhere, keeps a ``sources_merged`` stop and a
+    ``sources_capped`` one saying how many, and none of them; one at the cap keeps its sources.  So does a ParameterFrom, and a capped
+    one names no place its constants are set at (``at_conditions`` empty), the uncapped one each."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    text = (
+        "def report(log, a, b, c):\n"
+        "    msg = 'x'\n"
+        "    if a:\n"
+        "        msg = 'y'\n"
+        "    if b:\n"
+        "        msg = 'z'\n"
+        "    log.info(f'{msg} {c}')  # PRINT\n"
+        "\n"
+        "def inner(msg):\n"
+        "    return msg\n"
+        "\n"
+        "def outer(a, b):\n"
+        "    msg = 'x'\n"
+        "    if a:\n"
+        "        msg = 'y'\n"
+        "    if b:\n"
+        "        msg = 'z'\n"
+        "    return inner(msg)\n"
+    )
+    rel = "pandajedi/jediorder/Report.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: text})
+    trees = {module.rel_path: module.tree for module in modules}
+    line = _x_line(text, "# PRINT")
+
+    def read(cap: int) -> tuple[SkeletonHole, SkeletonHole]:
+        holes = SkeletonHole(expression="msg", prints="token"), SkeletonHole(expression="c", prints="token")
+        statement = SimpleNamespace(line=line, runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes))])
+        fragment = SimpleNamespace(
+            function_prints=[SimpleNamespace(owner=f"{rel}::report", runs=[], statements=[statement])],
+            key_froms=[],
+            entities=[],
+        )
+        with sql.across_calls(calls):
+            heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, [], set(), trees, cap=cap), trees)
+        return holes
+
+    capped, kept = read(2)
+    assert (capped.sources, [(one.kind, one.name, one.what, one.at) for one in capped.way_stops]) == (
+        [],
+        [
+            ("sources_merged", "msg", "3 sources, 3 kept", [f"{rel}:{line}"]),
+            ("sources_capped", "msg", "3 sources", [f"{rel}:{line}"]),
+        ],
+    )
+    assert [one.kind for one in kept.sources] == ["parameter"]
+    at_cap, _kept = read(3)
+    assert sorted(one.name for one in at_cap.sources) == ["'x'", "'y'", "'z'"]
+    assert at_cap.way_stops == []
+
+    def parameter(cap: int):
+        func = next(node for node in ast.walk(trees[rel]) if isinstance(node, ast.FunctionDef) and node.name == "inner")
+        with sql.across_calls(calls):
+            reader = heldfrom._Reader(calls, record, [], set(), trees, cap=cap)
+            reader.ask_parameter(rel, func, "msg")
+            reader.settle()
+        (found,) = reader.parameters.values()
+        heldfrom._at_conditions([(found, found.sources)], trees)
+        return found
+
+    capped_parameter, kept_parameter = parameter(2), parameter(3)
+    assert (capped_parameter.sources, [one.kind for one in capped_parameter.stops], capped_parameter.at_conditions) == (
+        [],
+        ["sources_merged", "sources_capped"],
+        {},
+    )
+    assert len(kept_parameter.sources) == 3 and kept_parameter.at_conditions
+
+
+#: AtlasProdJobBroker.doBrokerage's shape (pin s 2030-2040): the message an f-string makes of a site and a weight
+#: made of one value on two ways.
+BD2_BROKER = """\
+def broker(log, sites, flag):
+    raw = 1  # RAW
+    for site in sites:
+        if flag:
+            weight = int(raw)  # W1
+        else:
+            weight = float(raw)  # W2
+        if weight > 0:
+            okMsg = f"  use site={site} with weight={weight} criteria=+use"  # USE
+        else:
+            okMsg = f"  skip site={site} criteria=-skip"  # SKIP
+        log.info(okMsg)  # PRINT
+"""
+
+
+def test_a_record_past_the_cap_keeps_each_end_once_per_f_string_it_is_made_through(tmp_path):
+    """BD-2's rule past the cap: the ways of ``okMsg`` that end alike and are made through the same f-string are one
+    source, the first; the stop ``sources_merged`` says how many there were.  The weight's ``1`` comes by ``int`` and
+    by ``float`` (two ways, one end), each through the f-string at ``USE`` -- which the literal parts
+    (`` criteria=+use``) are the constants of, so a printed line leads to the f-string and that to its values' ends.
+    ``sites`` is kept once per f-string it is made through, ``USE``'s and ``SKIP``'s.  Of the ways ending alike, the one
+    kept is the least by route and through (``float`` before ``int``), whatever order they were read in.
+    At the cap nothing is merged; past it still after merging, the record keeps none."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandajedi/jedibrokerage/Broker.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: BD2_BROKER})
+    trees = {module.rel_path: module.tree for module in modules}
+    line = _x_line(BD2_BROKER, "# PRINT")
+    made, skipped = (f"{rel}:{_x_line(BD2_BROKER, mark)}" for mark in ("# USE", "# SKIP"))
+
+    def read(cap: int) -> SkeletonHole:
+        hole = SkeletonHole(expression="okMsg", prints="token")
+        statement = SimpleNamespace(line=line, runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
+        fragment = SimpleNamespace(
+            function_prints=[SimpleNamespace(owner=f"{rel}::broker", runs=[], statements=[statement])],
+            key_froms=[],
+            entities=[],
+        )
+        with sql.across_calls(calls):
+            heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, [], set(), trees, cap=cap), trees)
+        return hole
+
+    whole = read(9)
+    assert (len(whole.sources), whole.way_stops) == (9, [])
+    assert sorted(step.call for one in whole.sources if one.name == "1" for step in one.through) == ["f''", "f''", "float", "int"]
+    merged = read(8)
+    assert sorted((one.kind, one.name, [step.at for step in one.through if step.call == "f''"]) for one in merged.sources) == [
+        ("constant", "'  skip site='", [skipped]),
+        ("constant", "'  use site='", [made]),
+        ("constant", "' criteria=+use'", [made]),
+        ("constant", "' criteria=-skip'", [skipped]),
+        ("constant", "' with weight='", [made]),
+        ("constant", "1", [made]),
+        ("parameter", "sites", [skipped]),
+        ("parameter", "sites", [made]),
+    ]
+    assert [(one.kind, one.what) for one in merged.way_stops] == [("sources_merged", "9 sources, 8 kept")]
+    (weight,) = [one for one in merged.sources if one.name == "1"]
+    assert [step.call for step in weight.through] == ["float", "f''"]
+    capped = read(7)
+    assert (capped.sources, [one.kind for one in capped.way_stops]) == ([], ["sources_merged", "sources_capped"])

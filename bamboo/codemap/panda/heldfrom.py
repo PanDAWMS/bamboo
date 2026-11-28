@@ -94,6 +94,7 @@ from bamboo.codemap.models import (
     KEY_GLOBAL,
     KEY_OBJECT,
     KEY_PARAMETER,
+    KEY_PROCESS_FIELD,
     KEY_ROWS,
     KEY_SELF_FIELD,
     KEY_SEQUENCE,
@@ -145,6 +146,7 @@ from bamboo.codemap.models import (
 from bamboo.codemap.panda import changes as changes_mod
 from bamboo.codemap.panda import flow, specwrites, sqltext
 from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
+from bamboo.codemap.panda.recognizers import factories
 from bamboo.codemap.reaching import reaching
 from bamboo.codemap.setters import Setters, setting_none
 
@@ -1732,6 +1734,13 @@ def _literal_element(literal: Optional[ast.expr], index: int) -> Optional[ast.ex
     return None
 
 
+#: The most sources one record the reader fills keeps as they are (:meth:`_Reader.said`): past it, the ways ending
+#: alike through the same f-strings are one source, and past it still, a stop ``sources_capped`` with the count.  On
+#: pin s the largest records hold 866 (a GuardFrom of doBrokerage) and 1,500 (a ParameterFrom of setErrDiag); a print
+#: hole of AtlasProdJobBroker.doBrokerage's ``tmpNgMsg``, a message made by many appends, holds 13,459.
+SOURCES_CAP = 2000
+
+
 class _Reader:
     """The reading, over one build's calls, reach record and read sites; each function's returns and each
     parameter read once."""
@@ -1743,6 +1752,7 @@ class _Reader:
         sites: Iterable[ReadSiteNode],
         owners: set[str],
         trees: dict[str, ast.AST],
+        cap: int = SOURCES_CAP,
     ):
         from bamboo.codemap.panda.recognizers import sqlwrite
 
@@ -1762,6 +1772,10 @@ class _Reader:
         self._row_sites: dict[str, tuple[Any, ReadSiteNode]] = {}
         #: Whether a statement selects a class's ``columnNames()`` alone, by the statement and the class.
         self._column_selects: dict[tuple[str, str], bool] = {}
+        #: :meth:`_process_field` by file.
+        self._process_fields: dict[str, dict[int, tuple[str, str, int]]] = {}
+        #: :meth:`said`'s cap.
+        self.cap = cap
         #: The object ends a field step was read on (:meth:`_field_end`), by what the last change touching the field
         #: made of them: each end once.
         self.field_ends: dict[str, set] = collections.defaultdict(set)
@@ -2500,6 +2514,18 @@ class _Reader:
         line = getattr(expr, "lineno", None)
         if isinstance(expr, ast.Call):
             return self._call(expr, file, func, selves=selves)
+        field = self._process_field(file, expr) if isinstance(expr, ast.Subscript) else None
+        if field is not None:
+            # A field of a recorded process list's items (factories.process_fields): the record's value, held in
+            # process_items -- ``cloud = items[3]`` in JediMaster.start's jobgen loop.
+            listed, walked, field_index = field
+            loop_file, _, loop_line = walked.rpartition(":")
+            return [
+                _Way(
+                    KEY_PROCESS_FIELD, name=listed, line=line, site_owner=loop_file, site_line=int(loop_line),
+                    steps=(f"[{field_index}]",), end_file=file,
+                )
+            ]
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
             # A slice of a list or a text is one of its kind holding what it holds, not an element: the value itself.
             return self.read(expr.value, at, file, func, selves=selves)
@@ -2922,6 +2948,33 @@ class _Reader:
             else one._replace(changes=one.changes + changed, puts=one.puts + puts if one.paths else one.puts)
             for one in ways
         ]
+
+    def said(self, ways: list[_Way], name: str, at: str) -> tuple[list[HeldSource], list[KeyStop]]:
+        """*ways* as a record keeps them (:func:`_said`), for a record of *name* at *at* -- a ParameterFrom, a
+        FieldFrom's binding, a GuardFrom, a WriteFrom, a SetFrom, a run key, a route key, a print hole.  Past
+        :attr:`cap` sources, the ways that end alike and go through the same f-strings are one source, the first
+        (:func:`_merged`), and a stop ``sources_merged`` says how many there were: AtlasProdJobBroker.doBrokerage's
+        ``tmpNgMsg``, 13,459 ways of a message made of many appends, keeps each end once per set of the f-strings its
+        way is made through -- so a printed line still leads to the f-string that made it, and that to its values'
+        ends.  Past :attr:`cap` still, none, and a stop ``sources_capped`` saying how many: a set that big tells a
+        reader no value it can use; the stop says it is big, not empty."""
+        sources, stops = _said(ways)
+        if len(sources) <= self.cap:
+            return sources, stops
+        merged = _merged(sources)
+        stops = [*stops, KeyStop(kind="sources_merged", name=name, what=f"{len(sources)} sources, {len(merged)} kept", at=[at])]
+        if len(merged) <= self.cap:
+            return merged, stops
+        return [], [*stops, KeyStop(kind="sources_capped", name=name, what=f"{len(merged)} sources", at=[at])]
+
+    def _process_field(self, file: str, subscript: ast.AST) -> Optional[tuple[str, str, int]]:
+        """``(config, loop, index)`` where *subscript* is a field of a recorded process list's items
+        (:func:`factories.process_fields`), read once per file."""
+        held = self._process_fields.get(file)
+        if held is None:
+            tree = self.trees.get(file)
+            held = self._process_fields[file] = factories.process_fields(self.calls, file, tree) if tree is not None else {}
+        return held.get(id(subscript))
 
     def _bound(
         self, expr: ast.Name, point: ast.AST, site: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
@@ -4447,7 +4500,9 @@ class _Reader:
     ) -> FieldBinding:
         """The binding of *value* at *statement*; whether it holds a value nothing changes in place goes on
         *immutable* (:func:`_immutable`)."""
-        return _field_binding(file, statement, owner, how, self._safely(value, statement, file, func), func, immutable)
+        return _field_binding(
+            file, statement, owner, how, self._safely(value, statement, file, func), func, immutable, self
+        )
 
     def _set_by_keyword(
         self,
@@ -4501,7 +4556,7 @@ class _Reader:
             return (
                 [
                     _field_binding(
-                        file, call, owner, FIELD_SETATTR, keyed, inner, immutable
+                        file, call, owner, FIELD_SETATTR, keyed, inner, immutable, self
                     )
                 ]
                 if keyed
@@ -4537,7 +4592,7 @@ class _Reader:
                     self._safely(copied.args[0], call, file, inner), field
                 )
             bound = _field_binding(
-                file, call, owner, FIELD_SETATTR, ways, inner, immutable
+                file, call, owner, FIELD_SETATTR, ways, inner, immutable, self
             )
             if all(self._of_family(file, inner, one.args[0], family) for one in copies):
                 # Put back: the field's other bindings decide.
@@ -4547,7 +4602,7 @@ class _Reader:
         if row is not None:
             # The row's item of the field's name (callfacts.ROW_READ): its reader names the column on its table.
             ways = self._of_field([self._parameter(file, inner, row)], field)
-            bound = _field_binding(file, call, owner, FIELD_ROW, ways, inner, immutable)
+            bound = _field_binding(file, call, owner, FIELD_ROW, ways, inner, immutable, self)
             # A column's value, as a rows way's is (:func:`_immutable`): nothing changes it in place.
             immutable[-1] = True
             return [bound], []
@@ -4673,7 +4728,7 @@ class _Reader:
         ways += self._sent(file, func, name)
         for why in self.calls.missed(target):
             ways.append(_stop("missed", owner, what=why, at=f"{owner}:{line}"))
-        sources, stops = _said(ways)
+        sources, stops = self.said(ways, name, f"{owner}:{line}")
         return ParameterFrom(
             owner=owner,
             line=line,
@@ -4804,6 +4859,41 @@ def _raised(literal: str, through: list[_Through]) -> Optional[tuple[_Through, s
             return None
         value = made
     return None
+
+
+def _merged(sources: list[HeldSource]) -> list[HeldSource]:
+    """*sources* with those ending alike -- the same kind, name, places, site, column, steps and paths -- and made
+    through the same f-strings (the ``f''`` entries of their *through*) kept once, in the order each first comes: the
+    one of least route, then through, then all it holds (:func:`_kept_first`), so that the kept way does not hang on
+    the order the ways were read in."""
+    kept: dict[tuple, HeldSource] = {}
+    for one in sources:
+        key = (
+            one.kind,
+            one.name,
+            one.line,
+            tuple(one.at),
+            one.site_owner,
+            one.site_line,
+            one.column,
+            one.attr,
+            tuple(one.steps),
+            tuple(one.paths),
+            tuple(step.at for step in one.through if step.call == _FORMATTED),
+        )
+        held = kept.get(key)
+        if held is None or _kept_first(one) < _kept_first(held):
+            kept[key] = one
+    return list(kept.values())
+
+
+def _kept_first(source: HeldSource) -> tuple:
+    """The order :func:`_merged` keeps one of the ways ending alike by: route, then through, then the whole source."""
+    return (
+        tuple(source.route),
+        tuple((step.call, step.at, step.gives) for step in source.through),
+        source.model_dump_json(),
+    )
 
 
 def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
@@ -4969,12 +5059,20 @@ def _unchanging(func: ast.AST, name: str, site: ast.AST, ways: list[_Way]) -> bo
 
 
 def _field_binding(
-    file: str, statement: ast.AST, owner: str, how: str, ways: list[_Way], func: ast.AST, immutable: list[bool]
+    file: str,
+    statement: ast.AST,
+    owner: str,
+    how: str,
+    ways: list[_Way],
+    func: ast.AST,
+    immutable: list[bool],
+    reader: "_Reader",
 ) -> FieldBinding:
-    """The binding at *statement* whose value's ways are *ways*; whether it holds a value nothing changes in place
-    goes on *immutable* (:func:`_immutable`)."""
+    """The binding at *statement* whose value's ways are *ways*, kept as *reader* keeps a record's
+    (:meth:`_Reader.said`); whether it holds a value nothing changes in place goes on *immutable*
+    (:func:`_immutable`)."""
     immutable.append(_immutable(func, ways))
-    sources, stops = _said(ways)
+    sources, stops = reader.said(ways, owner, f"{file}:{getattr(statement, 'lineno', 0)}")
     return FieldBinding(
         at=f"{file}:{getattr(statement, 'lineno', 0)}", owner=owner, how=how, sources=sources, stops=stops
     )
@@ -5777,7 +5875,9 @@ def _route_keys(
                     else ROUTE_KEY_CALL_UNREAD
                 )
                 if isinstance(handed, _Handed) and func is not None:
-                    sources, stops = _said(reader._safely(handed.value, handed.value, where, func))
+                    sources, stops = reader.said(
+                        reader._safely(handed.value, handed.value, where, func), column, f"{where}:{at}"
+                    )
                     key = RouteKey(
                         column=column,
                         expression=handed.expression,
@@ -5811,8 +5911,8 @@ def _route_keys(
                         )
                         if not isinstance(argument, str) and at_func is not None:
                             key.at, key.steps = at_call, steps
-                            key.sources, key.stops = _said(
-                                reader._safely(argument[0], argument[0], at_file, at_func)
+                            key.sources, key.stops = reader.said(
+                                reader._safely(argument[0], argument[0], at_file, at_func), column, at_call
                             )
                 reader.queue(key.sources)
                 keys.append(key)
@@ -5984,7 +6084,7 @@ def guard_froms(
         key = (owner, test.lineno, test.col_offset, read)
         guard = found.get(key)
         if guard is None:
-            sources, stops = _said(reader._safely(node, node, file, func))
+            sources, stops = reader.said(reader._safely(node, node, file, func), read, f"{file}:{node.lineno}")
             reader.queue(sources)
             if read == "self":
                 for field in _self_values(reads):
@@ -6037,7 +6137,9 @@ def guard_froms(
                         read_ways = reader._safely(found_input, found_input, file, func)
                         for made in enclosing:
                             read_ways = _through(read_ways, made)
-                        input_ways = _object_ways(_said(read_ways), WRITE_VALUE)
+                        input_ways = _object_ways(
+                            reader.said(read_ways, input_key[4], f"{file}:{line}"), WRITE_VALUE
+                        )
                         reader.queue(input_ways[0])
                         written[input_key] = WriteFrom(
                             owner=junction.owner,
@@ -6060,7 +6162,7 @@ def guard_froms(
                         continue
                     part_ways = read_once.get(id(part))
                     if part_ways is None:
-                        said = _said(reader._safely(part, part, file, func))
+                        said = reader.said(reader._safely(part, part, file, func), ast.unparse(part), f"{file}:{part.lineno}")
                         part_ways = read_once[id(part)] = _object_ways(said, role)
                         uncut[id(part)] = said
                         reader.queue(part_ways[0])
@@ -6159,7 +6261,7 @@ def guard_froms(
                 ways.append(_stop("no_bind", one.text, at=here))
             for filled in binds:
                 ways += reader._safely(filled.value, filled.site, file, func)
-        one.sources, one.stops = _said(ways)
+        one.sources, one.stops = reader.said(ways, one.column, f"{one.owner}:{one.statement}")
         reader.queue(one.sources)
     reader.settle()
     _after_reads(reader, found.values(), sets)
@@ -6352,7 +6454,9 @@ def run_key_ways(
                 if not key.expression:
                     continue
                 expr = _hole_node(statement, key.expression)
-                key.sources, key.way_stops = _said(reader._safely(expr, statement, file, func))
+                key.sources, key.way_stops = reader.said(
+                    reader._safely(expr, statement, file, func), key.expression, f"{file}:{statement.lineno}"
+                )
                 reader.queue(key.sources)
                 found += bool(key.sources)
     reader.settle()
@@ -6375,10 +6479,13 @@ _KEY_TERM = re.compile(r"^\s*(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)\s*=")
 
 
 def hole_ways(fragment: MapFragment, reader: Optional[_Reader], trees: dict[str, ast.AST]) -> collections.Counter:
-    """Fill each :attr:`~bamboo.codemap.models.SkeletonHole.sources` and ``way_stops`` of a hole naming a column --
+    """Fill each :attr:`~bamboo.codemap.models.SkeletonHole.sources` and ``way_stops`` of a hole with an expression --
     its expression read at the statement printing it, by the reader the run keys were read with (:func:`run_key_ways`;
     the records the ways reach are not read on: no ParameterFrom or FieldFrom is added) -- and its
-    :attr:`~bamboo.codemap.models.SkeletonHole.rows` (:func:`_hole_rows`).  Returns the count of each row said."""
+    :attr:`~bamboo.codemap.models.SkeletonHole.rows` (:func:`_hole_rows`).  A hole naming no column too: JobGenerator
+    627's ``cloud={cloudName}`` is a position of ``tmpInputItem`` to keycolumns, and to the reader the item ``[1]`` of
+    the elements of ``self.inputList``'s ``dataList``, as doGenerate's ``cloudName`` handed at 772 is.  Returns the
+    count of each row said."""
     from bamboo.codemap.objects import table_classes
 
     said: collections.Counter = collections.Counter()
@@ -6404,7 +6511,7 @@ def hole_ways(fragment: MapFragment, reader: Optional[_Reader], trees: dict[str,
         for statement in node.statements:
             for row in statement.rows:
                 for hole in row.holes:
-                    if not hole.columns or not hole.expression:
+                    if not hole.expression:
                         continue
                     line = hole.line or statement.line
                     func = _function_holding(functions[file], line)
@@ -6415,7 +6522,9 @@ def hole_ways(fragment: MapFragment, reader: Optional[_Reader], trees: dict[str,
                         expr = _hole_node(site, hole.expression)
                     except SyntaxError:
                         continue
-                    hole.sources, hole.way_stops = _said(reader._safely(expr, site, file, func))
+                    hole.sources, hole.way_stops = reader.said(
+                        reader._safely(expr, site, file, func), hole.expression, f"{file}:{line}"
+                    )
                     printed = [runs[one] for one in statement.runs if one in runs]
                     hole.rows = _hole_rows(hole.sources, printed, bool(statement.handed_runs), file, func, terms, classes)
                     said.update(one.row or f"'' {one.why.split(' ')[0]}" for one in hole.rows)

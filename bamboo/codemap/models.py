@@ -4500,7 +4500,11 @@ KEY_DATABASE = "database"
 #: itself, *name* the literal as written; its elements' ways sit beside it at their places (:attr:`KeySource.paths`),
 #: so a part is always a part of a value some source on its way is.
 KEY_CONTAINER = "container"
-HELD_KINDS = (*KEY_KINDS, KEY_OBJECT, KEY_GLOBAL, KEY_CALL, KEY_DATABASE, KEY_CONTAINER)
+#: And a field of the items of a recorded ``procConfig`` list a loop walks (:class:`ProcessItem`): *name* the list's
+#: :attr:`ProcessItem.config`, *site_owner* and *site_line* the loop's file and line, *steps* ``[i]``, the field --
+#: ``JediMaster.start``'s ``cloud = items[3]``.  The values are :attr:`MapFragment.process_items`' and nowhere else.
+KEY_PROCESS_FIELD = "process_field"
+HELD_KINDS = (*KEY_KINDS, KEY_OBJECT, KEY_GLOBAL, KEY_CALL, KEY_DATABASE, KEY_CONTAINER, KEY_PROCESS_FIELD)
 #: How a :class:`HeldChange` changes the object a way holds in place: an item or attribute stored or deleted, one
 #: changed inside (``m["a"]["b"] = v`` changes the item ``"a"``), a method of a builtin container changing it, the
 #: object put where the reading does not follow it, a call the reading cannot follow -- and ``row``: a spec's row
@@ -8848,6 +8852,8 @@ KEY_STOPS: dict[str, str] = {
     "hole": "handed to a call not placed at {at}",
     "cut": "following it from {at} stopped at its cap on {what}, so it can be used further than read",
     "capped": "a path holding it, {name}, has too many parts to be followed, at {at}",
+    "sources_capped": "{name} ends at {what}, more than one record keeps, at {at}",
+    "sources_merged": "{name}'s ways ending alike through the same f-strings are kept once: {what}, at {at}",
     "no_class": "keys {name}, a table no class holds, at {at}",
     "not_declared": "keys {name}, which {what} does not declare, at {at}",
     "no_use": "no use of it in {at} or the calls it is handed to names a column",

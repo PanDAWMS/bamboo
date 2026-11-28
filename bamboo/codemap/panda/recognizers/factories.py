@@ -319,25 +319,13 @@ def process_items(calls: Calls, modules: list[SourceModule]) -> list[ProcessItem
     found: list[ProcessItem] = []
     for module in modules:
         for loop in walk(module.tree):
-            if not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
+            walked = _process_loop(calls, module.rel_path, loop)
+            if walked is None or not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
                 continue
-            split = loop.iter
-            if not (
-                isinstance(split, ast.Call)
-                and isinstance(split.func, ast.Attribute)
-                and split.func.attr == "split"
-                and len(split.args) == 1
-                and isinstance(split.args[0], ast.Constant)
-                and isinstance(split.args[0].value, str)
-            ):
-                continue
-            held = recorded_string(calls, module.rel_path, split.func.value, PROC_CONFIG)
-            if held is None:
-                continue
-            config, string = held
+            config, string, separator = walked
             names = _field_names(loop, loop.target.id)
             launches = _launched(calls, loop)
-            for index, item in enumerate(string.split(split.args[0].value)):
+            for index, item in enumerate(string.split(separator)):
                 found.append(
                     ProcessItem(
                         config=config,
@@ -351,6 +339,45 @@ def process_items(calls: Calls, modules: list[SourceModule]) -> list[ProcessItem
                     )
                 )
     return sorted(found, key=lambda one: (one.config, one.loop, one.item))
+
+
+def process_fields(calls: Calls, file: str, tree: ast.AST) -> dict[int, tuple[str, str, int]]:
+    """``{id(subscript): (config, loop, index)}`` for each ``items[i]`` of *file* that is a field of the items of a
+    recorded :data:`PROC_CONFIG` list a loop walks -- ``cloud = items[3]`` in ``JediMaster.start``'s ``for itemStr in
+    jedi_config.jobgen.procConfig.split(";")``, ``items`` bound to a call handed ``itemStr`` -- where
+    :func:`process_items` reads a field's name (:func:`_field_statements`), every such statement: *config* the list's
+    ``<file>::<name>`` (:attr:`ProcessItem.config`), *loop* the loop's ``file:line``, *index* the field's.  The
+    subscript, not its statement: ``subStr = items[3] if len(items) > 3 else None`` is the field or ``None``.  The
+    values are the record's, in :func:`process_items`' rows; none is read here."""
+    found: dict[int, tuple[str, str, int]] = {}
+    for loop in walk(tree):
+        walked = _process_loop(calls, file, loop)
+        if walked is None or not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
+            continue
+        for _statement, subscript, index in _field_statements(loop, loop.target.id):
+            found[id(subscript)] = (walked[0], f"{file}:{loop.lineno}", index)
+    return found
+
+
+def _process_loop(calls: Calls, file: str, loop: ast.AST) -> Optional[tuple[str, str, str]]:
+    """``(config, string, separator)`` where *loop* is ``for <v> in <module>.<name>.procConfig.split(<separator>)``
+    and the record holds the string (:func:`recorded_string`)."""
+    if not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
+        return None
+    split = loop.iter
+    if not (
+        isinstance(split, ast.Call)
+        and isinstance(split.func, ast.Attribute)
+        and split.func.attr == "split"
+        and len(split.args) == 1
+        and isinstance(split.args[0], ast.Constant)
+        and isinstance(split.args[0].value, str)
+    ):
+        return None
+    held = recorded_string(calls, file, split.func.value, PROC_CONFIG)
+    if held is None:
+        return None
+    return held[0], held[1], split.args[0].value
 
 
 def _method(calls: Calls, name: str) -> Optional[Target]:
@@ -404,7 +431,16 @@ def _class_named(calls: Calls, module: str, name: str) -> str:
 def _field_names(loop: ast.For, variable: str) -> dict[int, str]:
     """``{i: name}`` for the loop's ``name = items[i]`` (or ``items[i] if ... else ...``, or a call handed
     ``items[i]`` alone -- ``vos = parse_init_params(items[0])``), first by line, where ``items`` is bound to a call
-    handed *variable*."""
+    handed *variable* (:func:`_field_statements`)."""
+    names: dict[int, str] = {}
+    for statement, _subscript, index in _field_statements(loop, variable):
+        names.setdefault(index, statement.targets[0].id)  # type: ignore[attr-defined]
+    return names
+
+
+def _field_statements(loop: ast.For, variable: str) -> list[tuple[ast.Assign, ast.Subscript, int]]:
+    """Each statement of the loop binding a name to ``items[i]`` (or ``items[i] if ... else ...``, or a call handed
+    ``items[i]`` alone), with the subscript and *i*, by line, where ``items`` is bound to a call handed *variable*."""
     statements = sorted(
         (node for node in walk(loop) if isinstance(node, ast.Assign) and len(node.targets) == 1),
         key=lambda node: (node.lineno, node.col_offset),
@@ -416,7 +452,7 @@ def _field_names(loop: ast.For, variable: str) -> dict[int, str]:
         and isinstance(node.value, ast.Call)
         and any(isinstance(one, ast.Name) and one.id == variable for one in node.value.args)
     }
-    names: dict[int, str] = {}
+    found: list[tuple[ast.Assign, ast.Subscript, int]] = []
     for node in statements:
         if not isinstance(node.targets[0], ast.Name):
             continue
@@ -430,8 +466,8 @@ def _field_names(loop: ast.For, variable: str) -> dict[int, str]:
             and isinstance(value.slice, ast.Constant)
             and isinstance(value.slice.value, int)
         ):
-            names.setdefault(value.slice.value, node.targets[0].id)
-    return names
+            found.append((node, value, value.slice.value))
+    return found
 
 
 def _launched(calls: Calls, loop: ast.For) -> str:
