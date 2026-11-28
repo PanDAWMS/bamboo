@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import Callable, Iterator, NamedTuple, Optional, Sequence, cast
+from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, cast
 
 from bamboo.codemap import callfacts, evaluate, pathcond, values
 from bamboo.codemap.astwalk import walk
@@ -47,6 +47,7 @@ from bamboo.codemap.models import (
     KEY_ROWS,
     Accumulation,
     Anchor,
+    AtomRead,
     Branch,
     ConditionAtom,
     ConditionValue,
@@ -1300,20 +1301,28 @@ def attach_condition_atoms(
 #: A bare local's written value (:attr:`ConditionAtom.written`): the junction's subject, and the lines of its branches
 #: filling the bind (:attr:`ConditionAtom.filled_at`).
 _Written = tuple[str, list[int]]
-#: Where a local is read from a fetched row (:attr:`ConditionAtom.read`): the read site and the column.
-_Read = tuple[str, str]
+#: Where a local is read from a fetched row (:attr:`ConditionAtom.read`, :attr:`ConditionAtom.reads`): each read site
+#: with the column its rows source names, sorted.
+_Read = tuple[tuple[str, str], ...]
 
 
-def _row_reads(guard_froms: Sequence[GuardFrom]) -> dict[str, dict[str, list[tuple[int, str, str]]]]:
-    """By owner and name, each test a :class:`GuardFrom` reads the name at with every way ending at the rows of one
-    read site, and no stop: (the test's line, the site, the column its rows source names, '' for the row itself)."""
-    found: dict[str, dict[str, list[tuple[int, str, str]]]] = {}
+def _row_reads(guard_froms: Sequence[GuardFrom]) -> dict[str, dict[str, list[tuple[int, _Read]]]]:
+    """By owner and name, each test a :class:`GuardFrom` reads the name at with every way ending at the rows of read
+    sites, and no stop: (the test's line, each site with the column its rows source names -- '' for the row itself --,
+    sorted).  More than one site where the fetch after an ``if`` takes the rows of whichever arm's statement ran
+    (:func:`bamboo.codemap.panda.sql.tails`), each by its own column (``jobParamsTable_ARCH``'s and
+    ``jobParamsTable``'s)."""
+    found: dict[str, dict[str, list[tuple[int, _Read]]]] = {}
     for guard in guard_froms:
-        ends = {(source.name, source.column) for source in guard.sources}
-        if guard.stops or len(ends) != 1 or any(source.kind != KEY_ROWS for source in guard.sources):
+        reads = tuple(sorted({(source.name, source.column) for source in guard.sources}))
+        if (
+            guard.stops
+            or not reads
+            or any(source.kind != KEY_ROWS for source in guard.sources)
+            or len({site for site, _column in reads}) != len(reads)
+        ):
             continue
-        site, column = ends.pop()
-        found.setdefault(guard.owner, {}).setdefault(guard.name, []).append((guard.test_line, site, column))
+        found.setdefault(guard.owner, {}).setdefault(guard.name, []).append((guard.test_line, reads))
     return found
 
 
@@ -1331,15 +1340,23 @@ def _enclosing_tests(statement: Optional[ast.AST]) -> set[int]:
     return lines
 
 
-def _read_at(reads: dict[str, list[tuple[int, str, str]]], tests: set[int]) -> Callable[[str], Optional[_Read]]:
-    """Where a local is read from a fetched row at one of *tests* (:func:`_row_reads`): one site and column, or
-    ``None`` where none, or several, are."""
+def _read_at(reads: dict[str, list[tuple[int, _Read]]], tests: set[int]) -> Callable[[str], Optional[_Read]]:
+    """Where a local is read from a fetched row at one of *tests* (:func:`_row_reads`): one set of sites with their
+    columns, or ``None`` where none, or several, are."""
 
     def read(name: str) -> Optional[_Read]:
-        found = {(site, column) for line, site, column in reads.get(name, ()) if line in tests}
+        found = {held for line, held in reads.get(name, ()) if line in tests}
         return found.pop() if len(found) == 1 else None
 
     return read
+
+
+def _read_fields(held: _Read) -> dict[str, Any]:
+    """:attr:`ConditionAtom.read` and :attr:`ConditionAtom.read_column` for one site, :attr:`ConditionAtom.reads` for
+    several."""
+    if len(held) == 1:
+        return {"read": held[0][0], "read_column": held[0][1]}
+    return {"reads": [AtomRead(site=site, column=column) for site, column in held]}
 
 
 def _bound_subjects(
@@ -1401,7 +1418,7 @@ def accumulations(
     declarations: dict[str, set[str]],
     bound: Optional[Callable[[str], Optional[_Written]]] = None,
     line: int = 0,
-    reads: Optional[dict[str, list[tuple[int, str, str]]]] = None,
+    reads: Optional[dict[str, list[tuple[int, _Read]]]] = None,
 ) -> list[Accumulation]:
     """:attr:`Branch.accumulated` of a branch of *func* at *line* whose outcome is *outcome*.
 
@@ -1575,16 +1592,21 @@ def condition_atoms(
                 compared, constants, op = right, held, _SWAPPED[op]
             elif isinstance(left, ast.Name) and isinstance(right, ast.Name) and read is not None:
                 one, other = read(left.id), read(right.id)
-                if one is not None and other is not None and one[0] == other[0]:
+                # Two locals of one row: the same sites, and the other's column one for all of them.
+                if (
+                    one is not None
+                    and other is not None
+                    and [site for site, _ in one] == [site for site, _ in other]
+                    and len({column for _, column in other}) == 1
+                ):
                     found.append(
                         ConditionAtom(
                             entry=index,
                             text=ast.unparse(node),
                             op=op,
                             object=left.id,
-                            read=one[0],
-                            read_column=one[1],
-                            against=other[1],
+                            **_read_fields(one),
+                            against=other[0][1],
                         )
                     )
                 continue
@@ -1612,8 +1634,7 @@ def condition_atoms(
                             op=op,
                             values=constants,
                             object=compared.id,
-                            read=fetched[0],
-                            read_column=fetched[1],
+                            **_read_fields(fetched),
                         )
                     )
                 continue

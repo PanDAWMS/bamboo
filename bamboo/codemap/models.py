@@ -1303,6 +1303,18 @@ class HandedParameter(BaseModel):
     )
 
 
+class AtomRead(BaseModel):
+    """One read site whose rows a :class:`ConditionAtom`'s local is read from, where there are several
+    (:attr:`ConditionAtom.reads`)."""
+
+    site: str = Field(description="The read site, as :attr:`ConditionAtom.read` names one.")
+    column: str = Field(
+        default="",
+        description="The column of its rows the local holds, as :attr:`ConditionAtom.read_column` names it; empty "
+        "for the row itself.",
+    )
+
+
 class ConditionAtom(BaseModel):
     """One comparison of an object's attribute with constants in a branch's path condition, the object placed in its
     class: propagateResultToJEDI's ``jobSpec.jobStatus == 'finished'`` is ``JobSpec.jobStatus`` ``==``
@@ -1353,7 +1365,18 @@ class ConditionAtom(BaseModel):
             "Where the local compared is read from the database in this run, not written by it: the read site whose "
             "fetched row every way of the local at an enclosing test ends at (its :class:`GuardFrom`'s sources) -- "
             "propagateResultToJEDI's ``maxAttempt`` from the row fetched after the select at 4135.  A reader holds "
-            "the comparison as a premise on the row read, not as the run's write."
+            "the comparison as a premise on the row read, not as the run's write.  Empty where the fetch takes the "
+            "rows of more than one read site (*reads*)."
+        ),
+    )
+    reads: list["AtomRead"] = Field(
+        default_factory=list,
+        description=(
+            "Where the local is read from the rows of more than one read site: each site with the column of its rows "
+            "the local holds, sorted -- the fetch after an ``if`` whose arms run two statements takes the rows of "
+            "whichever ran (``_read_task_with_unprocessed_inputs``'s ``tmp_res`` at 2120, of 2115's or 2119's "
+            "select; ``getOriginalConsumers``' ``clobJobP`` of ``jobParamsTable_ARCH``'s or ``jobParamsTable``'s).  "
+            "*read* and *read_column* are then empty.  Empty where one site is (*read*) or none."
         ),
     )
     read_column: str = Field(
@@ -3803,6 +3826,18 @@ class ReadSiteNode(BaseNode):
             "``[374, 399]``, ``[400, 428]`` and ``[429, 453]``. Median 21 "
             "lines against the enclosing function's 86, and 363 at worst "
             "against 1353."
+        ),
+    )
+    tail: list[int] = Field(
+        default_factory=list,
+        description=(
+            "``[first, last]`` -- the stretch after an ``if`` where this statement's rows land though its "
+            "``region`` ends before it: the statement runs in one arm, another arm runs another, and the fetch after "
+            "the ``if`` takes the rows of whichever ran (:func:`bamboo.codemap.panda.sql.tails`).  "
+            "``_read_task_with_unprocessed_inputs``'s select at 2115 (the body of 2113's ``if``) owns 2110-2116, "
+            "and its tail is 2120-2136, the stretch 2119's select (the ``else``) owns past the ``if``: its "
+            "``exits`` and crossings are read there too.  Empty where the statement has none.  Its logging and "
+            "binds are its region's alone."
         ),
     )
     exits: list[str] = Field(

@@ -112,6 +112,9 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         # with the field unlisted the two builds would compare as identical.
         "unresolved",
         "region",
+        # Where the statement's rows land past its region, after an ``if`` whose other arm runs another statement:
+        # its exits and crossings are read there too, so a tail moving moves them.
+        "tail",
         "rows_handled",
         "exits",
         "falls",

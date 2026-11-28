@@ -61,7 +61,7 @@ from typing import (
 )
 
 from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import of_kinds, walk
+from bamboo.codemap.astwalk import derived, of_kinds, walk
 from bamboo.codemap.panda import sqleval, sqltext
 from bamboo.codemap.pathcond import (
     BIND_ANNOTATED,
@@ -2762,6 +2762,69 @@ def regions(
         found[line] = (opens[index], max(line, following - 1))
     return found
 
+
+def tails(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, executions: list[Execution]
+) -> dict[int, tuple[int, int]]:
+    """The stretch after an ``if`` where a run's rows are fetched though its region ends before it, by the run's call
+    line: ``(first, last)``.
+
+    :func:`regions` lays each run's stretch by line, up to the next run's.  Where one arm of an ``if`` runs a
+    statement and another arm runs another, the fetch after the ``if`` takes the rows of whichever ran; but the
+    stretch after the ``if`` is the textually last run's region alone.  ``_read_task_with_unprocessed_inputs``
+    executes ``sql_read_task`` at 2115 in the body of 2113's ``if`` and ``sql_read_locked_task`` at 2119 in its
+    ``else``; ``tmp_res = self.cur.fetchone()`` at 2120 is 2119's region.  Its tail gives 2115 the stretch from 2120
+    to where 2119's region ends: what lands there is 2115's rows too.
+
+    A run gets a tail where it is the last run of its arm, another arm of that ``if`` runs another statement, its
+    own arm neither fetches nor leaves (``return``, ``raise``, ``continue``, ``break``) after it, it gives rows as
+    the last run inside the ``if`` does (:func:`sqltext.returns_rows`), and that run's region goes past the ``if``.  Only
+    where rows land reads a tail (:func:`bamboo.codemap.panda.recognizers.sqlwrite._rows_written`, the object and
+    fill readers): a region also says whose logging and binds a line is, and the stretch after the ``if`` stays the
+    last run's for those.
+    """
+    from bamboo.codemap.calls import own_nodes
+
+    laid = regions(func, executions)
+    lines = sorted(laid)
+    found: dict[int, tuple[int, int]] = {}
+    nodes = list(own_nodes(func))
+    fetches = sorted(
+        node.lineno
+        for node in nodes
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in callfacts.FETCHES
+    )
+    loops = sorted(node.lineno for node in nodes if isinstance(node, (ast.For, ast.AsyncFor)))
+    leaves = sorted(node.lineno for node in nodes if isinstance(node, (ast.Return, ast.Raise, ast.Continue, ast.Break)))
+    gives = {run.call.lineno: sqltext.returns_rows(run.sql) for run in executions}
+    for node in nodes:
+        if not isinstance(node, ast.If) or not node.orelse or node.end_lineno is None:
+            continue
+        arms = []
+        for arm in (node.body, node.orelse):
+            first, last = arm[0].lineno, arm[-1].end_lineno or arm[-1].lineno
+            arms.append(((first, last), [line for line in lines if first <= line <= last]))
+        if sum(1 for _span, runs in arms if runs) < 2:
+            continue
+        inside = max(line for _span, runs in arms for line in runs)
+        end = laid[inside][1]
+        if end <= node.end_lineno:
+            continue
+        for (_first, last), runs in arms:
+            if not runs or max(runs) == inside:
+                continue
+            run = max(runs)
+            if any(run < at <= last for at in (*fetches, *loops, *leaves)) or gives.get(run) != gives.get(inside):
+                continue
+            found[run] = (node.end_lineno + 1, end)
+    return found
+
+
+
+def tail_of(func: ast.FunctionDef | ast.AsyncFunctionDef, line: int) -> Optional[tuple[int, int]]:
+    """The tail (:func:`tails`) of the run whose call is at *line*, read once for each function; None where it has
+    none."""
+    return derived(func, "_sql_tails", lambda: tails(func, executions(func))).get(line)
 
 def _bind_stores(func: ast.AST) -> list[tuple[int, str]]:
     """``(line, name)`` for each store into an item of a name in *func* 's own body, ``var_map[":x"] = ...``."""

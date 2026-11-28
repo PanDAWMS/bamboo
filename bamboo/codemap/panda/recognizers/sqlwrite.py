@@ -2532,6 +2532,9 @@ class ReadStatement(NamedTuple):
     #: Filled once the function's other runs are known, so it arrives by
     #: ``_replace`` rather than at construction.
     region: Optional[tuple[int, int]] = None
+    #: ``(first, last)`` -- the stretch after an ``if`` where this run's rows land too (:func:`sql.tails`); with
+    #: ``region``.
+    tail: Optional[tuple[int, int]] = None
     #: ``"continue@390"`` / ``"no-rows:return@263"`` -- where a row this
     #: statement asked for stops being followed.  Read inside ``region``, so
     #: it arrives by ``_replace`` too.  A tuple, because a NamedTuple's
@@ -3776,6 +3779,11 @@ def _copies(loop: ast.AST) -> set[str]:
     return found
 
 
+def _in_stretch(at: int, first: int, last: int, tail: Optional[tuple[int, int]]) -> bool:
+    """Whether line *at* is in a run's stretch (*first* to *last*) or its tail (:func:`sql.tails`)."""
+    return first <= at <= last or (tail is not None and tail[0] <= at <= tail[1])
+
+
 def _rows_written(
     func: ast.FunctionDef | ast.AsyncFunctionDef, line: int, last: int
 ) -> list[ast.Assign | ast.AnnAssign | ast.For | ast.AsyncFor]:
@@ -3788,7 +3796,9 @@ def _rows_written(
     over the cursor that ran the statement (``for (pandaID,) in self.cur:``,
     the receiver of the call line's ``execute``), whose target takes each row.
     Reading only the call would leave most of the corpus with no rows to test
-    an exit against -- see :func:`sql.regions`.
+    an exit against -- see :func:`sql.regions`.  Past the stretch, the run's
+    tail too (:func:`sql.tails`): the fetch after an ``if`` whose other arm
+    runs another statement takes this run's rows as well.
 
     A fetch was read only as the whole value, and only where the call line
     bound nothing: ``has_merging`` and ``nRow`` held no rows, so ``if not
@@ -3804,8 +3814,10 @@ def _rows_written(
         and node.func.attr in callfacts.CURSOR_RUNS
     }
     found: list[ast.Assign | ast.AnnAssign | ast.For | ast.AsyncFor] = []
+    tail = sql.tail_of(func, line)
     for node in walk(func):
-        if not line <= getattr(node, "lineno", 0) <= last:
+        at = getattr(node, "lineno", 0)
+        if not (line <= at <= last or (tail is not None and tail[0] <= at <= tail[1])):
             continue
         if isinstance(node, (ast.For, ast.AsyncFor)):
             if ast.dump(node.iter) in cursors:
@@ -4968,7 +4980,7 @@ def read_side(
         for line, region in sql.regions(func, executions).items():
             kept = statements.get((owner, line))
             if kept is not None:
-                statements[(owner, line)] = kept._replace(region=region)
+                statements[(owner, line)] = kept._replace(region=region, tail=sql.tail_of(func, line))
 
     def place_exits(func: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> None:
         """Give each statement the ways a row it asked for stops being followed.
@@ -5023,8 +5035,11 @@ def read_side(
                 if isinstance(node, ast.ExceptHandler) and not _leaves(node):
                     continue
                 found.add(f"{_EXIT_NAMES[type(node)]}@{node.lineno}")
+            # Past the region, the run's tail too (:func:`sql.tails`): the rows of a select in one arm of an ``if``
+            # are fetched and tested after it as the other arm's are.
+            tail = sql.tail_of(func, line)
             for node in walk(func):
-                if not isinstance(node, ast.If) or not line < node.lineno <= last:
+                if not isinstance(node, ast.If) or not _in_stretch(node.lineno, line + 1, last, tail):
                     continue
                 tested = {n.id for n in walk(node.test) if isinstance(n, ast.Name)}
                 if not tested & names:
@@ -5042,7 +5057,7 @@ def read_side(
                     # And inside the region, like every other exit: the guard
                     # can be in this statement's stretch while what it guards
                     # runs on into the next one's.
-                    if not line <= inner.lineno <= last:
+                    if not _in_stretch(inner.lineno, line, last, tail):
                         continue
                     found.add(f"no-rows:{_EXIT_NAMES[type(inner)]}@{inner.lineno}")
             statements[(owner, line)] = kept._replace(
@@ -5301,6 +5316,7 @@ def read_site_nodes(
                 order_holes=list(at.order_holes),
                 unresolved=list(at.unresolved),
                 region=list(at.region) if at.region else [],
+                tail=list(at.tail) if at.tail else [],
                 exits=list(at.exits),
                 rows_handled=list(at.rows_handled) if at.rows_handled else [],
                 result=at.result,

@@ -1054,10 +1054,10 @@ class _Values:
                 continue
             for one in bound:
                 if one.how == BIND_RESULT:
-                    run = _run_at(one.line, regions, fetched)
-                    if run is None:
+                    held = _runs_at(self.func, one.line, regions, fetched)
+                    if held is None:
                         return None
-                    runs.add(run)
+                    runs |= held
                 elif one.how in (BIND_ALIAS, BIND_ELEMENT, BIND_FILL) and one.path:
                     work.append(one.path)
                 else:
@@ -1089,14 +1089,14 @@ class _Values:
         for node in given:
             if isinstance(node.value, ast.Constant):
                 continue
-            run = (
-                _run_at(node.value.lineno, regions, fetched)
+            held = (
+                _runs_at(self.func, node.value.lineno, regions, fetched)
                 if isinstance(node.value, ast.Call)
                 else None
             )
-            if run is None:
+            if held is None:
                 return None
-            runs.add(run)
+            runs |= held
         return runs
 
     def _tied(
@@ -1822,14 +1822,21 @@ def _parsed(text: str) -> Optional[ast.expr]:
         return None
 
 
-def _run_at(
-    line: int, regions: dict[int, tuple[int, int]], fetched: set[int]
-) -> Optional[int]:
-    """The run whose rows a call's result at *line* is: the run's own call, or a ``fetch*`` in its region."""
+def _runs_at(
+    func: ast.AST, line: int, regions: dict[int, tuple[int, int]], fetched: set[int]
+) -> Optional[set[int]]:
+    """The runs whose rows a call's result at *line* is: the run's own call, or a ``fetch*`` in its region -- and in
+    the tail of each run whose rows land after an ``if`` there too (:func:`sql.tails`)."""
     if line in regions:
-        return line
+        return {line}
     held = [at for at, (_first, last) in regions.items() if at <= line <= last]
-    return max(held) if line in fetched and held else None
+    if line not in fetched or not held:
+        return None
+    return {max(held)} | {
+        at
+        for at in regions
+        if (tail := sql.tail_of(func, at)) is not None and tail[0] <= line <= tail[1]  # type: ignore[arg-type]
+    }
 
 
 def _head(path: str) -> str:

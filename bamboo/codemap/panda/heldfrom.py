@@ -2224,7 +2224,8 @@ class _Reader:
         """*way*, an object a row read filled whose first step is a field, as that field's column on the rows the read
         took: ``tmpFileSpec.pack(resF)`` at 2671 on the object made at 2670, ``resF`` a row of the statement at 2666,
         makes ``tmpFileSpec.jediTaskID`` the rows' ``jedi_dataset_contents.jeditaskid`` -- the fill's end (its line and
-        the statement), the way's route, the steps after the field.  Only where the fill runs whenever the making does
+        the statement), the way's route, the steps after the field; one way for each statement whose rows the fill
+        takes, each passing these checks.  Only where the fill runs whenever the making does
         (:meth:`_filled_always`); the statement reads one table that has the column, and its select list is the
         class's own ``columnNames()``, no argument (:meth:`_selects_columns_of`) -- the row read fills the attributes
         by position, so a field is the column of its name only there; the class lists the field among them
@@ -2242,34 +2243,34 @@ class _Reader:
             for one in way.changes[fills[-1] + 1 :]
         ):
             return [way]
-        if change.via or change.pending is not None or len(change.value) != 1:
+        if change.via or change.pending is not None or not change.value:
             return [way]
-        (filled,) = change.value
-        if filled.kind != KEY_ROWS or filled.steps or filled.paths or filled.route or filled.through:
-            return [way]
-        found = self._row_sites.get(filled.name)
-        if found is None or len(found[1].tables) != 1:
-            return [way]
-        reading, site = found
-        table = site.tables[0].rpartition(".")[2].lower()
         cls = way.site_owner.rpartition("::")[2]
-        if (
-            field.lower() not in sqltext.table_columns(table)
-            or field not in self._row_attributes(way.site_owner)
-            or not self._filled_always(way, change)
-            or not self._selects_columns_of(reading, site, cls)
-        ):
+        if field not in self._row_attributes(way.site_owner) or not self._filled_always(way, change):
             return [way]
-        return [
-            filled._replace(
-                column=f"{table}.{field.lower()}",
-                column_unread="",
-                steps=way.steps[1:],
-                route=way.route,
-                items=(),
-                texts=(),
+        ways = []
+        # The rows of each statement the fetch takes (an ``if`` running one of two reads before it: sql.tails).
+        for filled in change.value:
+            if filled.kind != KEY_ROWS or filled.steps or filled.paths or filled.route or filled.through:
+                return [way]
+            found = self._row_sites.get(filled.name)
+            if found is None or len(found[1].tables) != 1:
+                return [way]
+            reading, site = found
+            table = site.tables[0].rpartition(".")[2].lower()
+            if field.lower() not in sqltext.table_columns(table) or not self._selects_columns_of(reading, site, cls):
+                return [way]
+            ways.append(
+                filled._replace(
+                    column=f"{table}.{field.lower()}",
+                    column_unread="",
+                    steps=way.steps[1:],
+                    route=way.route,
+                    items=(),
+                    texts=(),
+                )
             )
-        ]
+        return ways
 
     def _filled_always(self, way: _Way, change: _Change) -> bool:
         """Whether the fill *change* runs whenever *way*'s object is made: the two statements in one block of one

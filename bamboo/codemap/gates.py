@@ -946,8 +946,9 @@ def statement_leads_resolve(fragment: MapFragment) -> GateResult:
     wrong fails the same way: it hands a reader a coordinate to look at and
     the coordinate is not the one the map means.
 
-    * an ``exits`` line must fall inside the statement's own ``region`` or in
-      the stretch where its rows are worked through.  The region is what tells
+    * an ``exits`` line must fall inside the statement's own ``region``, its
+      ``tail`` (the stretch after an ``if`` where its rows land too), or the
+      stretch where its rows are worked through.  The region is what tells
       three ``holding`` queries in one 1353-line function apart, and an exit
       outside both belongs to a different query.  ``rows_handled`` is in the
       claim because a row loop opened inside the region runs to its own end,
@@ -978,7 +979,7 @@ def statement_leads_resolve(fragment: MapFragment) -> GateResult:
     failures: list[str] = []
     for site in sorted(fragment.read_sites, key=lambda s: s.name):
         spans = [
-            tuple(span[:2]) for span in (site.region, site.rows_handled) if len(span) >= 2
+            tuple(span[:2]) for span in (site.region, site.tail, site.rows_handled) if len(span) >= 2
         ]
         for exit_at in site.exits:
             _kind, _sep, where = exit_at.rpartition("@")
