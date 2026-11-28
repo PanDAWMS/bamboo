@@ -9764,3 +9764,188 @@ def test_a_turn_s_list_item_read_through_the_records_ends_at_values_no_change_in
     ]
     assert {one.at[0] if one.at else "" for one in items if one.kind == "constant"} == {f"{proxy}:{_x_line(P145_PROXY, '# NEW')}"}
     assert [(one.steps, one.through, one.changes) for one in items] == [([], [], []), ([], [], [])]
+
+
+# BD-3 (P83): RefinerUtils.get_initial_global_share's shape (118-148) -- get_share_for_task's literal "Undefined" bound
+# in one branch, raised on right after, the name returned after the branches --, and the shapes that must keep the
+# constant: a break leaving the test's loop, a break in the test's body, a raise a handler catches, a break between
+# the binding and the test, a read before the test or in its body, a test the constant does not take.
+BD3_SHARES = """\
+class TaskBuffer:
+    def get_share_for_task(self, task):
+        selected_share_name = "Undefined"
+        for share in self.leave_shares:
+            if share.matches(task):
+                selected_share_name = share.name
+                break
+        return selected_share_name
+
+    def is_valid_share(self, name):
+        return name in self.shares
+
+
+def get_initial_global_share(task_buffer: TaskBuffer, task_param_map, task_spec):
+    if "gshare" in task_param_map and task_buffer.is_valid_share(task_param_map["gshare"]):
+        gshare = task_param_map["gshare"]
+    else:
+        gshare = task_buffer.get_share_for_task(task_spec)
+        if gshare == "Undefined":
+            raise RuntimeError("task definition does not match any global share")
+    return gshare
+
+
+def scan(items):
+    found = "none"
+    for one in items:
+        found = "Undefined"
+        if found == "Undefined":
+            break
+    return found
+
+
+def guarded(items):
+    value = "none"
+    for one in items:
+        value = "Undefined"
+        if value == "Undefined":
+            if one:
+                break
+            raise RuntimeError("no share")
+    return value
+
+
+def caught():
+    try:
+        share = "Undefined"
+        if share == "Undefined":
+            raise RuntimeError("no share")
+    except RuntimeError:
+        return share
+    return share
+
+
+def between(items):
+    mark = "none"
+    for one in items:
+        mark = "Undefined"
+        if one:
+            break
+        if mark == "Undefined":
+            raise RuntimeError("no share")
+    return mark
+
+
+def fine():
+    label = "Fine"
+    if label == "Undefined":
+        raise RuntimeError("no share")
+    return label
+
+
+def early(tmpLog):
+    share = "Undefined"
+    tmpLog.debug(f"{share}")  # BEFORE
+    if share == "Undefined":
+        tmpLog.error(f"{share}")  # INSIDE
+        raise RuntimeError("no share")
+    return share
+
+
+def looped(items, flag):
+    if flag:
+        share = "Undefined"
+        for one in items:
+            if one:
+                break
+        if share == "Undefined":
+            raise RuntimeError("no share")
+    else:
+        share = "ok"
+    return share
+
+
+def only(flag):
+    if flag:
+        share = "Undefined"
+        if share == "Undefined":
+            raise RuntimeError("no share")
+    else:
+        share = "Undefined"
+        if share == "Undefined":
+            raise RuntimeError("no share")
+    return share
+
+
+class Caller:
+    def run(self, buf: TaskBuffer, params, task, items, flag, tmpLog):
+        share = get_initial_global_share(buf, params, task)
+        scanned = scan(items)
+        kept = guarded(items)
+        handled = caught()
+        marked = between(items)
+        labelled = fine()
+        nothing = only(flag)
+        cycled = looped(items, flag)
+        tmpLog.debug(f"{share} {scanned} {kept} {handled} {marked} {labelled} {nothing} {cycled}")  # PRINT
+"""
+
+
+def _bd3(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]) -> dict:
+    """The sources and way stops of *owner*'s print at *mark*, holes *expressions*, read by hole_ways."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandajedi/jedirefine/RefinerUtils.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: BD3_SHARES})
+    trees = {module.rel_path: module.tree for module in modules}
+    holes = {expression: SkeletonHole(expression=expression, prints="token") for expression in expressions}
+    statement = SimpleNamespace(line=_x_line(BD3_SHARES, mark), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes.values()))])
+    fragment = SimpleNamespace(function_prints=[SimpleNamespace(owner=f"{rel}::{owner}", runs=[], statements=[statement])], key_froms=[], entities=[])
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), trees)
+        heldfrom.hole_ways(fragment, reader, trees)
+    return {
+        expression: (
+            sorted((one.kind, one.name) for one in hole.sources if one.kind == "constant"),
+            [(stop.kind, stop.what) for stop in hole.way_stops if stop.kind == "ruled_out"],
+        )
+        for expression, hole in holes.items()
+    }
+
+
+def test_a_constant_a_test_after_its_binding_raises_on_is_not_what_the_return_gives(tmp_path):
+    """BD-3 (P83): get_initial_global_share binds gshare to get_share_for_task's "Undefined" in one branch and raises
+    on it right after; its ``return gshare`` never gives it -- the extractCommon 501's value has no "Undefined".  A
+    loop between whose break is its own does not let it through (``looped``).  Where every binding's constant goes so
+    (``only``), a stop ``ruled_out`` names the tests."""
+    said = _bd3(tmp_path, "Caller.run", "# PRINT", ("share", "nothing", "cycled"))
+    only_tests = [number for number, line in enumerate(BD3_SHARES.splitlines(), 1) if "if share ==" in line and number > _x_line(BD3_SHARES, "def only")]
+
+    assert said["share"][0] == []
+    assert said["cycled"][0] == [("constant", "'ok'")]
+    assert said["nothing"] == ([], [("ruled_out", ", ".join(map(str, only_tests)))])
+
+
+def test_a_constant_a_test_may_let_through_stays(tmp_path):
+    """BD-3's counter-cases keep the constant: getDatasetsWithJediTaskID_JEDI's break out of the loop the return
+    follows (``scan``), a break in the test's body (``guarded``), a raise a handler of the function catches and
+    returns past (``caught``), a break between the binding and the test (``between``), and a test the constant does
+    not take (``fine``)."""
+    said = _bd3(tmp_path, "Caller.run", "# PRINT", ("scanned", "kept", "handled", "marked", "labelled"))
+
+    assert said["scanned"][0] == [("constant", "'Undefined'"), ("constant", "'none'")]
+    assert said["kept"][0] == [("constant", "'Undefined'"), ("constant", "'none'")]
+    assert said["handled"][0] == [("constant", "'Undefined'")]
+    assert said["marked"][0] == [("constant", "'Undefined'"), ("constant", "'none'")]
+    assert said["labelled"][0] == [("constant", "'Fine'")]
+
+
+def test_a_read_before_the_test_or_in_its_body_keeps_the_constant(tmp_path):
+    """BD-3: the test rules the constant out only past it -- a read between the binding and the test (BEFORE), and one
+    in the test's own body (INSIDE), hold it."""
+    before = _bd3(tmp_path / "before", "early", "# BEFORE", ("share",))
+    inside = _bd3(tmp_path / "inside", "early", "# INSIDE", ("share",))
+
+    assert before["share"][0] == [("constant", "'Undefined'")]
+    assert inside["share"][0] == [("constant", "'Undefined'")]

@@ -481,6 +481,84 @@ def _stop(stop: str, name: str = "", what: str = "", at: str = "") -> _Way:
 _NO_NAME = "<no name>"
 
 
+#: A ``try``, its handlers catching what its body raises (:func:`_caught_in`).
+_TRIES: tuple[type[ast.Try], ...] = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)  # type: ignore[assignment]
+#: A loop: a ``break`` or ``continue`` in its body is its own (:func:`_jumps_out`).
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+
+
+def _jumps_out(statements: Iterable[ast.AST]) -> bool:
+    """Whether a ``break`` or ``continue`` in *statements* -- not one of a loop nested there, which stays in it, but
+    one in such a loop's ``else`` -- can leave them."""
+    stack = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Break, ast.Continue)):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, _LOOPS):
+            stack.extend(node.orelse)
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _caught_in(node: ast.AST, func: ast.AST) -> bool:
+    """Whether *node* sits in the body of a ``try`` of *func* with a handler, where a raise there may land."""
+    inner = node
+    for one in pathcond.ancestors(node):
+        if one is func:
+            return False
+        if isinstance(one, _TRIES) and one.handlers and any(statement is inner for statement in one.body):
+            return True
+        inner = one
+    return False
+
+
+def _left_after(site: ast.stmt, point: ast.AST, func: ast.AST, name: str, value: Any, known: dict) -> Optional[ast.If]:
+    """The ``if`` every pass from the binding *site* of *name* runs before the read *point*, and that leaves the
+    function where *name* holds *value* -- ``RefinerUtils.get_initial_global_share``'s ``if gshare == "Undefined":
+    raise`` (145) after 144's ``gshare = task_buffer.get_share_for_task(task_spec)``, before the ``return gshare`` at
+    148 --, else ``None``.  Narrow on purpose: the ``if`` is in *site*'s own block after it, no statement between
+    holds a ``break`` / ``continue`` that can leave it (one binding *name* again between leaves *site*'s value at no
+    later read: the value tested is *site*'s on every pass that keeps it); its test, *name* holding *value* (and the
+    constants *known*), runs its body; the body ends in a ``raise`` or ``return`` and holds no ``break`` /
+    ``continue`` that can leave it (getDatasetsWithJediTaskID_JEDI's ``if retStat is False: break`` goes on to its
+    return); a ``raise`` there sits in no ``try`` of the function with a handler; *point* is neither in it nor
+    before it."""
+    parent = getattr(site, "parent", None)
+    block = next(
+        (
+            held
+            for field in ("body", "orelse", "finalbody")
+            if isinstance(held := getattr(parent, field, None), list) and any(one is site for one in held)
+        ),
+        None,
+    )
+    if block is None:
+        return None
+    index = next(number for number, one in enumerate(block) if one is site)
+    values = {**known, name: value}
+    for statement in block[index + 1 :]:
+        if statement is point or pathcond._within(point, statement):
+            return None
+        if (
+            isinstance(statement, ast.If)
+            and statement.body
+            and isinstance(statement.body[-1], (ast.Raise, ast.Return))
+            and pathcond.decided(statement.test, values) is True
+        ):
+            if _jumps_out(statement.body):
+                return None
+            if isinstance(statement.body[-1], ast.Raise) and _caught_in(statement, func):
+                return None
+            return statement
+        if _jumps_out([statement]):
+            return None
+    return None
+
+
 def _own_constant(way: _Way) -> Optional[tuple[Any]]:
     """The constant *way* ends at, taken as the value itself -- no step, no path, nothing made of it on the way but a
     copy or the same value as another type -- in a one-tuple; ``None`` for any other way."""
@@ -2926,11 +3004,41 @@ class _Reader:
                     expr.id, point, file, func, self._site_ways(expr, point, walrus, file, func, last, selves=selves)
                 )
         found: list[_Way] = []
+        left: list[int] = []
         sites = pathcond.held_at(func, expr.id, point).sites  # type: ignore[arg-type]
         for site in sites:
             ways = self._site_ways(expr, point, site, file, func, last, selves=selves)
+            ways, tests = self._left_after_binding(expr.id, point, site, file, func, ways)
+            left += tests
             found += _chosen(ways, file, site) if len(sites) > 1 else ways
+        if left and not found:
+            here = f"{file}:{getattr(point, 'lineno', 0)}"
+            return [_stop("ruled_out", expr.id, what=", ".join(map(str, sorted(set(left)))), at=here)]
         return self._own_test_kept(expr.id, point, file, func, found)
+
+    def _left_after_binding(
+        self, name: str, point: ast.AST, site: ast.AST, file: str, func: ast.AST, ways: list[_Way]
+    ) -> tuple[list[_Way], list[int]]:
+        """*ways* of the binding *site* of *name* read at *point*, but each ending at a constant that an ``if`` after
+        the binding rules out by leaving the function (:func:`_left_after`): get_initial_global_share's 144 binds
+        ``gshare`` to get_share_for_task's ``"Undefined"`` among its values, and 145 raises on it, so its ``return
+        gshare`` never gives it -- :meth:`_own_test_kept`'s rule, for a test on the binding's way rather than the
+        read's.  Left out, each counted (:attr:`own_ruled`), with the lines of the tests that did."""
+        if not isinstance(site, ast.stmt) or not any(_own_constant(one) for one in ways):
+            return ways, []
+        known = self._known(file, func)
+        at = f"{file}:{getattr(point, 'lineno', 0)}"
+        kept: list[_Way] = []
+        tests: list[int] = []
+        for way in ways:
+            value = _own_constant(way)
+            test = _left_after(site, point, func, name, value[0], known) if value is not None else None
+            if test is None:
+                kept.append(way)
+                continue
+            self.own_ruled["left out after its binding"].add((at, name, way.name, way.line, way.route))
+            tests.append(test.lineno)
+        return kept, tests
 
     def _closure(self, expr: ast.Name, file: str, outer: ast.AST) -> list[_Way]:
         """The ways of a name *expr*'s function reads from *outer*, the enclosing function holding it
