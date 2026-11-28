@@ -201,8 +201,10 @@ def attach(
 
     Inside the build's reading context (:func:`sql.across_calls`), so the
     statements are the ones every slice read.  Then the runner calls that run
-    what their callees defer (:func:`_run_deferred`), and the order of the
-    records' lines and the resets between them (:func:`order.attach`).
+    what their callees defer (:func:`_run_deferred`), the attributes of what a
+    call returns that its callee ties to a parameter (:func:`_returned_ties`),
+    and the order of the records' lines and the resets between them
+    (:func:`order.attach`).
     """
     reader = _Reader(modules, calls, table_classes(fragment.entities))
     rows = {row.owner: row for row in fragment.reach_graph}
@@ -220,6 +222,7 @@ def attach(
         )
         row.writes = reader.writes(func)
     _run_deferred(reader, rows, functions, files, resets)
+    _returned_ties(rows, functions)
     order.attach(functions, rows, resets)
     read = [rows[owner] for owner in functions]
     return (
@@ -339,6 +342,195 @@ def _run_deferred(
         )
         closed += len(running)
     return closed
+
+
+def _returned_ties(rows: dict, functions: dict[str, ast.AST]) -> int:
+    """Bind, where a call's result is bound, each attribute its callee ties to one of its parameters to what the call
+    hands that parameter; how many bindings.
+
+    A spec read from a row holds in its key what the bind the row was asked by
+    holds (:meth:`_Values.row_keys`): ``getTaskWithID_JEDI``'s
+    ``taskSpec.pack(res)`` after ``SELECT ... WHERE jediTaskID=:jediTaskID``
+    binds ``taskSpec@1861.jediTaskID`` to its parameter ``jediTaskID``, and it
+    returns that object at ``[1]``.  So ``feed_contents_to_tasks``' ``tmpStat,
+    taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID, ...)`` holds
+    in ``taskSpec.jediTaskID`` the ``jediTaskID`` it hands, as a pack in the
+    function itself would (archiveJob's ``dJob.PandaID`` from ``downID``) --
+    without it, the history row ``updateTaskStatusByContFeeder_JEDI(jediTaskID,
+    taskSpec)`` writes by ``jediTaskID`` read as another row than taskSpec's.
+
+    The tie is the callee's where every object it returns at the slot the
+    result takes holds it (:func:`_ties`): each return of a path bound to an
+    object, through the calls whose results the callee hands straight back; a
+    return that holds ``None`` there holds no object, and one the records do
+    not read leaves no tie.  The tie is to the parameter as the call hands
+    it (a version the callee binds is none), the attribute set on the
+    returned object by the tie alone; and the result is a local's, as a field
+    may be set again by any method between.
+
+    Not read: a method of the returned object the callee runs on it between
+    the tie and the return, which could set the attribute on ``self`` -- the
+    records' writes of the attribute on the object are read, not a method's
+    on its ``self``.  On pins s and d the methods run so are
+    ``JobSpec.addFile`` (peekJob, peekJobLog, resetJob, resetDefinedJob),
+    which sets the file's PandaID, not the job's, and
+    ``JediTaskSpec.useScout`` / ``isPostScout``, which read.
+    """
+    memo: dict[tuple[str, Optional[int]], dict[str, str]] = {}
+    pending: dict[str, list[PathBinding]] = {}
+    for owner in functions:
+        row = rows[owner]
+        held = {(one.line, one.name, one.path, one.how) for one in row.bindings}
+        made: list[PathBinding] = []
+        for one in row.bindings:
+            if one.how != BIND_RESULT or not _local(one.name) or not one.to:
+                continue
+            slot = _slot(one.path)
+            if one.path and slot is None:
+                continue
+            common: Optional[dict[str, str]] = None
+            for callee in one.to:
+                handed = _handed_through(row, one.line, callee, _ties(rows, functions, callee, slot, memo))
+                common = handed if common is None else {k: v for k, v in common.items() if handed.get(k) == v}
+            for attribute, path in sorted((common or {}).items()):
+                key = (one.line, f"{one.name}.{attribute}", path, BIND_ALIAS)
+                if key not in held:
+                    held.add(key)
+                    made.append(PathBinding(line=one.line, name=key[1], path=path, how=BIND_ALIAS))
+        if made:
+            pending[owner] = made
+    # Added once every tie is read, so that none rests on another this pass made.
+    for owner, made in pending.items():
+        rows[owner].bindings = [*rows[owner].bindings, *made]
+    return sum(len(made) for made in pending.values())
+
+
+def _local(path: str) -> bool:
+    """Whether *path* is a local name, or a version of one (``taskSpec``, ``fileSpec@1931``)."""
+    return re.fullmatch(r"[A-Za-z_]\w*(@\d+)?", path) is not None
+
+
+def _slot(path: str) -> Optional[int]:
+    """The position ``[i]`` names, for a result taken at one; ``None`` for any other path."""
+    matched = re.fullmatch(r"\[(\d+)\]", path)
+    return int(matched.group(1)) if matched else None
+
+
+def _handed_through(row, line: int, callee: str, ties: dict[str, str]) -> dict[str, str]:
+    """*ties* (attribute -> the callee's parameter), each to the one path the call at *line* hands that parameter."""
+    found = {}
+    for attribute, parameter in ties.items():
+        paths = {
+            one.path
+            for one in row.call_bindings
+            if one.line == line and one.to == callee and one.parameter == parameter and not one.at
+        }
+        if len(paths) == 1:
+            found[attribute] = paths.pop()
+    return found
+
+
+def _ties(
+    rows: dict,
+    functions: dict[str, ast.AST],
+    owner: str,
+    slot: Optional[int],
+    memo: dict[tuple[str, Optional[int]], dict[str, str]],
+) -> dict[str, str]:
+    """attribute -> parameter of *owner*, for each attribute every object *owner* returns at *slot* (the whole value
+    for ``None``) holds its parameter in (:func:`_returned_ties`)."""
+    key = (owner, slot)
+    if key in memo:
+        return memo[key]
+    # A call back into a function being read ties nothing, and what is read meanwhile is kept as it is: that only
+    # leaves a tie out, never makes one.
+    memo[key] = {}
+    row = rows.get(owner)
+    func = functions.get(owner)
+    if row is None or func is None:
+        return {}
+    whole = RETURN
+    at = f"{RETURN}[{slot}]" if slot is not None else None
+    found: Optional[dict[str, str]] = None
+    for one in row.bindings:
+        if one.name not in (whole, at):
+            continue
+        if one.how == BIND_RESULT:
+            # The result of a call handed straight back: its own slot, or all of it where the return puts it at one.
+            below = slot if one.name == whole else None
+            ties: dict[str, str] = {}
+            for index, callee in enumerate(one.to):
+                handed = _handed_through(row, one.line, callee, _ties(rows, functions, callee, below, memo))
+                ties = handed if index == 0 else {k: v for k, v in ties.items() if handed.get(k) == v}
+        elif one.how == BIND_RETURN and one.name == whole and slot is not None and _none_at(func, one.path, slot):
+            continue
+        elif one.how == BIND_RETURN and one.name == (at or whole) and _local(one.path):
+            if _none_bound(func, one.path):
+                continue
+            ties = _tied(row, one.path)
+        else:
+            ties = {}
+        found = ties if found is None else {k: v for k, v in found.items() if ties.get(k) == v}
+    memo[key] = found or {}
+    return memo[key]
+
+
+def _tied(row, path: str) -> dict[str, str]:
+    """attribute -> path, for each attribute of the object *path* names that one binding ties to a path and nothing
+    else sets: a parameter where a call hands it one (:func:`_handed_through`); a local, or a version of the callee's
+    own (``jediTaskID@12``), is handed by no call."""
+    found: dict[str, str] = {}
+    by_attribute: dict[str, set[str]] = {}
+    for one in row.bindings:
+        if one.name.startswith(f"{path}.") and one.name[len(path) + 1 :].isidentifier():
+            by_attribute.setdefault(one.name[len(path) + 1 :], set()).add(
+                one.path if one.how == BIND_ALIAS else f"{one.how} {one.path}"
+            )
+    for attribute, paths in by_attribute.items():
+        if len(paths) != 1:
+            continue
+        parameter = next(iter(paths))
+        if any(
+            one.path == path and (attribute in one.attrs or "*" in one.attrs) for one in row.assigns
+        ):
+            continue
+        found[attribute] = parameter
+    return found
+
+
+def _none_bound(func: ast.AST, path: str) -> bool:
+    """Whether *path*, a local's version (``taskSpec@1866``), is bound there to ``None``."""
+    matched = re.fullmatch(r"([A-Za-z_]\w*)@(\d+)", path)
+    if matched is None:
+        return False
+    name, line = matched.group(1), int(matched.group(2))
+    return any(
+        not one.nested
+        and getattr(one.site, "lineno", None) == line
+        and isinstance(one.value, ast.Constant)
+        and one.value.value is None
+        for one in pathcond.bindings(func, name)
+    )
+
+
+def _none_at(func: ast.AST, path: str, slot: int) -> bool:
+    """Whether every binding of the local *path* is a tuple display holding ``None`` at *slot*: ``failedRet = False,
+    None``."""
+    name = path.partition("@")[0]
+    if not name.isidentifier():
+        return False
+    sites = [one for one in pathcond.bindings(func, name) if not one.nested]
+    return bool(sites) and all(
+        one.kind == pathcond.BIND_ASSIGN and not one.unpacked and _none_element(one.value, slot) for one in sites
+    )
+
+
+def _none_element(value: Optional[ast.expr], slot: int) -> bool:
+    """Whether *value* is a tuple display holding ``None`` at *slot*."""
+    if not isinstance(value, ast.Tuple) or slot >= len(value.elts):
+        return False
+    element = value.elts[slot]
+    return isinstance(element, ast.Constant) and element.value is None
 
 
 def _drawn(func: ast.AST, statement: ast.expr) -> bool:

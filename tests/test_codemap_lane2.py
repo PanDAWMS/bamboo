@@ -10179,6 +10179,11 @@ def _p90(tmp_path, *markers):
     return fragment, {row.owner: row for row in fragment.reach_graph}
 
 
+def _p90_rows(fragment, marker):
+    from tests.test_codemap_runs import _branch
+
+    return [(pair.call, pair.row, pair.row_why, pair.object) for pair in _branch(fragment, marker).history or []]
+
 
 def test_a_call_on_a_receiver_declared_as_classes_that_find_its_method_at_one_definition_returns_what_it_declares(
     tmp_path,
@@ -10203,3 +10208,56 @@ def test_a_call_on_a_receiver_declared_as_classes_that_find_its_method_at_one_de
     assert placed("whole", "U2") == "pkg/spec.py::JediTaskSpec.setOnHold"
     assert placed("apart", "U1") == ""
 
+
+def test_what_a_call_returns_holds_in_its_key_the_argument_the_callee_selected_its_row_by(tmp_path):
+    """P90 Q3 (K-B): getTaskWithID_JEDI packs the row it selected by its parameter and returns it at [1] -- through the
+    buffer, which hands the proxy's result back --, its other returns holding None there.  So the caller's taskSpec
+    holds in jediTaskID the jediTaskID it hands, as archiveJob's ``dJob.PandaID`` holds ``downID``, and the parent's
+    spec the ``taskSpec.parent_tid`` handed for it.  No tie where a return holds an object without it (getTaskOrNew),
+    the row is selected by a local (getTaskByName), a setattr may set the key after the pack (getTaskPatched), a second
+    pack sets it from another row (getTaskRepacked), or the result is a field's (``kept``)."""
+    from tests.test_codemap_runs import _line
+
+    _fragment, rows = _p90(tmp_path)
+
+    def ties(owner):
+        return sorted(
+            (one.line, one.name, one.path)
+            for one in rows[f"pkg/feeder.py::Feeder.{owner}"].bindings
+            if one.how == "alias" and one.name.endswith(".jediTaskID")
+        )
+
+    assert ties("feed") == [(_line(P90_FEEDER, "F0"), "taskSpec.jediTaskID", "jediTaskID")]
+    assert ties("parent") == [
+        (_line(P90_FEEDER, "P0"), "taskSpec.jediTaskID", "jediTaskID"),
+        (_line(P90_FEEDER, "P1"), "parentSpec.jediTaskID", "taskSpec.parent_tid"),
+    ]
+    assert ties("or_new") == ties("by_name") == ties("patched") == ties("repacked") == ties("kept") == []
+
+
+def test_an_arm_on_what_a_call_returned_pairs_with_the_history_keyed_by_what_its_row_was_selected_by(tmp_path):
+    """P90 Q3: feed_contents_to_tasks 742 / 744 (``taskSpec.status = ...``) and 763 (``taskSpec.setOnHold()``) pair
+    with 748 / 767's ``updateTaskStatusByContFeeder_JEDI(jediTaskID, taskSpec)``, whose history is keyed by the
+    jediTaskID taskSpec's row was selected by: the same row (runs' alias step back).  Another row where the arm's object
+    is the parent's spec (A3), the key is bound again between (A4), a return holds no tie (A5), the row is selected
+    by a local (A6), a setattr may set the key after the pack (A7), or a second pack sets it from another row (A8)."""
+    from bamboo.codemap.models import HISTORY_ROW_SAME
+    from bamboo.codemap.panda import runs
+    from tests.test_codemap_runs import _line
+
+    fragment, _rows = _p90(
+        tmp_path,
+        ("feed", "A1"),
+        ("feed", "A2"),
+        ("parent", "A3"),
+        ("rebound", "A4"),
+        ("or_new", "A5"),
+        ("by_name", "A6"),
+        ("patched", "A7"),
+        ("repacked", "A8"),
+    )
+
+    assert _p90_rows(fragment, "A1") == [(_line(P90_FEEDER, "H1"), HISTORY_ROW_SAME, "", "taskSpec")]
+    assert _p90_rows(fragment, "A2") == [(_line(P90_FEEDER, "H1"), HISTORY_ROW_SAME, "", "taskSpec")]
+    for marker, writer in (("A3", "H3"), ("A4", "H4"), ("A5", "H5"), ("A6", "H6"), ("A7", "H7"), ("A8", "H8")):
+        assert _p90_rows(fragment, marker) == [(_line(P90_FEEDER, writer), f"{runs.ROW_ANOTHER}jediTaskID", "", "")]
