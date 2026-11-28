@@ -9269,6 +9269,15 @@ class Rerun:
                 self.say(f"  {len(rows) - len(kept_rows)} statuslog row(s) after the value was read at {read}: not where "
                          f"it was written, not asked (P142)")
                 rows = kept_rows
+        # P145 (walk w30, NR-J gshare 3): an arm on an object its callers' writes persist (K-4b's kept_hops) wrote at
+        # a row only where one of those writes took the row, and they take it only in the states their terms on the
+        # history subject hold (:meth:`_persisted_false`, read at the state the row ends): extractCommon's 501,
+        # persisted by TaskRefiner's registerTaskInOneShot_JEDI (status=:preStatus) and updateTask_JEDI flushes, the
+        # turn's status 'registered' (1340) or @1369's rows -- of 551 rows, the one ending the task's registered stay
+        if rows:
+            rows, persisted_said = self._rows_persisted(rows, states, subject)
+            if persisted_said:
+                self.say(persisted_said)
         if pinned:
             # P94: a pass of an arm writing its clock wrote the value only when it ran at the value less the offset: its
             # statuslog rows at other times (by more than SLACK) are not where it wrote it, and are not asked for it;
@@ -10388,7 +10397,71 @@ class Rerun:
             return None
         return [sites[n] for n in names]
 
-    def _persisted_false(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
+    def _rows_persisted(self, rows: list, states: list, subject: str) -> tuple[list, str]:
+        """P145 (walk w30): *rows* (H2's statuslog rows, each with the arms whose passes can write it) less, per arm, a
+        row whose stay before it -- the state the statuslog held just before the row -- the writes persisting the arm
+        do not take (:meth:`_persisted_false` with that state; one reading per arm and state).  The birth row, no state
+        before it, goes for such an arm too: each persisting write takes a row in a state, so none made the row.  An
+        arm the reading does not hold for stays.  Read off the map and the rows at hand, asking and saying nothing.
+        ``(the rows kept, what is said, '' where none goes)``."""
+        order = {id(s): i for i, s in enumerate(states)}
+        cache: dict[tuple[str, int, str], str | None] = {}
+        kept_rows: list = []
+        gone: dict[str, int] = {}
+        had: dict[str, int] = {}
+        why = ""
+        stay = birth = False
+        hushed = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
+        self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
+        try:
+            for s, arms in rows:
+                i = order.get(id(s))
+                if i is None:
+                    kept_rows.append((s, arms))
+                    continue
+                # the birth row (no row before it): every persisting write takes a row in a state, so none made it --
+                # read with a state no write takes ("")
+                prior = states[i - 1] if i else None
+                at = _when(str((prior or s).get("time_extended") or (prior or s).get("time")))
+                before = str(prior.get("status")) if prior is not None else ""
+                left = []
+                for a in arms:
+                    name = f"{a.owner.split('::')[-1]}:{a.line}"
+                    had[name] = had.get(name, 0) + 1
+                    key = (a.owner, a.line, before)
+                    if key not in cache:
+                        try:
+                            cache[key] = self._persisted_false(a.owner, a.line, subject, at, state=before)
+                        except Stop:
+                            cache[key] = None
+                    if cache[key] is None:
+                        left.append(a)
+                    else:
+                        gone[name] = gone.get(name, 0) + 1
+                        if before:
+                            stay = True
+                            why = why or str(cache[key])
+                        else:
+                            birth = True
+                if left:
+                    kept_rows.append((s, left))
+        finally:
+            self.__dict__["_no_asks"], self.__dict__["_hushed"] = hushed
+        if not gone:
+            return rows, ""
+        # counted per arm: a row another arm can write stays in H2's rows (NR-T ramCount: setScoutJobData_JEDI's)
+        each = ", ".join(f"{name} {n} of its {had[name]}" for name, n in sorted(gone.items()))
+        reasons = []
+        if stay:
+            reasons.append("it ends a stay in a state the writes persisting the arm do not take"
+                           + (f" (e.g. {why})" if why else ""))
+        if birth:
+            reasons.append("it is the row's birth, which no write taking a row in a state makes")
+        return kept_rows, (f"  statuslog rows not where an arm's passes wrote it (P145): {each} -- "
+                           + "; or ".join(reasons))
+
+    def _persisted_false(self, owner: str, line: int, subject: str, at: datetime.datetime,
+                         state: str | None = None) -> str | None:
         """K-4b (bundle K, out/gm/qk-design.md; the map's (A)(B)(C), codemap-xliii 637d38f): why no write persisting
         *owner*'s arm at *line* lands on the row at *at*, where the arm sets *subject* on an object it keeps in what it
         was handed (``KEY_KEPT``): the map's ``kept_hops`` name every caller's write persisting it (none open), and each
@@ -10401,11 +10474,15 @@ class Rerun:
         'registered' (1340), on @1369's its rows.  None where any of it is not read."""
         fragment = mapdump.fragment()
         history = PT.history_of_class(subject.partition(".")[0])
-        states = [s for s in ((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or []
-                  if _when(s.get("time_extended") or s["time"]) <= at]
-        if fragment is None or history is None or not states:
+        if fragment is None or history is None:
             return None
-        state = states[-1].get("status")
+        # P145: *state* given (the birth row's "", no state at all) in place of the statuslog's at *at*
+        if state is None:
+            states = [s for s in ((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or []
+                      if _when(s.get("time_extended") or s["time"]) <= at]
+            if not states:
+                return None
+            state = states[-1].get("status")
         kfs = key_froms()
         kept = [kf for kf in _kfs_of(kfs, owner) if not getattr(kf, "term", "")
                 and getattr(kf, "unread", "") == KEY_KEPT and line in (kf.writes.get(subject) or [])]

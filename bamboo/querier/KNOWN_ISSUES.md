@@ -1521,6 +1521,23 @@ print at 1045 / 1046.  NT-scouting-late and NJ-merging-late say their window (on
 isValidMergeJob's print at 1991, whose runs are marked by PandaID, where getUserParameter's 3004 (holes
 jobDefinitionID, jobsetID and the DN) said it first.  HT-scouting-late-53640847's asks file holds the same 28 asks in
 another order; the other asks files are the same.
+*Changed (P145's rows, 2026-11-28, walk w30, NR-J gshare 3, delegated design):* H2 asked an arm's logs at every
+statuslog row its passes can write.  An arm on an object its callers' writes persist (K-4b's kept_hops) wrote at a row
+only where one of those writes took the row, and they take it only in the states their terms on the history subject
+hold.  `_rows_persisted` reads, per arm and row, `_persisted_false` at the state the statuslog held just before the
+row (the stay the row ends; its new `state` argument) and leaves the row out for the arm where none of those writes
+takes the row in that state.  The birth row, with no state before it, is read with the state "" and goes too: each
+persisting write takes a row in a state, so none made it.  A row another arm can write stays in H2's rows.  The
+reading asks and says nothing; H2 says, per arm, how many of its rows go and why.
+Measured (x79): qx79p145 (tree-QX79P145G, against qx79p61, 72 runs, rc 0): 4 move, one in its last END line.
+NR-T-53653646-userName and NR-T-53655760-userName: extractCommon:127 keeps 1 of its 6 rows, the 'defined' row whose
+run is shown.  NR-T-53652263-ramCount and NR-T-53655760-ramCount: extractCommon:184 keeps 1 of its 6
+(setScoutJobData_JEDI:1187 keeps all 6); NR-T-53655760-ramCount's END loses "or at an older row it may have written
+at: 'registered'", the task's birth row.  No ask changes.  The tree measured counted the rows gone whole ("0
+statuslog row(s)" where another arm kept them); the committed code counts per arm.  Run alone on
+NR-T-53655760-ramCount and NR-T-53653646-userName (tree-QX79AFP145), only that line moves.  The walk's case,
+NR-J-7424203630-gshare on the harness's getshares rows (11-27), run alone: extractCommon:501 keeps 1 of its 551 rows,
+the 'defined' row ending the task's registered stay, and its asks go 551 -> 1; its last STOP (H2, K37) does not move.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

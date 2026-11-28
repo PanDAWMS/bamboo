@@ -30690,6 +30690,43 @@ def test_rr16_a_print_no_line_of_which_can_hold_the_key_is_not_asked(tmp_path):
                    "no identity": True}, got
 
 
+def test_p145_a_row_ending_a_stay_its_persisting_writes_do_not_take_is_not_where_the_pass_wrote(tmp_path):
+    """P145 (walk w30, NR-J gshare 3): of H2's rows, an arm whose callers' writes persist it keeps only the rows ending
+    a stay in a state those writes take (_persisted_false read with that state), and not the birth row, which no write
+    taking a row in a state makes; an arm the reading does not hold for keeps every row.  extractCommon's 501:
+    persisted by TaskRefiner's writes taking 'registered' alone -- of registered (birth), defined, running, pending,
+    the defined row stays."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        asked = []
+
+        def persisted(owner, line, subject, at, state=None):
+            asked.append(state)
+            if owner.endswith("other"):
+                return None
+            return None if state == "registered" else f"take the row in 'registered' only, the statuslog holding {state!r} then"
+
+        r._persisted_false = persisted
+        states = [{"status": s, "time": f"2026-11-11 16:{m}:00"} for s, m in
+                  (("registered", "13"), ("defined", "14"), ("running", "20"), ("pending", "30"))]
+        ec, other = N(owner="ts.py::extractCommon", line=501), N(owner="x.py::other", line=7)
+        rows = [(s, [ec, other]) for s in states]
+        kept, said = RR.Rerun._rows_persisted(r, rows, states, "JediTaskSpec.gshare")
+        print(json.dumps({"kept": [[s["status"], [a.line for a in arms]] for s, arms in kept], "said": said,
+                          "asked": sorted(set(str(x) for x in asked))}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["kept"] == [["registered", [7]], ["defined", [501, 7]], ["running", [7]], ["pending", [7]]], got
+    # counted per arm: arm 7 keeps every row, so none leaves H2's rows whole
+    assert "(P145): extractCommon:501 3 of its 4 -- it ends a stay in a state" in got["said"], got
+    assert "; or it is the row's birth" in got["said"], got
+    assert got["asked"] == ["", "defined", "registered", "running"], got
+
+
 def test_rg_an_atom_read_from_either_of_two_statements_is_a_read_atom(tmp_path):
     """RG (the map's 943c974): a fetched local whose rows are of whichever of two statements ran carries its read
     sites in ``ConditionAtom.reads``, its ``read`` empty; the querier's read-atom readers take it as one, and say a
