@@ -207,9 +207,12 @@ def selections_of(owner: str, line: int) -> tuple[list[Selection], str]:
     if len(params) != 1:
         return [], f"{cls.split('::')[-1]}.{took} is not given by one parameter in the map ({len(params)})"
     p = params[0]
+    if not SR.holds_its_end(p):
+        # P148: a value a call outside the corpus makes of the parameter is not the parameter's list
+        return [], f"{cls.split('::')[-1]}.{took} is a value made of {p.name}, not it"
     pf = SR._callers()[0].get((p.site_owner, p.name))
     sources = getattr(pf, "sources", None) or []
-    made = [s for s in sources if getattr(s, "kind", "") == "object" and getattr(s, "at", None)]
+    made = [s for s in sources if getattr(s, "kind", "") == "object" and getattr(s, "at", None) and SR.holds_its_end(s)]
     others = tuple(sorted({a for s in sources if s not in made for a in (getattr(s, "at", None) or [])}))
     _MADE[(owner, line)] = (f"{p.site_owner.split('::')[-1]}'s {p.name}", len(made))
     if not made:

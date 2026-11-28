@@ -98,6 +98,33 @@ MADE_EMPTY = "made-empty"
 PUT = "put"
 #: the constants no literal a run prints is: a part of one, a container's empty start, a put into it
 NO_LITERAL = (THROUGH, MADE_EMPTY, PUT)
+#: P148 (the map's through notice, 2026-11-28): a way of a parameter, a field, rows or an object whose calls outside
+#: the corpus (``HeldThrough``) make a new value of its end's -- one computed from it, a text holding it as a part (an
+#: f-string, a ``%`` on a text), a part of it: it stops there, its end's value not the value read
+MADE_OF_IT = "made-of-its-end"
+#: what a call outside the corpus gives that is the value itself (the map's ``HeldThrough.gives``): a copy, the same
+#: value as another type, the value read again out of a text; ``text`` is so only from a call making the whole value
+#: a text (``json.dumps``, ``str``), not an f-string's (``f''``) or a ``%``'s, whose text holds it as one part
+HOLDS_THE_VALUE = ("copy", "converted", "decoded")
+PART_TEXTS = ("f''", "%")
+
+
+def holds_its_end(s: Any, steps: tuple[str, ...] = ()) -> bool:
+    """P148: whether the map's source *s*'s way holds its end's value -- every call outside the corpus it goes through
+    (``through``) gives the value itself (:data:`HOLDS_THE_VALUE`), or the whole of it as a text from a call.  A way
+    through ``max_walltime * 2``, ``len(...)``, ``f'{self.vo}/...'`` or a regex group of it holds a value made of its
+    end's, not that value: its reader applies the call or stops there (:data:`MADE_OF_IT`).  A ``+`` that joins
+    sequences (``added``) is passed where the read takes an element (*steps* after the source's own): an element of
+    the joined sequence is one of a side's, read without the ``+`` (the map's model) -- JobSpec.__setstate__'s
+    ``state[i]`` of ``job_state + [...]``."""
+    element = bool(rest := (*tuple(getattr(s, "steps", None) or ()), *steps)) and rest[0].startswith("[")
+    for t in getattr(s, "through", None) or ():
+        gives = str(t.get("gives", "") if isinstance(t, dict) else getattr(t, "gives", ""))
+        call = str(t.get("call", "") if isinstance(t, dict) else getattr(t, "call", ""))
+        if gives in HOLDS_THE_VALUE or (gives == "text" and call not in PART_TEXTS) or (gives == "added" and element):
+            continue
+        return False
+    return True
 
 
 def element_kept(change: Any, steps: tuple[str, ...]) -> bool:
@@ -280,8 +307,9 @@ def _guard_ends(term: str, s: Any, rel: str, keys: frozenset[str] | None, line: 
     :func:`item_step`).  For a container made empty (Q1): read whole, its empty start and the ends of each value its
     puts put, read in turn as parts of it; an element of it, the ends of each value a put put that the step may take,
     read with the steps after it -- and the container where a put is not read or it is a mapping, the changes left on
-    them those that are no put read."""
-    got = _elements(s, rest) if depth < 4 else None
+    them those that are no put read.  A source that does not hold its end (P148) is no container read: its puts are
+    not the value's."""
+    got = _elements(s, rest) if depth < 4 and holds_its_end(s, rest) else None
     first = _source_end(term, s, rel, keys, line, read=rest)
     if got is None:
         return _at_places(first, s)
@@ -716,6 +744,10 @@ def _source_end(term: str, s: Any, rel: str, keys: frozenset[str] | None = None,
     back["changes"] = tuple(_changed(c, before=f"{rel}:{line}" if line else "")
                             for c in getattr(s, "changes", None) or ()
                             if change_counts(c, off) and element_kept(c, (*taken, *read)))
+    if not holds_its_end(s, read) and s.kind != M.KEY_CONSTANT:
+        # P148: a value made of the end's (a computed call, an operator, an f-string's text): not read up the callers,
+        # nor as the column or the field; a constant's way is a THROUGH one below, as before
+        return End(term, STOP, MADE_OF_IT, at, **back)
     if s.kind in (M.KEY_ROWS, M.KEY_SEQUENCE, M.KEY_DATABASE):
         return End(term, DATABASE, s.kind, at, **back)
     if s.kind == M.KEY_CONSTANT:
@@ -1008,6 +1040,11 @@ def _binding_ways(s: Any, b: Any, steps: tuple[str, ...], seen: frozenset, choos
     on = (*(_changed(c, before=b.at) for c in getattr(s, "changes", None) or []
             if change_counts(c, _keys_off(rest, keys) if choose is not None else None) and element_kept(c, rest)), *level)
     truth = truth and not rest
+    if not holds_its_end(s, steps):
+        # P148: a value made of the end's, as _param_source_ways stops it
+        if s.kind == M.KEY_CONSTANT:
+            return [Way(CONSTANT, "", THROUGH, (at,), changes=on, **back)]
+        return [Way(STOP, "", MADE_OF_IT, (at,), changes=on, **back)]
     if truth and (put := _truth_ways(s, (at,), level)) is not None:
         # Q6's (a): a test reading the container's truth alone reads its empty start and its puts, each placed at the
         # put, through the binding (the record's own changes among them)
@@ -1259,9 +1296,12 @@ def _cut_at(place: str, route: tuple[str, ...], k: int, guarded: dict) -> str:
     env = EV.Env()
     for g in on:
         placed, unread = _ways_of_the_value(g.sources)
+        # a parameter's handed constant is the name's value only as a literal's is: with no step or through on the
+        # way (P148: len(p), f"{p}" are values made of it)
         got = [(True, ast.literal_eval(x.name)) if x.kind == M.KEY_CONSTANT and not getattr(x, "steps", None)
                and not getattr(x, "through", None) and _literal(x.name)
-               else _handed(owner, x.name, route[k:]) if x.kind == M.KEY_PARAMETER else (False, None)
+               else _handed(owner, x.name, route[k:]) if x.kind == M.KEY_PARAMETER and not getattr(x, "steps", None)
+               and not getattr(x, "through", None) else (False, None)
                for x, _left in placed]
         if got and not unread and all(ok for ok, _v in got) and all(repr(v) == repr(got[0][1]) for _ok, v in got):
             env.put(g.name, got[0][1], route[k])
@@ -1433,6 +1473,12 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
     rest = (*tuple(getattr(s, "steps", None) or ()), *steps)
     truth = truth and not rest
     here = each[0]
+    if not holds_its_end(s, steps):
+        # P148: the way's calls outside the corpus make a new value of its end's: a constant there is no literal's
+        # value, and a parameter, a field, rows or an object is not followed as the value
+        if s.kind == M.KEY_CONSTANT:
+            return [Way(CONSTANT, "", THROUGH, route, end_at=at) for at in each]
+        return [Way(STOP, "", MADE_OF_IT, route, end_at=at) for at in each]
     if _is_container(s):
         # K-4a' (the map's (D)): a step into a container the code spells takes the parts beside it (their places,
         # _ways_of_the_value), not the literal; read whole, a value made of the literal
@@ -1717,6 +1763,13 @@ def terms(fn: R.Function, owner: str, guards: list[tuple[str, list[ast.If]]], ch
                 for s, _left in placed:
                     if _cut(s):
                         # a callee's test rules the way out on its call's constants (CRO (ii))
+                        continue
+                    item = item_step(one.test, g.name, fn.rel, one.lineno)
+                    if s.kind != M.KEY_CONSTANT and not holds_its_end(s, (item,) if item else ()):
+                        # P148: a value made of the end's (len(), an f-string's text) is not read as the field, the
+                        # container, the exception or the row -- the way stops, made of its end, before any of them
+                        ends += _at_places(_source_end(g.name, s, fn.rel, read_keys(one.test, g.name, fn.rel, one.lineno),
+                                                       one.lineno, read=(item,) if item else ()), s)
                         continue
                     if s.kind == M.KEY_SELF_FIELD and getattr(s, "site_owner", "") and not getattr(s, "changes", None) and _field_froms():
                         read = fields_read(one.test, s, own)

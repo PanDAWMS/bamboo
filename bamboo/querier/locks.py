@@ -111,7 +111,10 @@ def lock_take(fragment: Any, chain: list[str]) -> LockTake | None:
         if not getattr(ek, "under", 0) or not ek.exit.startswith(("continue@", "return@")):
             continue
         g = guards.get((norm(ek.owner), ek.under))
-        if g is None or not g.sources or any(s.kind != "constant" or str(s.name) not in ("True", "False") for s in g.sources):
+        # a literal is the flag's value only with no step or through on its way (P148: not True, str(True))
+        if g is None or not g.sources or any(s.kind != "constant" or str(s.name) not in ("True", "False")
+                                             or getattr(s, "steps", None) or getattr(s, "through", None)
+                                             for s in g.sources):
             continue
         loop = ek.turns[0].loop if getattr(ek, "turns", None) else 0
         work = next((c for fo in getattr(fragment, "fall_offs", None) or []

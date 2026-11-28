@@ -1428,6 +1428,28 @@ short name, which a timeline write (`TL.Write.machine`) keeps for the words; the
 recorder would have read nothing.  It is asked on `TL.Write.host`, the machine as the write's record names it.
 NT-toabort-late's L2 ask changes only its machine; NT-throttled-late's is answered by round 1's record of another ask,
 whose file covers its window, so it is no longer asked.
+*Changed (P148, 2026-11-28, the map's notice from lane 2's census of cc84351, the rule as the map confirmed it):* a
+way's end was read as the value where the way's calls outside the corpus (the map's `HeldThrough`) make a new value of
+it: a parameter end was read up its callers, a self field end as the field, a rows end as the column, through an
+f-string, a `len()`, an operator.  A way now holds its end's value only where every through on it gives copy,
+converted or decoded, or gives text from a call that makes the whole value a text (`json.dumps`, `str`): the text of
+an f-string or of a `%` holds the value as one part.  A `+` joining sequences (`added`) is passed where the read takes
+an element.  `sources.holds_its_end` says it once.  The three way makers stop such a way (`made-of-its-end`; a
+constant there is a THROUGH one, as before), and so does `terms`, before its field, exception, truth and container
+branches and its STOP-to-row overrides.  heldcol's routes end "made of the one read", `same_object` reaches no place
+through it, and the readers that took a source as the value or as the object (rerun's, `agents.selections_of`) ask
+it first.  A literal read as the value itself (`_cut_at`, `_store_literal`, `locks.lock_take`) has no step or
+through on its way.
+The f-string and the `%` are told by the through's call name: the map gives them `text` as it gives `str`.  P98's
+store value hands its own step (`[*]` of `__setstate__`'s state) to `param_ways`, so the joined state is read as its
+elements and "came in from outside the corpus" stays; but the padding container's element now goes to the
+container's parts, which `_store_value_ways` does not read, so MR-J destinationDBlock loses "with the fill's own
+part, a literal through an operator at JobSpec.py:1085" (not read: the fill's own part).
+Measured (x72, the map's f16d2b3): qp148b (tree-QX72P148B: the way makers, heldcol, `same_object` and lane 2's rerun
+readers; against qx72, 72 runs, rc 0): two move.  MR-J destinationDBlock loses that note.  NT-toabort-late moves by
+rr15's round 6 alone: its P81b ask is answered (the turn's prints settle none of its guard names), as tree-QX72 gives
+on the same records (v148t, a single run).  qp148c (tree-QX72P148C: + `terms`, `_cut_at`, `_guard_ends` and the
+object and literal readers; against qp148b, 72 runs, rc 0): none moves.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

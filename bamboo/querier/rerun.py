@@ -120,9 +120,6 @@ from bamboo.codemap.models import (
     REWRITE_NOT_ATTRIBUTE,
     REWRITE_STORE,
     SKELETON_PRINT,
-    THROUGH_CONVERTED,
-    THROUGH_COPY,
-    THROUGH_TEXT,
     Symptom,
     required_values,
 )
@@ -5417,9 +5414,11 @@ def _by_subject(pairs) -> dict[str, set[str]]:
 
 def _store_literal(change: Any) -> str | None:
     """P98: the text of the one literal a store of a put object puts (``'NULL'`` as ``NULL``, ``None`` as ``None``),
-    as a row's value is compared; None where it puts anything else."""
+    as a row's value is compared; None where it puts anything else -- a literal with a step or a through on its way
+    (P148: ``str(x)`` of it, an f-string) is not that literal."""
     values = list(getattr(change, "value", None) or [])
-    if len(values) != 1 or values[0].kind != KEY_CONSTANT:
+    if (len(values) != 1 or values[0].kind != KEY_CONSTANT or getattr(values[0], "steps", None)
+            or getattr(values[0], "through", None)):
         return None
     try:
         return str(ast.literal_eval(values[0].name))
@@ -5431,7 +5430,10 @@ def _source_ties(s: Any, rest: tuple[str, ...]) -> list | None:
     """P93: the map's RowKeyTies of what the ParameterFrom source *s* hands, *rest* the steps still to take off it: an
     object a select's rows fill (``HeldSource.row_keys``) taken whole, or each object a container made empty is put
     (``heldfrom.held_elements``) taken as an element -- a ``None`` put is no object and no row.  None where a way ends
-    at anything else, a put is not read, or steps are left past the object."""
+    at anything else, a put is not read, or steps are left past the object -- or a call outside the corpus makes a new
+    value of it on the way (P148)."""
+    if not SR.holds_its_end(s, rest):
+        return None
     if not rest:
         ties = list(getattr(s, "row_keys", None) or [])
         return ties or None
@@ -5445,7 +5447,7 @@ def _source_ties(s: Any, rest: tuple[str, ...]) -> list | None:
         if v.kind == KEY_CONSTANT and v.name == "None":
             continue
         got = list(getattr(v, "row_keys", None) or [])
-        if not got or getattr(v, "steps", None):
+        if not got or getattr(v, "steps", None) or not SR.holds_its_end(v):
             return None
         ties += got
     return ties or None
@@ -5796,7 +5798,7 @@ def _held_reading(g, rel: str, lo: int, hi: int) -> tuple | None:
             crel, _, cline = str(c.at).rpartition(":")
             if crel == rel and cline.isdigit() and lo <= int(cline) <= hi:
                 return None
-    if all(s.kind == "constant" for s in sources) and len({s.name for s in sources}) == 1:
+    if all(s.kind == "constant" and SR.holds_its_end(s) for s in sources) and len({s.name for s in sources}) == 1:
         try:
             value = ast.literal_eval(sources[0].name)
         except (ValueError, SyntaxError, TypeError):
@@ -5812,16 +5814,12 @@ def _held_reading(g, rel: str, lo: int, hi: int) -> tuple | None:
     return ("printed", *prints.pop()) if len(prints) == 1 else None
 
 
-#: what a call outside the corpus a printed hole goes through may make of the value, where the hole still says the
-#: value (the map's ``HeldThrough.gives``): the value itself, or its text (``str(extraInfo)``)
-SAYS_THE_VALUE = (THROUGH_COPY, THROUGH_CONVERTED, THROUGH_TEXT)
-
-
 def _prints_the_value(p: Any) -> bool:
     """Whether the map's HeldPrinted *p* prints the value its call gives, whole or as its text, not something computed
     of it: getTaskParamsWithID_JEDI's 1421 prints ``len(retStr)`` (the map's ``computed``), a length, not the
-    parameters a test reads (NT-pending-stuck, q4d)."""
-    return all(getattr(t, "gives", "") in SAYS_THE_VALUE for t in getattr(p, "through", None) or [])
+    parameters a test reads (NT-pending-stuck, q4d).  P148: the calls outside the corpus it goes through as
+    :func:`sources.holds_its_end` reads them -- an f-string's text holds the value as a part, not the value."""
+    return SR.holds_its_end(p)
 
 
 def _hole_value(text: str) -> Any:
@@ -8602,10 +8600,13 @@ class Rerun:
         outside: list[str] = []
         parts: list[str] = []
         for v in getattr(store, "value", None) or []:
-            if v.kind != KEY_PARAMETER or not getattr(v, "site_owner", ""):
+            # P148: a value the store makes of the parameter (len(), an f-string) is not the parameter's
+            if v.kind != KEY_PARAMETER or not getattr(v, "site_owner", "") or not SR.holds_its_end(v):
                 return None
             entered = tuple(via[-1:])
-            for w in SR.param_ways(v.site_owner, v.name, entered=entered):
+            # P148: the store's own step on the value (__setstate__'s state[*]), so an element of a joined sequence is
+            # read as one side's
+            for w in SR.param_ways(v.site_owner, v.name, entered=entered, steps=tuple(getattr(v, "steps", None) or ())):
                 if route and route[0] not in w.route and not (w.end == SR.CONSTANT and w.why == SR.THROUGH):
                     continue
                 if w.end == SR.CONSTANT and w.why == SR.THROUGH:
@@ -9705,7 +9706,7 @@ class Rerun:
                 for s in sources:
                     said = _value_way_said(s, through)
                     why = None
-                    if s.kind == "constant" and not getattr(s, "steps", None):
+                    if s.kind == "constant" and not getattr(s, "steps", None) and SR.holds_its_end(s):
                         try:
                             why = None if ast.literal_eval(str(s.name)) == value else f"not {value!r}"
                         except (ValueError, SyntaxError):
@@ -9752,7 +9753,8 @@ class Rerun:
 
         def one_param(w: Any) -> tuple[str, str] | None:
             sources = list(getattr(w, "sources", None) or [])
-            if len(sources) != 1 or sources[0].kind != "parameter" or getattr(w, "stops", None):
+            if (len(sources) != 1 or sources[0].kind != "parameter" or getattr(w, "stops", None)
+                    or not SR.holds_its_end(sources[0])):
                 return None
             steps = [str(s) for s in getattr(sources[0], "steps", None) or []]
             return (str(sources[0].name), steps[0][1:]) if len(steps) == 1 and steps[0].startswith(".") else None
@@ -13162,7 +13164,8 @@ class Rerun:
                 env.put(name, override[name], "one fewer")
             elif name in printed:
                 env.put(name, printed[name], "printed by the take")
-            elif len(srcs) == 1 and srcs[0].kind == KEY_CONSTANT and not getattr(srcs[0], "changes", None):
+            elif (len(srcs) == 1 and srcs[0].kind == KEY_CONSTANT and not getattr(srcs[0], "changes", None)
+                  and SR.holds_its_end(srcs[0])):
                 try:
                     env.put(name, ast.literal_eval(str(srcs[0].name)), "a constant")
                 except (ValueError, SyntaxError):
@@ -14176,7 +14179,9 @@ class Rerun:
                     ties += got
                 elif s.kind == KEY_PARAMETER and getattr(s, "site_owner", "") and route:
                     up = self._handed_ties(s.site_owner, s.name, at, rest, seen)
-                    if up is None:
+                    if up is None or (up and not SR.holds_its_end(s, rest)):
+                        # P148: a way from those calls through a call making a new value of the object ends at no
+                        # object a select's rows fill
                         return None
                     ties += up
         return ties
@@ -15350,7 +15355,8 @@ class Rerun:
         found = None
         for line in c.lines:
             on = [s for s in sources if any(r == f"{rel}:{line}" for r in s.route or [])]
-            rows = [s for s in on if s.kind == "rows" and _bare(s.site_owner) == here and not s.same_rows]
+            rows = [s for s in on if s.kind == "rows" and _bare(s.site_owner) == here and not s.same_rows
+                    and SR.holds_its_end(s)]
             if not on or len(rows) != len(on) or len({s.site_line for s in rows}) != 1:
                 return None
             src = rows[0]
@@ -15522,7 +15528,7 @@ class Rerun:
         k = keys[0]
         sources = list(getattr(k, "sources", None) or [])
         ends = {(getattr(s, "site_owner", ""), getattr(s, "name", ""), tuple(getattr(s, "steps", None) or ())) for s in sources}
-        if len(ends) != 1 or any(getattr(s, "kind", "") != KEY_SELF_FIELD for s in sources):
+        if len(ends) != 1 or any(getattr(s, "kind", "") != KEY_SELF_FIELD or not SR.holds_its_end(s) for s in sources):
             return ""
         (cls, name, steps), = ends
         m = re.fullmatch(r"self\.(\w+)", name)
@@ -15626,7 +15632,8 @@ class Rerun:
         for w in wfs:
             m = re.fullmatch(r"(\w+)\.(\w+)", str(getattr(w, "expression", "")))
             if (w.subject != f"{kc}.{x}" or w.role != "value" or m is None
-                    or not any(getattr(s, "kind", "") == "object" and getattr(s, "name", "") == kc for s in w.sources or [])):
+                    or not any(getattr(s, "kind", "") == "object" and getattr(s, "name", "") == kc and SR.holds_its_end(s)
+                               for s in w.sources or [])):
                 continue
             obj, field = m[1], m[2]
             if field.lower() not in low:
@@ -18900,7 +18907,7 @@ class Rerun:
         left has no place shown run, a source is no literal, or a way changes the object in place in the function."""
         sources = list(getattr(g, "sources", None) or [])
         at_prints = getattr(g, "at_prints", None) or {}
-        if len(sources) < 2 or not at_prints or any(s.kind != "constant" for s in sources):
+        if len(sources) < 2 or not at_prints or any(s.kind != "constant" or not SR.holds_its_end(s) for s in sources):
             return None
         for s in sources:
             for c in getattr(s, "changes", None) or []:
@@ -19009,7 +19016,8 @@ class Rerun:
         there hold the key.  None where a way changes the object in place in the function, a source is no literal, or
         the printed rows do not say."""
         sources = list(getattr(g, "sources", None) or [])
-        if len(sources) < 2 or any(s.kind != "constant" for s in sources) or getattr(fn, "node", None) is None:
+        if (len(sources) < 2 or any(s.kind != "constant" or not SR.holds_its_end(s) for s in sources)
+                or getattr(fn, "node", None) is None):
             return None
         for s in sources:
             for c in getattr(s, "changes", None) or []:
@@ -21362,12 +21370,13 @@ class Rerun:
                 continue
             s = srcs[0]
             table, _, col = str(getattr(s, "column", "") or "").lower().partition(".")
-            if s.kind == KEY_CONSTANT and not getattr(s, "changes", None):
+            if s.kind == KEY_CONSTANT and not getattr(s, "changes", None) and SR.holds_its_end(s):
                 try:
                     values[name] = ast.literal_eval(str(s.name))
                 except (ValueError, SyntaxError):
                     continue
-            elif s.kind == KEY_ROWS and table in tables and getattr(s, "aggregate", None) is None:
+            elif (s.kind == KEY_ROWS and table in tables and getattr(s, "aggregate", None) is None
+                  and SR.holds_its_end(s)):
                 if col == attr.lower():
                     values[name] = q.observed
                     said.append(T.Said("unprinted-read", {"name": name, "value": q.observed, "why": T.Said("unprinted-the-stay")}))
@@ -22720,6 +22729,9 @@ class Rerun:
             stops += [str(getattr(st, "what", "") or getattr(st, "kind", "")) for st in getattr(pf, "stops", None) or []]
             for src in pf.sources or []:
                 rest = (*tuple(getattr(src, "steps", None) or ()), *steps)
+                if not SR.holds_its_end(src, steps):
+                    # P148: a value made of the end's (a None's text, len() of a list) is no object rows fill
+                    return None
                 if src.kind == KEY_CONSTANT and src.name == "None":
                     continue
                 if src.kind == KEY_PARAMETER and getattr(src, "site_owner", ""):
@@ -22732,7 +22744,7 @@ class Rerun:
                         return None
                     for bd in bindings:
                         for bs in getattr(bd, "sources", None) or []:
-                            if bs.kind != KEY_PARAMETER or not up(bd.owner, bs.name, rest):
+                            if bs.kind != KEY_PARAMETER or not SR.holds_its_end(bs, rest) or not up(bd.owner, bs.name, rest):
                                 return None
                 elif src.kind == KEY_OBJECT and len(rest) == 2 and rest[0].startswith(".") and rest[1].startswith("["):
                     elements = list(getattr(src, "elements", None) or [])
@@ -22750,7 +22762,7 @@ class Rerun:
                             packed = [str(x.name) for c in getattr(v, "changes", None) or []
                                       if getattr(c, "kind", "") == "row" for x in getattr(c, "value", None) or []
                                       if getattr(x, "kind", "") == KEY_ROWS]
-                            if v.kind != KEY_OBJECT or not packed:
+                            if v.kind != KEY_OBJECT or not packed or not SR.holds_its_end(v):
                                 return None
                             sites.extend(packed)
                 else:

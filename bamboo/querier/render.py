@@ -283,6 +283,7 @@ TEMPLATES: dict[str, str] = {
     "held-may-be-changed": "may be changed by {changes:join=, }",
     "held-no-section": "the rows file holds no {section}",
     "held-way-part": "a part of the value read ({steps})",
+    "held-way-made": "a value made of the one read, through {calls:join=, } (P148)",
     "held-way-handed": "what {owner} is handed as {name} is not read",
     "held-way-stopped": "a way stopped ({kind})",
     "held-way-ends": "a way ends at {kind} {name}",

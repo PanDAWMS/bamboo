@@ -38,6 +38,7 @@ from bamboo.querier import evaluate as E
 from bamboo.querier import mapdump
 from bamboo.querier import render as T
 from bamboo.querier import rows as R
+from bamboo.querier import sources as SR
 
 #: the columns the rows file holds decoded, and the section holding each (fieldtest 5b6d2e9)
 HELD = {"jedi_taskparams.taskparams": "task_params"}
@@ -133,7 +134,11 @@ def _routes(g) -> list[Route]:
     def follow(s, calls: list[str], before: list, after: list, opened: T.Said | None, seen: frozenset) -> None:
         calls = calls + list(reversed(s.route))
         before = before + list(s.changes)
-        if any(step for step in s.steps):
+        if not SR.holds_its_end(s):
+            # P148: a value made of the end's -- not the held column's value, nor read up a parameter's callers
+            made = [str(t.get("call", "") if isinstance(t, dict) else getattr(t, "call", "")) for t in s.through or []]
+            out.append(Route(calls, "", before, after, T.Said("held-way-made", {"calls": made})))
+        elif any(step for step in s.steps):
             out.append(Route(calls, s.column, before, after, T.Said("held-way-part", {"steps": list(s.steps)})))
         elif s.kind == "parameter" and s.site_owner:
             pf = params.get((s.site_owner, s.name))

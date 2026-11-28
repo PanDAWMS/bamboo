@@ -30472,3 +30472,90 @@ def test_p38_body_the_life_by_the_writers_marks_is_asked_in_place_of_the_rows_se
     assert got["said"][0].endswith("by their marks in their place (P38)"), got
     assert got["one not marked"] is None and got["history"] is None, got
     assert got["q2"] == [[1217], "Q2: no row shows a pass of the writers; setScoutJobData_JEDI:1217"], got
+
+
+def test_p148_a_way_through_a_call_that_makes_a_new_value_does_not_hold_its_end(tmp_path):
+    """P148 (the map's through notice, 2026-11-28): a way holds its end's value only where every call outside the
+    corpus on it gives the value itself -- a copy, converted, decoded, or the whole value as text from a call.  An
+    f-string's text or a % on a text holds it as a part, an operator's or a computing call's result is made of it:
+    such a way stops (MADE_OF_IT) -- a parameter is not read up its callers, rows are not the column --, and a constant
+    there is no literal's value (THROUGH)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.codemap import models as M
+        from bamboo.querier import mapdump
+        from bamboo.querier import sources as SR
+
+        T = lambda call, gives: M.HeldThrough(call=call, at="p/a.py:5", gives=gives)
+        S = lambda kind, name, *through, **kw: M.HeldSource(kind=kind, name=name, line=5, through=list(through), **kw)
+        got = {"holds": {f"{c}/{g}": SR.holds_its_end(S("constant", "1", T(c, g))) for c, g in
+                         [("copy.copy", "copy"), ("int", "converted"), ("json.loads", "decoded"), ("json.dumps", "text"),
+                          ("f''", "text"), ("%", "text"), ("len", "computed"), ("+", "added"), ("max", "one")]},
+               "none": SR.holds_its_end(S("constant", "1")),
+               # a + joining sequences: an element of it is one side's (the map's model), the whole is not
+               "added element": SR.holds_its_end(S("parameter", "s", T("+", "added")), ("[*]",)),
+               "added whole": SR.holds_its_end(S("parameter", "s", T("+", "added")))}
+        P, C = "p/a.py::f", "p/b.py::g"
+        mapdump._FRAGMENT[:] = [N(guard_froms=[], runnables=[], entered_froms=[], parameter_froms=[
+            N(owner=P, parameter="x", line=3, stops=[], sources=[S("constant", "7", route=["p/b.py:9"])])])]
+        SR._calls_in.cache_clear()
+        made = S("parameter", "x", T("len", "computed"), site_owner=P, route=["p/a.py:5"])
+        got["param made"] = [[w.end, w.why] for w in SR._param_source_ways(made, (), frozenset())]
+        kept = S("parameter", "x", T("int", "converted"), site_owner=P, route=["p/a.py:5"])
+        got["param kept"] = [[w.end, w.value] for w in SR._param_source_ways(kept, (), frozenset())]
+        got["const f"] = [[w.end, w.value, w.why] for w in SR._param_source_ways(S("constant", "'a'", T("f''", "text")), (), frozenset())]
+        got["const int"] = [[w.end, w.value] for w in SR._param_source_ways(S("constant", "'5'", T("int", "converted")), (), frozenset())]
+        got["rows made"] = [SR._source_end("n", S("rows", "@3", T("len", "computed")), "p/a.py").end,
+                            SR._source_end("n", S("rows", "@3", T("len", "computed")), "p/a.py").why]
+        got["rows int"] = SR._source_end("n", S("rows", "@3", T("int", "converted")), "p/a.py").end
+        got["param end made"] = [SR._source_end("n", made, "p/a.py").why, SR._source_end("n", made, "p/a.py").param]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["holds"] == {"copy.copy/copy": True, "int/converted": True, "json.loads/decoded": True,
+                            "json.dumps/text": True, "f''/text": False, "%/text": False, "len/computed": False,
+                            "+/added": False, "max/one": False}, got
+    assert got["none"] is True and got["added element"] is True and got["added whole"] is False, got
+    assert got["param made"] == [["stop", "made-of-its-end"]], got
+    assert got["param kept"] == [["constant", "7"]], got
+    assert got["const f"] == [["constant", "", "constant-through"]], got
+    # a constant through any call is no literal's value, as before P148 (_ends_at): int('5') is not the text '5'
+    assert got["const int"] == [["constant", ""]], got
+    assert got["rows made"] == ["stop", "made-of-its-end"] and got["rows int"] == "database", got
+    assert got["param end made"] == ["made-of-its-end", ""], got
+
+
+def test_p148_the_readers_off_the_way_makers_take_the_rule(tmp_path):
+    """P148's other readers: a container's puts are not read for a source that does not hold its end (_guard_ends), a
+    store's literal is the row's value only with no step or through on it (_store_literal), and an object's row ties
+    are not what a call outside the corpus made of it (_source_ties)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.codemap import models as M
+        from bamboo.querier import mapdump, rerun
+        from bamboo.querier import sources as SR
+
+        T = lambda call, gives: M.HeldThrough(call=call, at="p/a.py:5", gives=gives)
+        S = lambda kind, name, *through, **kw: M.HeldSource(kind=kind, name=name, line=5, through=list(through), **kw)
+        P = "p/a.py::f"
+        mapdump._FRAGMENT[:] = [N(guard_froms=[], runnables=[], entered_froms=[], parameter_froms=[])]
+        SR._calls_in.cache_clear()
+        SR._elements = lambda s, rest: ([S("constant", "1")], False)
+        got = {}
+        for name, s in [("plain", S("parameter", "jobs", site_owner=P)),
+                        ("made", S("parameter", "jobs", T("len", "computed"), site_owner=P))]:
+            got[name] = sorted({(e.end, e.why) for e in SR._guard_ends("n", s, "p/a.py", None, 5)})
+        got["literal"] = [rerun._store_literal(N(value=v)) for v in
+                          ([S("constant", "'NULL'")], [S("constant", "'NULL'", T("f''", "text"))],
+                           [S("constant", "'NULL'", steps=["[0]"])])]
+        got["ties"] = [rerun._source_ties(N(row_keys=["t"], through=th, steps=[]), ()) for th in
+                       ([], [T("copy.copy", "copy")], [T("len", "computed")])]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert ["stop", "made-of-its-end"] not in got["plain"] and ["constant", "made-empty"] in got["plain"], got
+    assert got["made"] == [["stop", "made-of-its-end"]], got
+    assert got["literal"] == ["NULL", None, None], got
+    assert got["ties"] == [["t"], ["t"], None], got
