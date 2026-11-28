@@ -2598,7 +2598,18 @@ def _turn_prints(func: ast.AST, place: ast.stmt, turn: Optional[ast.AST], prints
         for (line, one), ways in zip(inside.items(), started, strict=True)
         if ways and line not in reached and not reaching(place, [one], once=once)
     ]
-    return TurnPrints(turn=getattr(turn, "lineno", 0), before=before, after=after, exits=exits, skips=skips)
+    # A print every way on from which passes the place says the place ran: a run that printed it entered the handlers
+    # it is in, and raised into no other (flow.passes_after's reading, as for *after*).  Two filters only spare reads:
+    # a way back round a loop ends its turn there, so only a print above the place can lead to it; and from a print of
+    # *skips* no way comes to the place.
+    leads = [
+        line
+        for (line, one), ways in zip(inside.items(), started, strict=True)
+        if ways and line < place.lineno and line not in skips and flow.passes_after(one, place)
+    ]
+    return TurnPrints(
+        turn=getattr(turn, "lineno", 0), before=before, after=after, leads=leads, exits=exits, skips=skips
+    )
 
 
 def attach_loop_prints(function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]) -> int:

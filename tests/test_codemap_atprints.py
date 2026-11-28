@@ -6,6 +6,8 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from bamboo.codemap import calls as calls_mod
 from bamboo.codemap import trace
 from bamboo.codemap.gitsource import blob_sha
@@ -218,3 +220,138 @@ def test_a_loop_s_prints_say_which_a_turn_prints_once_every_turn_or_unless_it_le
         },
         "RETRY": {"once": ["TRY"], "every": ["TRY"], "unless_early": [], "skipped_by": {}},
     }
+
+
+#: JobGeneratorThread.runImpl as pin s writes it, cut to one input's turn of the brokerage (607-614, 628-632,
+#: 679-712): the brokerage's failure prints 'brokerage failed ...' (700) and sets ``goForward = False`` (705), as the
+#: jumbo branch (696) does without the print; ``if goForward:`` (712) reads it.
+PB_FILE = "pandajedi/jediorder/JobGenerator.py"
+PB_TEXT = textwrap.dedent(
+    """\
+    import logging
+
+    logger = logging.getLogger("x")
+
+
+    class JobGeneratorThread:
+        def runImpl(self, taskInputList, jobBroker, cloudName, taskParamMap, Interaction):
+            for tmpJediTaskID, inputList in taskInputList:
+                nBrokergeFailed = 0
+                nSubmitSucceeded = 0
+                for idxInputList, tmpInputItem in enumerate(inputList):  # TURN
+                    taskSpec, cloudName, inputChunk = tmpInputItem
+                    goForward = True  # RESET
+                    # run brokerage
+                    if goForward:
+                        logger.debug("run brokerage")  # RUN
+                        try:
+                            tmpStat, inputChunk = jobBroker.doBrokerage(taskSpec, cloudName, inputChunk, taskParamMap)
+                        except Exception as e:
+                            logger.error(f"brokerage crashed with {type(e).__name__}:{e}")  # CRASHED
+                            tmpStat = Interaction.SC_FAILED
+                        if tmpStat != Interaction.SC_SUCCEEDED:
+                            nBrokergeFailed += 1
+                            if inputChunk is not None and inputChunk.hasCandidatesForJumbo():
+                                pendingJumbo = True
+                            else:
+                                tmpErrStr = f"brokerage failed for {nBrokergeFailed} input datasets when trying {len(inputList)} datasets."
+                                logger.error(f"{tmpErrStr} {taskSpec.get_original_error_dialog()}")  # FAILED
+                                if nSubmitSucceeded == 0:
+                                    taskSpec.setOnHold()
+                                    noFrozenTime = tmpStat == Interaction.SC_WAITING
+                                taskSpec.setErrDiag(tmpErrStr, True)
+                            goForward = False  # STOP
+                        else:
+                            logger.debug("brokerage succeeded")  # SUCCEEDED
+                    # run splitter
+                    if goForward:  # TEST
+                        logger.debug("run splitter")  # SPLIT
+    """
+)
+PB_LINES = {
+    line.rpartition("# ")[2]: number for number, line in enumerate(PB_TEXT.splitlines(), 1) if "  # " in line
+}
+
+
+def _pb_read(text: str, tmp_path: Path) -> GuardFrom:
+    lines = {line.rpartition("# ")[2]: number for number, line in enumerate(text.splitlines(), 1) if "  # " in line}
+    path = tmp_path / PB_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    parsed = calls_mod.parsed(path)
+    assert parsed is not None
+    modules = [SourceModule(package=PACKAGE, rel_path=PB_FILE, tree=parsed[1], source=text, blob_sha=blob_sha(text))]
+    prints = [
+        FunctionPrintsNode(
+            name=f"m:{found.owner}",
+            map_id="m",
+            derived_from="v",
+            owner=found.owner,
+            cls=found.cls,
+            function=found.func.name,
+            count=len(found.statements),
+            statements=found.statements,
+            anchor=Anchor(package=PACKAGE, file=PB_FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
+        )
+        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [PB_FILE])
+    ]
+    guard = GuardFrom(
+        owner=f"{PB_FILE}::runImpl",
+        test_line=lines["TEST"],
+        test="goForward",
+        name="goForward",
+        at_conditions={f"{PB_FILE}:{lines['STOP']}": []},
+    )
+    assert mustprints.attach_at_prints([guard], prints, modules) == 1
+    return guard
+
+
+def _pb_said(guard: GuardFrom, text: str) -> dict[str, list[str]]:
+    """The innermost turn's before and leads of ``goForward = False``, by marker."""
+    lines = {line.rpartition("# ")[2]: number for number, line in enumerate(text.splitlines(), 1) if "  # " in line}
+    named = {number: name for name, number in lines.items()}
+    (turn,) = [one for one in guard.at_prints[f"{PB_FILE}:{lines['STOP']}"] if one.turn == lines["TURN"]]
+    return {field: [named.get(line, str(line)) for line in getattr(turn, field)] for field in ("before", "leads")}
+
+
+def test_a_print_every_way_on_from_which_sets_the_constant_says_it_was_set(tmp_path: Path) -> None:
+    """'brokerage failed ...' (700) is followed on every way by ``goForward = False`` (705), which the jumbo branch
+    reaches without it: the print leads to the place and is in no *before*.  'run brokerage' and the crash print may be
+    followed by the success branch, which sets nothing."""
+    assert _pb_said(_pb_read(PB_TEXT, tmp_path), PB_TEXT) == {"before": ["RUN"], "leads": ["FAILED"]}
+
+
+@pytest.mark.parametrize(
+    ("label", "old", "new"),
+    [
+        # A way from the print that leaves the turn first.
+        ("continue", "                            if nSubmitSucceeded == 0:\n",
+         "                            if nSubmitSucceeded < 0:\n                                continue\n                            if nSubmitSucceeded == 0:\n"),
+        # A way from the print that returns.
+        ("return", "                            if nSubmitSucceeded == 0:\n",
+         "                            if nSubmitSucceeded < 0:\n                                return\n                            if nSubmitSucceeded == 0:\n"),
+        # The constant set on one branch after the print only.
+        ("one branch", "                        goForward = False  # STOP\n",
+         "                        if nSubmitSucceeded == 0:\n                            goForward = False  # STOP\n"),
+    ],
+    ids=["continue", "return", "one-branch"],
+)
+def test_a_print_some_way_on_from_which_misses_the_constant_says_nothing(label: str, old: str, new: str, tmp_path: Path) -> None:
+    """A way on from the print that ends the turn, or passes the place's branch by, takes the print out of *leads*."""
+    text = PB_TEXT.replace(old, new, 1)
+    assert text != PB_TEXT, label
+    assert "FAILED" not in _pb_said(_pb_read(text, tmp_path), text)["leads"], label
+
+
+def test_a_print_in_a_handler_leads_where_the_handler_goes_on_to_the_place(tmp_path: Path) -> None:
+    """A run that printed in the ``except`` entered it: where the handler sets ``goForward = False`` after its print,
+    the crash print leads to that place (and is passed before it).  The failure print, on the other way, does not;
+    'run brokerage' may be followed by the success that sets nothing."""
+    text = PB_TEXT.replace("                        goForward = False  # STOP\n", "                        goForward = False\n", 1)
+    text = text.replace(
+        "                        tmpStat = Interaction.SC_FAILED\n",
+        "                        goForward = False  # STOP\n                        tmpStat = Interaction.SC_FAILED\n",
+        1,
+    )
+    assert text.count("# STOP") == 1 and text != PB_TEXT
+    assert _pb_said(_pb_read(text, tmp_path), text) == {"before": ["RUN", "CRASHED"], "leads": ["CRASHED"]}

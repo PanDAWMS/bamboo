@@ -9243,7 +9243,8 @@ class GuardFrom(BaseModel):
             "it, and the loop whose body binds the name anew (else the call) -- ContentsFeeder's ``taskBroken = True`` "
             "at 657 in a dataset's turn of 251 (before: 'start loop for ...' 252; exits: the break at 658; skips: 'end "
             "loop' 707) and in the task's turn of 146, which sets it False at 148.  A reader of a turn's prints: the "
-            "place did not run in a turn where a print of *before* is absent or a print of *skips* is there."
+            "place did not run in a turn where a print of *before* is absent or a print of *skips* is there, and ran "
+            "where a print of *leads* is there."
         ),
     )
 
@@ -9264,6 +9265,16 @@ class TurnPrints(BaseModel):
             "The print lines in the turn every way on from the place passes before the turn ends; a return or a raise "
             "ends it, and a statement raises only into the handlers the place is in "
             "(:func:`bamboo.codemap.panda.flow.passes_after`'s reading)."
+        ),
+    )
+    leads: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn that its start reaches and from which every way on passes the place before "
+            "the turn ends, read for a run that entered no handler but those a run at the print entered "
+            "(:func:`bamboo.codemap.panda.flow.passes_after`): a print of these in a turn says the place ran in it.  "
+            "JobGenerator runImpl's 'brokerage failed for ...' (700) leads to ``goForward = False`` (705), which the "
+            "jumbo branch (696) reaches without it, so 700 is in no *before*."
         ),
     )
     exits: list[int] = Field(
