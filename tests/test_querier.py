@@ -30598,3 +30598,66 @@ def test_p87_a_save_ruled_out_on_every_way_through_the_call_the_run_came_in_by(t
         "pandaserver/taskbuffer/TaskBuffer.py:455", "pandajedi/jediorder/JobGenerator.py:845"], [
         "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:3697", "pandaserver/taskbuffer/TaskBuffer.py:510",
         "pandajedi/jediorder/JobGenerator.py:845"]], got
+
+
+def test_rg_an_atom_read_from_either_of_two_statements_is_a_read_atom(tmp_path):
+    """RG (the map's 943c974): a fetched local whose rows are of whichever of two statements ran carries its read
+    sites in ``ConditionAtom.reads``, its ``read`` empty; the querier's read-atom readers take it as one, and say a
+    premise per site (_read_task_with_unprocessed_inputs' tmp_res, of 2115 or 2119)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+
+        one = N(read="tcm.py::_read_task@2119", read_column="status", reads=[], entry=0, text="x == 'running'", against="")
+        two = N(read="", read_column="", entry=0, text="x == 'running'", against="",
+                reads=[N(site="tcm.py::_read_task@2115", column="status"), N(site="tcm.py::_read_task@2119", column="status")])
+        none = N(read="", read_column="", reads=[], entry=0, text="y", against="")
+        print(json.dumps({"one": rerun._atom_reads(one), "two": rerun._atom_reads(two), "none": rerun._atom_reads(none),
+                          "premises": rerun._read_premises([(["x == 'running'"], [two])])}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["one"] == [["tcm.py::_read_task@2119", "status"]], got
+    assert [s for s, _ in got["two"]] == ["tcm.py::_read_task@2115", "tcm.py::_read_task@2119"] and got["none"] == [], got
+    assert got["premises"] == ["x == 'running' (read at _read_task@2115: status, _read_task@2119: status)"], got
+
+
+def test_p58_an_object_way_is_said_by_its_last_change_of_the_attribute_read(tmp_path):
+    """P58 (walk w31; the map's 5481a50: a stored value carries its own changes): insertNewJob's user ends at the
+    JediTaskSpec made at task_complex_module.py:2130 with the step .userName; its way carries the row fill at 2131 and
+    the store at 2272 in the call at 3360, whose WriteFrom reads users.dn of @2263 under the label test.  The way is
+    said by that store, its arm's tests and the row's value where they fail; a way with no step, or none of the
+    attribute, is said as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+        from bamboo.querier import sources as SR
+
+        T = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+        fill = N(kind="row", key="*", at=f"{T}:2131", via=[])
+        store = N(kind="store", key=".userName", at=f"{T}:2272", via=[f"{T}:3360"])
+        mapdump._FRAGMENT[:] = [N(
+            write_froms=[N(owner=f"{T}::_check_task_with_unprocessed_inputs", line=2272, role="input",
+                           subject="JediTaskSpec.userName",
+                           sources=[N(kind="rows", name=f"panda:{T}::_check_task_with_unprocessed_inputs@2263",
+                                      column="users.dn")])],
+            junctions=[N(owner=f"{T}::_check_task_with_unprocessed_inputs", subject="JediTaskSpec.userName",
+                         branches=[N(line=2272, path_condition=["original_task_spec.prodSourceLabel in ['user']"])])])]
+        way = lambda steps, held, why="object": SR.Way(SR.STOP, "", why, (f"{T}:3340",), end_at=f"{T}:2130",
+                                                       held=tuple(held), steps=steps)
+        got = {"store": rerun._object_way_said(way((".userName",), [fill, store])),
+               "fill only": rerun._object_way_said(way((".userName",), [fill])),
+               "no step": rerun._object_way_said(way((), [fill, store])),
+               "other attr": rerun._object_way_said(way((".status",), [store])),
+               "not object": rerun._object_way_said(way((".userName",), [fill, store], why="call"))}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["store"] == (
+        "the object made at task_complex_module.py:2130, its userName stored last at task_complex_module.py:2272 in the "
+        "call at task_complex_module.py:3360 where its arm ran (original_task_spec.prodSourceLabel in ['user']), which "
+        "reads the rows of _check_task_with_unprocessed_inputs@2263 (users.dn); else as its row filled it at "
+        "task_complex_module.py:2131"), got
+    assert got["fill only"] == "the object made at task_complex_module.py:2130, its userName as its row filled it at task_complex_module.py:2131", got
+    assert got["no step"] == "" and got["other attr"] == "" and got["not object"] == "", got

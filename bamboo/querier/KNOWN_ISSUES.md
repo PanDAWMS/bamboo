@@ -1463,6 +1463,21 @@ A function with no read site whose calls the map read, or a run whose recording 
 before.
 Measured (x72, the map's f16d2b3): qp87 (tree-QX72P87, against qp148c, 72 runs, rc 0): NR-J-7425287514-VO alone
 moves, its END as above; no ask changes.
+*Changed (P58's querier part, 2026-11-28, the investigator's u4 NR-J-7424719827-prodUserName 2, walk w31, the map's
+P58 part 1 = 5481a50, delegated design):* a way ending at an object the read takes an attribute off is said by the
+object's last change of that attribute its way carries (the map's held changes, in order): a store, with where, the
+call it was made in, its arm's tests (the junction branch at it) and what its own WriteFrom reads, and the row's
+fill where those tests do not hold; or the row's fill alone (`rerun._object_way_said`).  `sources._ends_at` keeps the
+read's steps on an object's way (lane 2's B2: they were dropped there).  NR-J prodUserName: "the object made at
+task_complex_module.py:2130, its userName stored last at task_complex_module.py:2272 in the call at
+task_complex_module.py:3360 where its arm ran (...), which reads the rows of _check_task_with_unprocessed_inputs@2263
+(users.dn); else as its row filled it at task_complex_module.py:2131".  The arm's tests are said, not decided on the
+rows (the task's label); a store's value is read from its WriteFrom at that line only.
+*Changed (RG's reads, 2026-11-28, the map's 943c974):* an atom on a local whose rows are of whichever of two
+statements ran (`ConditionAtom.reads`, `read` empty) is a read atom to `_entries_possible`, the accumulation count and
+`_read_premises` (`_atom_reads`), the last saying a premise per site.
+Measured (x77, the map's 5481a50): qx77r (tree-QX77R, RG alone, against qx77, 72 runs, rc 0): none moves; qx77p58
+(tree-QX77P58, + P58's part, against qx77r): NR-J-7424719827-prodUserName alone moves, as above; no ask changes.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

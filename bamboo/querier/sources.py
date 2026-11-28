@@ -1543,7 +1543,9 @@ def _ends_at(s: Any, here: str, route: tuple[str, ...], rest: tuple[str, ...]) -
         # file the record does not name, and stops as before
         return [Way(CLOCK, "", s.name, route, end_at=here)]
     if s.kind == M.KEY_OBJECT:
-        return [Way(STOP, "", s.kind, route, end_at=here, held=tuple(getattr(s, "changes", None) or ()))]
+        # P58 (lane 2's B2, walk w31): the steps the read takes off the object stay on its way, so its own changes
+        # (held, keyed: 5481a50) can be picked by the step -- insertNewJob's user, .userName of the task made at 2130
+        return [Way(STOP, "", s.kind, route, end_at=here, held=tuple(getattr(s, "changes", None) or ()), steps=tuple(rest))]
     return [Way(STOP, "", s.kind, route, end_at=here)]
 
 

@@ -2628,7 +2628,7 @@ def _entries_possible(entries: list[str], atoms: list, fixed: dict[str, str], ro
         subj, op = str(getattr(a, "subject", "") or ""), str(getattr(a, "op", ""))
         # a value the pass reads from the database (CDF-2's read atoms) is the row's as it was read, not the row's
         # columns here: left open, as an atom on nothing placed
-        if subj and op in ("==", "!=", "in", "not in") and not getattr(a, "read", ""):
+        if subj and op in ("==", "!=", "in", "not in") and not _atom_reads(a):
             placed.setdefault(subj, []).append((_atom_text(str(a.text)), op, {str(x).strip("'\"") for x in getattr(a, "values", None) or []}))
     subjects = sorted(placed)
     row_cls = next(iter(fixed), "").partition(".")[0]
@@ -2654,6 +2654,64 @@ def _entries_possible(entries: list[str], atoms: list, fixed: dict[str, str], ro
     return False
 
 
+def _object_way_said(w: Any) -> str:
+    """P58 (walk w31; the map's P58 part 1, 5481a50: a stored value carries its own changes by where and how): a way
+    ending at an object the read takes an attribute off (*w.steps*), said by the object's last change of that
+    attribute it carries (*w.held*, in order): a store -- where, the call it was made in, and what the store's own
+    WriteFrom reads -- or the row its fill packed.  insertNewJob's user: the JediTaskSpec made at
+    task_complex_module.py:2130, its .userName stored last at 2272 in the call at 3360, from the rows of
+    _check_task_with_unprocessed_inputs@2263.  "" where the way is no such one or carries no change of the attribute."""
+    steps = tuple(str(x) for x in getattr(w, "steps", None) or ())
+    held = list(getattr(w, "held", None) or ())
+    if w.end != SR.STOP or w.why != "object" or not steps or not steps[0].startswith(".") or not held:
+        return ""
+    key = steps[0]
+    picked = [c for c in held if (getattr(c, "kind", "") == "store" and str(getattr(c, "key", "")) == key)
+              or (getattr(c, "kind", "") == "row" and str(getattr(c, "key", "")) == "*")]
+    if not picked:
+        return ""
+    c = picked[-1]
+    at = str(getattr(c, "at", "") or "")
+    short = lambda site: f"{Path(site.rpartition(':')[0]).name}:{site.rpartition(':')[2]}"  # noqa: E731
+    made = f"the object made at {short(str(w.end_at))}" if w.end_at else "the object"
+    if getattr(c, "kind", "") == "row":
+        return f"{made}, its {key[1:]} as its row filled it at {short(at)}"
+    via = [str(v) for v in getattr(c, "via", None) or []]
+    rel, _, ln = at.rpartition(":")
+    fragment = mapdump.fragment()
+    reads = []
+    for wf in getattr(fragment, "write_froms", None) or []:
+        if (str(wf.owner).partition("::")[0] != rel or str(wf.line) != ln or getattr(wf, "role", "") not in ("input", "value")
+                or not str(getattr(wf, "subject", "")).endswith(key)):
+            continue
+        for s in wf.sources:
+            kind, name, column = str(getattr(s, "kind", "")), str(getattr(s, "name", "")), str(getattr(s, "column", "") or "")
+            reads.append(f"the rows of {name.rpartition('::')[2]}" + (f" ({column})" if column else "") if kind == "rows" else
+                         f"the constant {name}" if kind == "constant" else f"{kind} {name}".strip())
+    # the store's arm runs under its path's tests (the map's junction branch at it): said, with the row's own value
+    # where they do not hold -- 2272 stores the DN only for the label 2259 takes; else userName is the row's
+    path = next((list(getattr(b, "path_condition", None) or []) for j in getattr(fragment, "junctions", None) or []
+                 if str(j.owner).partition("::")[0] == rel and str(j.subject).endswith(key)
+                 for b in j.branches if str(b.line) == ln), [])
+    fill = next((x for x in held if getattr(x, "kind", "") == "row" and str(getattr(x, "key", "")) == "*"), None)
+    return (f"{made}, its {key[1:]} stored last at {short(at)}" + (f" in the call at {short(via[0])}" if via else "")
+            + (f" where its arm ran ({'; '.join(path)})" if path else "")
+            + (f", which reads {', '.join(dict.fromkeys(reads))}" if reads else "")
+            + (f"; else as its row filled it at {short(str(getattr(fill, 'at', '')))}" if path and fill is not None else ""))
+
+
+def _atom_reads(a: Any) -> list[tuple[str, str]]:
+    """The read sites (and columns) a condition atom's value is read from (CDF-2's ``ConditionAtom.read`` /
+    ``read_column``), or each of several (RG, the map's 943c974: ``ConditionAtom.reads``, a fetched local whose rows are
+    of whichever of two statements ran -- _read_task_with_unprocessed_inputs' tmp_res, of 2115 or 2119 -- with
+    ``read`` empty); [] for an atom on no read value."""
+    site = str(getattr(a, "read", "") or "")
+    if site:
+        return [(site, str(getattr(a, "read_column", "") or ""))]
+    return [(str(getattr(r, "site", "") or ""), str(getattr(r, "column", "") or "")) for r in getattr(a, "reads", None) or []
+            if getattr(r, "site", "")]
+
+
 def _read_premises(parts) -> list[str]:
     """The premises a path's read atoms make (CDF-2's ``ConditionAtom.read``: comparisons of values the pass reads from
     the database), one per path condition entry holding any: the entry as it stands in the path, which says which way
@@ -2664,15 +2722,12 @@ def _read_premises(parts) -> list[str]:
     by_entry: dict[str, set[str]] = {}
     for entries, atoms in parts:
         for a in atoms:
-            site = str(getattr(a, "read", "") or "")
-            if not site:
-                continue
             i = getattr(a, "entry", None)
             entry = entries[i] if isinstance(i, int) and 0 <= i < len(entries) else str(getattr(a, "text", ""))
-            column = str(getattr(a, "read_column", "") or "")
             against = str(getattr(a, "against", "") or "")
-            by_entry.setdefault(E.shared.strip_annotation(entry).strip(), set()).add(
-                (site.rpartition("::")[2] or site) + (f": {column}" if column else "") + (f"; against {against}" if against else ""))
+            for site, column in _atom_reads(a):
+                by_entry.setdefault(E.shared.strip_annotation(entry).strip(), set()).add(
+                    (site.rpartition("::")[2] or site) + (f": {column}" if column else "") + (f"; against {against}" if against else ""))
     return [f"{entry} (read at {', '.join(sorted(where))})" for entry, where in sorted(by_entry.items())]
 
 
@@ -3169,7 +3224,7 @@ def _counted_over_linked(subject: str, owner: str, line: int, observed: str, dat
             for acc in getattr(b, "accumulated", None) or []:
                 # a read atom (CDF-2: a test on a value the function read, its subject empty) is not on the rows
                 # counted: left to the rest of the condition, said as not read, as the map writes it
-                atoms = [a for a in getattr(acc, "condition_atoms", None) or [] if not getattr(a, "read", "")]
+                atoms = [a for a in getattr(acc, "condition_atoms", None) or [] if not _atom_reads(a)]
                 if line not in (b.line, acc.line) or not atoms:
                     continue
                 classes = {a.subject.partition(".")[0] for a in atoms}
@@ -10010,7 +10065,8 @@ class Rerun:
         the outermost call of one: the rows of a read site, a constant, an API's caller, a clock, or a stop."""
         by: dict[str, list] = {}
         for w in ways:
-            end = (f"the rows of {str(w.site).rpartition('::')[2]}" if w.end == SR.DATABASE and w.site else
+            end = _object_way_said(w) or (
+                   f"the rows of {str(w.site).rpartition('::')[2]}" if w.end == SR.DATABASE and w.site else
                    f"the constant {w.value}" if w.end == SR.CONSTANT and w.value else
                    "an API caller" if w.end == SR.API else
                    f"the clock {w.value or w.why}" if w.end == SR.CLOCK else f"{w.end} ({w.why})")
