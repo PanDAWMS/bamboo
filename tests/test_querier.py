@@ -30600,6 +30600,43 @@ def test_p87_a_save_ruled_out_on_every_way_through_the_call_the_run_came_in_by(t
         "pandajedi/jediorder/JobGenerator.py:845"]], got
 
 
+def test_p87s_a_shown_run_came_in_by_the_call_its_service_starts(tmp_path):
+    """P87s (the investigator's notes-u38 (b), NR-J-7424719827-prodUserName 2): a shown run no recorder read names the
+    call of came in by the outermost call of the routes into its function that start on its service's side (H-3 turned
+    round), every call placed and the routes that run nothing left out: insertNewJob's run in JEDI by JobGenerator.py:845,
+    one in the server by job_api.py:742; none where a call is not placed.  The value line keeps the ways of the routes
+    through that call as far as both go."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+
+        JG, API = "pandajedi/jediorder/JobGenerator.py:845", "pandaserver/api/v1/job_api.py:742"
+        TB455, TB510 = "pandaserver/taskbuffer/TaskBuffer.py:455", "pandaserver/taskbuffer/TaskBuffer.py:510"
+        J3697 = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:3697"
+        OWNER = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::insertNewJob"
+        crs = [N(chain=[TB455, JG], not_run=True), N(chain=[TB455, API], not_run=False),
+               N(chain=[J3697, TB510, JG], not_run=False), N(chain=[J3697, TB510, API], not_run=True)]
+        site = lambda complete: N(owner=OWNER, name="panda:" + OWNER + "@3184", call_readings=crs, callers_complete=complete)
+        mapdump._FRAGMENT[:] = [N(read_sites=[site(True)])]
+        got = {"jedi": rerun._entered_by_service(OWNER, "jedi"), "server": rerun._entered_by_service(OWNER, "panda"),
+               "routes": sorted(list(r) for r in rerun._routes_by(OWNER, JG))}
+        routes = rerun._routes_by(OWNER, JG)
+        got["ways"] = [rerun._on_routes(r, routes) for r in (
+            ["pandajedi/jedicore/JediTaskBuffer.py:272", "pandajedi/jediorder/JobGenerator.py:593", JG, TB510, J3697],
+            [TB510, J3697], [], ["pandajedi/jediorder/JobGenerator.py:593", JG, TB455], [API, TB510, J3697])]
+        mapdump._FRAGMENT[:] = [N(read_sites=[site(False)])]
+        got["open"] = rerun._entered_by_service(OWNER, "jedi")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["jedi"] == "pandajedi/jediorder/JobGenerator.py:845", got
+    assert got["server"] == "pandaserver/api/v1/job_api.py:742" and got["open"] is None, got
+    assert got["routes"] == [["pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:3697",
+                              "pandaserver/taskbuffer/TaskBuffer.py:510", "pandajedi/jediorder/JobGenerator.py:845"]], got
+    assert got["ways"] == [True, True, True, False, False], got
+
+
 def test_rg_an_atom_read_from_either_of_two_statements_is_a_read_atom(tmp_path):
     """RG (the map's 943c974): a fetched local whose rows are of whichever of two statements ran carries its read
     sites in ``ConditionAtom.reads``, its ``read`` empty; the querier's read-atom readers take it as one, and say a

@@ -1478,6 +1478,22 @@ statements ran (`ConditionAtom.reads`, `read` empty) is a read atom to `_entries
 `_read_premises` (`_atom_reads`), the last saying a premise per site.
 Measured (x77, the map's 5481a50): qx77r (tree-QX77R, RG alone, against qx77, 72 runs, rc 0): none moves; qx77p58
 (tree-QX77P58, + P58's part, against qx77r): NR-J-7424719827-prodUserName alone moves, as above; no ask changes.
+*Changed (P87s, 2026-11-28, the investigator's notes-u38 (b), NR-J-7424719827-prodUserName 2, delegated design):* the
+call a run came in by was read only where H2 read a recording call for an arm no run shows (K67's `_recorded`); where
+every arm is shown, as insertNewJob's in NR-J prodUserName, none was, so the END kept "which one this run took is not
+read" and the value line said every caller's ways.  Where no recorder read names it, H2 now reads the call by the
+service the run ran in, H-3's rule turned round (`_entered_by_service`): of the routes into the function (its read
+sites' CallReading chains, every call placed, those that run nothing left out), those starting on the run's side --
+pandajedi/'s code for a run in JEDI, any other for the other service's -- and their outermost call where they share
+it.  insertNewJob's run in JEDI came in by JobGenerator.py:845.  The END's saves take it as P87's rest does, said
+"(read by the service the run ran in)", and the value line reads a parameter of the arm's own function on the ways
+of the routes through that call (`_routes_by`, `_on_routes`: the way's calls agree with a route as far as both go),
+counting the others apart: insertNewJob's user loses job_api.py:742's ways and TaskBuffer.py:455's.
+Measured (x79, the map's 5c2b2c5): qx79p87s (tree-QX79P87S, against qx79, 72 runs, rc 0): NR-J-7424719827-
+prodUserName moves, its END "its row is written by job_complex_module.py::insertNewJob:3202 (...); ruled out on the
+object's way: job_complex_module.py::insertNewJob:3200 (its write ruled out on every way through JobGenerator.py:845,
+the call the run came in by (read by the service the run ran in))" and its value line keeping the ways through 845
+(15 left out); NR-J-7425287514-VO's value line narrows by the 845 its recorder read named.  No ask changes.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

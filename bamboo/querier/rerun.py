@@ -645,6 +645,49 @@ def _routes_into(fragment_id: int) -> dict[str, tuple[frozenset[tuple[str, ...]]
     return got
 
 
+def _routes_by(owner: str, entered: str) -> frozenset[tuple[str, ...]]:
+    """P87s: the routes into *owner* (its read sites' CallReading chains, the call into it first) through the call
+    *entered* that may run -- one the constants its calls hand rule out (``not_run``) runs nothing."""
+    out: set[tuple[str, ...]] = set()
+    for rs in getattr(mapdump.fragment(), "read_sites", None) or []:
+        if _bare(str(getattr(rs, "owner", "") or "")) != _bare(owner):
+            continue
+        for cr in getattr(rs, "call_readings", None) or []:
+            chain = tuple(str(x) for x in getattr(cr, "chain", None) or ())
+            if entered in chain and not getattr(cr, "not_run", False):
+                out.add(chain)
+    return frozenset(out)
+
+
+def _entered_by_service(owner: str, service: str) -> str | None:
+    """P87s (the investigator's notes-u38 (b), NR-J-7424719827-prodUserName 2): the call a run of *owner* in the
+    service *service* came in by, by H-3's rule turned round: a route of calls placed whole that starts in pandajedi/'s
+    code runs in JEDI's processes, one that starts elsewhere in the other service's.  Of the routes into *owner* (its
+    read sites' CallReading chains, every call placed: ``callers_complete``) that may run (not ``not_run``), those
+    starting on the run's side; their outermost call where they share it.  insertNewJob's run in JEDI came in by
+    JobGenerator.py:845: [JCM 3697, TB 510, JG 845] (and [TB 455, JG 845], which runs nothing); job_api.py:742's two
+    start in the server's code.  None where a call into it is not placed, or no call or two are left."""
+    jedi = service == "jedi"
+    left: set[str] = set()
+    for rs in getattr(mapdump.fragment(), "read_sites", None) or []:
+        if _bare(str(getattr(rs, "owner", "") or "")) != _bare(owner) or not getattr(rs, "call_readings", None):
+            continue
+        if not getattr(rs, "callers_complete", False):
+            return None
+        for cr in rs.call_readings:
+            chain = [str(x) for x in getattr(cr, "chain", None) or ()]
+            if chain and not getattr(cr, "not_run", False) and chain[-1].startswith("pandajedi/") == jedi:
+                left.add(chain[-1])
+    return next(iter(left)) if len(left) == 1 else None
+
+
+def _on_routes(route: list | tuple, routes: frozenset[tuple[str, ...]]) -> bool:
+    """P87s: whether a way's *route* (the sources' order: the outermost call first) agrees with one of *routes* (the call
+    into the function first) as far as both go -- a way with no route, made in the function itself, does."""
+    way = tuple(reversed([str(x) for x in route or ()]))
+    return not way or any(r[:len(way)] == way or way[:len(r)] == r for r in routes)
+
+
 def _handed_excludes(b, owner: str) -> bool:
     """N1c (the map's batch 5): whether every way the parameter the arm *b* writes as handed comes in on
     (:func:`sources.none_ways`) that may run the arm holds a value that is not None.  A way does not run it where every
@@ -3011,7 +3054,8 @@ def _status_before(states: list[dict], state: dict | None) -> dict | None:
 
 
 def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any,
-                  history: tuple[set[tuple[str, int]], str, str, str] | None = None, entered: str | None = None) -> T.Said | str:
+                  history: tuple[set[tuple[str, int]], str, str, str] | None = None, entered: str | None = None,
+                  entered_why: str = "") -> T.Said | str:
     """What an attribute's END at *owner*:*line* leaves unread of its value reaching the row (KNOWN_ISSUES.md K41), by
     the map's branch of the arm: an attribute arm's row is written by a later statement or call, which is not read; an
     SQL arm (``REWRITE_NOT_ATTRIBUTE``) read on its caller's run (*via*) whose own function *fn* catches its statement's
@@ -3023,7 +3067,7 @@ def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any,
     if branch is None:
         return ""
     if not any(o.why == REWRITE_NOT_ATTRIBUTE for o in branch.rewrites_open or []):
-        return _row_saves_said(subject, owner, line, history, entered) or T.Said("row-written-later-not-read")
+        return _row_saves_said(subject, owner, line, history, entered, entered_why) or T.Said("row-written-later-not-read")
     if via is None:
         return ""
     handler = H.leave(fn.node, f"call at {line}")[2]
@@ -3058,7 +3102,7 @@ def _out_through(fragment: Any, owner: str, statement: int, entered: str) -> boo
 
 
 def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tuple[str, int]], str, str, str] | None = None,
-                    entered: str | None = None) -> T.Said | None:
+                    entered: str | None = None, entered_why: str = "") -> T.Said | None:
     """P57 (the map's RWP-1, ``bamboo.codemap.saves.row_saves``): the writes that save an attribute arm's column on its
     row, said in place of K41's "not read" -- one of the arm's own function (``insertNewJob``'s 3082 -> its INSERT at
     3200 into jobsDefined4) or of a caller or callee holding the object (``extractCommon``'s 127 -> ``runImpl``'s
@@ -3105,7 +3149,7 @@ def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tupl
                 passed.add((o, statement))
                 out_of.setdefault((o, statement), []).append(
                     f"its write ruled out on every way through {Path(entered.rpartition(':')[0]).name}:"
-                    f"{entered.rpartition(':')[2]}, the call the run came in by")
+                    f"{entered.rpartition(':')[2]}, the call the run came in by" + (f" ({entered_why})" if entered_why else ""))
         standing = [save for save in standing if (save.owner, save.statement) not in passed]
     ruled_out = [f"{shown(o)}:{statement} ({'; '.join(dict.fromkeys(whys))})" for (o, statement), whys in out_of.items()
                  if not any((save.owner, save.statement) == (o, statement) for save in standing)]
@@ -6914,16 +6958,18 @@ class Rerun:
                 # what it leaves unread of the value reaching the row (KNOWN_ISSUES.md K41)
                 entered = (vars(self).get("_entered_by", {}).get((question.log.name, question.first))
                            if question is not None and getattr(question, "records", None) else None)
+                by_service = entered is not None and question is not None and vars(self).get("_entered_how", {}).get(
+                    (question.log.name, question.first)) == "service"
                 store = _store_unread(q.subject, chosen.candidate.owner, chosen.line, site_fn, w.via,
                                       self._row_writers(q.subject, w.row) if w.row and not _f3(w.row) else None,
-                                      entered=entered)
+                                      entered=entered, entered_why="read by the service the run ran in" if by_service else "")
                 # P58: a count the map reads per a loop's elements, over the rows file's linked rows
                 counted = _counted_over_linked(q.subject, chosen.candidate.owner, chosen.line, str(q.observed), self.data)
                 # P71: the other positives writing the clock that H2 chose this one over, as premises
                 clock = _clock_premise(chosen)
                 # P58: an attribute's value, what the arm made it of and where that came from
                 if attribute:
-                    for words in self._value_inputs(chosen.candidate.owner, chosen.line):
+                    for words in self._value_inputs(chosen.candidate.owner, chosen.line, entered):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
                 if shown:
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
@@ -9003,6 +9049,20 @@ class Rerun:
                     if any(x.log.name == run.log.name and mine & {(r.stamp, r.text) for r in x.records} for x in inner):
                         vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = (
                             f"{_bare(rec.caller).partition('::')[0]}:{rec.call}")
+        # P87s (the investigator's notes-u38 (b)): a shown run no recorder read names the call of (every arm shown, so
+        # none was read: NR-J prodUserName's insertNewJob) -- the call by the service its run ran in (H-3 turned round)
+        service_of = getattr(getattr(self, "logs", None), "service_of", None)
+        for shown_p in out:
+            wrote_by = shown_p.branch if shown_p.wrote else None
+            run = wrote_by.question if wrote_by is not None else None
+            if (wrote_by is None or run is None or not run.records or service_of is None
+                    or (run.log.name, run.first) in vars(self).get("_entered_by", {})):
+                continue
+            if (service := service_of(str(getattr(run, "machine", "") or ""))) is None:
+                continue
+            if (by := _entered_by_service(wrote_by.chosen.candidate.owner, service)) is not None:
+                vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = by
+                vars(self).setdefault("_entered_how", {})[(run.log.name, run.first)] = "service"
         for p in out:
             self.say(f"  {'wrote' if p.wrote else 'may have written'}: {p.arm}" + (f" ({'; '.join(p.premises)})" if p.premises else ""))
         # P136b: a late question's mover where H2 chose none and left one arm (K38's, which the walk goes on with): the
@@ -10074,16 +10134,30 @@ class Rerun:
         return "; ".join(f"{end} ({len(ws)} way(s), from {ws[0].route[0] if ws[0].route else 'here'})"
                          for end, ws in by.items())
 
-    def _value_inputs(self, owner: str, line: int) -> list[str]:
+    def _value_inputs(self, owner: str, line: int, entered: str | None = None) -> list[str]:
         """P58 (the investigator's u4 NR-J-7424719827-prodUserName 2; the map's P58, codemap 751cbfc): what the arm's
         value is made of -- each input its expression reads (the map's WriteFrom of role ``input``, or the value read
         whole, role ``value``), the calls it goes through, and where it came from: a store of the attribute in the
         function before the write (a change of kind ``store`` keyed by the input's first step) and that store's value,
         or the input as it came in, each parameter read up its ways to their ends.  insertNewJob's 3082:
         job.prodUserID through CoreUtils.clean_user_id, stored at 3079 from the parameter user, which comes from
-        getTasksToBeProcessed_JEDI@3457's rows on the JobGenerator ways.  The words, one per input."""
+        getTasksToBeProcessed_JEDI@3457's rows on the JobGenerator ways.  The words, one per input.
+
+        P87s (the investigator's notes-u38 (b)): where H2 read the call the run came in by (*entered*), a parameter of
+        *owner* is read on the ways of the routes through it that run (:func:`_routes_by`, :func:`_on_routes`), the
+        others counted apart -- insertNewJob's user, by JobGenerator.py:845, not on job_api.py:742's ways nor TB 455's."""
         fragment = mapdump.fragment()
         out = []
+        routes = _routes_by(owner, entered) if entered else frozenset()
+
+        def ends(site: str, ways: list) -> str:
+            kept = [w for w in ways if _on_routes(getattr(w, "route", None) or (), routes)] if routes and _bare(site) == _bare(owner) else ways
+            if not kept or len(kept) == len(ways):
+                return self._ends_said(ways)
+            call = f"{Path(str(entered).rpartition(':')[0]).name}:{str(entered).rpartition(':')[2]}"
+            return (f"{self._ends_said(kept)} ({len(ways) - len(kept)} way(s) on routes the run did not come by left out: "
+                    f"it came in by {call}) (P87s)")
+
         for wf in getattr(fragment, "write_froms", None) or []:
             if (_bare(wf.owner) != _bare(owner) or wf.line != line or getattr(wf, "role", "") not in ("input", "value")
                     or (wf.role == "value" and not any(getattr(s, "changes", None) for s in wf.sources))):
@@ -10110,14 +10184,14 @@ class Rerun:
                         name = v.get("name") if isinstance(v, dict) else getattr(v, "name", "")
                         site = (v.get("site_owner") if isinstance(v, dict) else getattr(v, "site_owner", "")) or owner
                         if kind == "parameter":
-                            parts.append(f"the parameter {name}, which comes from {self._ends_said(SR.param_ways(site, str(name)))}")
+                            parts.append(f"the parameter {name}, which comes from {ends(site, SR.param_ways(site, str(name)))}")
                         else:
                             parts.append(f"{kind} {name}")
                     said += (f": {s.name}{''.join(steps)} was set at {str(at).rpartition('/')[2]} from "
                              + ("; ".join(parts) or "a value not read"))
                 elif s.kind == "parameter":
                     said += (f": {wf.expression} as the parameter {s.name} came in, which comes from "
-                             f"{self._ends_said(SR.param_ways(getattr(s, 'site_owner', '') or owner, s.name, steps=tuple(steps)))}")
+                             f"{ends(getattr(s, 'site_owner', '') or owner, SR.param_ways(getattr(s, 'site_owner', '') or owner, s.name, steps=tuple(steps)))}")
                 else:
                     said += f": from {s.kind} {s.name}"
                 out.append(said + " (P58)")
