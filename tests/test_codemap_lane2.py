@@ -9949,3 +9949,257 @@ def test_a_read_before_the_test_or_in_its_body_keeps_the_constant(tmp_path):
 
     assert before["share"][0] == [("constant", "'Undefined'")]
     assert inside["share"][0] == [("constant", "'Undefined'")]
+
+
+# P90 Q3 (U and K-B): ContentsFeederThread.feed_contents_to_tasks' shape.  156 unpacks taskSpec from
+# getTaskWithID_JEDI on a receiver declared as the interface or the buffer; the buffer hands the proxy's result
+# straight back, and the proxy packs the row it selected by its parameter.
+P90_SPEC = """\
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status", "parent_tid")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            attr = self._attributes[i]
+            val = values[i]
+            object.__setattr__(self, attr, val)
+
+    def setOnHold(self):
+        self.status = "pending"
+"""
+
+P90_TASKS = """\
+from pkg.spec import JediTaskSpec
+
+
+class TaskModule:
+    def record_task_status_change(self, jedi_task_id):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jedi_task_id})
+
+    def updateTaskStatus(self, jediTaskID, taskSpec):
+        sql = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":status": taskSpec.status, ":jediTaskID": jediTaskID})
+        self.record_task_status_change(jediTaskID)
+
+    def getTaskWithID_JEDI(self, jediTaskID):
+        failedRet = False, None
+        sql = "SELECT jediTaskID,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        self.cur.execute(sql, varMap)
+        res = self.cur.fetchone()
+        if self.broken:
+            return failedRet
+        if res is not None:
+            taskSpec = JediTaskSpec()
+            taskSpec.pack(res)
+        else:
+            taskSpec = None
+        return True, taskSpec
+
+    def getTaskOrNew(self, jediTaskID):
+        sql = "SELECT jediTaskID,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID})
+        res = self.cur.fetchone()
+        if res is None:
+            return JediTaskSpec()
+        taskSpec = JediTaskSpec()
+        taskSpec.pack(res)
+        return taskSpec
+
+    def getTaskPatched(self, jediTaskID, name, value):
+        sql = "SELECT jediTaskID,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID})
+        res = self.cur.fetchone()
+        taskSpec = JediTaskSpec()
+        taskSpec.pack(res)
+        setattr(taskSpec, name, value)
+        return taskSpec
+
+    def getTaskRepacked(self, jediTaskID, parent_tid):
+        sql = "SELECT jediTaskID,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID})
+        res = self.cur.fetchone()
+        taskSpec = JediTaskSpec()
+        taskSpec.pack(res)
+        self.cur.execute(sql, {":jediTaskID": parent_tid})
+        res = self.cur.fetchone()
+        taskSpec.pack(res)
+        return taskSpec
+
+    def getTaskByName(self, task_name):
+        jediTaskID = int(task_name)
+        sql = "SELECT jediTaskID,status,parent_tid FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID})
+        res = self.cur.fetchone()
+        taskSpec = JediTaskSpec()
+        taskSpec.pack(res)
+        return taskSpec
+"""
+
+P90_BUFFER = """\
+from pkg.spec import JediTaskSpec
+from pkg.tasks import TaskModule
+
+
+class TaskBuffer:
+    def __init__(self):
+        self.proxy = TaskModule()
+
+    def getTaskWithID_JEDI(self, jediTaskID: int) -> tuple[bool, JediTaskSpec | None]:
+        return self.proxy.getTaskWithID_JEDI(jediTaskID)
+
+    def getTaskOrNew(self, jediTaskID: int) -> JediTaskSpec:
+        return self.proxy.getTaskOrNew(jediTaskID)
+
+    def getTaskByName(self, task_name: str) -> JediTaskSpec:
+        return self.proxy.getTaskByName(task_name)
+
+    def getTaskPatched(self, jediTaskID: int, name: str, value: int) -> JediTaskSpec:
+        return self.proxy.getTaskPatched(jediTaskID, name, value)
+
+    def getTaskRepacked(self, jediTaskID: int, parent_tid: int) -> JediTaskSpec:
+        return self.proxy.getTaskRepacked(jediTaskID, parent_tid)
+
+    def updateTaskStatus(self, jediTaskID: int, taskSpec: JediTaskSpec) -> None:
+        self.proxy.updateTaskStatus(jediTaskID, taskSpec)
+
+
+class OtherBuffer:
+    def getTaskWithID_JEDI(self, jediTaskID: int) -> tuple[bool, JediTaskSpec | None]:
+        return False, None
+"""
+
+P90_FACE = """\
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pkg.buffer import TaskBuffer
+
+    _Proxied: Any = TaskBuffer
+else:
+    _Proxied = object
+
+
+class TaskBufferInterface(_Proxied):
+    def __init__(self):
+        self.interface = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.interface, name)
+"""
+
+P90_FEEDER = """\
+from pkg.buffer import OtherBuffer, TaskBuffer
+from pkg.face import TaskBufferInterface
+
+
+class Feeder:
+    def __init__(self, taskbufferIF: "TaskBufferInterface | TaskBuffer", other: "TaskBuffer | OtherBuffer"):
+        self.taskBufferIF = taskbufferIF
+        self.other = other
+
+    def feed(self, task_list, broken):
+        for jediTaskID, dsList in task_list:
+            tmpStat, taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID)  # F0
+            if not tmpStat or taskSpec is None:
+                continue
+            if broken:
+                taskSpec.status = "tobroken"  # A1
+            else:
+                taskSpec.setOnHold()  # A2
+            self.taskBufferIF.updateTaskStatus(jediTaskID, taskSpec)  # H1
+
+    def parent(self, jediTaskID):
+        tmpStat, taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID)  # P0
+        if taskSpec is None:
+            return
+        tmpStat, parentSpec = self.taskBufferIF.getTaskWithID_JEDI(taskSpec.parent_tid)  # P1
+        if parentSpec is None:
+            return
+        parentSpec.status = "broken"  # A3
+        self.taskBufferIF.updateTaskStatus(jediTaskID, parentSpec)  # H3
+
+    def rebound(self, task_list, other):
+        for jediTaskID, dsList in task_list:
+            tmpStat, taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID)
+            if taskSpec is None:
+                continue
+            taskSpec.status = "tobroken"  # A4
+            jediTaskID = other
+            self.taskBufferIF.updateTaskStatus(jediTaskID, taskSpec)  # H4
+
+    def or_new(self, buffer: TaskBuffer, jediTaskID):
+        taskSpec = buffer.getTaskOrNew(jediTaskID)
+        taskSpec.status = "tobroken"  # A5
+        buffer.updateTaskStatus(jediTaskID, taskSpec)  # H5
+
+    def by_name(self, buffer: TaskBuffer, task_name, jediTaskID):
+        taskSpec = buffer.getTaskByName(task_name)
+        taskSpec.status = "tobroken"  # A6
+        buffer.updateTaskStatus(jediTaskID, taskSpec)  # H6
+
+    def patched(self, buffer: TaskBuffer, jediTaskID, name, value):
+        taskSpec = buffer.getTaskPatched(jediTaskID, name, value)
+        taskSpec.status = "tobroken"  # A7
+        buffer.updateTaskStatus(jediTaskID, taskSpec)  # H7
+
+    def repacked(self, buffer: TaskBuffer, jediTaskID, parent_tid):
+        taskSpec = buffer.getTaskRepacked(jediTaskID, parent_tid)
+        taskSpec.status = "tobroken"  # A8
+        buffer.updateTaskStatus(jediTaskID, taskSpec)  # H8
+
+    def kept(self, jediTaskID):
+        tmpStat, self.held = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID)  # K1
+
+    def whole(self, jediTaskID):
+        taskSpec = self.taskBufferIF.getTaskOrNew(jediTaskID)
+        taskSpec.setOnHold()  # U2
+
+    def apart(self, jediTaskID):
+        tmpStat, taskSpec = self.other.getTaskWithID_JEDI(jediTaskID)
+        if taskSpec is None:
+            return
+        taskSpec.setOnHold()  # U1
+"""
+
+
+def _p90(tmp_path, *markers):
+    from tests.test_codemap_runs import _build as _runs_build
+
+    arms = [("feeder", f"Feeder.{owner}", marker, "JediTaskSpec.status") for owner, marker in markers]
+    fragment = _runs_build(
+        tmp_path, arms, spec=P90_SPEC, tasks=P90_TASKS, buffer=P90_BUFFER, face=P90_FACE, feeder=P90_FEEDER
+    )
+    return fragment, {row.owner: row for row in fragment.reach_graph}
+
+
+
+def test_a_call_on_a_receiver_declared_as_classes_that_find_its_method_at_one_definition_returns_what_it_declares(
+    tmp_path,
+):
+    """P90 Q3 (U): feed_contents_to_tasks' ``self.taskBufferIF`` is declared the interface or the buffer, and the
+    interface forwards to the buffer, so getTaskWithID_JEDI's ``tuple[bool, JediTaskSpec | None]`` types the taskSpec
+    156 unpacks: its ``setOnHold()`` (763) is placed, as is a method on an assigned result (``whole``).  A union whose
+    classes each define the method (``apart``) is not read."""
+    from tests.test_codemap_runs import _line
+
+    _fragment, rows = _p90(tmp_path)
+
+    def placed(owner, marker):
+        (binding,) = [
+            one
+            for one in rows[f"pkg/feeder.py::Feeder.{owner}"].call_bindings
+            if one.line == _line(P90_FEEDER, marker) and one.parameter == "self"
+        ]
+        return binding.to
+
+    assert placed("feed", "A2") == "pkg/spec.py::JediTaskSpec.setOnHold"
+    assert placed("whole", "U2") == "pkg/spec.py::JediTaskSpec.setOnHold"
+    assert placed("apart", "U1") == ""
+

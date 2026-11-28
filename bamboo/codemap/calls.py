@@ -4921,14 +4921,40 @@ class Types:
             receiver = called.value
             if isinstance(receiver, ast.Name) and receiver.id == "self":
                 owner = self.method_class(file, func)
+                found = self.method(owner[0], owner[1], called.attr) if owner is not None else None
             else:
-                owner = self.of_expression(file, func, receiver, depth + 1)
-            found = self.method(owner[0], owner[1], called.attr) if owner is not None else None
+                owners = self.declared(file, func, receiver, depth + 1)
+                owner = _one(owners)
+                if owner is not None:
+                    found = self.method(owner[0], owner[1], called.attr)
+                else:
+                    shared = self._shared_method(owners, called.attr)
+                    found = (shared[0], shared[2]) if shared is not None else None
             where, definition = found if found is not None else (file, None)
         else:
             return None
         returns = getattr(definition, "returns", None)
         return (where, returns) if returns is not None else None
+
+    def _shared_method(
+        self, owners: Optional[Classes], name: str
+    ) -> Optional[tuple[str, ast.ClassDef, ast.FunctionDef | ast.AsyncFunctionDef]]:
+        """The method *name* of a receiver declared as several classes *owners*, where each of them finds it at one
+        definition (:meth:`_method_in`), so that what the call returns is what that definition declares.
+
+        ``ContentsFeederThread`` declares ``taskbufferIF: "JediTaskBufferInterface | JediTaskBuffer"``: the
+        interface forwards what it does not define to ``JediTaskBuffer`` (:meth:`forwarded`), so
+        ``self.taskBufferIF.getTaskWithID_JEDI(...)`` runs ``JediTaskBuffer.getTaskWithID_JEDI`` either way, and
+        156's ``tmpStat, taskSpec = ...`` holds its ``JediTaskSpec | None`` -- unread, every method called on
+        ``taskSpec`` there (``setOnHold`` at 763) was placed nowhere.  Where the classes find the method apart,
+        each may return otherwise, and nothing is read."""
+        if owners is None or len(owners) < 2:
+            return None
+        found = [self._method_in(where, cls, name) for where, cls in sorted(owners, key=_class_key)]
+        held = [one for one in found if one is not None]
+        if len(held) != len(found) or len({(where, id(method)) for where, _holder, method in held}) != 1:
+            return None
+        return held[0]
 
     def _caught(self, file: str, handler: ast.AST) -> Optional[Classes]:
         """The corpus classes ``except X as e`` binds ``e`` to; ``None`` where one is not the corpus's."""
@@ -5042,7 +5068,8 @@ class Types:
 
         The walk's typer asks this, and so does the owner of a method whose
         return annotation is read: a call on an object declared as two
-        classes returns what either method does, and that is not read.
+        classes returns what either method does, and that is not read --
+        unless both find the method at one definition (:meth:`_shared_method`).
         """
         return _one(self.declared(file, func, expression, depth))
 
@@ -5118,12 +5145,18 @@ class Types:
                 return None
             if isinstance(called, ast.Attribute):
                 receiver = called.value
+                owners: Optional[Classes] = None
                 if isinstance(receiver, ast.Name) and receiver.id == "self":
                     owner = self.method_class(file, func)
                 else:
-                    owner = self.of_expression(file, func, receiver, depth + 1)
+                    owners = self.declared(file, func, receiver, depth + 1)
+                    owner = _one(owners)
                 if owner is None:
-                    return None
+                    # A receiver declared as several classes that find the method at one definition.
+                    shared = self._shared_method(owners, called.attr)
+                    if shared is None or self.type_parameters(shared[0], shared[1]):
+                        return None
+                    return self.annotated_all(shared[0], shared[2].returns)
                 held = self._method_in(owner[0], owner[1], called.attr)
                 if held is None:
                     return None
