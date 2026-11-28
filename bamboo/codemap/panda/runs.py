@@ -224,6 +224,7 @@ from bamboo.codemap.panda import (
     sqltext,
     transactions,
 )
+from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.recognizers import logfile
 from bamboo.codemap.reaching import reaching, reaching_each, reaching_end, reaching_from
 
@@ -364,6 +365,11 @@ class _Arm(NamedTuple):
     at: frozenset[int] = frozenset()
     #: The string literal the arm's statement assigns (``taskSpec.status = "exhausted"``); None for any other value.
     literal: Optional[str] = None
+    #: For an SQL arm writing its column from another of its own row (``SET status=oldStatus``, the branch's
+    #: ``passthrough(JediTaskSpec.oldStatus)``): that column; None for any other arm.
+    passed: Optional[str] = None
+    #: For an SQL arm: the tables of the writes it gives its value to, lowered.
+    tables: frozenset[str] = frozenset()
 
 
 _K = TypeVar("_K")
@@ -1529,6 +1535,9 @@ class _Reader:
             value = site.statement.value if isinstance(site.statement, (ast.Assign, ast.AnnAssign)) else None
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 arm = arm._replace(literal=value.value)
+            passed = _passed_column(branch.outcome, junction.subject)
+            if passed is not None and not arm.objects:
+                arm = arm._replace(passed=passed)
             visit = partial(
                 self._pairs_found, junction.subject, written, arm, pairs, unplaced
             )
@@ -1795,7 +1804,9 @@ class _Reader:
                         built,
                         said=said_changed,
                         file=file,
-                        changing=_Changing(point, history_of),
+                        changing=_Changing(
+                            point, history_of, arm.passed, arm.tables, arm.keys, HISTORY_KEYS.get(subject.rpartition(".")[0], "")
+                        ),
                     )
                     for one in landed
                 )
@@ -2770,6 +2781,7 @@ class _Reader:
         # An SQL arm: the key of the row each call it gives the column's value to writes.
         keys: set[str] = set()
         at: set[int] = set()
+        tables: set[str] = set()
         for write in row.writes:
             if not any(value.column.lower() == attr.lower() for value in write.columns):
                 continue
@@ -2783,7 +2795,8 @@ class _Reader:
             keys |= found
             if found:
                 at.update(given)
-        return _Arm(owner, frozenset(), frozenset(keys), frozenset(at))
+                tables.add(write.table.rpartition(".")[2].lower())
+        return _Arm(owner, frozenset(), frozenset(keys), frozenset(at), tables=frozenset(tables))
 
     # -- what the calls on a way up hand ------------------------------------------------------------------------
 
@@ -4459,6 +4472,12 @@ class _Changing(NamedTuple):
 
     point: ast.stmt
     attributes: frozenset[str]
+    #: The arm's :attr:`_Arm.passed`, :attr:`_Arm.tables` and :attr:`_Arm.keys`, and the column its class's rows are
+    #: named by (:data:`HISTORY_KEYS`): what :func:`_row_column_held` reads.
+    passed: Optional[str] = None
+    tables: frozenset[str] = frozenset()
+    keys: frozenset[str] = frozenset()
+    key: str = ""
 
 
 def _runs_on_every_way(
@@ -4645,7 +4664,9 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
     attributes the history is of --, none bound again between (:func:`reaching_from`); or a name every way
     binds after the arm, each binding an ``a if t else b`` whose test the literals held from the arm decide toward
     such a value, or such a value itself (getTasksToExecCommand_JEDI's ``actualNewStatus = taskOldStatus if
-    newTaskStatus == "dummy" else newTaskStatus`` after ``newTaskStatus = "running"``)."""
+    newTaskStatus == "dummy" else newTaskStatus`` after ``newTaskStatus = "running"``); or, for an SQL arm writing its
+    column from another of its row, a name bound before the arm to that other column of the row
+    (:func:`_row_column_held`: the dummy way's ``SET status=oldStatus`` and ``taskOldStatus``)."""
     if depth > 3:
         return False
     point = changing.point
@@ -4666,6 +4687,9 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
     after = [one for one in reached if one is not point]
     if value.id == name:
         return not after
+    if not after and _row_column_held(func, changing, value.id):
+        # The column an SQL arm writes its own from, as a name read from the arm's row before it holds it.
+        return True
     # Bound after the arm on every way: no way from the arm reaches *at* with the name bound before it.
     if not after or any(one is point for one in reached):
         return False
@@ -4682,6 +4706,131 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
         if not isinstance(site, ast.stmt) or not _holds_arm_value(func, changing, site, held, depth + 1):
             return False
     return True
+
+
+def _passed_column(outcome: str, subject: str) -> Optional[str]:
+    """The column of its own row an arm's outcome says it writes the subject from: ``passthrough(JediTaskSpec
+    .oldStatus)`` for ``JediTaskSpec.status`` gives ``oldStatus``; None for another class's attribute or any other
+    outcome."""
+    match = re.fullmatch(r"passthrough\((\w+)\.(\w+)\)", outcome)
+    if match is None or match.group(1) != subject.rpartition(".")[0].rpartition(".")[2]:
+        return None
+    return match.group(2)
+
+
+def _row_column_held(func: ast.AST, changing: _Changing, name: str) -> bool:
+    """Whether the bare *name* holds, at the arm (*changing.point*), the column *changing.passed* of the row the arm's
+    statement writes.  Its one binding unpacks a fetch of one statement's rows (``taskStatus, taskOldStatus, ... =
+    resTC`` after ``resTC = self.cur.fetchone()``) at the position that statement's select list gives that column of
+    one of the arm's tables (:func:`sqltext.select_items`); the statement names its row by the table's key column,
+    filled with what the arm's write is keyed by (:attr:`_Arm.keys`), none of whose names is bound again on a way
+    from the read to the arm; and no write of the column of that table runs on a way between.
+    getTasksToExecCommand_JEDI's dummy way: ``SET status=oldStatus`` at 4469; ``taskOldStatus`` is the ``oldStatus``
+    of 4377's ``SELECT status,oldStatus,wallTimeUnit,splitRule ... WHERE jediTaskID=:jediTaskID FOR UPDATE``, read
+    in the same turn for the same ``jediTaskID``."""
+    column, tables, keys, point = changing.passed, changing.tables, changing.keys, changing.point
+    if not column or not tables or not keys or not changing.key or not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    bound = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if len(bound) != 1:
+        return False
+    site = bound[0].site
+    if not (
+        isinstance(site, ast.Assign)
+        and len(site.targets) == 1
+        and isinstance(site.targets[0], (ast.Tuple, ast.List))
+        and isinstance(site.value, ast.Name)
+        and not any(isinstance(one, ast.Starred) for one in site.targets[0].elts)
+    ):
+        return False
+    positions = [index for index, one in enumerate(site.targets[0].elts) if isinstance(one, ast.Name) and one.id == name]
+    fetched = [one for one in pathcond.bindings(func, site.value.id) if not one.nested]
+    if len(positions) != 1 or len(fetched) != 1 or not isinstance(fetched[0].site, ast.stmt):
+        return False
+    fetch_call = fetched[0].value
+    if not (isinstance(fetch_call, ast.Call) and isinstance(fetch_call.func, ast.Attribute) and fetch_call.func.attr == "fetchone"):
+        return False
+    runs = sql.executions(func)
+    statements: dict[int, ast.stmt] = {}
+    for run in runs:
+        statement = mustprints._statement_of(run.call)
+        if isinstance(statement, ast.stmt):
+            statements[id(run)] = statement
+    read = reaching(fetched[0].site, list({id(one): one for one in statements.values()}.values()))
+    if len(read) != 1:
+        return False
+    (read_at,) = read
+    if not isinstance(read_at, ast.stmt):
+        return False
+    for run in runs:
+        if statements.get(id(run)) is not read_at:
+            continue
+        items = sqltext.select_items(run.sql) or ()
+        position = positions[0]
+        if position >= len(items):
+            return False
+        item = items[position]
+        if item.kind != sqltext.ITEM_COLUMN or item.column != column.lower() or item.table not in tables:
+            return False
+        if not _keyed_alike(func, run, read_at, point, keys, changing.key):
+            return False
+    if not any(statements.get(id(run)) is read_at for run in runs):
+        return False
+    return not _column_written_between(func, read_at, point, column, tables)
+
+
+def _keyed_alike(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    run: sql.Execution,
+    read_at: ast.stmt,
+    point: ast.stmt,
+    keys: frozenset[str],
+    key: str,
+) -> bool:
+    """Whether *run*, read at *read_at*, names its row by ``<key> = :bind``, every value filling the bind there one of
+    *keys* -- what the arm's write is keyed by, as its paths are spelled (a name bound at two places by the binding
+    that reaches it, :class:`bamboo.codemap.panda.objects._Versions`) -- and no name in it bound again on a way from
+    the read to the arm at *point*."""
+    clauses = sqltext.where_clauses(run.sql)
+    if not clauses or run.varmap is None:
+        return False
+    terms = sqltext._keys("WHERE " + clauses[0], set())
+    bind = next((one for column, one in terms.items() if column.lower() == key.lower()), None)
+    if bind is None:
+        return False
+    filled = sql.bound_values(func, run.varmap, bind, at=run)
+    if not filled:
+        return False
+    # The paths as the write's keys spell them: a name bound at two places by the binding reaching it (``jediTaskID@587``).
+    versions = panda_objects._Versions(func, panda_objects._local_names(func))
+    for one in filled:
+        paths = versions.paths(one.value)
+        if not paths or any(path not in keys for path in paths):
+            return False
+        for root in {node.id for node in ast.walk(one.value) if isinstance(node, ast.Name)}:
+            sites = [found.site for found in pathcond.bindings(func, root) if not found.nested]
+            if [site for site in reaching_from(read_at, point, sites) if site is not read_at]:
+                return False
+    return True
+
+
+def _column_written_between(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, read_at: ast.stmt, point: ast.stmt, column: str, tables: frozenset[str]
+) -> bool:
+    """Whether a statement *func* runs that writes *column* of one of *tables* (:func:`sqltext.writes`) may run on a
+    way from the read at *read_at* to the arm at *point*."""
+    for run in sql.executions(func):
+        statement = mustprints._statement_of(run.call)
+        if not isinstance(statement, ast.stmt) or statement is read_at:
+            continue
+        if not any(
+            write.table.lower() in tables and any(one.lower() == column.lower() for one in write.columns)
+            for write in sqltext.writes(run.sql)
+        ):
+            continue
+        if reaching_from(read_at, statement, []) and reaching_from(statement, point, []):
+            return True
+    return False
 
 
 #: The configuration objects PanDA reads its settings off; a test reading nothing else is a premise of a reading,

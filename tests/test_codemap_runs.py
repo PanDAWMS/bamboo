@@ -894,11 +894,13 @@ def _build(
     arms: list[tuple[str, str, str, str]],
     entities: list[EntityNode] | None = None,
     read_rows: bool = False,
+    outcomes: dict[str, str] | None = None,
     **files: str,
 ) -> MapFragment:
     """Read *files* as the build does, with one junction per (file, owner, marker, subject) of *arms*, and the
     tables *entities* (:data:`ENTITIES` where none) hold; with *read_rows*, the keys read a binding as a statement's
-    rows as the build does (the read sites, the guards' value reader)."""
+    rows as the build does (the read sites, the guards' value reader).  Each branch's outcome is its marker, or what
+    *outcomes* gives it (``passthrough(JediTaskSpec.oldStatus)``, as the build says an SQL arm's)."""
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text("")
@@ -953,7 +955,7 @@ def _build(
                     anchor=Anchor(
                         package=PACKAGE, file=f"{PACKAGE}/{name}.py", line_start=line
                     ),
-                    branches=[Branch(outcome=marker, line=line)],
+                    branches=[Branch(outcome=(outcomes or {}).get(marker, marker), line=line)],
                 )
             )
         fragment = MapFragment(
@@ -990,8 +992,9 @@ def _build(
 
 
 def _branch(fragment: MapFragment, marker: str) -> Branch:
+    """The branch of *marker*'s junction (:func:`_build` names it ``m:<owner>:<marker>``), whatever its outcome."""
     (branch,) = [
-        b for j in fragment.junctions for b in j.branches if b.outcome == marker
+        b for j in fragment.junctions for b in j.branches if b.outcome == marker or j.name.endswith(f":{marker}")
     ]
     return branch
 
@@ -5445,7 +5448,8 @@ def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_wr
     ``jobStatus = oldJobStatus`` (T3b) the two names hold one value, the test is False on every way, and the record
     pairs with nothing: that arm writes the row's status back unchanged.  The dummy
     way's ``SET status=oldStatus`` (4469) writes the row's own old status, which ``actualNewStatus`` holds as
-    ``taskOldStatus``: not read as the arm's value."""
+    ``taskOldStatus`` (RV-c: the ``oldStatus`` of the row 4377 read for the same ``jediTaskID``, the build's
+    ``passthrough(JediTaskSpec.oldStatus)``): taken where it landed and changed the value, as the arm at 4434."""
     fragment = _build(
         tmp_path,
         [
@@ -5459,6 +5463,7 @@ def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_wr
         spec=SPEC,
         proxy=PROXY,
         commands=COMMANDS,
+        outcomes={"BL_A6": "passthrough(JediTaskSpec.oldStatus)"},
     )
 
     def read(marker: str, call: str) -> tuple[bool, bool, bool, list[str]]:
@@ -5480,7 +5485,12 @@ def test_a_pair_is_taken_where_the_write_landed_or_changed_the_value_as_pin_s_wr
         True,
         sorted([f"{_line(COMMANDS, 'BL_T5')} False", f"{_line(COMMANDS, 'BL_T6')} True"], key=lambda one: int(one.split()[0])),
     )
-    assert read("BL_A6", "BL_H5") == (False, False, False, [])
+    assert read("BL_A6", "BL_H5") == (
+        False,
+        False,
+        True,
+        sorted([f"{_line(COMMANDS, 'BL_T5')} False", f"{_line(COMMANDS, 'BL_T6')} True"], key=lambda one: int(one.split()[0])),
+    )
 
 
 DOWNSTREAM = r'''
@@ -8824,3 +8834,53 @@ def test_the_else_of_a_name_unequal_to_a_literal_gives_it_that_literal() -> None
     # Another name's comparison says nothing of this one.
     sites = [one.site for one in pathcond.bindings(func, "newTaskStatus") if not one.nested]
     assert runs._tested_literal(func, resume, "newTaskStatus", sites) is runs._NO_LITERAL
+
+
+def _rvc_pair(tmp_path: Path, text: str, outcome: str = "passthrough(JediTaskSpec.oldStatus)") -> HistoryPair:
+    fragment = _build(
+        tmp_path,
+        [("commands", "Commands.getTasksToExecCommand_JEDI", "BL_A6", "JediTaskSpec.status")],
+        spec=SPEC,
+        proxy=PROXY,
+        commands=text,
+        outcomes={"BL_A6": outcome},
+    )
+    (pair,) = [one for one in _branch(fragment, "BL_A6").history or [] if one.call == _line(text, "BL_H5")]
+    return pair
+
+
+def test_a_name_read_from_the_column_an_sql_arm_writes_its_own_from_holds_the_arm_s_value(tmp_path: Path) -> None:
+    """RV-c (P90's 4469): getTasksToExecCommand_JEDI's dummy way ``SET status=oldStatus`` writes the row's own
+    ``oldStatus``; ``taskOldStatus`` was read from that column (``SELECT status,oldStatus,...`` at 4377, unpacked at
+    4385) of the row the UPDATE names, the same ``jediTaskID`` of the loop's turn, so ``actualNewStatus =
+    taskOldStatus if newTaskStatus == "dummy" else newTaskStatus`` holds the arm's value there: the record under
+    ``if actualNewStatus != taskStatus:`` is taken where the value changed.  Not where the select list puts the name
+    at another column, or reads another table, nor where the read names its row by another value, nor where the pass
+    writes the column between the read and the arm; nor for an arm passing another class's attribute."""
+    assert _rvc_pair(tmp_path, COMMANDS).taken_if_changed
+    assert not _rvc_pair(tmp_path / "class", COMMANDS, "passthrough(JediDatasetSpec.oldStatus)").taken_if_changed
+    for name, old, new in (
+        (
+            "table",
+            'oldStatus,wallTimeUnit,splitRule FROM {panda_config.schemaJEDI}.JEDI_Tasks "',
+            'oldStatus,wallTimeUnit,splitRule FROM {panda_config.schemaJEDI}.JEDI_Datasets "',
+        ),
+        (
+            "order",
+            'sqlTC = f"SELECT status,oldStatus,wallTimeUnit,splitRule FROM',
+            'sqlTC = f"SELECT oldStatus,status,wallTimeUnit,splitRule FROM',
+        ),
+        (
+            "key",
+            '                        varMap[":jediTaskID"] = jediTaskID\n                        sqlTC = f"SELECT',
+            '                        varMap[":jediTaskID"] = self.otherTaskID\n                        sqlTC = f"SELECT',
+        ),
+        (
+            "between",
+            "                            taskStatus, taskOldStatus, wallTimeUnit, splitRule = resTC\n",
+            "                            taskStatus, taskOldStatus, wallTimeUnit, splitRule = resTC\n"
+            '                            self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET oldStatus=NULL WHERE jediTaskID=:jediTaskID", varMap)\n',
+        ),
+    ):
+        assert COMMANDS.count(old) == 1, name
+        assert not _rvc_pair(tmp_path / name, COMMANDS.replace(old, new)).taken_if_changed, name
