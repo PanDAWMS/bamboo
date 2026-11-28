@@ -4976,7 +4976,14 @@ class HeldSource(KeySource):
         description=(
             "On a GuardFrom's or ParameterFrom's way: each place the object the value is may be changed in place on "
             "the way -- in each function the way passes, after the value is bound there and before it is read or "
-            "handed on -- in the order run.  The end says what the value was; these, what may have been done to it."
+            "handed on -- in the order run.  The end says what the value was; these, what may have been done to it.  "
+            "On a way a change's *value* holds -- what a store stored or a method put --, an object a corpus class "
+            "builds and a container made empty carry theirs with what they store, those values one level down; past "
+            "that level, and on any other value stored, they say where and how only: their *value* is not read, and "
+            "each holds a stop ``uncarried`` in *value_stops* (``getTasksToBeProcessed_JEDI`` 3491 appends "
+            "``(task_spec, cloudName, input_chunk)`` to an item of ``return_map`` that ``return_list`` holds: the "
+            "object made at 2130 carries the store of ``.userName`` at 2272, *via* 3360, not the row it stored).  A "
+            "value nothing changes in place by itself -- a literal, a column's value, through nothing -- carries none."
         ),
     )
     after: list["AfterChange"] = Field(
@@ -5170,7 +5177,13 @@ class HeldChange(BaseModel):
             "sources' fact, read on the element ways beside the container, and said there only."
         ),
     )
-    value_stops: list["KeyStop"] = Field(default_factory=list, description="Where reading *value* stopped.")
+    value_stops: list["KeyStop"] = Field(
+        default_factory=list,
+        description=(
+            "Where reading *value* stopped; ``uncarried``, naming the change's own site, where the change is one a "
+            "stored value carries and *value* is not read (:attr:`HeldSource.changes`)."
+        ),
+    )
     value_text: str = Field(
         default="",
         description=(
@@ -8911,7 +8924,8 @@ KEY_STOPS: dict[str, str] = {
     "receiver": "the call at {at} runs {name} on an object it does not name",
     "computed": "{name} may be set at {at} by a name computed there: {what}",
     "method": "{name} is a method or property the class defines at {at}",
-    "uncarried": "what changed {name} in place before it was stored, at {what}, is not carried with it",
+    "uncarried": "{name} was stored carrying its change at {what} by where and how only: what that change stores is "
+    "not read",
     "ruled_out": "{name}'s own tests at {what} rule out every value it is given where it is read at {at}",
 }
 
@@ -8986,8 +9000,8 @@ class KeyStop(BaseModel):
         description=(
             "``owner:line`` of each site, or the function, in the order met.  On a held way "
             "(:class:`HeldSource`) that came back through calls of the corpus, those calls first, as the way's "
-            "*route* lists them, then the stop's own site; an ``uncarried`` stop has no site of its own, so its *at* "
-            "is the route alone (``TaskBuffer.py:1025``, then ``adder_gen.py:111``)."
+            "*route* lists them, then the stop's own site.  An ``uncarried`` stop is a change's (*value_stops*), "
+            "named by its *what*, the change's site: it has none."
         ),
     )
     aggregate: Optional[RowAggregate] = Field(

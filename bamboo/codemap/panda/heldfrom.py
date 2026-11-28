@@ -417,6 +417,9 @@ class _Change(NamedTuple):
     pending: Optional[Callable[[], tuple[_Way, ...]]] = None
     #: The ways of the key a put puts under, read only when a key is taken past the container (:func:`_keys_put`).
     key_pending: Optional[Callable[[], tuple[_Way, ...]]] = None
+    #: On a change a stored value carries by identity only (:func:`_identities`): the name of the value's end.  What
+    #: the change stores is not read; its record says so (:func:`_change_said`).
+    uncarried: str = ""
 
 
 #: The step a dict's key is taken by: the key of an entry, as the path carry spells it (sqlwrite's ``KEY_STEP``).
@@ -495,9 +498,9 @@ def _own_constant(way: _Way) -> Optional[tuple[Any]]:
 
 
 def _own_level(change: _Change) -> _Change:
-    """*change*, with the ways of the value it stores carrying no changes of their own: a record of a record,
-    repeated at every level wherever the value is put -- but a container made empty, whose puts are all it holds
-    (:func:`_holds_puts`).  What it drops is said (:func:`_uncarried`)."""
+    """*change*, with the ways of the value it stores carrying their own changes by where and how only
+    (:func:`_identities`), not a record of a record, repeated at every level wherever the value is put -- but a
+    container made empty, whose puts are all it holds (:func:`_holds_puts`)."""
     if change.pending is not None:
         return change._replace(pending=_levelled(change.pending))
     return change._replace(value=_without_changes(change.value))
@@ -515,16 +518,32 @@ def _levelled(read: Callable[[], tuple[_Way, ...]]) -> Callable[[], tuple[_Way, 
 
 
 def _without_changes(ways: Iterable[_Way]) -> tuple[_Way, ...]:
-    """*ways* carrying no changes of their own -- a container made empty its puts, read so in turn
-    (:func:`_holds_puts`) --, and a stop for each whose dropped changes may have changed it."""
-    ways = tuple(ways)
-    kept = tuple(
-        way._replace(changes=tuple(map(_own_level, way.changes)))
-        if _holds_puts(way)
-        else way._replace(changes=(), levelled=way.levelled or bool(way.changes))
+    """*ways* carrying their own changes by identity only (:func:`_identities`) -- a container made empty its puts,
+    read so in turn (:func:`_holds_puts`)."""
+    return tuple(
+        way._replace(changes=tuple(map(_own_level, way.changes))) if _holds_puts(way) else _identities(way)
         for way in ways
     )
-    return kept + tuple(stop for way in ways if not _holds_puts(way) for stop in _uncarried(way))
+
+
+def _identities(way: _Way) -> _Way:
+    """*way*, a stored value's, with each of its own changes said by where and how it changed -- at, kind, key, what,
+    via, the value's and the key's text, in order -- and not by what it stores, which is not read: a record of a
+    record at every level it is put is what :func:`_own_level` stops.  ``getTasksToBeProcessed_JEDI`` 3491 appends
+    ``(task_spec, cloudName, input_chunk)``, task_spec a copy of the object made at 2130: the object carries the
+    store of ``.userName`` at 2272 through the call at 3360, not the row it stores.  A value nothing changes in place
+    by itself (:func:`_fixed`) carries none."""
+    if way.kind == _STOP or not way.changes:
+        return way
+    if _fixed(way):
+        return way._replace(changes=(), levelled=True)
+    name = way.name or way.kind
+    return way._replace(
+        changes=tuple(
+            change._replace(value=(), pending=None, key_pending=None, uncarried=name) for change in way.changes
+        ),
+        levelled=True,
+    )
 
 
 def _holds_puts(way: _Way) -> bool:
@@ -552,16 +571,6 @@ def _on_element(change, key: Optional[str]):
     if isinstance(change, HeldChange):
         return change.model_copy(update={"kind": CHANGE_METHOD, "key": changes_mod.EVERY})
     return change._replace(kind=CHANGE_METHOD, key=changes_mod.EVERY)
-
-
-def _uncarried(way: _Way) -> tuple[_Way, ...]:
-    """A stop naming where *way*'s own changes were made, where a stored value does not carry them and they may have
-    changed it in place: not where it holds nothing that changes in place by itself (:func:`_fixed`).  It keeps the
-    calls *way* came back through (its route), so a reader that rules the way out rules the stop out with it."""
-    if way.kind == _STOP or not way.changes or _fixed(way):
-        return ()
-    sites = ", ".join(dict.fromkeys(change.at for change in way.changes))
-    return (_stop("uncarried", way.name, sites)._replace(route=way.route),)
 
 
 #: A comprehension and the name its value's ``through`` is called by, as Python names its code.
@@ -3283,7 +3292,7 @@ class _Reader:
         (:attr:`_Way.changes`): ``datasetSpec.pack(resDs)`` at 1711 on the object made at 1710 that 1712 appends to
         ``taskSpec.datasetSpecList``, the row read naming which rows filled this object.  An object a corpus class
         builds only, and one level: the values those changes store do not carry theirs (:func:`_own_level`).  Any
-        other value carries none; what is dropped is said (:func:`_uncarried`)."""
+        other value carries its own by identity (:func:`_identities`)."""
         seen: set[tuple] = set()
         made: list[_Change] = []
         for one in raw:
@@ -3336,14 +3345,13 @@ class _Reader:
 
     def _key_value_later(self, one: changes_mod.ObjectChange) -> Callable[[], tuple[_Way, ...]]:
         """The ways of the key the put *one* puts under, read where it is made, to be read when asked: what the key
-        holds, the changes of a value it is stepped into left behind."""
+        holds, a stored value, carrying its own changes by identity (:func:`_identities`): ``retMap[rse]`` after
+        ``rse = item["rse"]``, *item* stored with its store of ``'rse'`` (ddm.convert_list_dataset_replicas 1167);
+        ``ret_map[dataset]``, *dataset* escaping into the map there (DataCarousel 913)."""
 
         def later() -> tuple[_Way, ...]:
             assert one.key_value is not None and isinstance(one.func, _FUNCTIONS)
-            return tuple(
-                way._replace(changes=(), levelled=way.levelled or bool(way.changes))
-                for way in self._safely(one.key_value, one.key_value, one.file, one.func)
-            )
+            return tuple(_identities(way) for way in self._safely(one.key_value, one.key_value, one.file, one.func))
 
         return later
 
@@ -3367,9 +3375,9 @@ class _Reader:
         return tuple(
             way._replace(changes=tuple(map(_own_level, way.changes)))
             if way.kind == KEY_OBJECT or _holds_puts(way)
-            else way._replace(changes=(), levelled=way.levelled or bool(way.changes))
+            else _identities(way)
             for way in read
-        ) + tuple(stop for way in read if way.kind != KEY_OBJECT and not _holds_puts(way) for stop in _uncarried(way))
+        )
 
     def after(
         self,
@@ -5340,6 +5348,8 @@ def _change_said(change: _Change) -> HeldChange:
     of each message, and a broker's map of candidate tuples on every way left at the map, would otherwise copy each
     put's value into every record holding the container."""
     value, stops = _said(list(_put_value_of(change))) if change.kind != CHANGE_INNER else ([], [])
+    if change.uncarried:
+        stops = [KeyStop(kind="uncarried", name=change.uncarried, what=change.at)]
     return HeldChange(
         at=change.at,
         kind=change.kind,

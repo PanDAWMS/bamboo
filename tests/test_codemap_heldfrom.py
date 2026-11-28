@@ -2714,6 +2714,16 @@ FIELDS = {
             def hold_called(self, holder: Holder, values):
                 holder.items.append(self.names_of(values))  # PUT_CALLED
 
+            def found(self, key):
+                if key is None:
+                    return None
+                return JediDatasetSpec()
+
+            def hold_found(self, holder: Holder, key, values):
+                spec = self.found(key)
+                spec.pack(values)  # FOUND_FILL
+                holder.items.append(spec)  # PUT_FOUND
+
 
         class Holder(object):
             def __init__(self):
@@ -2828,8 +2838,8 @@ def test_a_value_put_by_a_change_keeps_what_changed_it_before(
 ) -> None:
     """The object 1712 appends to ``taskSpec.datasetSpecList`` was filled at 1711 by ``datasetSpec.pack(res)``: the
     change's value keeps that row read, which names the rows that filled this object -- not every caller's of
-    ``pack``.  One level: the row it was filled from does not carry its own change (PAD) here, and a stop says
-    so."""
+    ``pack``.  One level: the row it was filled from carries its own change (PAD) by where and how only -- what it
+    put not read, a stop ``uncarried`` on the change saying so --, and the fill no stop of its own."""
     ((put,),) = [one.value for one in spec_fields["datasetSpecList"].changes]
     fill = f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, 'FILL', FIELDS)}"
     assert [(one.at, one.kind, one.key, one.what) for one in put.changes] == [
@@ -2837,40 +2847,54 @@ def test_a_value_put_by_a_change_keeps_what_changed_it_before(
     ]
     assert [one.value_text for one in put.changes] == ["row"]
     ((row,),) = [one.value for one in put.changes]
-    assert (row.name, row.changes) == ("rows", [])
     pad = f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, 'PAD', FIELDS)}"
-    assert [(one.kind, one.what) for one in put.changes[0].value_stops] == [
-        ("uncarried", pad)
+    assert row.name == "rows"
+    assert [(one.at, one.kind, one.key, one.what, one.via, one.value_text, one.value) for one in row.changes] == [
+        (pad, "method", "*", "append", [], "0", [])
     ]
+    assert [(one.kind, one.name, one.what) for one in row.changes[0].value_stops] == [("uncarried", "rows", pad)]
+    assert put.changes[0].value_stops == []
 
 
-def test_only_an_object_a_change_stores_carries_its_own_changes(
+def test_a_stored_object_carries_its_changes_another_value_theirs_by_identity_and_a_fixed_value_none(
     spec_fields: dict[str, FieldFrom],
 ) -> None:
-    """A list a change stores (PUT_NAMES) carries no changes of its own: where they may have changed it (NAMES), a
-    stop says so.  An object a corpus class builds (PUT_SPEC) carries its own (SPEC_FILL)."""
+    """An object a corpus class builds (PUT_SPEC) carries its own changes with what they store (SPEC_FILL).  A list a
+    change stores (PUT_NAMES) carries its own (NAMES) by where and how only, each with a stop ``uncarried`` and
+    nothing read for its value; the put has no stop of its own.  A value nothing changes in place by itself -- the
+    ``None`` ``found`` may give (PUT_FOUND), on the way the object it may give is changed through (FOUND_FILL) --
+    carries none."""
 
     def at(marker: str) -> str:
         return f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, marker, FIELDS)}"
 
     stored = {one.at: one for one in spec_fields["items"].changes}
-    names, spec = stored[at("PUT_NAMES")], stored[at("PUT_SPEC")]
-    assert [one.changes for one in names.value] == [[]]
-    assert [(one.kind, one.what) for one in names.value_stops] == [
-        ("uncarried", at("NAMES"))
+    names, spec, found = stored[at("PUT_NAMES")], stored[at("PUT_SPEC")], stored[at("PUT_FOUND")]
+    assert [[(change.at, change.what, change.value) for change in one.changes] for one in names.value] == [
+        [(at("NAMES"), "append", [])]
     ]
-    assert [[change.at for change in one.changes] for one in spec.value] == [
-        [at("SPEC_FILL")]
+    assert [[stop.kind for stop in change.value_stops] for one in names.value for change in one.changes] == [
+        ["uncarried"]
     ]
+    assert names.value_stops == []
+    assert [[change.at for change in one.changes] for one in spec.value] == [[at("SPEC_FILL")]]
+    assert [bool(change.value) and change.value_stops == [] for one in spec.value for change in one.changes] == [True]
     assert spec.value_stops == []
+    ways = {one.kind: one for one in found.value}
+    assert sorted(ways) == ["constant", "object"]
+    assert ways["constant"].changes == []
+    assert {tuple(change.via) for change in ways["object"].changes} == {(at("FOUND_FILL"),)}
+    assert all(change.value and not change.value_stops for change in ways["object"].changes)
+    assert found.value_stops == []
 
 
-def test_the_stop_for_what_a_value_drops_keeps_the_calls_it_came_back_through(
+def test_a_stored_value_s_changes_ride_on_its_way_with_the_calls_it_came_back_through(
     spec_fields: dict[str, FieldFrom],
 ) -> None:
-    """``names_of`` returns a list it changed (CALLED_NAMES), stored at PUT_CALLED: the value carries none of its
-    own changes, and the stop saying so keeps the call the value came back through, as the value's way does -- a
-    reader that rules that call out rules the stop out with it."""
+    """``names_of`` returns a list it changed (CALLED_NAMES), stored at PUT_CALLED: the value's way keeps the call it
+    came back through (its route) and carries the change by where and how, so a reader that rules that call out rules
+    the change out with the way; the put has no stop of its own.  The change's *via* counts from ``names_of``, where
+    it was read: the call is the way's, not the change's."""
 
     def at(marker: str) -> str:
         return f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, marker, FIELDS)}"
@@ -2878,9 +2902,12 @@ def test_the_stop_for_what_a_value_drops_keeps_the_calls_it_came_back_through(
     stored = {one.at: one for one in spec_fields["items"].changes}
     called = stored[at("PUT_CALLED")]
     assert [one.route for one in called.value] == [[at("PUT_CALLED")]]
-    assert [(one.kind, one.what, one.at) for one in called.value_stops] == [
-        ("uncarried", at("CALLED_NAMES"), [at("PUT_CALLED")])
-    ]
+    ((names,),) = [called.value]
+    assert [
+        (one.at, one.kind, one.what, one.via, one.value, [(stop.kind, stop.what) for stop in one.value_stops])
+        for one in names.changes
+    ] == [(at("CALLED_NAMES"), "method", "append", [], [], [("uncarried", at("CALLED_NAMES"))])]
+    assert called.value_stops == []
 
 
 def test_a_column_a_row_read_fills_holds_its_value_nothing_changes_in_place(

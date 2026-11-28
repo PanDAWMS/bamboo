@@ -9361,3 +9361,286 @@ def test_a_compiled_pattern_s_match_is_read_with_the_compile_s_pattern_and_an_un
         "f": [("call", "m.group", [], [])],
     }
     assert ast.parse("re.compile('x([0-9]+)', re.I).match(_).group(1)", mode="eval")
+
+
+# P58 part 1, the querier's NR-J-7424719827-prodUserName: pin s's getTasksToBeProcessed_JEDI shape -- the task made
+# and filled in a callee (2130-2131), handed to a check that may store its userName (3360 -> 2272, under 2259's
+# label test), copied (3375), changed (3460), appended into an item of a map made empty (3487 / 3491), and the items
+# put into the list returned (3534-3538).
+P58_SPEC = """\
+class JediTaskSpec:
+    def __init__(self):
+        self.userName = None
+        self.origUserName = None
+        self.prodSourceLabel = None
+        self.jobParamsTemplate = None
+
+    def pack(self, values):
+        self.userName = values[0]
+        self.prodSourceLabel = values[1]
+"""
+P58_PROXY = """\
+import copy
+
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+
+class TaskComplexModule:
+    def _read_task(self, task_id):
+        self.cur.execute("SELECT userName, prodSourceLabel FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:id", {":id": task_id})
+        res = self.cur.fetchone()
+        spec = JediTaskSpec()
+        spec.pack(res)  # FILL
+        return spec
+
+    def _check_task(self, task_id, original_task_spec):
+        if original_task_spec.prodSourceLabel in ["user"]:
+            self.cur.execute("SELECT dn FROM ATLAS_PANDA.users WHERE name=:name", {":name": original_task_spec.userName})
+            res = self.cur.fetchone()
+            original_task_spec.origUserName = original_task_spec.userName  # ORIG
+            (original_task_spec.userName,) = res  # DN
+        return True
+
+    def getTasksToBeProcessed_JEDI(self, task_ids, cloud, tmp_log):
+        return_map = {}
+        for task_id in task_ids:
+            orig_task_spec = self._read_task(task_id)  # READ
+            self._check_task(task_id, orig_task_spec)  # CHECK
+            return_map[task_id] = []
+            task_spec = copy.copy(orig_task_spec)
+            task_spec.jobParamsTemplate = "x"  # TEMPLATE
+            return_map[task_id].append((task_spec, cloud))  # PUT
+        return_list = []
+        for task_id, task_list in return_map.items():
+            return_list.append((task_id, task_list))  # LIST
+        tmp_log.debug(f"returning {return_list}")  # RETURN
+        return return_list
+"""
+
+
+def _p58_objects(tmp_path) -> list:
+    """The ways ending at the task object, at any depth of the sources of getTasksToBeProcessed_JEDI's print hole
+    ``return_list`` (:func:`heldfrom.hole_ways`), with the change each was found in."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+    files = {"pandaserver/taskbuffer/JediTaskSpec.py": P58_SPEC, rel: P58_PROXY}
+    modules, calls, record = _keyed_corpus(tmp_path, files)
+    trees = {module.rel_path: module.tree for module in modules}
+    hole = SkeletonHole(expression="return_list", prints="token")
+    statement = SimpleNamespace(line=_x_line(P58_PROXY, "# RETURN"), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=f"{rel}::TaskComplexModule.getTasksToBeProcessed_JEDI", runs=[], statements=[statement])],
+        key_froms=[],
+        entities=[],
+    )
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), trees)
+        heldfrom.hole_ways(fragment, reader, trees)
+    found: list = []
+
+    def walk(sources, put):
+        for one in sources:
+            if one.kind == "object" and one.name == "JediTaskSpec":
+                found.append((put, one))
+            for change in one.changes:
+                walk(change.value, change)
+
+    walk(hole.sources, None)
+    return found
+
+
+def test_a_stored_object_carries_its_own_changes_by_where_and_how_past_the_level_it_carries_their_values(tmp_path):
+    """P58 part 1: the task appended at PUT into an item of ``return_map`` that ``return_list`` holds is one put below
+    the level whose values carry their changes.  It carries every change of its own on its way all the same -- the
+    fill's stores in the callee (FILL), the check's ORIG and DN through the call handing it the object (CHECK), the
+    store after the copy (TEMPLATE) --, in order, by where and how only: no value read, each with a stop
+    ``uncarried``.  The put has no stop of its own.  A reader takes the last store of ``.userName`` -- DN, through
+    CHECK -- and reads what it stored where the change is a parameter's (its SetFrom)."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+    spec = "pandaserver/taskbuffer/JediTaskSpec.py"
+
+    def at(marker: str) -> str:
+        return f"{rel}:{_x_line(P58_PROXY, marker)}"
+
+    ((put, task),) = _p58_objects(tmp_path)
+    assert (put.at, put.value_stops) == (at("# PUT"), [])
+    assert (task.route, task.paths) == ([at("# READ")], ["[0]"])
+    assert [(one.at, one.kind, one.key, one.via, one.value) for one in task.changes] == [
+        (f"{spec}:{_x_line(P58_SPEC, 'self.userName = values[0]')}", "store", ".userName", [at("# FILL")], []),
+        (f"{spec}:{_x_line(P58_SPEC, 'self.prodSourceLabel = values[1]')}", "store", ".prodSourceLabel", [at("# FILL")], []),
+        (at("# ORIG"), "store", ".origUserName", [at("# CHECK")], []),
+        (at("# DN"), "store", ".userName", [at("# CHECK")], []),
+        (at("# TEMPLATE"), "store", ".jobParamsTemplate", [], []),
+    ]
+    assert [[(stop.kind, stop.name, stop.what) for stop in one.value_stops] for one in task.changes] == [
+        [("uncarried", "JediTaskSpec", one.at)] for one in task.changes
+    ]
+
+
+# P58 part 1: ddm.convert_list_dataset_replicas' shape (1150-1185) and DataCarousel._get_full_replicas_per_type's
+# (927-937) -- an element of a call's result stored into at keys, appended to a list made empty, then each its "rse"
+# taken as the key of a map returned, a caller putting those keys into a list.
+P58_DDM = """\
+class Key:
+    def __init__(self):
+        self.name = None
+
+
+class Rucio:
+    def convert(self, client, scope, dsn):
+        retMap = {}
+        items = []
+        itr = client.list_dataset_replicas_vp(scope, dsn)
+        for item in itr:
+            if item["vp"]:
+                if "length" not in item:
+                    item["length"] = 1  # LENGTH
+                if "site" in item and "rse" not in item:
+                    item["rse"] = item["site"]  # RSE
+                items.append(item)
+        for item in items:
+            rse = item["rse"]
+            retMap[rse] = [{"total": item["length"]}]
+        return retMap
+
+    def keyed(self):
+        out = {}
+        key = Key()
+        key.name = "x"  # NAMED
+        out[key] = 1
+        return out
+
+    def use(self, client, tmpLog):
+        tape = []
+        for rse in self.convert(client, "s", "d"):
+            tape.append(rse)  # TAPE
+        names = []
+        for key in self.keyed():
+            names.append(key)  # NAMES
+        ret = {"tape": tape, "names": names}
+        tmpLog.debug(f"{ret}")  # PRINT
+"""
+
+
+def test_a_key_put_into_a_container_carries_its_own_changes_by_identity(tmp_path):
+    """P58 part 1: ``rse = item["rse"]`` keys ``retMap``, *item* an element stored at the append with its own stores
+    (LENGTH, RSE).  A key put into a container is a stored value: it carries its own changes by where and how -- the
+    caller's ``rse``, put at TAPE, both stores, each with its key (the reader picks by the key, as it does a full
+    change's) and a stop ``uncarried``; a Key object its store (NAMED), read where the key is put, the same way."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandaserver/dataservice/ddm.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: P58_DDM})
+    trees = {module.rel_path: module.tree for module in modules}
+    hole = SkeletonHole(expression="ret", prints="token")
+    statement = SimpleNamespace(line=_x_line(P58_DDM, "# PRINT"), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=f"{rel}::Rucio.use", runs=[], statements=[statement])], key_froms=[], entities=[]
+    )
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), trees)
+        heldfrom.hole_ways(fragment, reader, trees)
+
+    def at(marker: str) -> str:
+        return f"{rel}:{_x_line(P58_DDM, marker)}"
+
+    (tape,) = [one for source in hole.sources for one in source.changes if one.at == at("# TAPE")]
+    ((rse,),) = [[one for one in tape.value if one.steps == ["[*]", "['rse']"]]]
+    assert rse.name == "client.list_dataset_replicas_vp"
+    assert [(one.at, one.kind, one.key, one.value, [(stop.kind, stop.what) for stop in one.value_stops]) for one in rse.changes] == [
+        (at("# LENGTH"), "store", "'length'", [], [("uncarried", at("# LENGTH"))]),
+        (at("# RSE"), "store", "'rse'", [], [("uncarried", at("# RSE"))]),
+    ]
+    assert tape.value_stops == []
+    (names,) = [one for source in hole.sources for one in source.changes if one.at == at("# NAMES")]
+    ((key,),) = [names.value]
+    assert (key.kind, key.name) == ("object", "Key")
+    assert [(one.at, one.kind, one.key, one.value, [(stop.kind, stop.what) for stop in one.value_stops]) for one in key.changes] == [
+        (at("# NAMED"), "store", ".name", [], [("uncarried", at("# NAMED"))])
+    ]
+
+
+# P58 part 1: event_picker.get_options_from_file's shape (140-186) and get_jedi_task_id's (188-205) -- a dict display
+# whose item a line appends to (173), another of its items stored filtered from its own elements (175-177), the dict
+# returned and handed on.  The elements carry the dict's append, an inner put a step past an element turns into a put
+# of its value; stored again, the element carries it by identity, and what the append put is not read.
+P58_PICKER = """\
+import re
+
+
+class EventPicker:
+    def get_options_from_file(self):
+        options = {
+            "runEvent": [],
+            "inputFileList": [],
+            "params": "",
+        }
+        for tmp_line in self.event_picking_file:
+            tmp_match = re.search("^([^=]+)=(.+)$", tmp_line)
+            if tmp_match is not None:
+                key, value = tmp_match.groups()
+                if key in options:
+                    if key == "runEvent":
+                        tmp_run_event = value.split(",")
+                        options[key].append(tmp_run_event)  # APPEND
+                    elif key == "inputFileList":
+                        options[key] = value.split(",")
+                        options[key] = [item for item in options[key] if item != ""]  # FILTER
+                    else:
+                        options[key] = value  # STORE
+        return options
+
+    def get_jedi_task_id(self, options):
+        self.params = options["params"]  # PARAMS
+        return self.params
+
+    def run(self):
+        options = self.get_options_from_file()
+        return self.get_jedi_task_id(options)
+"""
+
+
+def test_an_inner_put_a_stored_element_carries_by_identity_has_its_value_not_read(tmp_path):
+    """P58 part 1: the elements of ``options[key]`` FILTER stores carry the dict's APPEND -- an inner put, which a step
+    past an element turns into a put of its value with that value still to read.  Stored, each carries the APPEND by
+    where and how: its value is never read (none on any of them, the pin's 2,340 readings of event_picker 173 left
+    out), a stop ``uncarried`` on each."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import SkeletonHole
+
+    rel = "pandaserver/dataservice/event_picker.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {rel: P58_PICKER})
+    trees = {module.rel_path: module.tree for module in modules}
+    hole = SkeletonHole(expression="options", prints="token")
+    statement = SimpleNamespace(line=_x_line(P58_PICKER, "# PARAMS"), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=f"{rel}::EventPicker.get_jedi_task_id", runs=[], statements=[statement])],
+        key_froms=[],
+        entities=[],
+    )
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), trees)
+        heldfrom.hole_ways(fragment, reader, trees)
+        reader.queue(list(hole.sources))
+        reader.settle()
+    append = f"{rel}:{_x_line(P58_PICKER, '# APPEND')}"
+    carried: list = []
+
+    def walk(sources) -> None:
+        for source in sources:
+            for change in source.changes:
+                if change.at == append and [stop.kind for stop in change.value_stops] == ["uncarried"]:
+                    carried.append(change)
+                walk(change.value)
+
+    walk(hole.sources)
+    for one in reader.parameters.values():
+        walk(one.sources)
+    assert {one.kind for one in carried} == {"inner", "method"}
+    assert [one.value for one in carried] == [[] for _ in carried]
