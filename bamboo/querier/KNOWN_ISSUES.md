@@ -1548,6 +1548,19 @@ stood in its order each call drew anew (the draws), and no record holds it.  Whe
 keeps its words (the old kind, so a record of it renders as before).
 Measured (x81, the map's 0539df2): qx81b (tree-QX81B = tree-x81 + this and rr16's asks B, against qx81, 72 runs, rc 0):
 NT-ready-late's last END moves by that phrase alone (also run alone, v81o).
+*Changed (rr16's asks B, 2026-11-28, the harness's rr16 weighing of d10c402's asks, delegated design):* the record door
+(`RecordedLogs._held`) answers an ask of every machine from other asks' records only where they settle it on every
+machine, so one cut machine kept HT-pending-late's every-machine asks of panda-JediDBProxy.log whole, though the other
+machines' records settle them.  `_get` now asks such an ask, settled on every machine the records name but one, of
+that machine alone (`_unsettled_only`); its record lands beside the others, and `_held` answers the every-machine ask
+from them all (`_settled` reads every record of the log).  Where two or more machines are left, the ask stays one of
+every machine: an ask names one machine or every one, and an ask per machine would only add asks.  A machine holding no
+file of the log counts as settled (`_holds_none`, taken out of `_held`).
+Measured (x81): qx81b (against qx81, 72 runs, rc 0): HT-pending-late-53640847's 26 asks of panda-JediDBProxy.log and
+HT-scouting-late-53640847's 28 are asked of the one cut machine instead of every machine; no out.txt line moves.  The
+tree measured asked one machine each wherever machines were left, so NR-T-53640847-mergeRamCount's one ask became 9
+(9 of 10 machines left).  The committed rule keeps it one ask of every machine: run alone (tree-QX81B2, v81b),
+mergeRamCount's asks and out.txt are qx81's, and HT-pending-late's asks are qx81b's.  The other asks files are the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

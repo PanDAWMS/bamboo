@@ -94,7 +94,7 @@ import datetime
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from bamboo.codemap.models import RUN_KEY_TIME
@@ -435,6 +435,12 @@ def _settled(records: list[dict], machine: str, wanted: str, asked: list[str], l
     return True
 
 
+def _holds_none(records: list[dict], machine: str) -> bool:
+    """Whether *records* (one log's) say of *machine* only that it holds no file of the log (``no such log``)."""
+    said = [r["machines"][machine].get("status") for r in records if machine in r.get("machines", {})]
+    return bool(said) and all(x == "no such log" for x in said)
+
+
 def _needed(strings: list[str], asked: list[str]) -> list[str]:
     """The strings of a record that the strings *asked* of a narrower ask hold: the ones whose lines it reads."""
     return [s for s in strings if any(s in w for w in asked)]
@@ -563,12 +569,32 @@ class RecordedLogs:
         """The records of each of *asks*, or every one missing as :class:`Unrecorded`.  An ask with no record of its own
         is answered from other asks' (:meth:`_held`), and *notes* says which."""
         got = [(a, why, [record] if (record := self._records.get(a.key)) else self._held(a)) for a, why in asks]
-        missing = [(a, why) for a, why, records in got if records is None]
+        missing = [x for a, why, records in got if records is None for x in self._unsettled_only(a, why)]
         if missing:
             raise Unrecorded(missing)
         found = [records for _, _, records in got if records is not None]
         notes += [record["within"] for records in found for record in records if "within" in record]
         return found
+
+    def _unsettled_only(self, ask: Ask, why: str) -> list[tuple[Ask, str]]:
+        """*ask*, which no record answers (:meth:`_held`), as it is to be asked: an ask of every machine whose records
+        settle it (:func:`_settled`) on each machine they name but one is asked of that machine alone, as the asker
+        asked it otherwise -- its record lands beside the every-machine ones, and :meth:`_held` answers the ask from
+        them all (the harness's rr16 weighing: one cut machine kept HT-pending-late's ask of nine machines whole).  A
+        machine holding no file of the log is settled.  Where two or more are left, the ask stays one of every
+        machine: an ask names one machine or every one, and an ask per machine would only add asks (NR-T mergeRamCount:
+        9 of 10).  An ask of one machine is asked as it is."""
+        if ask.machine is not None:
+            return [(ask, why)]
+        want = ask.canonical()
+        lo, hi = _t(want["window"][0]), _t(want["window"][1])
+        log = self._alike.get(_alike(want), [])
+        machines = [m for m in sorted({m for r in log if r["ask"]["machine"] is None for m in r.get("machines", {})})
+                    if not _holds_none(log, m)]
+        open_ = [m for m in machines if not all(_settled(log, m, w, want["strings"], lo, hi) for w in want["strings"])]
+        if len(open_) != 1 or len(machines) < 2:
+            return [(ask, why)]
+        return [(replace(ask, machine=open_[0]), why)]
 
     def _held(self, ask: Ask) -> list[dict] | None:
         """*ask*'s answer from the records of other asks of its log (the module's doc), or None where they do not settle
@@ -589,13 +615,9 @@ class RecordedLogs:
         if want["machine"] is not None and every and not any(want["machine"] in r.get("machines", {}) for r in log):
             return [self._answer(every[0], want, {want["machine"]: {"status": "not listed"}})]
 
-        def holds_none(machine: str) -> bool:
-            said = [r["machines"][machine].get("status") for r in log if machine in r.get("machines", {})]
-            return bool(said) and all(x == "no such log" for x in said)
-
-        if not all(_settled(log, m, w, want["strings"], lo, hi) for m in machines if not holds_none(m) for w in want["strings"]):
+        if not all(_settled(log, m, w, want["strings"], lo, hi) for m in machines if not _holds_none(log, m) for w in want["strings"]):
             return None
-        none = {m: {"status": "no such log"} for m in machines if holds_none(m)}
+        none = {m: {"status": "no such log"} for m in machines if _holds_none(log, m)}
         out = []
         order = sorted(log, key=lambda r: (r.get("round") or 0, key_of(r["ask"])))
         for r in order:

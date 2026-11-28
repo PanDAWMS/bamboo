@@ -1730,6 +1730,43 @@ def test_the_record_door_answers_an_ask_from_the_record_of_a_wider_one(tmp_path)
     assert mine == [] and mine_notes == []
 
 
+def test_rr16_b_an_every_machine_ask_settled_but_on_some_machines_is_asked_of_those_alone(tmp_path):
+    """Fix B (the harness's rr16 weighing, HT-pending-late's empty-DN ask): an ask of every machine that the records
+    settle on every machine but one -- here a record of more strings whose file on M2 was cut at 08:30 -- is asked of
+    that machine alone; once its record lands, the every-machine ask is answered from them all.  Left on two machines
+    or more, it is asked of every machine as before; a machine holding no file of the log is settled."""
+    out = _ok(
+        _run(
+            tmp_path,
+            textwrap.dedent(_RECORDED)
+            + textwrap.dedent("""
+            W, AT = ("2026-09-28 08:21:12", "2026-09-28 08:41:13"), ("2026-09-28 08:25:00", "2026-09-28 08:40:00")
+            M3 = "aipanda095.cern.ch"
+            CUT = {**TODAY, "truncated": True, "searched": [["2026-09-28 06:40:00", "2026-09-28 08:30:00"]], "records": []}
+            NONE = {"service": "server", "status": "no such log", "error": None, "files": []}
+            wide = record(Ask("panda-x.log", ("U1", "U2"), W), {M1: answered({**TODAY, "records": []}), M2: answered(CUT),
+                                                               M3: NONE})
+            _, one_cut = ask_of([wide], "panda-x.log", "U1", AT)
+            m2 = record(Ask("panda-x.log", ("U1",), AT, M2), {M2: answered({**TODAY, "records": []})})
+            landed, after = ask_of([wide, m2], "panda-x.log", "U1", AT)
+            both = record(Ask("panda-x.log", ("U1", "U2"), W), {M1: answered(CUT), M2: answered(CUT)})
+            _, all_cut = ask_of([both], "panda-x.log", "U1", AT)
+            two = record(Ask("panda-x.log", ("U1", "U2"), W), {M1: answered(CUT), M2: answered(CUT),
+                                                              M3: answered({**TODAY, "records": []})})
+            _, two_cut = ask_of([two], "panda-x.log", "U1", AT)
+            print(json.dumps([one_cut, after, landed.notes if landed else None, all_cut, two_cut]))
+            """),
+        )
+    )
+    one_cut, after, notes, all_cut, two_cut = json.loads(out)
+    assert [[a["machine"], a["strings"], a["window"]] for a, _ in one_cut] == [
+        ["aipanda094.cern.ch", ["U1"], ["2026-09-28 08:25:00", "2026-09-28 08:40:00"]]], one_cut
+    assert after == [] and notes and any("aipanda094.cern.ch" in n for n in notes), (after, notes)
+    assert [a["machine"] for a, _ in all_cut] == [None], all_cut
+    # two machines left of three: one ask of every machine still, not one per machine
+    assert [a["machine"] for a, _ in two_cut] == [None], two_cut
+
+
 def test_the_record_door_answers_a_narrower_ask_from_a_wider_record_by_the_lines_holding_its_strings(tmp_path):
     out = _ok(
         _run(
