@@ -1450,6 +1450,19 @@ readers; against qx72, 72 runs, rc 0): two move.  MR-J destinationDBlock loses t
 rr15's round 6 alone: its P81b ask is answered (the turn's prints settle none of its guard names), as tree-QX72 gives
 on the same records (v148t, a single run).  qp148c (tree-QX72P148C: + `terms`, `_cut_at`, `_guard_ends` and the
 object and literal readers; against qp148b, 72 runs, rc 0): none moves.
+*Changed (P87's rest, 2026-11-28, the investigator's u38 NR-J-7425287514-VO 3, walk w24, delegated design):* where
+several row saves stood, the END said "which one this run took is not read" even where the map's routes decide it:
+insertNewJob's in-place INSERT at 3200 stood beside its stored 3202 (run by bulk_insert_new_jobs:3732) because the
+server API's way (job_api.py:742 -> TaskBuffer.py:455) runs 3200.  H2 now notes the call whose run recorded the row
+where a shown arm's run is one of that call's runs at the row (`Possible.recorded`, as P34 reads it), and
+`_row_saves_said` rules out a save whose statement the map rules out on every way into its function through that
+call (`_out_through`: the read sites' CallReading chains through it, each in the KeyFrom's `out_on`, every route
+placed).  NR-J VO's run came in through JobGenerator.py:845 (bulk_job_insert=True): 3200 is out on [TB 455, JG 845]
+(shut at 455) and [JCM 3697, TB 510, JG 845] (no_late_bulk_exec False), so 3202's stored statement wrote the row.
+A function with no read site whose calls the map read, or a run whose recording call H2 did not read, is said as
+before.
+Measured (x72, the map's f16d2b3): qp87 (tree-QX72P87, against qp148c, 72 runs, rc 0): NR-J-7425287514-VO alone
+moves, its END as above; no ask changes.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

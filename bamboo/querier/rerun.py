@@ -2956,25 +2956,54 @@ def _status_before(states: list[dict], state: dict | None) -> dict | None:
 
 
 def _store_unread(subject: str, owner: str, line: int, fn: Any, via: Any,
-                  history: tuple[set[tuple[str, int]], str, str, str] | None = None) -> T.Said | str:
+                  history: tuple[set[tuple[str, int]], str, str, str] | None = None, entered: str | None = None) -> T.Said | str:
     """What an attribute's END at *owner*:*line* leaves unread of its value reaching the row (KNOWN_ISSUES.md K41), by
     the map's branch of the arm: an attribute arm's row is written by a later statement or call, which is not read; an
     SQL arm (``REWRITE_NOT_ATTRIBUTE``) read on its caller's run (*via*) whose own function *fn* catches its statement's
     exception may have failed with the call returning.  Nothing for an SQL arm on its own run, whose path is read with
     the statement's raise apart (``printed``'s E6), nor where the map has no branch of the arm.  *history*: the pass's
-    history row's writers (:meth:`Rerun._row_writers`), which the saves are narrowed by."""
+    history row's writers (:meth:`Rerun._row_writers`), which the saves are narrowed by; *entered*, the call the run
+    came in through (``file:line``), where H2 read it (P87's rest)."""
     branch = next(iter(_branches_at(subject, owner, line)), None)
     if branch is None:
         return ""
     if not any(o.why == REWRITE_NOT_ATTRIBUTE for o in branch.rewrites_open or []):
-        return _row_saves_said(subject, owner, line, history) or T.Said("row-written-later-not-read")
+        return _row_saves_said(subject, owner, line, history, entered) or T.Said("row-written-later-not-read")
     if via is None:
         return ""
     handler = H.leave(fn.node, f"call at {line}")[2]
     return T.Said("failure-caught-not-read", {"fn": fn.shown, "line": handler.lineno}) if handler is not None else ""
 
 
-def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tuple[str, int]], str, str, str] | None = None) -> T.Said | None:
+def _chains_through(fragment: Any, owner: str, entered: str) -> list[tuple[str, ...]]:
+    """P87's rest: the routes into *owner* (its read sites' CallReading chains, each ``file:line`` from the call into
+    it outwards) that pass the call *entered*, each once; [] where the function has no read site the map read calls of."""
+    out: list[tuple[str, ...]] = []
+    for rs in getattr(fragment, "read_sites", None) or []:
+        if _bare(str(getattr(rs, "owner", "") or "")) != _bare(owner):
+            continue
+        for cr in getattr(rs, "call_readings", None) or []:
+            chain = tuple(str(x) for x in getattr(cr, "chain", None) or ())
+            if entered in chain:
+                out.append(chain)
+    return list(dict.fromkeys(out))
+
+
+def _out_through(fragment: Any, owner: str, statement: int, entered: str) -> bool:
+    """P87's rest: whether the map rules *owner*'s *statement* out on every way into *owner* through the call *entered*
+    (``file:line``): each such route (:func:`_chains_through`) is in its KeyFrom's ``out_on`` -- a route shut before the
+    function (``ruled_out_on``) is there too -- and every route is placed (``routes_open`` False).  False where no
+    route passes the call, or the map has no KeyFrom of the statement."""
+    chains = _chains_through(fragment, owner, entered)
+    kf = next((kf for kf in _kfs_of(key_froms(), owner) if getattr(kf, "statement", None) == statement), None)
+    if not chains or kf is None or getattr(kf, "routes_open", True) is not False:
+        return False
+    out_on = {tuple(str(x) for x in r) for r in getattr(kf, "out_on", None) or []}
+    return all(c in out_on for c in chains)
+
+
+def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tuple[str, int]], str, str, str] | None = None,
+                    entered: str | None = None) -> T.Said | None:
     """P57 (the map's RWP-1, ``bamboo.codemap.saves.row_saves``): the writes that save an attribute arm's column on its
     row, said in place of K41's "not read" -- one of the arm's own function (``insertNewJob``'s 3082 -> its INSERT at
     3200 into jobsDefined4) or of a caller or callee holding the object (``extractCommon``'s 127 -> ``runImpl``'s
@@ -3010,6 +3039,19 @@ def _row_saves_said(subject: str, owner: str, line: int, history: tuple[set[tupl
         elif at := getattr(save, "ruled_out_at", ""):
             out_of.setdefault((save.owner, save.statement), []).append(f"its way shut at {Path(at.rpartition(':')[0]).name}:{at.rpartition(':')[2]}")
     standing = [save for save in found if not getattr(save, "ruled_out", False) and not getattr(save, "ruled_out_at", "")]
+    # P87's rest (walk w24): where H2 read the call the run came in through (*entered*: runImpl's storeJobs at
+    # JobGenerator.py:845, which hands bulk_job_insert=True), a statement the map rules out on every way into its
+    # function through that call (KeyFrom.out_on, every route placed) is not this run's: insertNewJob's in-place 3200,
+    # out on [TB 455, JG 845] (shut at 455) and on [JCM 3697, TB 510, JG 845] (no_late_bulk_exec False)
+    passed: set[tuple[str, int]] = set()
+    if entered:
+        for o, statement in dict.fromkeys((save.owner, save.statement) for save in standing):
+            if _out_through(fragment, o, statement, entered):
+                passed.add((o, statement))
+                out_of.setdefault((o, statement), []).append(
+                    f"its write ruled out on every way through {Path(entered.rpartition(':')[0]).name}:"
+                    f"{entered.rpartition(':')[2]}, the call the run came in by")
+        standing = [save for save in standing if (save.owner, save.statement) not in passed]
     ruled_out = [f"{shown(o)}:{statement} ({'; '.join(dict.fromkeys(whys))})" for (o, statement), whys in out_of.items()
                  if not any((save.owner, save.statement) == (o, statement) for save in standing)]
     found = standing
@@ -6815,8 +6857,11 @@ class Rerun:
                 said = T.Said("written-last-by-if-it-ran" if unshown else "written-last-by", {
                     "subject": q.subject, "observed": q.observed, "fn": site_fn.shown, "line": chosen.line, "via": via})
                 # what it leaves unread of the value reaching the row (KNOWN_ISSUES.md K41)
+                entered = (vars(self).get("_entered_by", {}).get((question.log.name, question.first))
+                           if question is not None and getattr(question, "records", None) else None)
                 store = _store_unread(q.subject, chosen.candidate.owner, chosen.line, site_fn, w.via,
-                                      self._row_writers(q.subject, w.row) if w.row and not _f3(w.row) else None)
+                                      self._row_writers(q.subject, w.row) if w.row and not _f3(w.row) else None,
+                                      entered=entered)
                 # P58: a count the map reads per a loop's elements, over the rows file's linked rows
                 counted = _counted_over_linked(q.subject, chosen.candidate.owner, chosen.line, str(q.observed), self.data)
                 # P71: the other positives writing the clock that H2 chose this one over, as premises
@@ -8890,6 +8935,19 @@ class Rerun:
                 v.reasons.append(f"not searched whole: {', '.join(f for f in v.candidate.log_files if f in holes)}")
             out += self._possibles(v, state, env, on)
         out += self._rewritten(subject, maybe, out)
+        # P87's rest: the call whose run recorded the row, where a shown arm's run is one of that call's runs at the row
+        # (runImpl's storeJobs at JobGenerator.py:845 for insertNewJob's run), for the END's saves (_row_saves_said):
+        # the run came in through that call
+        for shown_p in out:
+            run = shown_p.branch.question if shown_p.wrote and shown_p.branch is not None else None
+            if run is None or not run.records:
+                continue
+            mine = {(r.stamp, r.text) for r in run.records}
+            for p in maybe:
+                for rec, inner in p.recorded:
+                    if any(x.log.name == run.log.name and mine & {(r.stamp, r.text) for r in x.records} for x in inner):
+                        vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = (
+                            f"{_bare(rec.caller).partition('::')[0]}:{rec.call}")
         for p in out:
             self.say(f"  {'wrote' if p.wrote else 'may have written'}: {p.arm}" + (f" ({'; '.join(p.premises)})" if p.premises else ""))
         # P136b: a late question's mover where H2 chose none and left one arm (K38's, which the walk goes on with): the

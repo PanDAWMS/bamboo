@@ -30559,3 +30559,42 @@ def test_p148_the_readers_off_the_way_makers_take_the_rule(tmp_path):
     assert got["made"] == [["stop", "made-of-its-end"]], got
     assert got["literal"] == ["NULL", None, None], got
     assert got["ties"] == [["t"], ["t"], None], got
+
+
+def test_p87_a_save_ruled_out_on_every_way_through_the_call_the_run_came_in_by(tmp_path):
+    """P87's rest (walk w24, NR-J-7425287514-VO 3): where H2 read the call the END's run came in through
+    (JobGenerator.py:845, whose storeJobs hands bulk_job_insert=True), a save whose statement the map rules out on every
+    way into its function through that call (KeyFrom.out_on, every route placed) is not this run's: insertNewJob's
+    in-place 3200 is out there, its stored 3202 stands; through job_api.py:742 3200 stands."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import mapdump, rerun
+
+        JG, API = "pandajedi/jediorder/JobGenerator.py:845", "pandaserver/api/v1/job_api.py:742"
+        TB455, TB510 = "pandaserver/taskbuffer/TaskBuffer.py:455", "pandaserver/taskbuffer/TaskBuffer.py:510"
+        J3697 = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:3697"
+        OWNER = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::insertNewJob"
+        chains = [[TB455, JG], [TB455, API], [J3697, TB510, JG], [J3697, TB510, API]]
+        site = N(owner=OWNER, name="panda:" + OWNER + "@3184", call_readings=[N(chain=c) for c in chains])
+        kf = lambda st, out, open_=False: N(owner=OWNER, statement=st, term="", writes={"JobSpec.VO": [3088]},
+                                           routes=4, out_on=out, routes_open=open_)
+        k3200 = kf(3200, [[TB455, JG], [J3697, TB510, JG], [J3697, TB510, API]])
+        k3202 = kf(3202, [[TB455, JG], [TB455, API]])
+        frag = N(read_sites=[site], key_froms=[k3200, k3202])
+        mapdump._FRAGMENT[:] = [frag]
+        got = {"3200 jg": rerun._out_through(frag, OWNER, 3200, JG), "3202 jg": rerun._out_through(frag, OWNER, 3202, JG),
+               "3200 api": rerun._out_through(frag, OWNER, 3200, API),
+               "no site": rerun._out_through(N(read_sites=[], key_froms=[k3200]), OWNER, 3200, JG),
+               "chains": [list(c) for c in rerun._chains_through(frag, OWNER, JG)]}
+        mapdump._FRAGMENT[:] = [N(read_sites=[site], key_froms=[kf(3200, k3200.out_on, open_=True)])]
+        got["open"] = rerun._out_through(mapdump._FRAGMENT[0], OWNER, 3200, JG)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["3200 jg"] is True and got["3202 jg"] is False and got["3200 api"] is False, got
+    assert got["no site"] is False and got["open"] is False, got
+    assert got["chains"] == [[
+        "pandaserver/taskbuffer/TaskBuffer.py:455", "pandajedi/jediorder/JobGenerator.py:845"], [
+        "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:3697", "pandaserver/taskbuffer/TaskBuffer.py:510",
+        "pandajedi/jediorder/JobGenerator.py:845"]], got
