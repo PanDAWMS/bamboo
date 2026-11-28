@@ -6184,8 +6184,16 @@ def guard_froms(
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()
-    # And of each constant a guard's way ends at, the tests its assignment runs under: which way of each it needs.
-    _at_conditions(found.values(), trees)
+    # And of each constant a guard's way ends at, the tests its assignment runs under: which way of each it needs --
+    # and so of a ParameterFrom's and a FieldFrom's, where a guard's way goes on past its end (E1, F1').
+    _at_conditions(
+        [
+            *((guard, guard.sources) for guard in found.values()),
+            *((one, one.sources) for one in reader.parameters.values()),
+            *((one, [source for binding in one.bindings for source in binding.sources]) for one in reader.fields.values()),
+        ],
+        trees,
+    )
     return (
         sorted(found.values(), key=lambda one: (one.owner, one.test_line, one.name)),
         sorted(
@@ -6198,14 +6206,15 @@ def guard_froms(
     )
 
 
-def _at_conditions(guards: Iterable[GuardFrom], trees: dict[str, ast.AST]) -> None:
-    """Fill :attr:`GuardFrom.at_conditions` of *guards*: for each place a constant of its sources is set, and each
-    place a put is made on a container made empty one of its sources ends at, the tests the statement holding it runs
-    under (:func:`pathcond.arm_condition`), read once per place."""
+def _at_conditions(records: Iterable[tuple[Any, list[HeldSource]]], trees: dict[str, ast.AST]) -> None:
+    """Fill the *at_conditions* of each record of *records* -- a :class:`GuardFrom`, :class:`ParameterFrom` or
+    :class:`FieldFrom`, with its sources --: for each place a constant of them is set, and each place a put is made on
+    a container made empty one of them ends at, the tests the statement holding it runs under
+    (:func:`pathcond.arm_condition`), read once per place."""
     read: dict[str, Optional[list[str]]] = {}
     lines: dict[str, dict[int, ast.stmt]] = {}
-    for guard in guards:
-        for source in guard.sources:
+    for record, sources in records:
+        for source in sources:
             if source.kind == KEY_CONSTANT:
                 places = list(source.at)
             elif source.made_empty:
@@ -6216,7 +6225,7 @@ def _at_conditions(guards: Iterable[GuardFrom], trees: dict[str, ast.AST]) -> No
             for at in places:
                 conditions = _conditions_at(at, trees, read, lines)
                 if conditions is not None:
-                    guard.at_conditions[at] = conditions
+                    record.at_conditions[at] = conditions
 
 
 def _conditions_at(

@@ -9150,6 +9150,15 @@ class ParameterFrom(BaseModel):
             "``doGenerate`` at 771."
         ),
     )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set and each place a "
+            "put is made on a container made empty one ends at -> the tests the statement there runs under.  "
+            "``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` (``setOldModTime = True``) -> the tests "
+            "at 940 and 943 it runs under -- a guard reading the parameter learns which way of the caller handed it."
+        ),
+    )
 
 
 #: What a :class:`WriteFrom` reads of its arm: the object the arm writes a field of, or the value a passthrough arm
@@ -9248,6 +9257,16 @@ class FieldFrom(BaseModel):
             "place -- an item stored, a dict method, handed on; a read sets nothing); "
             "``method``: the classes define it as a method or property; ``outside``: the places a field of its name "
             "is stored on another object than a method's ``self``."
+        ),
+    )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set "
+            "and each place a put is made on a container made empty one ends at -> the tests the statement there runs "
+            "under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
+            "``GlobalShares.py:31`` (``leaves.append(self)``) -> ``not self.children`` -- a share is a leaf of the "
+            "list only where it has no children.  Not of *changes*: a put on the field itself is no source's."
         ),
     )
 

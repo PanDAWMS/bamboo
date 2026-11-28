@@ -3921,3 +3921,174 @@ def test_a_store_into_a_tuple_target_holds_its_element_s_value_and_column(tmp_pa
         for one in change.value
     }
     assert stored == {(f"{DN_TCM}:{_line(DN_TCM, 'DN', DN)}", "rows", _line(DN_TCM, "DN_READ", DN), "users.dn")}
+
+
+#: AC (E1 (1), P134): pin s JobGenerator 938-955 handing setOldModTime to JediTaskBuffer.updateTask_JEDI 197-208,
+#: which hands it on to TaskComplexModule.updateTask_JEDI, whose 1440 tests it before the arm at 1441.
+AC_TCM = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+AC_GENERATOR = "pandajedi/jediorder/JobGenerator.py"
+AC_SET_OLD = {
+    AC_TCM: """\
+        import datetime
+
+
+        class TaskComplexModule:
+            def updateTask_JEDI(self, taskSpec, criteria, oldStatus=None, updateDEFT=True, insertUnknown=None, setFrozenTime=True, setOldModTime=False):
+                try:
+                    # set attributes
+                    timeNow = naive_utcnow()
+                    taskSpec.resetChangedAttr("jediTaskID")
+                    if setOldModTime:  # T1
+                        taskSpec.modificationTime = timeNow - datetime.timedelta(hours=1)  # R1
+                    else:
+                        taskSpec.modificationTime = timeNow
+                except Exception:
+                    return False, None
+        """,
+    "pandaserver/taskbuffer/OraDBProxy.py": """\
+        from pandaserver.taskbuffer.db_proxy_mods.task_complex_module import TaskComplexModule
+
+        class DBProxy(TaskComplexModule):
+            pass
+        """,
+    BUFFER: """\
+        from pandaserver.taskbuffer.OraDBProxy import DBProxy
+
+        class JediTaskBuffer:
+            def __init__(self):
+                self.proxy = DBProxy()
+
+            def updateTask_JEDI(self, taskSpec, criteria, oldStatus=None, updateDEFT=False, insertUnknown=None, setFrozenTime=True, setOldModTime=False):
+                return self.proxy.updateTask_JEDI(taskSpec, criteria, oldStatus, updateDEFT, insertUnknown, setFrozenTime, setOldModTime)
+        """,
+    AC_GENERATOR: """\
+        from pandajedi.jedicore.JediTaskBuffer import JediTaskBuffer
+
+        class JobGeneratorThread:
+            def __init__(self, taskBufferIF: JediTaskBuffer):
+                self.taskBufferIF = taskBufferIF
+
+            def runImpl(self, taskSpec, inputList, idxInputList, noFrozenTime):
+                # unset lockedBy when all inputs are done for a task
+                setOldModTime = False  # S0
+                if idxInputList + 1 == len(inputList):
+                    taskSpec.lockedBy = None
+                    taskSpec.lockedTime = None
+                    if taskSpec.status in ["running", "scouting"]:
+                        setOldModTime = True  # S1
+                else:
+                    taskSpec.lockedBy = self.pid
+                    taskSpec.lockedTime = naive_utcnow()
+                # update task
+                retDB = self.taskBufferIF.updateTask_JEDI(
+                    taskSpec,
+                    {"jediTaskID": taskSpec.jediTaskID},
+                    oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"],
+                    setOldModTime=setOldModTime,
+                    setFrozenTime=not noFrozenTime,
+                )
+        """,
+}
+
+
+def test_a_parameter_s_constant_says_the_tests_its_assignment_runs_under(tmp_path: Path) -> None:
+    """AC (E1 (1)): updateTask_JEDI's ``if setOldModTime:`` reads a parameter, whose JobGenerator constants are set at
+    939 under no test and at 944 under 940's and 943's: the ParameterFrom says them as a guard says its own
+    constants' (GuardFrom.at_conditions), so a reader of the guard learns which way of the caller handed True."""
+    fragment = _build(tmp_path, AC_SET_OLD, (("updateTask_JEDI", "R1"),), base=AC_TCM)
+    (record,) = [
+        one
+        for one in fragment.parameter_froms
+        if one.owner == f"{BUFFER}::updateTask_JEDI" and one.parameter == "setOldModTime"
+    ]
+    said = {at: conditions for at, conditions in record.at_conditions.items() if at.startswith(AC_GENERATOR)}
+    assert said == {
+        f"{AC_GENERATOR}:{_line(AC_GENERATOR, 'S0', AC_SET_OLD)}": [],
+        f"{AC_GENERATOR}:{_line(AC_GENERATOR, 'S1', AC_SET_OLD)}": [
+            "idxInputList + 1 == len(inputList)",
+            "taskSpec.status in ['running', 'scouting']",
+        ],
+    }
+
+
+#: AC (F1', P138): pin s GlobalShares.Node.get_leaves 23-38 and EntityModule's leave_shares -- bound at 68 and, from
+#: tree.get_leaves(), at 262 -- read by get_share_for_task's loop 794-795 into compare_share_task's tests.
+AC_SHARES = "pandaserver/taskbuffer/GlobalShares.py"
+AC_ENTITY = "pandaserver/taskbuffer/db_proxy_mods/entity_module.py"
+AC_LEAVES = {
+    AC_SHARES: """\
+        class Node(object):
+            def __init__(self) -> None:
+                self.children: list["Share"] = []
+
+            def add_child(self, node: "Share") -> None:
+                self.children.append(node)
+
+            def get_leaves(self, leaves: list["Share"] | None = None) -> list["Share"]:
+                if leaves is None:
+                    leaves = []
+                # If the node has no leaves, return the node in a list
+                if not self.children:
+                    # nothing instantiates Node and Share is its only subclass, so this states the
+                    # invariant the tree and its consumers already depend on rather than widening them
+                    assert isinstance(self, Share)
+                    leaves.append(self)  # P1
+                    return leaves
+
+                # Recursively get to the bottom
+                for child in self.children:
+                    child.get_leaves(leaves)
+
+                return leaves
+
+
+        class Share(Node):
+            def __init__(self, name, value, prodsourcelabel):
+                Node.__init__(self)
+                self.name = name
+                self.value = value
+                self.prodsourcelabel = prodsourcelabel
+        """,
+    AC_ENTITY: """\
+        from pandaserver.taskbuffer import GlobalShares
+
+
+        class EntityModule:
+            def __init__(self, log_stream):
+                self.tree = None
+                self.leave_shares = None  # B0
+
+            def reload_shares(self):
+                tree = GlobalShares.Share("root", 100, None)
+                # get the leave shares (the ones not having more children)
+                leave_shares = tree.get_leaves()
+                self.leave_shares = leave_shares  # B1
+
+            def get_share_for_task(self, task):
+                self.reload_shares()
+                selected_share_name = "Undefined"
+                for share in self.leave_shares:
+                    if self.compare_share_task(share, task):
+                        selected_share_name = share.name
+                        break
+                return selected_share_name
+
+            def compare_share_task(self, share: GlobalShares.Share, task) -> bool:
+                if share.prodsourcelabel is not None and task.prodSourceLabel is not None:  # T1
+                    self.matched = share.name  # R1
+                return True
+        """,
+}
+
+
+def test_a_field_s_container_says_the_tests_its_puts_run_under(tmp_path: Path) -> None:
+    """AC (F1'): compare_share_task's guard reads its parameter, handed an element of ``self.leave_shares``, which
+    262 binds to the list get_leaves made empty and appended to at 31 under ``if not self.children:``: the FieldFrom
+    says that test at the put, as a guard says a container's -- a leaf is a share with no children.  The constant
+    ``None`` of 68 runs under no test."""
+    fragment = _build(tmp_path, AC_LEAVES, (("compare_share_task", "R1"),), base=AC_ENTITY)
+    (record,) = [one for one in fragment.field_froms if one.owner == f"{AC_ENTITY}::EntityModule" and one.field == "leave_shares"]
+    assert record.at_conditions == {
+        f"{AC_SHARES}:{_line(AC_SHARES, 'P1', AC_LEAVES)}": ["not self.children"],
+        f"{AC_ENTITY}:{_line(AC_ENTITY, 'B0', AC_LEAVES)}": [],
+    }
