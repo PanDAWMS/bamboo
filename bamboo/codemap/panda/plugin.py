@@ -64,6 +64,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     promotion,
+    readback,
     rowgates,
     runnable,
     runs,
@@ -1172,6 +1173,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # value skips.
             off = offrow.attach(fragment, self._modules, self._calls)
             logger.info("PandaCodeMapPlugin: %d branch(es) write their object to no row", off)
+            # And the SQL arms writing back the column their row held when the pass read it: locked with nothing
+            # between, another arm a reader of the row's value skips.
+            backs = readback.attach(fragment, self._modules, self._calls, values, record)
+            logger.info("PandaCodeMapPlugin: %d branch(es) write back what their row held", backs)
             # And whether each other arm can leave a value other than the row's on a row made before it: what a
             # reader comparing a row's value with an arm's counts.
             made = aftermade.attach(fragment, self._modules, self._calls, record)

@@ -1422,6 +1422,43 @@ class Accumulation(BaseModel):
     )
 
 
+class ReadBack(BaseModel):
+    """What shows an SQL arm writes back the value its row's column held when the pass read it -- see
+    :attr:`Branch.read_back` (:mod:`bamboo.codemap.panda.readback`).
+
+    ``_check_task_with_unprocessed_inputs`` binds ``original_task_spec.status`` at 2306 for its ``UPDATE JEDI_Tasks
+    SET ...,status=:status,... WHERE jediTaskID=:jediTaskID``; the task is the one ``_read_task_with_unprocessed_inputs``
+    packed from its select of that row at 2115 or 2119, handed on by ``getTasksToBeProcessed_JEDI`` (3340, 3360).
+    """
+
+    reads: list[str] = Field(
+        description="Each read statement whose rows every way of the arm's value ends at, as ``file::function@line``, sorted."
+    )
+    column: str = Field(description="The column those ways end at, which the arm writes: ``jedi_tasks.status``.")
+    keys: list[str] = Field(
+        description=(
+            "How each read's row is the arm's: what fills both keys, and where -- ``jediTaskID at <file>:3340 and "
+            "<file>:3360``, the caller's name handed to both functions at those calls (or one function's expression at "
+            "the read and the arm), bound again on no way between.  Sorted."
+        )
+    )
+    locked: bool = Field(
+        description=(
+            "Whether every text of each read that may run on the arm's pass locks the row (``FOR UPDATE``): a text "
+            "lacking it runs only where a ``bool`` parameter tied as the key is rules the arm out (``is_dry_run``)."
+        )
+    )
+    between: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What may run on the pass between the read and the arm and change the row or end the lock, as ``file:line "
+            "what`` (``commit``, ``rollback``, ``write`` of the column, ``call`` reaching the database), sorted: in "
+            "the read's function after it, in the caller between the two calls, in the arm's function before it.  "
+            "Empty: nothing does."
+        ),
+    )
+
+
 class Branch(BaseModel):
     """One possible outcome of a junction and the condition that selects it.
 
@@ -1841,6 +1878,15 @@ class Branch(BaseModel):
             "read."
         ),
     )
+    read_back: Optional[ReadBack] = Field(
+        default=None,
+        description=(
+            "Where the arm is an SQL bind whose value is the column it writes, of the row the same pass read and the "
+            "write names (:class:`ReadBack`).  Locked, with nothing between, the arm leaves the column as the row held "
+            "it, and a reader of a value the row holds skips it (:func:`writes_its_value`); else it may write a value "
+            "another session wrote between, back over it.  ``None`` where not shown."
+        ),
+    )
     after_made: Optional[AfterMade] = Field(
         default=None,
         description=(
@@ -1865,8 +1911,10 @@ class Branch(BaseModel):
 def writes_its_value(branch: Branch) -> bool:
     """Whether the arm may leave its value in its column where the row held another: neither is its object written to
     no row (:attr:`Branch.off_row`), nor does every write it reaches take the row only where the column holds its
-    value already (:attr:`Branch.unchanged`).  What a reader of a value the row holds reads an arm by."""
-    return branch.off_row is None and branch.unchanged is None
+    value already (:attr:`Branch.unchanged`), nor does it write back what its row held, locked from the read with
+    nothing between (:attr:`Branch.read_back`).  What a reader of a value the row holds reads an arm by."""
+    back = branch.read_back
+    return branch.off_row is None and branch.unchanged is None and not (back is not None and back.locked and not back.between)
 
 
 #: A hole in a frame -- see :attr:`Branch.value_frames`.
