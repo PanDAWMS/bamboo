@@ -1386,6 +1386,14 @@ TEMPLATES: dict[str, str] = {
     "turn-head-moving": "    the moving pass of {func}, its turn at {turn} on {machine}: ",
     "turn-list": ("{head}its pass began at {start}, its list's time (printed at {prints:join=, } before its select at "
                   "{site}, the map's timed_by){in}; the turn came {delta} after it{since} ({part})"),
+    "moved-by-its-list-before-the-stay": (
+        "the move at {moved} is the turn at {turn} of {func}'s pass on {machine} from {began}, whose list it read "
+        "before the stay (printed at {prints:join=, } before its select at {site}, in the {status} stay from "
+        "{listed_since}); {where} surely false for the row from the stay's start {since} to the move ({false}), so no "
+        "pass of it reading its list in the stay took the row: the stay lasted from the row's write that began it to "
+        "that turn, no time a rule reads (P144); premises: {premises:join=; }"),
+    "its-passes-one-at-a-time": "{func}'s passes on {machine} run one at a time, so its pass from its list's time is "
+                                "the moving one",
     "turn-list-in": ", the row {status} since {since}, which the select takes",
     "turn-list-refused": ", the row {status} then, which the select does not take: the turn is not that pass's",
     "turn-list-since": "; the row was written since, before its move: {rows:join=, }",

@@ -9873,7 +9873,7 @@ def test_h2_reads_an_arm_whose_logs_never_name_the_key_on_the_run_that_recorded_
                 # {"unlisted": [runs]} (the host not listed: asked of every machine)
                 r.lines, r.unanswered, asked[:] = [], [], []
 
-                def log(name, key, window, machine=None, owners=None, strings=(), whole=False):
+                def log(name, key, window, machine=None, owners=None, strings=(), whole=False, lines=False):
                     got = held.get((name, strings))
                     if got is None:
                         raise rerun.Unrecorded([(N(key=(name, strings, window)), "")])
@@ -29350,8 +29350,9 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
         r.logs = N(names=lambda names: list(names))
         kept, asked = [], []
         answer = {"a": ({}, [("ask", "why")])}
-        r._logs_at = lambda key, names, asking, owners: (asked.append([key, names, list(asking.window),
-                                                                         list(asking.strings)]), answer["a"])[1]
+        # P142: the print's own lines asked (lines=True), no run made whole
+        r._logs_at = lambda key, names, asking, owners, lines=False: (asked.append([
+            key, names, list(asking.window), list(asking.strings), lines]), answer["a"])[1]
         r._keep_unanswered = lambda missed: kept.append(len(missed))
         said = lambda got: None if got is None else [got[0], T.text(got[1])]
         rec = lambda stamp, ids: N(stamp=stamp, cap={"jedi_task_ids": ids, "gshare": "x"})
@@ -29363,6 +29364,10 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
         got["listed"] = said(r._element_listed(arm(), "JobSpec.gshare"))
         answer["a"] = ({"panda-JediDBProxy.log": N(holes=[], runs=[run(rec("2026-11-14 20:00:00,100", "[536512345]"))])}, [])
         got["inside another"] = said(r._element_listed(arm(), "JobSpec.gshare"))
+        # P142: the record holds its file's day -- a line listing the value outside the life is not of it
+        answer["a"] = ({"panda-JediDBProxy.log": N(holes=[], runs=[run(rec("2026-11-14 13:40:00,100", "[53651234]"),
+                                                                       rec("2026-11-15 10:00:00,100", "[53651234]"))])}, [])
+        got["outside the life"] = said(r._element_listed(arm(), "JobSpec.gshare"))
         answer["a"] = ({"panda-JediDBProxy.log": N(holes=["m1"], runs=[])}, [])
         got["not whole"] = said(r._element_listed(arm(), "JobSpec.gshare"))
         got["a message name"] = said(r._element_listed(arm("message"), "JobSpec.gshare"))
@@ -29378,7 +29383,8 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
     assert got["asked"] == [None, plain + "its logs asked from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 by the text "
                                           "before the list (1 ask(s) kept for a records round) (P40b)"], got
     assert got["asks"] == [["Start reassigning", ["panda-JediDBProxy.log"], ["2026-11-14 13:49:42", "2026-11-15 09:56:10"],
-                            ["Start reassigning"]]] and got["kept"] == [1], got
+                            ["Start reassigning"], True]] and got["kept"] == [1], got
+    assert got["outside the life"] == got["inside another"], got
     assert got["listed"] == [False, every + "2 line(s) of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed the "
                                             "row's, from 2026-11-14 20:00:00,100 to 2026-11-14 22:00:00,200; which of "
                                             "them wrote the row is not read (P40b)"], got
@@ -30303,3 +30309,165 @@ def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_no
         "    the turn at 2026-11-15 03:25:25,272 on m1 lies in the run the mover was chosen by (2026-11-15 03:25:25,166 "
         "to 03:25:25,404, panda-TaskRefiner.log), and Spec.setOnHold, the mover, reaches checkParent (the map's "
         "calls): it is that run's call of checkParent, not read as a turn of react's loop (P137)"], got
+
+
+def test_p140_p144_the_moving_pass_s_turn_is_its_key_s_record_and_a_list_read_before_the_stay_ends_the_late_question(
+        tmp_path):
+    """P140 (the investigator's u37 W29): the moving pass's turn for the row is the run's first record holding the key,
+    where its mark holds none -- said as the turn, and the time from the list to it; the list is still read up to the
+    run's first record.  P144 (W28): where that pass read its list before the stay, in a stay its select takes, and the
+    mover's statements were surely false for the row all the stay, to the move, the late question ends there (L5), its
+    callers not read; not where the list came in the stay, the statements were not false to the move, the mover is
+    another, or no moving pass was read."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        r = object.__new__(RR.Rerun)
+        row = {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.930739", "status": "registered",
+               "host": "m8.example"}
+        r.data = {"statuslog": {"states": [
+            {"time": "2026-11-15 02:42:10", "time_extended": "2026-11-15 02:42:10.581683", "status": "pending",
+             "host": "m5.example"},
+            {"time": "2026-11-15 03:03:28", "time_extended": "2026-11-15 03:03:28.945610", "status": "registered",
+             "host": "m7.example"},
+            {"time": "2026-11-15 03:06:37", "time_extended": "2026-11-15 03:06:37.916054", "status": "pending",
+             "host": "m7.example"},
+            row]}}
+        site = N(name="s4695", owner="p/t.py::react", timed_by=[N(line=4663, where="before")],
+                 anchor=N(line_start=4695), restricts=["JediTaskSpec.status=pending"], refuses=[])
+        kf = N(owner="p/t.py::react", writes={"JediTaskSpec.status": [4728]},
+               sources=[N(kind="rows", name="s4695", via=None)])
+        RR.mapdump.fragment = lambda: N(read_sites=[site], key_froms=[kf])
+        RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        RR.owners_of = lambda ids: {}
+        r._route_refuses = lambda s, q: [] if q.observed == "pending" else ["status"]
+        r._row_mark_heads = lambda owner, lines: (("react < vo=atlas >",), {})
+        r.args = N(key="5")
+        r.mode = "outside"
+        said, asked = [], []
+        r.say = said.append
+        r._keep_unanswered = lambda missed: None
+
+        def log(name, key, window, machine=None, owners=None, strings=()):
+            asked.append(list(window))
+            return "log"
+        r.logs = N(log=log)
+        RR.runs_for = lambda log, bare: ["run"]
+        RR.of_mover = lambda run, bare: True
+        RR.R.function = lambda *a, **k: None
+        RR.passes_of = lambda fn, run, mode: ([N(first="2026-11-15 03:03:17,372")], "")
+        records = [N(stamp="2026-11-15 03:03:17,372", machine="m8.example"),
+                   N(stamp="2026-11-15 03:06:37,930", machine="m8.example"),
+                   N(stamp="2026-11-15 03:06:38,397", machine="m8.example")]
+        chosen = N(candidate=N(owner="p/t.py::react", rel="p/t.py", func="react", lines=[4728]))
+        run = N(records=records, found_by=[records[1]], log=N(name="panda-JediDBProxy.log"))
+        j = N(chosen=chosen, runs={"p/t.py::react": run}, turns=[])
+        moving = r._moving_turn(j, row)
+        got = {"turn": [moving.at, moving.turn]}
+        r._turn_lists(j, "JediTaskSpec.status", row)
+        got["said"] = list(said)
+        got["asked"] = list(asked)
+        got["listed"] = {k: str(v) for k, v in r._moving_list.items()}
+        # a mark holding the key: its first record is the turn, as before
+        run.found_by = [records[0]]
+        got["marked"] = r._moving_turn(j, row).turn
+
+        # P144
+        since = datetime.datetime(2026, 11, 15, 3, 6, 37, 916054)
+        moved = datetime.datetime(2026, 11, 15, 3, 6, 37, 930739)
+        q = N(mover="p/t.py::react", since=since, moved=moved)
+        took = [N(line=4695)]
+        false = {"spans": [(since, moved)]}
+        r._false_stretches = lambda sts, q: (list(false["spans"]), [("modificationTime<:timeLimit", list(false["spans"]))],
+                                             {"JediTaskSpec.modificationTime": ["t.py:9"], "other": []})
+        listed = r._listed_before(took, q)
+        got["listed_before"] = [type(listed).__name__, listed.words, listed.assumed]
+        ends = []
+        r.start = lambda hop, title: ends.append(hop)
+        r.end = lambda what: ends.append(T.text(what))
+        r._held_premises = lambda assumed, printed, until: [f"{c} not written by {', '.join(a)}" for c, a in assumed.items()]
+        r.listed_before(listed)
+        got["end"] = ends
+        false["spans"] = [(since, moved - datetime.timedelta(milliseconds=5))]
+        got["not to the move"] = r._listed_before(took, q)
+        false["spans"] = [(since, moved)]
+        got["another mover"] = r._listed_before(took, N(mover="p/t.py::other", since=since, moved=moved))
+        got["listed in the stay"] = r._listed_before(
+            took, N(mover="p/t.py::react", since=datetime.datetime(2026, 11, 15, 3, 0), moved=moved))
+        del r.__dict__["_moving_list"]
+        got["no moving pass"] = r._listed_before(took, q)
+        print(json.dumps(got, default=str))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["turn"] == ["2026-11-15 03:03:17,372", "2026-11-15 03:06:37,930"], got
+    assert got["said"] == [
+        "    the moving pass of react, its turn at 2026-11-15 03:06:37,930 on m8: its pass began at 2026-11-15 "
+        "03:03:17,372, its list's time (printed at 4663 before its select at 4695, the map's timed_by), the row pending "
+        "since 2026-11-15 02:42:10, which the select takes; the turn came 0:03:20.558000 after it; the row was written "
+        "since, before its move: registered at 2026-11-15 03:03:28.945 on m7, pending at 2026-11-15 03:06:37.916 on m7 "
+        "(P136)"], got
+    assert got["asked"] == [["2026-11-15 02:42:10", "2026-11-15 03:03:17"]], got
+    assert got["listed"]["began"] == "2026-11-15 03:03:17.372000" and got["listed"]["status"] == "pending", got
+    assert got["marked"] == "", got
+    assert got["listed_before"] == ["ListedBefore", ["modificationTime<:timeLimit"],
+                                    {"JediTaskSpec.modificationTime": ["t.py:9"]}], got
+    assert got["end"] == ["L5", (
+        "the move at 2026-11-15 03:06:37.930739 is the turn at 2026-11-15 03:06:37,930 of react's pass on m8 from "
+        "2026-11-15 03:03:17,372, whose list it read before the stay (printed at 4663 before its select at 4695, in the "
+        "pending stay from 2026-11-15 02:42:10); react@4695 surely false for the row from the stay's start "
+        "2026-11-15 03:06:37.916054 to the move (modificationTime<:timeLimit), so no pass of it reading its list in the "
+        "stay took the row: the stay lasted from the row's write that began it to that turn, no time a rule reads "
+        "(P144); premises: JediTaskSpec.modificationTime not written by t.py:9; react's passes on m8 run one at a time, "
+        "so its pass from its list's time is the moving one")], got
+    assert got["not to the move"] is None and got["another mover"] is None, got
+    assert got["listed in the stay"] is None and got["no moving pass"] is None, got
+
+
+def test_p38_body_the_life_by_the_writers_marks_is_asked_in_place_of_the_rows_seconds(tmp_path):
+    """P38's body (the investigator's u31 / u37 NR-T-53640847-mergeRamCount 2, its question 4): where the statuslog
+    rows' asks are not in the records, every arm is on history rows and marks its runs by the object's key, and the
+    subject has no history, the life by the marks is asked in their place, said so; not where one arm is not so, nor
+    where the subject has a history.  Q2's own reading (no row shows a pass) takes the arms that are so, as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        r = object.__new__(RR.Rerun)
+        said = []
+        r.say = said.append
+        r._made_at = lambda cls: "2026-11-13 16:04:55"
+        r._read_at = lambda subject: "2026-11-15 09:47:17"
+        RR.mapdump.fragment = lambda: N()
+        history = {"h": None}
+        RR.PT.history = lambda subject: history["h"]
+        arms = [N(owner="p/t.py::setScoutJobData_JEDI", line=1217, placed=True),
+                N(owner="p/t.py::other_JEDI", line=9, placed=True)]
+        RR.AT.arms = lambda fragment, subject, readings: list(arms)
+        RR.AT.readings_of = lambda readings, kept: [a.line for a in kept]
+        marks = {1217: ("setScoutJobData_JEDI < jediTaskID=5",), 9: ("other_JEDI < jediTaskID=5",)}
+        RR.key_marks = lambda owner, line, cls, key: marks.get(line, ())
+        life = r._placed_life("JediTaskSpec.mergeRamCount", "5", [], in_place=True)
+        got = {"life": [life[0], list(life[1].window), list(life[1].strings), life[2]], "said": list(said)}
+        marks.pop(9)
+        got["one not marked"] = r._placed_life("JediTaskSpec.mergeRamCount", "5", [], in_place=True)
+        said.clear()
+        q2 = r._placed_life("JediTaskSpec.mergeRamCount", "5", [])
+        got["q2"] = [q2[2], said[-1].split(", on history rows")[0]]
+        history["h"] = "a history"
+        got["history"] = r._placed_life("JediTaskSpec.mergeRamCount", "5", [], in_place=True)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["life"] == [{"status": None, "time": "2026-11-15 09:47:17", "f3": "span"},
+                           ["2026-11-13 16:04:55", "2026-11-15 09:47:17"],
+                           ["other_JEDI < jediTaskID=5", "setScoutJobData_JEDI < jediTaskID=5"], [1217, 9]], got
+    assert got["said"] == [
+        "P38: the statuslog rows' asks are not in the records; setScoutJobData_JEDI:1217, other_JEDI:9, on history rows "
+        "and marking their runs by the object's key, asked over " + got["said"][0].split(" asked over ", 1)[1]], got
+    assert got["said"][0].endswith("by their marks in their place (P38)"), got
+    assert got["one not marked"] is None and got["history"] is None, got
+    assert got["q2"] == [[1217], "Q2: no row shows a pass of the writers; setScoutJobData_JEDI:1217"], got

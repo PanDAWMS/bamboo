@@ -3536,6 +3536,20 @@ class Turned:
 
 
 @dataclass
+class ListedBefore:
+    """P144 (the investigator's u37 W28, walk in its question 3 (b)): the mover's pass that moved the row, placed by H2
+    (P136's moving pass), read its list before the stay began, and the mover's statements that took the row were surely
+    false for it all the stay, to the move: no pass of it reading its list in the stay took the row, and the move is
+    that pass's turn.  *listed*: what :meth:`Rerun._turn_lists` read of the moving pass (``_moving_list``)."""
+
+    q: Missed
+    took: list
+    listed: dict[str, Any]
+    assumed: dict[str, list[str]]
+    words: list[str]
+
+
+@dataclass
 class CallerPasses:
     """Which way each pass of one caller of the mover went on the row (U2): through its call into the mover, or not."""
 
@@ -6501,7 +6515,7 @@ class Rerun:
             Reproduce: self.reproduce, Field: self.field,
             Stuck: self.stuck, Passes: self.passes, Callers: self.callers, CallerPasses: self.caller, ArmCaller: self.arm_caller,
             Turns: self.turns,
-            OtherRows: self.other_rows, Turned: self.turned,
+            OtherRows: self.other_rows, Turned: self.turned, ListedBefore: self.listed_before,
             Blocked: self.blocked, Input: self.input, Rows: self.rows,
             Late: self.late, Missed: self.missed, Ordered: self.ordered,
         }
@@ -7955,13 +7969,25 @@ class Rerun:
             # writers that can write it, for the candidates' marks alone, each whole (KNOWN_ISSUES.md K13); the rows
             # are then read newest first, and the first whose pass a writer is shown to write in ends the scan.  A
             # birth's row (no asking) asks nothing
-            unanswered = []
-            for _, tried, own in tries:
+            pieces: list[tuple[bool, list]] = []  # (a statuslog row's, its asks no record answers), in the tries' order
+            for tried_state, tried, own in tries:
                 if tried is None:
                     continue
                 mine = cands if own is None else self._h2_candidates(subject, own)
                 logs = names if own is None else self._writer_logs(subject, own, mine)
-                unanswered += self._ask(key, logs, tried, owners_of([c.owner for c in mine]), whole=True)[1]
+                pieces.append((not _f3(tried_state),
+                               self._ask(key, logs, tried, owners_of([c.owner for c in mine]), whole=True)[1]))
+            unanswered = [x for _, missed in pieces for x in missed]
+            if (any(is_row and missed for is_row, missed in pieces) and state is None
+                    and (life := self._placed_life(subject, key, readings, in_place=True))):
+                # P38's body: the life by the writers' marks in place of the rows' seconds (F3's tries asked as they are)
+                mine = self._h2_candidates(subject, life[2])
+                of_life = self._ask(key, list(dict.fromkeys(f for c in mine for f in c.log_files)), life[1],
+                                    owners_of([c.owner for c in mine]), whole=True)[1]
+                unanswered = [x for is_row, missed in pieces if not is_row for x in missed] + of_life
+                if not of_life:
+                    # answered: the life is read run by run in the rows' place, a birth's row and F3's tries kept
+                    tries = [t for t in tries if t[1] is None or _f3(t[0])] + [life]
             self._stop_unanswered(unanswered)
             return self._scan(subject, attr, value, key, readings, tries)
         state, asking, own = cast("tuple[dict | None, W.Asking, list | None]", tries[0])
@@ -8171,29 +8197,41 @@ class Rerun:
                                                   "more": T.Said("more-runs", {"n": len(runs) - 3}) if len(runs) > 3 else ""}),
                        NOT_READ)
 
-    def _placed_life(self, subject: str, key: str, readings: list) -> tuple[dict, W.Asking, list] | None:
+    def _placed_life(self, subject: str, key: str, readings: list,
+                     in_place: bool = False) -> tuple[dict, W.Asking, list] | None:
         """Q2 (P38): where no statuslog row shows a pass of a writer of an attribute no history records, F3's life for
         the writers that are on history rows (``attr_time.arms``' placed) and mark their runs by the object's key
         (:func:`key_marks`): a pass of theirs may have written between the rows, writing none -- setScoutJobData_JEDI's
         1217 (mergeWalltime) in prepareTasksToBeFinished_JEDI's sqlEA 'reset in running' pass, which writes no status
         (NR-T-53639338-mergeWalltime).  Read run by run as F3's life is (:meth:`_runs_as_rows`), each run judged as a
         row is, where the printed bind map tells the value it wrote (``_printed_write``).  None where no writer is so,
-        the subject has a history, or the life's ends are not known (said)."""
+        the subject has a history, or the life's ends are not known (said).
+
+        P38's body (the investigator's u31 / u37 NR-T-53640847-mergeRamCount 2, its question 4): *in_place*, asked in
+        place of the statuslog rows' asks no record answers, where every arm is so -- the life by the marks holds every
+        pass of theirs, the rows' seconds and the passes writing no status alike, and its record answers the rows' asks
+        too (one log by the marks, not 163 seconds on the rows' hosts).  None there where any arm is not so."""
         if PT.history(subject) is not None:
             return None
         fragment = mapdump.fragment()
         cls = subject.partition(".")[0]
         # an arm on a history row holds its pairs, which hash not: kept as pairs, not as keys
-        marks = [(a, m) for a in AT.arms(fragment, subject, readings) if a.placed and (m := key_marks(a.owner, a.line, cls, key))]
-        if not marks:
+        arms = AT.arms(fragment, subject, readings)
+        marks = [(a, m) for a in arms if a.placed and (m := key_marks(a.owner, a.line, cls, key))]
+        # in place of the rows' asks: every arm on the rows -- one on no history row is read by its own try
+        if not marks or (in_place and len(marks) < len([a for a in arms if a.placed])):
             return None
         names = ", ".join(f"{a.owner.split('::')[-1]}:{a.line}" for a, _ in marks)
         life = W.lifetime(self._made_at(cls), self._read_at(subject), tuple(sorted({s for _, m in marks for s in m})))
         if life.window is None:
             self.say(f"Q2: {names} not asked over the object's life: {T.text(life.why)}")
             return None
-        self.say(f"Q2: no row shows a pass of the writers; {names}, on history rows and marking their runs by the "
-                 f"object's key, asked over {T.text(life.why)} (P38)")
+        if in_place:
+            self.say(f"P38: the statuslog rows' asks are not in the records; {names}, on history rows and marking their "
+                     f"runs by the object's key, asked over {T.text(life.why)} by their marks in their place (P38)")
+        else:
+            self.say(f"Q2: no row shows a pass of the writers; {names}, on history rows and marking their runs by the "
+                     f"object's key, asked over {T.text(life.why)} (P38)")
         return {"status": None, "time": life.window[1], "f3": "span"}, life, AT.readings_of(readings, [a for a, _ in marks])
 
     def _outside_life(self, ran: datetime.datetime, subject: str) -> str:
@@ -8767,15 +8805,18 @@ class Rerun:
         return {f"{cls}.{attr}": str(v["value"]) for attr, v in row.items()
                 if isinstance(v, dict) and isinstance(v.get("value"), (str, int)) and v.get("value") != ""}
 
-    def _logs_at(self, key: str, names: list[str], asking: W.Asking, owners: Owners | None) -> tuple[dict[str, Log], list]:
+    def _logs_at(self, key: str, names: list[str], asking: W.Asking, owners: Owners | None,
+                 lines: bool = False) -> tuple[dict[str, Log], list]:
         """``(logs, unanswered)``: *names* asked over *asking*, each whole, as :meth:`_ask` does, as the logs (what a
-        listing says the machine holds no file of is in ``Log.without``)."""
+        listing says the machine holds no file of is in ``Log.without``).  *lines*: the asked strings' own lines alone,
+        no run made whole by its mark (P107's form), for an asker reading those lines only."""
         window = self.window(asking)
         out: dict[str, Log] = {}
         unanswered: list = []
         for name in self.logs.names(names):
             try:
-                out[name] = self.logs.log(name, key, window, machine=asking.machine, owners=owners, strings=asking.strings, whole=True)
+                out[name] = self.logs.log(name, key, window, machine=asking.machine, owners=owners, strings=asking.strings,
+                                          whole=not lines, lines=lines)
             except Unrecorded as e:
                 unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
         return out, unanswered
@@ -9017,6 +9058,15 @@ class Rerun:
         states = self.data["statuslog"]["states"]
         on_rows = [a for a in found if id(a) not in off_rows]
         rows = AT.row_writers(on_rows, states, AT.recorded_values(fragment))
+        # a row after the value was read (by more than SLACK) is not where it was written: a read-on's value read at the
+        # copy's birth (P83 (b1)) -- NR-J gshare's task, its rows to 11-18, the job's copy made at 11-14 13:49:42
+        if (read := self._read_at(subject)) and rows:
+            late = W.when(read) + W.SLACK
+            kept_rows = [(s, arms) for s, arms in rows if W.when(str(s.get("time_extended") or s.get("time"))) <= late]
+            if len(kept_rows) < len(rows):
+                self.say(f"  {len(rows) - len(kept_rows)} statuslog row(s) after the value was read at {read}: not where "
+                         f"it was written, not asked (P142)")
+                rows = kept_rows
         if pinned:
             # P94: a pass of an arm writing its clock wrote the value only when it ran at the value less the offset: its
             # statuslog rows at other times (by more than SLACK) are not where it wrote it, and are not asked for it;
@@ -9238,7 +9288,7 @@ class Rerun:
         for t, rest in groups:
             at = W.when(t.at)
             bare = t.func.rpartition(".")[2]
-            turn = t.at[:23] + (f" (and {', '.join(x.at[11:23] for x in rest)} in that second)" if rest else "")
+            turn = (t.turn or t.at)[:23] + (f" (and {', '.join(x.at[11:23] for x in rest)} in that second)" if rest else "")
             head = T.Said("turn-head-moving" if t is moving else "turn-head-if",
                           {"func": bare, "turn": turn, "machine": t.machine.split(".")[0] or t.log})
             part = "P136" if t is moving else "P82"
@@ -9316,11 +9366,18 @@ class Rerun:
                            for s, when in zip(states, times, strict=True)
                            if t is moving and began < when and (moved is None or when < moved)]
                 self.say(T.text(T.Said("turn-list", {
-                    **where, "start": first[:23], "delta": str(at - began),
+                    **where, "start": first[:23], "delta": str(W.when(t.turn or t.at) - began),
                     "since": T.Said("turn-list-since", {"rows": written}) if written else "",
                     "in": T.Said("turn-list-in", {"status": stay[1], "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}"})
                     if stay is not None and not refused(site, stay[0], stay[1]) else
                     T.Said("turn-list-refused", {"status": stay[1] if stay else "?"})})))
+                if (moving is not None and t is moving and moved is not None and stay is not None
+                        and not refused(site, stay[0], stay[1])):
+                    # P144: what the late question reads of the moving pass (:meth:`_listed_before`)
+                    self.__dict__["_moving_list"] = {
+                        "owner": t.owner, "moved": moved, "began": began, "start": first[:23], "machine": where["machine"],
+                        "prints": prints, "site": site.anchor.line_start, "status": stay[1],
+                        "since": f"{stay[0]:%Y-%m-%d %H:%M:%S}", "turn": (t.turn or t.at)[:23]}
 
     def _turn_in_chosen(self, j: Any, t: Any, at: datetime.datetime) -> tuple[str, dict[str, Any]] | None:
         """P137 (the investigator's u35: NT-registered-late 50, HT-scouting-late 67-68): a turn whose record lies in the
@@ -9359,7 +9416,12 @@ class Rerun:
         """P136: the pass that moved the row, as a turn -- the run H2 chose the mover by (``Judgement.runs`` of the
         chosen candidate), its first record on its machine in its log, or the moving row's time where that record
         comes after it (the log clock read as the database's within the windows' slack); None where H2 chose none or
-        its run holds no record.  *left* (P136b): the one arm H2 left, where it chose none."""
+        its run holds no record.  *left* (P136b): the one arm H2 left, where it chose none.
+
+        P140 (the investigator's u37 W29): its turn for the row is the run's first record holding the key, where the
+        run's mark holds none -- reactivatePendingTasks_JEDI's 4735 ``action=reactivate`` at 03:06:37.93, the move, 3
+        min 20 s after its 4663 'start' at 03:03:17,372, which was said as the turn ("the turn came 0:00:00 after
+        it"); ``TurnSeen.turn``, cut to the moving row's time as *at* is."""
         chosen = getattr(j, "chosen", None) or left
         if chosen is None:
             return None
@@ -9368,10 +9430,17 @@ class Rerun:
         records = list(getattr(run, "records", None) or [])
         if run is None or not records:
             return None
-        at = str(records[0].stamp)
-        if row and W.when(at) > (moved := _when(row.get("time_extended") or row["time"])):
-            at = f"{moved:%Y-%m-%d %H:%M:%S},{moved.microsecond // 1000:03d}"
-        return TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, records[0].machine or "", at)
+        moved = _when(row.get("time_extended") or row["time"]) if row else None
+
+        def cut(stamp: str) -> str:
+            if moved is not None and W.when(stamp) > moved:
+                return f"{moved:%Y-%m-%d %H:%M:%S},{moved.microsecond // 1000:03d}"
+            return stamp
+        at = cut(str(records[0].stamp))
+        keyed_by = list(getattr(run, "found_by", None) or [])
+        turn = cut(str(keyed_by[0].stamp)) if keyed_by and keyed_by[0] is not records[0] else ""
+        return TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, records[0].machine or "", at,
+                        turn=turn if turn != at else "")
 
     def _in_chosen_run(self, j: Any, t: Any) -> bool:
         """P136: *t* is a turn of the chosen mover's own function inside the run H2 chose it by, on its machine (its
@@ -9401,7 +9470,14 @@ class Rerun:
         out; ``(False, said)``: some did, said with their times (which of them wrote the row is not read here); ``(None,
         said)``: asked and kept for a records round, or not searched whole.  A run listing the value need not write the
         row (a locked task skipped at 488, a share not a leaf, a job's status outside the statement's).  The value is
-        not said.  None where the branch has no such print, the row no value, or the print no text before the list."""
+        not said.  None where the branch has no such print, the row no value, or the print no text before the list.
+
+        P142 (the investigator's u37 W27, walk in its question 2 (c)): the print's own lines are asked, no run made
+        whole by its mark (``lines``, P107's form) -- the list on the line decides, and the runs' other records add only
+        lines listing a part of it ('skip locked tasks', 'set tasks ... to gshare=').  Asked whole, the first answer (the
+        line on every machine over the life) kept 13 asks of reassignShare's runs' records on NR-J gshare's task hop
+        and 11 on the job's own life.  A record holds its file's day, so a line outside the life is passed over (to the
+        second): the task's hop ends at the job's birth, and its 11-15 00:24:25 line is the job's life's."""
         cls = subject.partition(".")[0]
         names = [n for n in getattr(getattr(a, "branch", None), "must_names", None) or []
                  if n.row == MUST_ROW_WRITTEN and getattr(n, "part", "") == self.MUST_ELEMENT
@@ -9433,18 +9509,22 @@ class Rerun:
         except (LookupError, ValueError, SyntaxError):
             return None
         facts = {"line": n.line, "column": str(n.column), "start": life.window[0], "end": life.window[1]}
-        logs, unanswered = self._logs_at(texts[0], names_, life, owners_of([a.owner]))
+        logs, unanswered = self._logs_at(texts[0], names_, life, owners_of([a.owner]), lines=True)
         if unanswered:
             self._keep_unanswered(unanswered)
             return None, T.Said("element-listed-asked", {**facts, "n": len(unanswered)})
         token = re.compile(rf"(?<![0-9]){re.escape(value)}(?![0-9])")
         listing: list = []
+        lo, hi = str(life.window[0])[:19], str(life.window[1])[:19]
         for log in logs.values():
             for run in runs_for(log, value):
                 if not of_mover(run, a.owner):
                     continue
                 rows = {r.line: r for r in fn.rows}
                 for i, _, _ in R.seen(fn, run, self.mode).hits.get(n.line, ()):
+                    # the record holds its file's day: a line outside the life is not of it (to the second)
+                    if not lo <= str(run.records[i].stamp)[:19] <= hi:
+                        continue
                     got = rows[n.line].capture(run.records[i]) if n.line in rows else {}
                     if token.search(str(got.get(n.expression, ""))):
                         listing.append(str(run.records[i].stamp))
@@ -17810,6 +17890,19 @@ class Rerun:
         each's every build (a ``conditions`` entry's) false then (:meth:`_false_spans`), its amounts filled (P29) --,
         the arms that may write the columns compared, named as having not, and the trees false all the stretch, by
         their entries; None where there is no such stretch."""
+        spans, trees, assumed = self._false_stretches(sts, q)
+        before = [s for s in _union(spans) if s[1] < q.moved]
+        if not before:
+            return None, {}, []
+        span = before[-1]
+        # the terms that were false all the stretch, to say it by
+        words = [entry for entry, found in trees if any(a <= span[0] and span[1] <= b for a, b in found)]
+        return span, {col: arms for col, arms in assumed.items() if arms}, words
+
+    def _false_stretches(self, sts: list, q: Missed) -> tuple[list, list[tuple[str, list]], dict[str, list[str]]]:
+        """``(spans, trees, assumed)``: where in [since, moved] every one of *sts* was surely false for the row, each
+        build's tree with its false spans, and the arms named as having not written the columns compared -- L4's
+        reading (:meth:`_turn_of`) and P144's (:meth:`_listed_before`)."""
         self._assuming = {}
         trees: list[tuple[str, list]] = []
         try:
@@ -17822,13 +17915,43 @@ class Rerun:
                 spans = _intersect(spans, _union([span for _, found in mine for span in found]))
         finally:
             assumed, self._assuming = self._assuming or {}, None
-        before = [s for s in _union(spans) if s[1] < q.moved]
-        if not before:
-            return None, {}, []
-        span = before[-1]
-        # the terms that were false all the stretch, to say it by
-        words = [entry for entry, found in trees if any(a <= span[0] and span[1] <= b for a, b in found)]
-        return span, {col: arms for col, arms in assumed.items() if arms}, words
+        return spans, trees, assumed
+
+    def _listed_before(self, took: list, q: Missed) -> ListedBefore | None:
+        """P144 (the investigator's u37 W28, walk in its question 3 (b)): where H2 placed the pass that moved the row
+        (P136's moving pass, ``_moving_list``: its list's time and the stay it read the list in, the select taking the
+        row there) and that pass read its list before the stay began, and every one of *took* was surely false for the
+        row from the stay's start to the move (:meth:`_false_stretches`, the whole stay): no pass of the mover that read
+        its list in the stay took the row, so the move is the moving pass's turn and what its callers handed it is not
+        read (K55 is not needed).  HT-pending-late-p136: reactivatePendingTasks_JEDI's pass on 088 read its list at
+        03:03:17,372 in the pending stay from 02:42:10; @4695's modificationTime<:timeLimit surely false for the row from
+        03:06:37.916 to the move at .930 (modificationTime written at .913).  None where any of it is not so."""
+        listed = getattr(self, "_moving_list", None)
+        if not listed or not took or listed.get("owner") != q.mover:
+            return None
+        if abs(listed["moved"] - q.moved) > W.SLACK or not listed["began"] < q.since:
+            return None
+        spans, trees, assumed = self._false_stretches(took, q)
+        if not any(a <= q.since and q.moved <= b for a, b in _union(spans)):
+            return None
+        words = [entry for entry, found in trees if any(a <= q.since and q.moved <= b for a, b in found)]
+        return ListedBefore(q, took, listed, {col: arms for col, arms in assumed.items() if arms}, words)
+
+    def listed_before(self, t: ListedBefore) -> None:
+        """P144's END (:meth:`_listed_before`): the move is the moving pass's turn, its list read before the stay; the
+        stay lasted from the row's write that began it to that turn, its statements surely false for the row all of
+        it.  Premises: the held columns' (:meth:`_held_premises`), and that the mover's passes on the machine run one
+        at a time (P82's, which placed the pass's list)."""
+        self.start("L5", "the moving pass's list, read before the stay")
+        q, listed = t.q, t.listed
+        bare = q.mover.split("::", 1)[1].rpartition(".")[2]
+        premises = [*map(T.text, self._held_premises(t.assumed, {}, f"{q.moved}")),
+                    T.text(T.Said("its-passes-one-at-a-time", {"func": bare, "machine": listed["machine"]}))]
+        self.end(T.Said("moved-by-its-list-before-the-stay", {
+            "func": bare, "where": ", ".join(f"{bare}@{st.line}" for st in t.took), "machine": listed["machine"],
+            "began": listed["start"], "prints": listed["prints"], "site": listed["site"], "status": listed["status"],
+            "listed_since": listed["since"], "since": f"{q.since}", "moved": f"{q.moved}", "turn": listed["turn"],
+            "false": ", ".join(t.words) or "its terms, by turns", "premises": premises}))
 
     def _turn(self, st, q: Missed, at: datetime.datetime | None = None) -> tuple[
             datetime.datetime | None, dict[str, list[str]], dict[str, tuple[datetime.datetime, T.Said]]]:
@@ -20597,7 +20720,7 @@ class Rerun:
         return Passes(q.mover, self._runs_of(found, q.mover, asking), list(arms.values()), self.args.key, asking,
                       since=since, before=before, unsure=unsure, subject=q.subject, entries=_entries_of(q.writers, q.mover))
 
-    def _why_late(self, q: Missed, ordered: list) -> Callers | OtherRows | Turned | None:
+    def _why_late(self, q: Missed, ordered: list) -> Callers | OtherRows | Turned | ListedBefore | None:
         """Judgement 1: why the mover that moved the value on did it only then, where a statement of its own took the
         row.  One that returns the first rows of an order goes on to L3 (lost on order); one that took the row in no
         such order goes to its callers' passes before the move (U1: what it took the row by is what they handed it,
@@ -20636,6 +20759,11 @@ class Rerun:
         if entries and self.logs.needs_window:
             arms = list(arms_of(q.writers, q.mover, q.subject, q.observed).values())
             then = Callers(q.mover, arms, q.subject, self.args.key, (since, before), "statement", entries, before=before)
+        # P144: the moving pass H2 placed read its list before the stay, and its statements were false for the row all
+        # the stay: the move is that pass's turn, and its callers' passes are not needed (W28)
+        if self.logs.needs_window and (listed := self._listed_before(took, q)) is not None:
+            self.say(f"{said}: the moving pass's list, read before the stay, is read first")
+            return listed
         # L4: when its statements turned for the row answers first, where they were surely false for it before the move
         span, assumed, false = self._turn_of(took, q) if self.logs.needs_window else (None, {}, [])
         if span is not None:

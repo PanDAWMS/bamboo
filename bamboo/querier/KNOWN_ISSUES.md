@@ -1394,6 +1394,35 @@ with no line goes.  The held columns are the task's params alone (`heldcol.HELD`
 is not read.  On NR-T mergeRamCount: 217 goes, H2 reads setScoutJobData_JEDI:1217 alone, 344 -> 163 asks.
 Measured (x65, the map's 10b479f): q38ii (tree-QP38IIA, against qr136, 72 runs, rc 0): NR-T mergeRamCount alone
 moves (its 217 line, 344 -> 163 asks), as its single run said; no other case says a P38 (ii) line.
+*Changed (P140, P142, P144, P38's body, 2026-11-28, the investigator's u37 W29, W27, W28 and question 4; delegated
+design):* four readings the hand does without, or does another way.
+P140: the moving pass's turn was said as its run's first record -- reactivatePendingTasks_JEDI's 4663 'start' at
+03:03:17,372, "the turn came 0:00:00 after it".  Its turn for the row is the run's first record holding the key, where
+its mark holds none: 4735 at 03:06:37,930, 3 min 20 s after its list (`TurnSeen.turn`).  The list is still read up to
+the run's first record.
+P142: P40b asked reassignShare's 441 over the life with the runs made whole, and the first answer (the line on every
+machine) kept 13 asks of the runs' records on NR-J gshare's task hop and 11 on the job's life.  The line's list decides,
+so its own lines are asked (P107's form), cut to the life by the second, as a record holds its file's day.  On the
+task's hop no line in the life lists the task, so reassignShare goes; on the job's life one does (11-15 00:24:25), said
+with its time.  The statuslog rows written more than SLACK after the value was read (`_read_at`) are not asked: not
+where it was written (78 of the 629 on the task's hop).  Not read: that this line prints another value ('Express
+Analysis') and that the job was finished by then.  The map's must names tie the print's list to the row's key, not its
+value hole to the value written, and no stage needs that now (held, need 0).
+P144: where H2 placed the moving pass (P136), its list read before the stay in a stay its select takes, and the
+mover's statements were surely false for the row all the stay to the move (L4's reading, `_false_stretches`), the late
+question ends there (L5, `ListedBefore`), and its callers are not read: K55 is not needed.  HT-pending-late-p136 ends
+on reactivate's pass from 03:03:17,372, @4695's `modificationTime<:timeLimit` false from .916 to the move at .930,
+resting on K38's one arm, where U2 had stopped on pre_action asked by the key alone.
+P38's body: where the statuslog rows' asks are not in the records, every arm is on history rows marking its runs by the
+object's key, and the subject has no history, the life is asked by the marks in the rows' place
+(`_placed_life(in_place=True)`).  When that is answered, the life is read run by run in the rows' place.  NR-T
+mergeRamCount: 163 asks -> 1 (panda-JediDBProxy.log, every machine, the life, by setScoutJobData_JEDI's mark).
+Measured (x65, the map's 10b479f): qu37 (tree-QU37A, against q38ii, 72 runs, rc 0): two cases move, as their single
+runs said -- NR-J gshare's job life says reassignShare's one line in it, 11 -> 0 asks, the same K37 stop; NR-T
+mergeRamCount asks the life by setScoutJobData_JEDI's mark, 163 -> 1.  P140 and P144 move none of the 72:
+HT-pending-late-p136 (P136's hop case on rr13's rows, a single run) ends on L5.  Off the 72, NR-J gshare's task hop
+on the harness's getshares rows loses reassignShare, then asks extractCommon:501's TaskRefiner log on 551 statuslog
+rows by the bare key (P145: the walk w30 narrows them by the refine turn's list and writes; it waits on the map).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

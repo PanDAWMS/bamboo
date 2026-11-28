@@ -531,7 +531,9 @@ def _cut(run: Run, cuts: list[int]) -> list[Run]:
 class TurnSeen:
     """P82's rest: a turn :func:`_passes` said -- the candidate whose loop it is (*owner*, *rel*, *func*, *lines* as
     its :class:`Candidate`), and the log, machine and first record (*at*) of the callee's run read as the turn; *by*
-    the TurnRun's callee (``file::Class.name``, the map's), whose run it is (P137)."""
+    the TurnRun's callee (``file::Class.name``, the map's), whose run it is (P137).  *turn* (P140): for the moving
+    pass, the run's first record holding the key, where its mark holds none -- the row's turn, said; *at* stays the
+    run's first record, which the list's reading is cut by."""
     owner: str
     rel: str
     func: str
@@ -540,6 +542,7 @@ class TurnSeen:
     machine: str
     at: str
     by: str = ""
+    turn: str = ""
 
 
 def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
