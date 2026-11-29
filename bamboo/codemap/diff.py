@@ -472,6 +472,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: each container a function builds whose order a random draw decides -- "
         "see OrderDraw; a dump's section compare reads them"
     ),
+    "put_writes": (
+        "records beside the nodes, not nodes: each put of a turn's key into a container a function returns, or call "
+        "handed it, and the writes of the key's rows before it -- see PutWrites; a dump's section compare reads them"
+    ),
     "change_points": (
         "records beside the nodes, not nodes: where each change a guard's ways list runs, read as a point -- see "
         "ChangePoint; a dump's section compare reads them"

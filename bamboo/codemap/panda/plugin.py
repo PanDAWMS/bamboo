@@ -65,6 +65,7 @@ from bamboo.codemap.panda import (
     offrow,
     orderdraw,
     promotion,
+    putwrites,
     readback,
     rowgates,
     runnable,
@@ -1123,6 +1124,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 columned,
                 rewritten,
             )
+            # The puts of a turn's key into what a function hands back, and the calls handed it, after writes of the
+            # key's rows on every way of the turn: what a caller handed the key reads of the row.
+            if run_reader is not None:
+                put = putwrites.attach(fragment, run_reader)
+                logger.info("PandaCodeMapPlugin: %d put(s) and call(s) of a turn's key after a write of its rows", put)
             # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
             keyed, parameters_added, fields_added = heldfrom.run_key_ways(
                 fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls

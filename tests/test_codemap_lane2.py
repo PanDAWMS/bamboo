@@ -10626,3 +10626,891 @@ def test_a_callee_recording_some_changes_only_or_another_row_s_starts_a_change(t
     cases = (("PS_A", "PS_C"), ("PO_A", "PO_C"), ("PR_A", "PR_C"), ("PH_A", "PH_C"), ("PF_A", "PF_C"), ("PB_A", "PB_C"))
     for marker, call in cases:
         assert _p90s_written(fragment, marker, call) == (False, False), marker
+
+
+#: KW: pin s's restartTasksForContentsUpdate_JEDI (task_standalone_module 1771-1941) and undoPreassignedTasks_JEDI
+#: (4954-5044) whole, with the history writer they call.
+KW_ALTERNATIVES = r'''
+import datetime
+from typing import Any
+
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+from pandaserver.config import panda_config
+from pandaserver.taskbuffer.JediTaskSpec import is_msg_driven
+
+from pkg.proxy import DBProxy
+
+
+class Alternatives(DBProxy):
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": None})
+
+    def restartTasksForContentsUpdate_JEDI(self, vo: str | None, prodSourceLabel: str | None, timeLimit: int) -> tuple[int | None, set[int] | None]:
+        comment = " /* JediDBProxy.restartTasksForContentsUpdate_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel} limit={timeLimit}min")
+        tmpLog.debug("start")
+        try:
+            # sql to get stalled tasks in defined
+            varMap: dict[str, Any] = {}
+            varMap[":taskStatus1"] = "defined"
+            varMap[":taskStatus2"] = "ready"
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=timeLimit)
+            varMap[":dsType"] = "input"
+            varMap[":dsState"] = "mutable"
+            varMap[":dsStatus1"] = "ready"
+            varMap[":dsStatus2"] = "toupdate"
+            sqlTL = "SELECT distinct tabT.jediTaskID,tabT.status,tabT.splitRule "
+            sqlTL += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_Datasets tabD,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+            sqlTL += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID AND tabT.jediTaskID=tabD.jediTaskID "
+            sqlTL += "AND ((tabT.status=:taskStatus1 AND tabD.status=:dsStatus1) OR (tabT.status=:taskStatus2 AND tabD.status=:dsStatus2)) "
+            sqlTL += "AND tabD.type=:dsType AND tabD.state=:dsState AND tabT.modificationTime<:timeLimit "
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+                sqlTL += "AND tabT.vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+                sqlTL += "AND tabT.prodSourceLabel=:prodSourceLabel "
+            # get tasks in defined with only ready datasets
+            sqlTR = "SELECT distinct tabT.jediTaskID "
+            sqlTR += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_Datasets tabD,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+            sqlTR += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID AND tabT.jediTaskID=tabD.jediTaskID "
+            sqlTR += "AND tabT.status=:taskStatus1 AND tabD.status=:dsStatus1 "
+            sqlTR += "AND tabD.type=:dsType AND tabT.modificationTime<:timeLimit "
+            sqlTR += "AND NOT EXISTS "
+            sqlTR += f"(SELECT 1 FROM {panda_config.schemaJEDI}.JEDI_Datasets WHERE jediTaskID=tabT.jediTaskID AND type=:dsType AND status<>:dsStatus1) "
+            if vo not in [None, "any"]:
+                sqlTR += "AND tabT.vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                sqlTR += "AND tabT.prodSourceLabel=:prodSourceLabel "
+            # get tasks in ready with defined datasets
+            sqlTW = "SELECT distinct tabT.jediTaskID,tabT.splitRule "
+            sqlTW += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_Datasets tabD,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+            sqlTW += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID AND tabT.jediTaskID=tabD.jediTaskID "
+            sqlTW += "AND tabT.status=:taskStatus1 AND tabD.status=:dsStatus1 "
+            sqlTW += "AND tabD.type=:dsType AND tabT.modificationTime<:timeLimit "
+            if vo not in [None, "any"]:
+                sqlTW += "AND tabT.vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                sqlTW += "AND tabT.prodSourceLabel=:prodSourceLabel "
+            # sql to update mutable datasets
+            sqlTU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlTU += "SET status=:newStatus "
+            sqlTU += "WHERE jediTaskID=:jediTaskID AND type=:type AND state=:state AND status=:oldStatus "
+            # sql to update ready datasets
+            sqlRD = f"UPDATE {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlRD += "SET status=:newStatus "
+            sqlRD += "WHERE jediTaskID=:jediTaskID AND type=:type AND status=:oldStatus "
+            # sql to update task
+            sqlTD = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTD += "SET status=:newStatus,modificationtime=CURRENT_DATE "
+            sqlTD += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+            # start transaction
+            self.conn.begin()
+            # get jediTaskIDs
+            self.cur.execute(sqlTL + comment, varMap)
+            resTL = self.cur.fetchall()
+            # loop over all tasks
+            nTasks = 0
+            msg_driven_taskid_set = set()
+            for jediTaskID, taskStatus, splitRule in resTL:
+                nRow = 0
+                if taskStatus == "defined":
+                    # update mutable datasets
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":type"] = "input"
+                    varMap[":state"] = "mutable"
+                    varMap[":oldStatus"] = "ready"
+                    varMap[":newStatus"] = "toupdate"
+                    self.cur.execute(sqlTU + comment, varMap)
+                    nRow = self.cur.rowcount
+                    tmpLog.debug(f"jediTaskID={jediTaskID} toupdate {nRow} datasets")
+                    if nRow > 0:
+                        nTasks += 1
+                        # update task
+                        varMap = {}
+                        varMap[":jediTaskID"] = jediTaskID
+                        varMap[":oldStatus"] = "defined"
+                        varMap[":newStatus"] = "defined"
+                        self.cur.execute(sqlTD + comment, varMap)
+                else:
+                    # update task
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":oldStatus"] = "ready"
+                    varMap[":newStatus"] = "defined"
+                    self.cur.execute(sqlTD + comment, varMap)
+                    nRow = self.cur.rowcount
+                    if nRow > 0:
+                        self.record_task_status_change(jediTaskID)
+                        tmpLog.debug(f"jediTaskID={jediTaskID} back to defined")
+                        nTasks += 1
+                if nRow > 0 and is_msg_driven(splitRule):
+                    # added msg driven tasks
+                    msg_driven_taskid_set.add(jediTaskID)
+            # get tasks in defined with only ready datasets
+            varMap = {}
+            varMap[":taskStatus1"] = "defined"
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=timeLimit)
+            varMap[":dsType"] = "input"
+            varMap[":dsStatus1"] = "ready"
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+            # get jediTaskIDs
+            self.cur.execute(sqlTR + comment, varMap)
+            resTR = self.cur.fetchall()
+            for (jediTaskID,) in resTR:
+                # update ready datasets
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":type"] = "input"
+                varMap[":oldStatus"] = "ready"
+                varMap[":newStatus"] = "defined"
+                self.cur.execute(sqlRD + comment, varMap)
+                nRow = self.cur.rowcount
+                tmpLog.debug(f"jediTaskID={jediTaskID} reset {nRow} datasets in ready")
+                if nRow > 0:
+                    nTasks += 1
+            # get tasks in ready with defined datasets
+            varMap = {}
+            varMap[":taskStatus1"] = "ready"
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=timeLimit)
+            varMap[":dsType"] = "input"
+            varMap[":dsStatus1"] = "defined"
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+            # get jediTaskIDs
+            self.cur.execute(sqlTW + comment, varMap)
+            resTW = self.cur.fetchall()
+            for jediTaskID, splitRule in resTW:
+                # update task
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":oldStatus"] = "ready"
+                varMap[":newStatus"] = "defined"
+                self.cur.execute(sqlTD + comment, varMap)
+                nRow = self.cur.rowcount
+                if nRow > 0:
+                    self.record_task_status_change(jediTaskID)
+                    self.push_task_status_message(None, jediTaskID, varMap[":newStatus"])
+                    tmpLog.debug(f"jediTaskID={jediTaskID} reset to defined")
+                    nTasks += 1
+                    if is_msg_driven(splitRule):
+                        # added msg driven tasks
+                        msg_driven_taskid_set.add(jediTaskID)
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            # return
+            tmpLog.debug("done")
+            return nTasks, msg_driven_taskid_set
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None, None
+
+    # kick exhausted tasks
+    def undoPreassignedTasks_JEDI(
+        self, jedi_taskids: list[int], task_orig_attr_map: dict[str, Any], params_map: dict[str, Any], force: bool
+    ) -> list[int] | None:
+        comment = " /* JediDBProxy.undoPreassignedTasks_JEDI */"
+        tmpLog = self.create_tagged_logger(comment)
+        magic_workqueue_id = 400
+        # sql to undo a preassigned task if it moves off the status to generate jobs
+        sqlUPT = (
+            "UPDATE {0}.JEDI_Tasks t "
+            "SET "
+            "t.site=NULL, "
+            "t.workQueue_ID=( "
+            "CASE "
+            "WHEN t.workQueue_ID=:magic_workqueue_id "
+            "THEN :orig_workqueue_id "
+            "ELSE t.workQueue_ID "
+            "END "
+            "), "
+            "t.modificationtime=CURRENT_DATE "
+            "WHERE t.jediTaskID=:jediTaskID "
+            "AND t.site IS NOT NULL "
+            "AND NOT ( "
+            "t.status IN ('ready','running') "
+            "AND EXISTS ( "
+            "SELECT d.datasetID FROM {0}.JEDI_Datasets d "
+            "WHERE t.jediTaskID=d.jediTaskID AND d.type='input' "
+            "AND d.nFilesToBeUsed-d.nFilesUsed>=:min_files_ready AND d.nFiles-d.nFilesUsed>=:min_files_remaining "
+            ") "
+            ") "
+        ).format(panda_config.schemaJEDI)
+        # sql to force to undo a preassigned task no matter what
+        sqlUPTF = (
+            "UPDATE {0}.JEDI_Tasks t "
+            "SET "
+            "t.site=NULL, "
+            "t.workQueue_ID=( "
+            "CASE "
+            "WHEN t.workQueue_ID=:magic_workqueue_id "
+            "THEN :orig_workqueue_id "
+            "ELSE t.workQueue_ID "
+            "END "
+            "), "
+            "t.modificationtime=CURRENT_DATE "
+            "WHERE t.jediTaskID=:jediTaskID "
+            "AND t.site IS NOT NULL "
+        ).format(panda_config.schemaJEDI)
+        try:
+            self.conn.begin()
+            # loop over tasks
+            n_updated = 0
+            updated_tasks = []
+            force_str = ""
+            for jedi_taskid in jedi_taskids:
+                try:
+                    orig_attr = task_orig_attr_map[str(jedi_taskid)]
+                    orig_workqueue_id = orig_attr["workQueue_ID"]
+                except KeyError:
+                    tmpLog.warning(f"missed original attributes of jediTaskID={jedi_taskid} ; use default values ")
+                    orig_workqueue_id = magic_workqueue_id
+                varMap: dict[str, Any] = {}
+                varMap[":jediTaskID"] = jedi_taskid
+                varMap[":orig_workqueue_id"] = orig_workqueue_id
+                varMap[":magic_workqueue_id"] = magic_workqueue_id
+                if force:
+                    force_str = "force"
+                    self.cur.execute(sqlUPTF + comment, varMap)
+                else:
+                    varMap[":min_files_ready"] = params_map[":min_files_ready"]
+                    varMap[":min_files_remaining"] = params_map[":min_files_remaining"]
+                    self.cur.execute(sqlUPT + comment, varMap)
+                nRow = self.cur.rowcount
+                if nRow == 1:
+                    # self.record_task_status_change(jedi_taskid)
+                    n_updated += 1
+                    updated_tasks.append(jedi_taskid)
+                    tmpLog.debug(f"{force_str} undid preassigned jediTaskID={jedi_taskid}")
+                elif nRow > 1:
+                    tmpLog.error(f"{force_str} updated {nRow} rows with same jediTaskID={jedi_taskid}")
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            tmpLog.debug(f"{force_str} done with {n_updated} rows")
+            # return
+            return updated_tasks
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None
+
+    # set missing files according to iDDS messages
+'''
+
+#: KW: pin s's updateRelatedEventServiceJobs (task_event_module 1693-1810) whole, its record of the status change
+#: (``record_job_status_change``) read as a call into a function writing nothing (``note_status``).
+KW_RELATED = r'''
+from typing import Any
+
+from pandaserver.config import panda_config
+from pandaserver.taskbuffer import EventServiceUtils
+
+from pkg.proxy import DBProxy
+from pkg.spec import JobSpec
+
+
+class Related(DBProxy):
+    def note_status(self, pandaID, jobStatus, infoMap=None):
+        return None
+
+    def killUsedEventRanges(self, jediTaskID, pandaID, notDiscardEvents=False):
+        return None
+
+    def updateRelatedEventServiceJobs(self, job: JobSpec, killEvents: bool = False, forceFailed: bool = False) -> None:
+        """
+        Set the related ES jobs in jobsArchived4 and the archive to the status of the given job.
+
+        Runs in the caller's transaction and raises on error, so that the caller rolls back
+        rather than committing the related jobs half updated.
+
+        :param job: the ES or ES merge job whose status is propagated
+        :param killEvents: True to kill the used event ranges of the updated jobs
+        :param forceFailed: True to set the related jobs to failed whatever the job's status is
+        """
+        comment = " /* DBProxy.updateRelatedEventServiceJobs */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={job.PandaID}")
+        if forceFailed:
+            jobStatus = "failed"
+        else:
+            jobStatus = job.jobStatus
+        if not forceFailed and jobStatus not in ["finished"] and not (killEvents and not job.notDiscardEvents()):
+            tmp_log.debug(f"skip jobStatus={jobStatus} killEvents={killEvents} discard={job.notDiscardEvents()}")
+            return
+        tmp_log.debug(f"start jobStatus={jobStatus} killEvents={killEvents} discard={job.notDiscardEvents()}")
+        try:
+            # sql to read range
+            sqlRR = "SELECT /*+ INDEX_RS_ASC(tab JEDI_EVENTS_FILEID_IDX) NO_INDEX_FFS(tab JEDI_EVENTS_PK) NO_INDEX_SS(tab JEDI_EVENTS_PK) */ "
+            sqlRR += "distinct PandaID "
+            sqlRR += f"FROM {panda_config.schemaJEDI}.JEDI_Events tab "
+            sqlRR += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND fileID=:fileID AND status IN (:es_done,:es_finished,:es_merged) "
+            # loop over all files
+            esPandaIDs = set()
+            for tmpFile in job.Files:
+                # only for input
+                if tmpFile.type in ["input", "pseudo_input"]:
+                    # get ranges
+                    if tmpFile.fileID in [None, "NULL"]:
+                        continue
+                    varMap: dict[str, Any] = {}
+                    varMap[":jediTaskID"] = tmpFile.jediTaskID
+                    varMap[":datasetID"] = tmpFile.datasetID
+                    varMap[":fileID"] = tmpFile.fileID
+                    varMap[":es_done"] = EventServiceUtils.ST_done
+                    varMap[":es_finished"] = EventServiceUtils.ST_finished
+                    varMap[":es_merged"] = EventServiceUtils.ST_merged
+                    self.cur.execute(sqlRR + comment, varMap)
+                    resRR = self.cur.fetchall()
+                    for (tmpPandaID,) in resRR:
+                        esPandaIDs.add(tmpPandaID)
+            # sql to update ES job
+            sqlUE = "UPDATE {0} SET jobStatus=:newStatus,stateChangeTime=CURRENT_DATE,taskBufferErrorDiag=:errDiag "
+            if jobStatus in ["failed"]:
+                updateSubStatus = True
+                sqlUE += ",jobSubStatus=:jobSubStatus "
+            else:
+                updateSubStatus = False
+            sqlUE += "WHERE PandaID=:PandaID AND jobStatus in (:oldStatus1,:oldStatus2,:oldStatus3) AND modificationTime>(CURRENT_DATE-90) "
+            sqlUE += "AND NOT eventService IN (:esJumbo) "
+            # sql to get the current status of the ES job whatever it is, to tell which table holds the job
+            sqlSE = "SELECT jobStatus,cloud,computingSite,prodSourceLabel FROM {0} "
+            sqlSE += "WHERE PandaID=:PandaID AND modificationTime>(CURRENT_DATE-90) "
+            sqlSE += "AND NOT eventService IN (:esJumbo) FOR UPDATE "
+            for tmpPandaID in esPandaIDs:
+                varMap = {}
+                varMap[":PandaID"] = tmpPandaID
+                varMap[":newStatus"] = jobStatus
+                varMap[":oldStatus1"] = "closed"
+                varMap[":oldStatus2"] = "merging"
+                varMap[":oldStatus3"] = "failed"
+                varMap[":esJumbo"] = EventServiceUtils.jumboJobFlagNumber
+                if updateSubStatus is True:
+                    if forceFailed:
+                        varMap[":jobSubStatus"] = "es_discard"
+                    elif EventServiceUtils.isEventServiceMerge(job):
+                        varMap[":jobSubStatus"] = f"es_merge_{jobStatus}"
+                    else:
+                        varMap[":jobSubStatus"] = f"es_ass_{jobStatus}"
+                if forceFailed:
+                    varMap[":errDiag"] = f"{jobStatus} to discard old events to retry in PandaID={job.PandaID}"
+                else:
+                    varMap[":errDiag"] = f"{jobStatus} since an associated ES or merge job PandaID={job.PandaID} {jobStatus}"
+                isUpdated = False
+                # a job stays in jobsArchived4 for a few days and is copied to the archive before it leaves,
+                # so it can be in both tables. the first table holding the job gives its status, so that one
+                # status change makes one status log row and an update of a stale archive copy makes none
+                resStatus = None
+                statusUpdated = False
+                for tableName in [
+                    "ATLAS_PANDA.jobsArchived4",
+                    "ATLAS_PANDAARCH.jobsArchived",
+                ]:
+                    # get the current status
+                    varMapS = {key: varMap[key] for key in [":PandaID", ":esJumbo"]}
+                    self.cur.execute(sqlSE.format(tableName) + comment, varMapS)
+                    resSE = self.cur.fetchone()
+                    self.cur.execute(sqlUE.format(tableName) + comment, varMap)
+                    nRow = self.cur.rowcount
+                    if nRow > 0:
+                        tmp_log.debug(f"change PandaID={tmpPandaID} in {tableName} to {jobStatus}")
+                        isUpdated = True
+                    if resSE is not None and resStatus is None:
+                        resStatus = resSE
+                        statusUpdated = nRow > 0
+                # record status change
+                if statusUpdated and resStatus is not None and resStatus[0] != jobStatus:
+                    _, tmpCloud, tmpComputingSite, tmpProdSourceLabel = resStatus
+                    self.note_status(
+                        tmpPandaID,
+                        jobStatus,
+                        infoMap={"computingSite": tmpComputingSite, "cloud": tmpCloud, "prodSourceLabel": tmpProdSourceLabel},
+                    )
+                # kill processed events if necessary
+                if killEvents and isUpdated:
+                    self.killUsedEventRanges(job.jediTaskID, tmpPandaID, job.notDiscardEvents())  # type: ignore[arg-type]  # "NULL" sentinel, see spec_column.py
+            tmp_log.debug("done")
+        except Exception:
+            # error. raise so that the caller rolls back the related jobs updated so far
+            self.dump_error_message(tmp_log)
+            raise
+
+    # disable further reattempt for pmerge
+'''
+
+
+def _kw_build(tmp_path, monkeypatch, key_froms=(), **files):
+    """Read *files* as tests.test_codemap_runs._build does, beside its SPEC and PROXY, and MapFragment.put_writes
+    after runs.attach with the reader it read with -- as the plugin reads it -- and *key_froms*, what the build's key
+    froms say of a statement's arms (none in that build), given before."""
+    from bamboo.codemap.panda import putwrites, runs
+    from tests.test_codemap_runs import PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    real = runs.attach
+
+    def attach(fragment, modules, calls, row_items=None, reader=None):
+        reader = reader or runs.start(fragment, modules, calls, row_items)
+        done = real(fragment, modules, calls, row_items, reader=reader)
+        fragment.key_froms = list(key_froms)
+        putwrites.attach(fragment, reader)
+        return done
+
+    monkeypatch.setattr(runs, "attach", attach)
+    arms = files.pop("arms", [])
+    return _runs_build(tmp_path, arms, spec=SPEC, proxy=PROXY, **files)
+
+
+def _kw_at(text, snippet, after=1):
+    """The first line at or after *after* holding *snippet*."""
+    return next(number for number, line in enumerate(text.splitlines(), 1) if number >= after and snippet in line)
+
+
+def _kw_commands(tmp_path, monkeypatch, old="", new=""):
+    """getTasksToExecCommand_JEDI pasted whole from pin s (tests.test_codemap_runs.COMMANDS), *old* read as *new*, its
+    arm at 4436 (``newTaskStatus = taskOldStatus``) a junction's, and the key from of 4487's ``UPDATE`` saying it
+    writes that arm, as the build's does."""
+    from bamboo.codemap.models import KeyFrom
+    from tests.test_codemap_runs import COMMANDS
+
+    commands = COMMANDS.replace(old, new, 1) if old else COMMANDS
+    commands = commands.replace("newTaskStatus = taskOldStatus\n", "newTaskStatus = taskOldStatus  # KW_ARM\n", 1)
+    run = _kw_at(commands, "self.cur.execute(sqlTU + comment, varMap)")
+    froms = [
+        KeyFrom(
+            owner="pkg/commands.py::getTasksToExecCommand_JEDI",
+            statement=run,
+            table="JEDI_Tasks",
+            term="jediTaskID=:jediTaskID",
+            writes={"JediTaskSpec.status": [_kw_at(commands, "# KW_ARM")]},
+        )
+    ]
+    arms = [("commands", "Commands.getTasksToExecCommand_JEDI", "KW_ARM", "JediTaskSpec.status")]
+    return _kw_build(tmp_path, monkeypatch, froms, arms=arms, commands=commands), commands
+
+
+def test_a_put_of_a_turn_s_key_says_the_writes_of_its_row_every_way_of_the_turn_passes_before(tmp_path, monkeypatch):
+    """KW (HT-pending-late 3): getTasksToExecCommand_JEDI puts each task it hands back into ``retTaskIDs`` at 4529,
+    keyed by the turn's ``jediTaskID``, after 4487's ``UPDATE`` of that task's row on every way of the turn -- read by
+    the flags: the way around the ``UPDATE`` (``release``) sets ``sync_action_only = True``, and 4528's ``not
+    sync_action_only`` shuts it -- and 4525's of its PRODSYS_COMM row.  The put waits on 4487's count: 4491's ``if
+    nRow != 1:`` sets ``toSkip = True``, which 4517's ``if not toSkip:`` holding the put is shut by; its ``comment``
+    is the ``errorDialog`` 4487 writes; 4514 recorded the change.  The orphans' put at 4615 is under 4614's test of
+    4612's count itself."""
+    from bamboo.codemap.models import EarlierWrite, PutTie, PutWrites
+
+    fragment, commands = _kw_commands(tmp_path, monkeypatch)
+    loop = _kw_at(commands, "for jediTaskID, commandStr, comComment in resList:")
+    run = _kw_at(commands, "self.cur.execute(sqlTU + comment, varMap)")
+    count = _kw_at(commands, "if nRow != 1:", run)
+    holding = _kw_at(commands, "if not toSkip:", run)
+    orphans = _kw_at(commands, "for jediTaskID, comComment, oldStatus in resList:")
+    orphan_run = _kw_at(commands, "self.cur.execute(sqlOrpU + comment, varMap)")
+    orphan_count = _kw_at(commands, "if nRow == 1 and jediTaskID not in retTaskIDs:")
+    columns = ["errorDialog", "frozenTime", "modificationTime", "oldStatus", "stateChangeTime", "status", "wallTimeUnit"]
+    assert fragment.put_writes == [
+        PutWrites(
+            owner="pkg/commands.py::getTasksToExecCommand_JEDI",
+            line=_kw_at(commands, 'retTaskIDs[jediTaskID] = {"command": commandStr, "comment": comComment, "oldStatus": taskStatus}'),
+            kind="put",
+            into="retTaskIDs",
+            key=f"jediTaskID@{loop}",
+            loop=loop,
+            value_keys=["command", "comment", "oldStatus"],
+            earlier=[
+                EarlierWrite(
+                    line=run,
+                    table="JEDI_Tasks",
+                    keys=[f"jediTaskID=jediTaskID@{loop}"],
+                    columns=columns,
+                    recorded_at=[_kw_at(commands, "# BL_H5")],
+                    ties=[PutTie(test=count, side="one", flag=f"toSkip=True@{count + 2}", holding=[holding])],
+                    values={"comment": [f"errorDialog <- comComment@{loop}"]},
+                    read="flags",
+                ),
+                EarlierWrite(
+                    line=_kw_at(commands, "self.cur.execute(sqlUC + comment, varMap)"),
+                    table="PRODSYS_COMM",
+                    keys=[f"comm_task=jediTaskID@{loop}"],
+                    columns=["comm_cmd"],
+                    read="flow",
+                ),
+            ],
+        ),
+        PutWrites(
+            owner="pkg/commands.py::getTasksToExecCommand_JEDI",
+            line=orphan_count + 1,
+            kind="put",
+            into="retTaskIDs",
+            key=f"jediTaskID@{orphans}",
+            loop=orphans,
+            value_keys=["command", "comment", "oldStatus"],
+            earlier=[
+                EarlierWrite(
+                    line=orphan_run,
+                    table="JEDI_Tasks",
+                    keys=[f"jediTaskID=jediTaskID@{orphans}"],
+                    columns=["modificationtime"],
+                    ties=[PutTie(test=orphan_count, side="one", holding=[orphan_count])],
+                    read="flow",
+                )
+            ],
+        ),
+    ]
+
+
+def test_a_put_not_held_by_the_flag_of_a_count_or_after_a_write_keyed_by_another_name_says_neither(
+    tmp_path, monkeypatch
+):
+    """KW's counter-cases on getTasksToExecCommand_JEDI: 4491's ``if nRow != 1:`` setting a flag no test holding the
+    put reads (``skipped``) ties nothing, the ``UPDATE`` still before it on every way; and the ``UPDATE`` keyed by
+    another name than the turn's (``parentTaskID``) is not the turn's row's write."""
+    fragment, commands = _kw_commands(
+        tmp_path / "flag",
+        monkeypatch,
+        "                            toSkip = True\n                        else:",
+        "                            skipped = True\n                        else:",
+    )
+    run = _kw_at(commands, "self.cur.execute(sqlTU + comment, varMap)")
+    (put, _orphan) = fragment.put_writes
+    assert [(one.line, one.ties, one.read) for one in put.earlier][0] == (run, [], "flags")
+
+    fragment, commands = _kw_commands(
+        tmp_path / "key",
+        monkeypatch,
+        'varMap[":jediTaskID"] = jediTaskID\n                        varMap[":taskStatus"] = taskStatus',
+        'varMap[":jediTaskID"] = parentTaskID\n                        varMap[":taskStatus"] = taskStatus',
+    )
+    (put, _orphan) = fragment.put_writes
+    assert [one.line for one in put.earlier] == [_kw_at(commands, "self.cur.execute(sqlUC + comment, varMap)")]
+
+
+def test_a_turn_leaving_on_a_count_ties_the_put_and_writes_on_some_ways_or_the_record_give_none(tmp_path, monkeypatch):
+    """KW on prepareTasksToBeFinished_JEDI (pin d, tests.test_codemap_runs.SCOUT_FINISH): the put of the task into
+    ``ret_list`` at 4082, and the call handing it to ``push_task_status_message`` at 4079, come after 3886's lock --
+    its ``if nRow != 1:`` at 3888 leaves the turn (``continue``), so every way on takes its ``one`` side -- and after
+    4073's ``UPDATE``.  The writes 3922 / 3957 / 4036 / 4042 / 4049 / 4059, each under a test of the task, are on some
+    ways only; the call into ``record_task_status_change`` at 4078 is the record of the change, which the history
+    pairs hold."""
+    from tests.test_codemap_runs import SCOUT_FINISH
+
+    scout = SCOUT_FINISH + "\n    def push_task_status_message(self, task_spec, jedi_task_id, status):\n        return None\n"
+    fragment = _kw_build(tmp_path, monkeypatch, scout=scout)
+    loop = _kw_at(scout, "for jediTaskID in jediTaskIDList:")
+    lock = _kw_at(scout, "self.cur.execute(sqlLK + comment, varMap)", loop)
+    update = _kw_at(scout, "self.cur.execute(sqlTU + comment, varMap)", loop)
+    count = _kw_at(scout, "if nRow != 1:", lock)
+    push = _kw_at(scout, "self.push_task_status_message(taskSpec, jediTaskID, newTaskStatus)")
+    put = _kw_at(scout, "ret_list.append(jediTaskID)")
+    found = [(one.line, one.kind, one.into, one.key) for one in fragment.put_writes if one.loop == loop]
+    assert found == [(push, "call", "pkg/scout.py::Scout.push_task_status_message", f"jediTaskID@{loop}"), (put, "put", "ret_list", f"jediTaskID@{loop}")]
+    for one in fragment.put_writes:
+        if one.loop == loop:
+            assert [(write.line, write.table, [(tie.test, tie.side, tie.flag, tie.holding) for tie in write.ties], write.read) for write in one.earlier] == [
+                (lock, "JEDI_Tasks", [(count, "one", "", [])], "flow"),
+                (update, "JEDI_Tasks", [], "flow"),
+            ]
+    assert _kw_at(scout, "# BJ7_H1") not in [one.line for one in fragment.put_writes]
+
+
+def test_writes_on_alternative_arms_each_on_some_ways_only_give_a_put_no_record(tmp_path, monkeypatch):
+    """KW's stated limit: each write is read alone.  undoPreassignedTasks_JEDI runs one of two ``UPDATE`` texts of the
+    task's row (``if force:`` 5019, else 5023) and puts the task at 5028 under ``if nRow == 1:``;
+    restartTasksForContentsUpdate_JEDI updates the task's datasets (1848) or its row (1865) by its status and puts it
+    at 1873 under ``if nRow > 0``: neither put has a record.  The same function's put at 1927, after 1918's ``UPDATE``
+    on every way and under its ``if nRow > 0:``, has."""
+    fragment = _kw_build(tmp_path, monkeypatch, alternatives=KW_ALTERNATIVES)
+    loop = _kw_at(KW_ALTERNATIVES, "for jediTaskID, splitRule in resTW:")
+    run = _kw_at(KW_ALTERNATIVES, "self.cur.execute(sqlTD + comment, varMap)", loop)
+    put = _kw_at(KW_ALTERNATIVES, "msg_driven_taskid_set.add(jediTaskID)", loop)
+    assert [(one.line, [(write.line, write.ties[0].test, write.ties[0].side, write.read) for write in one.earlier]) for one in fragment.put_writes] == [
+        (put, [(run, run + 2, "some", "flow")])
+    ]
+
+
+def test_a_write_in_a_loop_over_a_display_of_tables_is_before_a_call_after_the_loop_on_every_way(tmp_path, monkeypatch):
+    """KW: updateRelatedEventServiceJobs (pin s) updates each related job in each of its two tables, ``for tableName in
+    ["ATLAS_PANDA.jobsArchived4", "ATLAS_PANDAARCH.jobsArchived"]:``, and after the loop calls with the job's id under
+    ``if statusUpdated and ...``, ``statusUpdated`` the count of a table's run.  The loop runs a turn, the display
+    being two tables: the flow reads the ``UPDATE`` before the call on every way, where the flags' walk, which lets
+    any loop run none, does not."""
+    fragment = _kw_build(tmp_path, monkeypatch, related=KW_RELATED)
+    loop = _kw_at(KW_RELATED, "for tmpPandaID in esPandaIDs:")
+    run = _kw_at(KW_RELATED, "self.cur.execute(sqlUE.format(tableName) + comment, varMap)")
+    assert [(one.line, one.kind, [(write.line, write.keys, write.read) for write in one.earlier]) for one in fragment.put_writes] == [
+        (_kw_at(KW_RELATED, "self.note_status("), "call", [(run, [f"PandaID=tmpPandaID@{loop}"], "flow")]),
+        (_kw_at(KW_RELATED, "self.killUsedEventRanges(job.jediTaskID"), "call", [(run, [f"PandaID=tmpPandaID@{loop}"], "flow")]),
+    ]
+
+
+def test_a_record_of_the_row_before_its_arm_is_not_the_record_of_the_change(tmp_path, monkeypatch):
+    """KW: getTasksToExecCommand_JEDI with a record of the task's row at the start of its turn, before the arm 4487
+    writes: the arm pairs with it (``before``) and with 4514 (``after``); only 4514 records the change 4487 makes."""
+    fragment, commands = _kw_commands(
+        tmp_path,
+        monkeypatch,
+        "for jediTaskID, commandStr, comComment in resList:\n",
+        "for jediTaskID, commandStr, comComment in resList:\n                self.record_task_status_change(jediTaskID)\n",
+    )
+    (put, _orphan) = fragment.put_writes
+    assert put.earlier[0].recorded_at == [_kw_at(commands, "# BL_H5")]
+
+
+#: KW: shapes of the turn's key no pin's put_writes has -- a name an inner loop binds again, and the name read before
+#: the loop binding it, in a turn of a loop around (the key of the last round's turn).
+KW_SHAPES = r'''
+from pkg.proxy import DBProxy
+
+
+class Shapes(DBProxy):
+    def lock_children(self, groups):
+        sqlL = "UPDATE ATLAS_PANDA.JEDI_Tasks SET lockedBy=:lockedBy WHERE jediTaskID=:jediTaskID "
+        locked = {}
+        for jediTaskID in groups:
+            for jediTaskID in self.children(jediTaskID):
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":lockedBy"] = "lock_children"
+                self.cur.execute(sqlL, varMap)
+                locked[jediTaskID] = {"lockedBy": "lock_children"}
+        return locked
+
+    def lock_rounds(self, rounds):
+        sqlL = "UPDATE ATLAS_PANDA.JEDI_Tasks SET lockedBy=:lockedBy WHERE jediTaskID=:jediTaskID "
+        locked = {}
+        for group in rounds:
+            varMap = {}
+            varMap[":jediTaskID"] = jediTaskID
+            varMap[":lockedBy"] = "lock_rounds"
+            self.cur.execute(sqlL, varMap)
+            for jediTaskID in group:
+                owner = "lock_rounds"
+                locked[jediTaskID] = {"lockedBy": owner}
+        return locked
+
+    def children(self, jediTaskID):
+        return []
+'''
+
+
+def test_the_turn_s_key_is_the_innermost_loop_s_binding_of_it_and_a_write_before_that_loop_is_another_turn_s(
+    tmp_path, monkeypatch
+):
+    """KW: a name an inner loop binds again is that loop's turn's key (``lock_children``: the child's row, written in
+    the inner turn before the put); a write before the loop binding the key, in a turn of a loop around it, writes the
+    row of the key's last turn before (``lock_rounds``), not the put's."""
+    fragment = _kw_build(tmp_path, monkeypatch, shapes=KW_SHAPES)
+    inner = _kw_at(KW_SHAPES, "for jediTaskID in self.children(jediTaskID):")
+    assert [(one.owner, one.line, one.loop, [write.line for write in one.earlier]) for one in fragment.put_writes] == [
+        (
+            "pkg/shapes.py::lock_children",
+            _kw_at(KW_SHAPES, 'locked[jediTaskID] = {"lockedBy": "lock_children"}'),
+            inner,
+            [_kw_at(KW_SHAPES, "self.cur.execute(sqlL, varMap)", inner)],
+        )
+    ]
+
+
+#: KW: pin s's getAchievedTasks_JEDI (task_standalone_module 3259-3420) whole.
+KW_ACHIEVED = r'''
+import datetime
+from typing import Any
+
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+from pandaserver.config import panda_config
+from pandaserver.taskbuffer.JediDatasetSpec import JediDatasetSpec
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+from pkg.proxy import DBProxy
+
+
+class Achieved(DBProxy):
+    def getAchievedTasks_JEDI(self, vo: str | None, prodSourceLabel: str | None, timeLimit: int, nTasks: int) -> list[Any] | None:
+        comment = " /* JediDBProxy.getAchievedTasks_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel}")
+        tmpLog.debug("start")
+        # return value for failure
+        failedRet = None
+        try:
+            # sql
+            varMap: dict[str, Any] = {}
+            varMap[":status1"] = "running"
+            varMap[":status2"] = "pending"
+            sqlRT = "SELECT tabT.jediTaskID,tabT.status,tabT.goal,tabT.splitRule,parent_tid "
+            sqlRT += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+            sqlRT += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+            sqlRT += "AND tabT.status IN (:status1,:status2) "
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+                sqlRT += "AND tabT.vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+                sqlRT += "AND tabT.prodSourceLabel=:prodSourceLabel "
+            sqlRT += "AND goal IS NOT NULL "
+            sqlRT += "AND (assessmentTime IS NULL OR assessmentTime<:timeLimit) "
+            sqlRT += f"AND rownum<{nTasks} "
+            sqlLK = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET assessmentTime=CURRENT_DATE "
+            sqlLK += "WHERE jediTaskID=:jediTaskID AND (assessmentTime IS NULL OR assessmentTime<:timeLimit) AND status=:status "
+            sqlDS = "SELECT datasetID,type,nEvents,status "
+            sqlDS += f"FROM {panda_config.schemaJEDI}.JEDI_Datasets "
+            sqlDS += "WHERE jediTaskID=:jediTaskID "
+            sqlDS += f"AND ((type IN ({INPUT_TYPES_var_str}) "
+            sqlDS += "AND masterID IS NULL) OR (type=:type1)) "
+            sqlFC = "SELECT COUNT(*) "
+            sqlFC += f"FROM {panda_config.schemaJEDI}.JEDI_Dataset_Contents "
+            sqlFC += "WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID AND status=:status AND failedAttempt=:failedAttempt "
+            # sql to check parent
+            sqlCP = f"SELECT status FROM {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlCP += "WHERE jediTaskID=:parent_tid "
+            # begin transaction
+            self.conn.begin()
+            self.cur.arraysize = 10000
+            # get tasks
+            timeToCheck = naive_utcnow() - datetime.timedelta(minutes=timeLimit)
+            varMap[":timeLimit"] = timeToCheck
+            tmpLog.debug(sqlRT + comment + str(varMap))
+            self.cur.execute(sqlRT + comment, varMap)
+            taskStatList = self.cur.fetchall()
+            retTasks = []
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            # get tasks and datasets
+            for jediTaskID, taskStatus, taskGoal, splitRule, parent_tid in taskStatList:
+                # begin transaction
+                self.conn.begin()
+                # lock task
+                varMap = {}
+                varMap[":jediTaskID"] = jediTaskID
+                varMap[":timeLimit"] = timeToCheck
+                varMap[":status"] = taskStatus
+                self.cur.execute(sqlLK + comment, varMap)
+                nRow = self.cur.rowcount
+                # commit
+                if not self._commit():
+                    raise RuntimeError("Commit error")
+                if nRow == 1:
+                    # make a task spec to check if auto finish is disabled
+                    taskSpec = JediTaskSpec()
+                    taskSpec.splitRule = splitRule
+                    if taskSpec.disableAutoFinish():
+                        tmpLog.debug(f"skip jediTaskID={jediTaskID} as auto-finish is disabled")
+                        continue
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap.update(INPUT_TYPES_var_map)
+                    varMap[":type1"] = "output"
+                    # begin transaction
+                    self.conn.begin()
+                    # check parent
+                    if parent_tid not in [None, jediTaskID]:
+                        varMapTmp = {}
+                        varMapTmp[":parent_tid"] = parent_tid
+                        self.cur.execute(sqlCP + comment, varMapTmp)
+                        resCP = self.cur.fetchone()
+                        if resCP[0] not in ["finished", "failed", "done", "aborted", "broken"]:
+                            tmpLog.debug(f"skip jediTaskID={jediTaskID} as parent {parent_tid} is still {resCP[0]}")
+                            # commit
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+                            continue
+                    # check datasets
+                    self.cur.execute(sqlDS + comment, varMap)
+                    resDS = self.cur.fetchall()
+                    totalInputEvents = 0
+                    totalOutputEvents = 0
+                    firstOutput = True
+                    # loop over all datasets
+                    taskToFinish = True
+                    for datasetID, datasetType, nEvents, dsStatus in resDS:
+                        # to update contents
+                        if dsStatus in JediDatasetSpec.statusToUpdateContents():
+                            tmpLog.debug(f"skip jediTaskID={jediTaskID} datasetID={datasetID} is in {dsStatus}")
+                            taskToFinish = False
+                            break
+                        # counts events
+                        if datasetType in JediDatasetSpec.getInputTypes():
+                            # input
+                            try:
+                                totalInputEvents += nEvents
+                            except Exception:
+                                pass
+                            # check if there are unused files
+                            varMap = {}
+                            varMap[":jediTaskID"] = jediTaskID
+                            varMap[":datasetID"] = datasetID
+                            varMap[":status"] = "ready"
+                            varMap[":failedAttempt"] = 0
+                            self.cur.execute(sqlFC + comment, varMap)
+                            (nUnUsed,) = self.cur.fetchone()
+                            if nUnUsed != 0:
+                                tmpLog.debug(f"skip jediTaskID={jediTaskID} datasetID={datasetID} has {nUnUsed} unused files")
+                                taskToFinish = False
+                                break
+                        else:
+                            # only one output
+                            if firstOutput:
+                                # output
+                                try:
+                                    totalOutputEvents += nEvents
+                                except Exception:
+                                    pass
+                            firstOutput = False
+                    # commit
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+                    # check number of events
+                    if taskToFinish:
+                        if totalInputEvents == 0:
+                            # input has 0 events
+                            tmpLog.debug(f"skip jediTaskID={jediTaskID} input has 0 events")
+                            taskToFinish = False
+                        elif float(totalOutputEvents) / float(totalInputEvents) * 1000.0 < taskGoal:
+                            # goal is not yet reached
+                            tmpLog.debug(
+                                f"skip jediTaskID={jediTaskID} goal is not yet reached {taskGoal / 10}.{taskGoal % 10}%>{totalOutputEvents}/{totalInputEvents}"
+                            )
+                            taskToFinish = False
+                        else:
+                            tmpLog.debug(
+                                f"to finsh jediTaskID={jediTaskID} goal is reached {taskGoal / 10}.{taskGoal % 10}%<={totalOutputEvents}/{totalInputEvents}"
+                            )
+                    # append
+                    if taskToFinish:
+                        retTasks.append(jediTaskID)
+            tmpLog.debug(f"got {len(retTasks)} tasks")
+            return retTasks
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return failedRet
+
+    # get tasks to take periodic action
+'''
+
+
+def test_a_flag_a_count_s_side_sets_to_open_the_put_ties_nothing(tmp_path, monkeypatch):
+    """KW: getAchievedTasks_JEDI puts the task at 3411 under 3323's ``if nRow == 1:`` of the lock at 3318, and under
+    ``if taskToFinish:``, which that side sets ``True`` (3355) and later ways ``False``.  The count's test holding the
+    put ties it; the flag the side sets to open the put says nothing of the count -- another way of the side shuts it."""
+    fragment = _kw_build(tmp_path, monkeypatch, achieved=KW_ACHIEVED)
+    run = _kw_at(KW_ACHIEVED, "self.cur.execute(sqlLK + comment, varMap)")
+    count = _kw_at(KW_ACHIEVED, "if nRow == 1:", run)
+    (put,) = fragment.put_writes
+    assert (put.line, [(write.line, [(tie.test, tie.side, tie.flag, tie.holding) for tie in write.ties]) for write in put.earlier]) == (
+        _kw_at(KW_ACHIEVED, "retTasks.append(jediTaskID)"),
+        [(run, [(count, "one", "", [count])])],
+    )

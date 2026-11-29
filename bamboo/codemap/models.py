@@ -6737,6 +6737,99 @@ class TurnRun(BaseModel):
     )
 
 
+class PutTie(BaseModel):
+    """A test of an earlier write's row count every way of the turn to the put takes one side of
+    (:mod:`bamboo.codemap.panda.putwrites`): getTasksToExecCommand_JEDI's put at 4529 is on the ``one`` side of 4491's
+    ``if nRow != 1:``, whose other side sets ``toSkip = True`` (4493), which 4517's ``if not toSkip:`` holding the put
+    is shut by."""
+
+    test: int = Field(description="The line of the ``if`` testing the count (:func:`bamboo.codemap.panda.rowcounts.tests_from`).")
+    side: str = Field(
+        description=(
+            "What the rows are on the put's side (``one``, ``not_one``, ``some``, ``none``, as "
+            ":class:`CountPrint` says them)."
+        )
+    )
+    flag: str = Field(
+        default="",
+        description=(
+            "``name=value@line``: the flag the other side sets, a statement of its own block, which shuts the "
+            "tests holding the put; empty where the test itself holds the put or its other side's ways leave the "
+            "turn (``continue``)."
+        ),
+    )
+    holding: list[int] = Field(
+        default_factory=list,
+        description="The lines of the tests holding the put that read it: the count's test itself, or the flag's.",
+    )
+
+
+class EarlierWrite(BaseModel):
+    """A write of a row keyed by a turn's key, before a put of that key (or a call handed it) on every way of the turn
+    (:class:`PutWrites`)."""
+
+    line: int = Field(description="The line of the statement's run (:attr:`DbWrite.lines`).")
+    table: str
+    keys: list[str] = Field(
+        description=(
+            "Each ``WHERE`` term naming its row, ``column=path`` (:attr:`DbWrite.keys`), the turn's key among them.  "
+            "Which name the turn's row and which others under it (``JEDI_Datasets`` by ``jediTaskID`` and "
+            "``datasetID``) is not said: that needs the schema."
+        )
+    )
+    columns: list[str] = Field(default_factory=list, description="The columns its texts write, sorted.")
+    recorded_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the calls writing the history row of the change: the history pairs (row ``same``, "
+            "``after``, the arm's own function) of the arms the statement writes (:attr:`KeyFrom.writes`)."
+        ),
+    )
+    ties: list[PutTie] = Field(default_factory=list)
+    values: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "For a put of a dict, each key whose value names the binding a column the statement writes is read from: "
+            "``comment`` -> ``errorDialog <- comComment@4349``.  By the name only: a column copied in the statement "
+            "(``oldStatus=status``) is not read back to the value the row held."
+        ),
+    )
+    read: str = Field(
+        description=(
+            "How every way was read to pass it: ``flow`` (:func:`bamboo.codemap.panda.flow.passes_before`, which "
+            "runs a ``for`` over a non-empty display), else ``flags`` (:func:`bamboo.codemap.pathcond.flag_reaches`, "
+            "which walks one arm of a test the function's flags decide)."
+        )
+    )
+
+
+class PutWrites(BaseModel):
+    """A put of a turn's key into a container the function returns, or a call handed the key, and the writes of the
+    key's rows before it on every way of the turn (:mod:`bamboo.codemap.panda.putwrites`).
+
+    getTasksToExecCommand_JEDI hands back ``retTaskIDs``, its tasks put at 4529 by ``jediTaskID``, each only after
+    4487's ``UPDATE`` of that task's row: a caller reading the task it is handed reads the row already moved, and the
+    history row 4514 wrote of the move.
+
+    Each write is read alone: writes on alternative arms, each on some ways only, give none -- undoPreassignedTasks_JEDI
+    puts a task at 5028 after one of two ``UPDATE`` texts of its row (5019 / 5023, ``if force:``), and has no record.
+    No record is not that no write came before."""
+
+    owner: str = Field(description="``file::function``, as :func:`bamboo.codemap.panda.heldfrom.owner_of` spells it.")
+    line: int
+    kind: str = Field(description="``put`` or ``call``.")
+    into: str = Field(
+        description=(
+            "A put's container, the name the function returns (or walks into one it returns); a call's callees, "
+            "their reach rows' owners joined by ``,``."
+        )
+    )
+    key: str = Field(description="The turn's key as the writes' paths spell it: ``jediTaskID@4349``.")
+    loop: int = Field(description="The line of the innermost ``for`` whose target binds the key.")
+    value_keys: list[str] = Field(default_factory=list, description="A put of a dict display: its string keys.")
+    earlier: list[EarlierWrite]
+
+
 class OrderDraw(BaseModel):
     """The random draws that decide the order of a container a function binds (:mod:`bamboo.codemap.panda.orderdraw`).
 
@@ -7078,6 +7171,14 @@ class MapFragment(BaseModel):
         description=(
             "Each binding of a container in a function whose items' order a random draw decides (:class:`OrderDraw`), "
             "in the order of the files, functions, names and bindings."
+        ),
+    )
+    put_writes: list[PutWrites] = Field(
+        default_factory=list,
+        description=(
+            "Each put of a turn's key into a container a function returns, and each call handed the key, with the "
+            "writes of the key's rows before it on every way of the turn (:class:`PutWrites`), sorted by owner and "
+            "line."
         ),
     )
     change_points: list[ChangePoint] = Field(

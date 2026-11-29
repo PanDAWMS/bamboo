@@ -3566,6 +3566,16 @@ def flag_values(
     return _flag_walk(func, start, values, known, stops, tracked, built)[0]
 
 
+def flag_reaches(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence[ast.AST] = ()) -> bool:
+    """Whether :func:`flag_values`' walk from *start* comes to *place*, with *stops* ending the ways through them: a
+    test *func*'s flags decide walks its arm alone, a loop may run no turn, and *start* reached again ends a way --
+    one turn, *start* a loop body's first statement.  :func:`bamboo.codemap.panda.flow.passes_before` with the tests the
+    flags decide shut: getTasksToExecCommand_JEDI's put at 4529 is reached from its turn's start on no way with 4487's
+    ``UPDATE`` a stop, as the way around the ``UPDATE`` (``release``) sets ``sync_action_only = True``, and 4528's
+    ``not sync_action_only`` takes the other arm."""
+    return id(place) in _flag_walk(func, start, {}, None, stops, (), frozenset())[2]
+
+
 def _flag_walk(
     func: ast.AST,
     start: ast.stmt,
