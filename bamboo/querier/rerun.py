@@ -2395,6 +2395,24 @@ def _lead_free(capture: str) -> re.Pattern[str] | None:
         return None
 
 
+def _printed_text(run: Any, hits: list) -> str:
+    """P149 (b) (the investigator's u38 W30, NT-toabort-late 10): what a pass printed at a print -- the message of the
+    first of its *hits* (``Seen.hits``: record indexes into *run*'s records) the records hold, cut to
+    :data:`PRINTED_TEXT` characters -- for the reason a lead print gives (JobGenerator's 700 'brokerage failed for ...
+    <the broker's words>').  Empty where the run's records do not hold it."""
+    records = list(getattr(run, "records", None) or [])
+    for hit in hits:
+        i = hit[0] if isinstance(hit, tuple) and hit else None
+        if isinstance(i, int) and 0 <= i < len(records):
+            text = str(getattr(records[i], "message", "") or "").strip()
+            return text if len(text) <= PRINTED_TEXT else text[:PRINTED_TEXT] + " ..."
+    return ""
+
+
+#: P149 (b): how much of a lead print's message is said
+PRINTED_TEXT = 300
+
+
 def _print_values(row: Any, r: Any, loose: bool = False) -> list[str] | None:
     """A map print row's hole values in the record *r*, its mark and message read again as one line, end to end
     (``trace.hole_values`` whole, the reading every reader of a row's values shares): a logger with no mark has its
@@ -20439,7 +20457,9 @@ class Rerun:
                 if t.turn == level:
                     lead = next((b for b in getattr(t, "leads", None) or [] if hits.get(b)), None)
                     if lead is not None:
-                        return f"{lead} printed, which leads to it"
+                        # P149 (b): what it printed, the reason it may give (700's broker text)
+                        text = _printed_text(run, hits[lead])
+                        return f"{lead} printed{f' ({text!r})' if text else ''}, which leads to it"
             return None
 
         left, ruled = [], []

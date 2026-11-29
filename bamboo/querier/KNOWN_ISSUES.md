@@ -2004,6 +2004,16 @@ Measured: qi95 (tree-QX95L4 = the map's x95 + this) against qh95: NJ-defined-stu
 wrote it" ends on getLibForWaitingRunJob_JEDI:2631 (its caller's run at 10:03:55), and its two lockJobsForReassign
 term lines say so; its last line and asks unchanged.  The other cases with this stop (MJ-assigned-stuck,
 NJ-assigned-stuck) are unchanged: no caller run there at the value's second.  Asks 148, END 45, STOP 24.
+*Changed (P149 (b), 2026-11-29, the investigator's u43, NT-toabort-late 10, delegated design):* P149 read a place as
+run in the pass's turn where a print of its turn's leads is in the pass, and said only the print's line ("700
+printed, which leads to it"), while the hand's stage asks why: JobGenerator's 700 carries the broker's words.  The
+lead print is now said with what the pass printed there (its first record the records hold, cut to 300
+characters).
+Measured: p149b (tree-QX95M = the map's x95 + this) on the three cases with the phrase (grep of qi95's 69) against
+qi95: NT-toabort-late's line quotes 700 'brokerage failed for 1 input datasets when trying 1 datasets. throttle to
+generate jobs due to gshare ... > 95% of target and task in class B.'; NT-pending-late and NT-pending-stuck quote
+627 ('start to generate with VO=... queue=... resource_type=...') and 700 ('... no candidates.'); no END or STOP line
+and no ask moves.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

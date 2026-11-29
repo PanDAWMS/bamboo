@@ -32625,3 +32625,50 @@ def test_p176_a_the_one_writer_whose_caller_ran_at_the_value_s_second_wrote_it(t
                           "no other writer's pass found in the window's records (H2 left none); a premise: that run "
                           "reached the row, its turn on the row not read (P176)"), got
     assert got["two"] is None and got["far"] is None and got["no-time"] is None, got
+
+
+def test_p149_b_a_lead_print_s_words_are_said(tmp_path):
+    """P149 (b) (the investigator's u43, NT-toabort-late 10): the lead print that shows a place ran is said with what
+    the pass printed there -- the reason it gives (JobGenerator's 700 'brokerage failed ... throttle ... gshare ...'),
+    cut to PRINTED_TEXT -- where the pass's records hold it; a pass whose records do not hold it says the line alone."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.codemap import pathcond
+
+        CF = "p/jg.py"
+        src = (
+            "def runImpl(self):\\n"
+            "    for item in items:\\n"
+            "        log.debug('start turn')\\n"
+            "        readyToSubmitJob = False\\n"
+            "        goForward = True\\n"
+            "        if cond1:\\n"
+            "            log.error('broker failed')\\n"
+            "            goForward = False\\n"
+            "        if goForward:\\n"
+            "            self.lock(1)\\n")
+        tree = ast.parse(src)
+        pathcond.attach_parents(tree)
+        tp = lambda before, leads: N(turn=2, before=list(before), after=[], exits=[], skips=[], leads=list(leads))
+        go = N(name="goForward", test_line=9,
+               sources=[N(kind="constant", name="True", line=5, at=[f"{CF}:5"], changes=[]),
+                        N(kind="constant", name="False", line=8, at=[f"{CF}:8"], changes=[])],
+               at_prints={f"{CF}:5": [tp([3], [3])], f"{CF}:8": [tp([3], [7])]},
+               at_conditions={f"{CF}:5": ["items  [at 2]"], f"{CF}:8": ["cond1"]})
+        fn = N(rel=CF, node=tree.body[0], rows=[N(line=k, absence_counts=lambda mode: True) for k in (3, 7)])
+        RR.R._function_prints = lambda owner: None
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "outside"
+        RR.per_turn_loop = lambda fn, run: 2
+        RR.R.seen = lambda fn, run, mode: N(hits={3: [(0, 0, 0)], 7: [(1, 0, 0)]})
+        run = N(records=[N(message="start turn"), N(message="broker failed: throttled, share above target")])
+        said = r._constant_by_turn_prints(fn, run, go, CF, 1, 10, {}, RR.E.Env())
+        print(json.dumps({"said": said, "long": RR._printed_text(N(records=[N(message="x" * 400)]), [(0, 0, 0)])}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == [False, "False at 8 ran in the pass's turn of the loop at 2, 7 printed ('broker failed: "
+                                  "throttled, share above target'), which leads to it, and the test reads it on: no place "
+                                  "of another value (5) runs between them (the map's at_prints, leads)"], got
+    assert got["long"] == "x" * 300 + " ...", got
