@@ -1218,6 +1218,28 @@ def _chains_read(test: ast.expr, name: str) -> list[list[str]]:
     return found
 
 
+def _items_read(test: ast.expr, name: str) -> list[list[str]]:
+    """The subscript steps *test* reads *name* by (:attr:`GuardFrom.items`): each subscript chain on the name itself,
+    its keys as spelled, the longest of those nested in one another, once each in the order the test spells them."""
+    found: list[list[str]] = []
+    spelled = sorted(
+        (node for node in walk(test) if isinstance(node, ast.Subscript)),
+        key=lambda one: (one.lineno, one.col_offset),
+    )
+    for node in spelled:
+        parent = getattr(node, "parent", None)
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            continue  # inside a longer chain
+        steps: list[str] = []
+        value: ast.expr = node
+        while isinstance(value, ast.Subscript):
+            steps.insert(0, f"[{ast.unparse(value.slice)}]")
+            value = value.value
+        if isinstance(value, ast.Name) and value.id == name and steps not in found:
+            found.append(steps)
+    return found
+
+
 def _valueless(change: "_Change") -> "_Change":
     """*change*, a put on a container kept beside its read elements: its value left out where it has ways -- a fact
     of its sources, read on the element ways beside the container --, kept where it is constants only, the store's
@@ -6389,6 +6411,7 @@ def guard_froms(
                 sources=sources,
                 stops=stops,
                 chains=_chains_read(reads, read),
+                items=_items_read(reads, read),
             )
         return guard
 

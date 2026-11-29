@@ -65,6 +65,7 @@ from bamboo.codemap.panda import (
     offrow,
     orderdraw,
     promotion,
+    putprints,
     putwrites,
     readback,
     rowgates,
@@ -1211,6 +1212,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # joined from the junctions and the key sources once the arms off their row are marked.
         woken = wakers.attach(fragment, self._calls, self._defaults)
         logger.info("PandaCodeMapPlugin: %d read site(s) with a waker", woken)
+        # The prints of each put's turn saying its key or its value, on every record holding the put.
+        printed = putprints.attach(fragment, self._modules)
+        logger.info("PandaCodeMapPlugin: %d put(s) with a print of their turn", printed)
         lap("objects and runs")
         logger.info(
             "PandaCodeMapPlugin: %d enumeration(s), %d boundary/boundaries, "

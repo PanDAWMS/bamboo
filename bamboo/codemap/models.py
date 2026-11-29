@@ -5259,6 +5259,17 @@ class HeldChange(BaseModel):
             "stored value carries and *value* is not read (:attr:`HeldSource.changes`)."
         ),
     )
+    prints: list[int] = Field(
+        default_factory=list,
+        description=(
+            "For a change putting a value (one with *value_text*): the lines of the prints of its turn -- of the "
+            "innermost loop holding it, else of the call -- every way to it passes (:class:`TurnPrints`' *before*) "
+            "whose holes read a name of *key_text* or *value_text* holding there what it holds at the change: "
+            "_make_dicts_tasks_datasets_with_unprocessed_inputs' put at 1959 (pin s) is after 1945's print of "
+            "``jediTaskID={0} ... useJumbo={5}``, its key and its value.  A print after the change, one on some ways "
+            "only, or one before the name was bound again is none."
+        ),
+    )
     value_text: str = Field(
         default="",
         description=(
@@ -9457,6 +9468,19 @@ class GuardFrom(BaseModel):
             "receiver of a method called on it and before a subscript: ``task.site.split(\",\")`` reads "
             "``[\".site\"]`` and ``task.Files[0].status`` ``[\".Files\"]``, so a method called on the name, "
             "or a name subscripted first, reads none; empty where the test reads the name whole only."
+        ),
+    )
+    items: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The subscript steps the test reads *name* by, as the source spells each key, each chain once and the "
+            "longest only, in the order the test spells them: getTasksToBeProcessed_JEDI's 3301 (pin s) reads "
+            "``task_with_jumbo_map`` by ``[\"[jediTaskID]\"]``.  Where a way ends at a container made empty and "
+            "filled by puts (:attr:`HeldSource.made_empty`), :func:`bamboo.codemap.panda.heldfrom.held_elements` "
+            "with the step gives the ways of the values the puts put: 1959's ``use_jumbo``, a row of the select at "
+            "1877 by its ``[10]``.  A key put more than once is each put's value -- a task with several datasets is "
+            "put once per row, and the last row's value stands, which the ways do not order; each row's print says "
+            "its own (:attr:`HeldChange.prints`).  Empty where the test reads the name by no subscript."
         ),
     )
     at_conditions: dict[str, list[str]] = Field(

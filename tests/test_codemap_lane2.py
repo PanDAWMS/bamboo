@@ -12385,3 +12385,329 @@ def test_a_flag_set_on_the_arm_s_way_shuts_the_put_or_the_calls_of_the_other_way
     assert found[put] == [*[(one, False, [first]) for one in timeout], (reactivate, True, [])]
     for call in ("self.push_task_status_message(None, jediTaskID", "self.setDeftStatus_JEDI(jediTaskID, deftStatus)", "self.setSuperStatus_JEDI(jediTaskID, deftStatus)"):
         assert found[_kw_at(text, call)] == [*[(one, True, []) for one in timeout], (reactivate, False, [then])], call
+
+
+#: JM: pin s's _make_dicts_tasks_datasets_with_unprocessed_inputs (task_complex_module 1902-2043) whole, for
+#: TC_TO_PROCESS's stub of it.
+JM_MAKE_DICTS = r'''
+    def _make_dicts_tasks_datasets_with_unprocessed_inputs(
+        self,
+        res_list: list[tuple[Any, ...]],
+        tmp_log: LogWrapper,
+        work_queue: WorkQueue | None,
+        is_peeking: bool,
+        super_high_prio_task_ratio: int,
+        set_group_by_attr: bool,
+    ) -> tuple[dict[int, list[Any]], dict[int, str], list[int], dict[int, int], dict[int, Any], dict[int, str]] | int:
+        """
+        Make dictionaries for tasks and datasets with unprocessed inputs
+
+        :param res_list: List of tasks and datasets with unprocessed inputs.
+        :param tmp_log: Logger object.
+        :param work_queue: Work queue object.
+        :param is_peeking: Whether to peek at the highest priority among waiting tasks without any interventions.
+        :param super_high_prio_task_ratio: Ratio for superhigh priority tasks.
+        :param set_group_by_attr: Whether to aggregate tasks by an attribute.
+        :return: The highest priority in peeking mode, otherwise various dictionaries of tasks and datasets for later processing.
+        """
+        # make return
+        task_dataset_map: dict[int, list[Any]] = {}
+        task_status_map = {}
+        jedi_task_id_list = []
+        task_user_prio_map: dict[str, Any] = {}
+        task_prio_map = {}
+        task_with_jumbo_map = {}
+        task_group_by_attr_map = {}
+        express_attr = "express_group_by"
+        task_merge_map: dict[str, Any] = {}
+        for (
+            jedi_task_id,
+            dataset_id,
+            current_priority,
+            n_files_unprocessed,
+            dataset_type,
+            task_status,
+            group_by_name,
+            total_input_files,
+            total_input_events,
+            n_files_waiting,
+            use_jumbo,
+        ) in res_list:
+            tmp_log.debug(
+                "jediTaskID={0} datasetID={1} tmpNumFiles={2} type={3} prio={4} useJumbo={5} nFilesWaiting={6}".format(
+                    jedi_task_id, dataset_id, n_files_unprocessed, dataset_type, current_priority, use_jumbo, n_files_waiting
+                )
+            )
+
+            # return the max priority for peeking mode
+            if is_peeking:
+                # the priority comes off an untyped row, and this is the peeking overload's answer
+                max_priority: int = current_priority
+                return max_priority
+            # make task-status mapping
+            task_status_map[jedi_task_id] = task_status
+            # make task-useJumbo mapping
+            task_with_jumbo_map[jedi_task_id] = use_jumbo
+            # make task and group-by attribute mapping
+            task_group_by_attr_map[jedi_task_id] = group_by_name
+            # make task-dataset mapping
+            if jedi_task_id not in task_dataset_map:
+                task_dataset_map[jedi_task_id] = []
+            data = (dataset_id, n_files_unprocessed, dataset_type, total_input_files, total_input_events, n_files_waiting, use_jumbo)
+            if dataset_type in JediDatasetSpec.getMergeProcessTypes():
+                task_dataset_map[jedi_task_id].insert(0, data)
+            else:
+                task_dataset_map[jedi_task_id].append(data)
+            # overwrite group-by name to be a single value if WQ has a share
+            if work_queue is not None and work_queue.queue_share is not None and not set_group_by_attr:
+                group_by_name = ""
+            elif current_priority >= JobUtils.priorityTasksToJumpOver:
+                # use a special value to collect superhigh prio tasks into one group
+                group_by_name = express_attr
+            # increase priority so that scouts do not wait behind the bulk
+            if task_status in ["scouting"]:
+                current_priority += 1
+            # make task-prio mapping
+            task_prio_map[jedi_task_id] = current_priority
+            if group_by_name not in task_user_prio_map:
+                task_user_prio_map[group_by_name] = {}
+            if current_priority not in task_user_prio_map[group_by_name]:
+                task_user_prio_map[group_by_name][current_priority] = []
+            if jedi_task_id not in task_user_prio_map[group_by_name][current_priority]:
+                task_user_prio_map[group_by_name][current_priority].append(jedi_task_id)
+            task_merge_map.setdefault(jedi_task_id, True)
+            if dataset_type not in JediDatasetSpec.getMergeProcessTypes():
+                task_merge_map[jedi_task_id] = False
+        # sort tasks by priority per group
+        sorted_tasks_per_group: dict[str, Any] = {}
+        for group_by_name in task_user_prio_map.keys():
+            # use high priority tasks first
+            priority_list = sorted(task_user_prio_map[group_by_name].keys())
+            priority_list.reverse()
+            for current_priority in priority_list:
+                tmp_merge_tasks = []
+                sorted_tasks_per_group.setdefault(group_by_name, [])
+                # randomize superhigh prio tasks to avoid that multiple threads try to get the same tasks
+                if group_by_name == express_attr:
+                    random.shuffle(task_user_prio_map[group_by_name][current_priority])
+                for jedi_task_id in task_user_prio_map[group_by_name][current_priority]:
+                    if task_merge_map[jedi_task_id]:
+                        tmp_merge_tasks.append(jedi_task_id)
+                    else:
+                        sorted_tasks_per_group[group_by_name].append(jedi_task_id)
+                sorted_tasks_per_group[group_by_name] = tmp_merge_tasks + sorted_tasks_per_group[group_by_name]
+        # shuffle tasks to avoid too many tasks coming from a few groups
+        group_by_name_list = list(sorted_tasks_per_group.keys())
+        random.shuffle(group_by_name_list)
+        tmp_log.debug(f"{len(group_by_name_list)} groupBy values for {len(task_dataset_map)} tasks")
+        if express_attr in sorted_tasks_per_group:
+            use_super_high = True
+        else:
+            use_super_high = False
+        n_pick_up = 10
+        while group_by_name_list:
+            # pickup one task from each group
+            for group_by_name in group_by_name_list:
+                if not sorted_tasks_per_group[group_by_name]:
+                    group_by_name_list.remove(group_by_name)
+                else:
+                    # add high prio tasks first
+                    if use_super_high and express_attr in sorted_tasks_per_group and random.randint(1, 100) <= super_high_prio_task_ratio:
+                        tmp_group_by_attr_list = [express_attr]
+                    else:
+                        tmp_group_by_attr_list = []
+                    # add normal tasks
+                    tmp_group_by_attr_list.append(group_by_name)
+                    for tmp_group_by_attr in tmp_group_by_attr_list:
+                        for _ in range(n_pick_up):
+                            if len(sorted_tasks_per_group[tmp_group_by_attr]) > 0:
+                                jedi_task_id = sorted_tasks_per_group[tmp_group_by_attr].pop(0)
+                                jedi_task_id_list.append(jedi_task_id)
+                                # add next task if contains only unmerged inputs
+                                if not task_merge_map[jedi_task_id]:
+                                    break
+                            else:
+                                break
+        if is_peeking:
+            # only reached with an empty res_list, which the caller answers before calling
+            return 0
+        return task_dataset_map, task_status_map, jedi_task_id_list, task_prio_map, task_with_jumbo_map, task_group_by_attr_map
+'''
+
+#: TC_TO_PROCESS's stub of _make_dicts_tasks_datasets_with_unprocessed_inputs.
+_JM_STUB = """    def _make_dicts_tasks_datasets_with_unprocessed_inputs(self, res_list, tmp_log, *args):
+        return {}, {}, [], {}, {}, {}
+"""
+
+
+def _jm_text(old="", new=""):
+    """getTasksToBeProcessed_JEDI with the real _make_dicts beside it (*old* in it read as *new*), the line in 3301's
+    body putting a dataset to the fake co-jumbo set marked as an arm's."""
+    text = TC_TO_PROCESS.replace(_JM_STUB, JM_MAKE_DICTS.lstrip("\n")).replace("import copy\n", "import copy\nimport random\n", 1)
+    if old:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    return text.replace("dataset_with_fake_co_jumbo.add(dataset_id)\n", "dataset_with_fake_co_jumbo.add(dataset_id)  # JM_ARM\n", 1)
+
+
+def _jm_build(tmp_path, text):
+    """Read *text* (and the runs tests' SPEC / PROXY) as the build does -- the function prints, the reach rows, the
+    read sites, the guards on the way to the marked arm -- and fill HeldChange.prints.  Returns the fragment."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach, trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        Branch,
+        FunctionPrintsNode,
+        JunctionNode,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import putprints
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import PROXY, SPEC
+
+    files = {"pkg/spec.py": SPEC, "pkg/proxy.py": PROXY, "pkg/to_process.py": text}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    roots = {"pkg": tmp_path / "pkg"}
+    calls = sqlwrite.corpus_calls(modules, roots)
+    line = _kw_at(text, "# JM_ARM")
+    junctions = [
+        JunctionNode(
+            name="m:jm",
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            subject="JediDatasetSpec.useJumbo",
+            owner="pkg/to_process.py::TaskComplexModule.getTasksToBeProcessed_JEDI",
+            anchor=Anchor(package="pkg", file="pkg/to_process.py", line_start=line),
+            branches=[Branch(outcome="'fake'", line=line)],
+        )
+    ]
+    trees = {module.rel_path: module.tree for module in modules}
+    with sql.across_calls(calls):
+        prints = [
+            FunctionPrintsNode(
+                name=f"m:{found.owner}",
+                map_id=MAP_ID,
+                derived_from=VERSION,
+                owner=found.owner,
+                cls=found.cls,
+                function=found.func.name,
+                count=len(found.statements),
+                statements=found.statements,
+            )
+            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+        ]
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
+        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        guards, parameters, _sets, _writes, _fields = heldfrom.guard_froms(junctions, sites, trees, calls, record)
+    fragment = MapFragment(
+        map_id=MAP_ID,
+        derived_from=VERSION,
+        junctions=junctions,
+        function_prints=prints,
+        guard_froms=guards,
+        parameter_froms=parameters,
+    )
+    putprints.attach(fragment, modules)
+    return fragment
+
+
+def test_a_test_reading_an_item_of_a_filled_mapping_says_the_step_and_the_put_its_turn_s_print(tmp_path):
+    """JM (P152, MT-ready-stuck 3): getTasksToBeProcessed_JEDI's 3301 reads ``task_with_jumbo_map[jediTaskID]``, a
+    mapping _make_dicts_tasks_datasets_with_unprocessed_inputs made empty at 1928 and filled at 1959 off each row's
+    ``use_jumbo``, returned at 2043 and unpacked at 3287.  The guard says the step (``[jediTaskID]``); held_elements
+    with it gives the put's value, the row's ``[10]``; and the put is after the turn's print 1945, which says both
+    the key and the value."""
+    text = _jm_text()
+    fragment = _jm_build(tmp_path, text)
+    test = _kw_at(text, "if (maxNumJobs is not None and maxNumJobs <= 0) or task_with_jumbo_map[jediTaskID]")
+    guard = next(one for one in fragment.guard_froms if one.test_line == test and one.name == "task_with_jumbo_map")
+    assert guard.items == [["[jediTaskID]"]]
+    (source,) = [one for one in guard.sources if one.made_empty]
+    values, stays = heldfrom.held_elements(source, "[jediTaskID]")
+    assert ([(one.kind, one.name, one.steps) for one in values], stays) == ([("parameter", "res_list", ["[*]", "[10]"])], False)
+    put = _kw_at(text, "task_with_jumbo_map[jedi_task_id] = use_jumbo")
+    (change,) = [one for one in source.changes if one.at == f"pkg/to_process.py:{put}"]
+    assert change.prints == [_kw_at(text, "tmp_log.debug(", _kw_at(text, "in res_list:", _kw_at(text, "def _make_dicts")))]
+
+
+def test_a_print_after_the_put_on_some_ways_or_before_its_name_is_bound_again_is_not_the_put_s(tmp_path):
+    """JM's counter-cases: the turn's print moved after the put, or under an ``if`` before it, says nothing of what
+    the put stores; and with the key bound again between the print and the put (``jedi_task_id = int(...)``), the
+    put of a value the print does not hold (1957's ``task_status``) has none, while 1959's ``use_jumbo``, printed, keeps
+    it.  A print before the loop is not the putting turn's."""
+    from bamboo.codemap.panda import putprints
+
+    start = "            tmp_log.debug(\n                \"jediTaskID={0} datasetID={1} tmpNumFiles={2} type={3} prio={4} useJumbo={5} nFilesWaiting={6}\".format(\n"
+    print_block = start + "                    jedi_task_id, dataset_id, n_files_unprocessed, dataset_type, current_priority, use_jumbo, n_files_waiting\n                )\n            )\n"
+    put_line = "            task_with_jumbo_map[jedi_task_id] = use_jumbo\n"
+
+    after = _jm_text(print_block, "").replace(put_line, put_line + print_block, 1)
+    some = _jm_text(print_block, "            if use_jumbo:\n" + "\n".join("    " + one if one else one for one in print_block.split("\n")))
+    rebound = _jm_text(
+        "            # make task-status mapping\n",
+        "            jedi_task_id = int(jedi_task_id)\n            # make task-status mapping\n",
+    )
+    # A print before the loop is the call's, not the putting turn's, though what it prints holds at the put.
+    before = _jm_text(
+        "        task_merge_map: dict[str, Any] = {}\n",
+        "        task_merge_map: dict[str, Any] = {}\n        tmp_log.debug(f\"work_queue={work_queue}\")\n",
+    )
+    fragment = _jm_build(tmp_path / "before", before)
+    put = _kw_at(before, "task_with_jumbo_map[jedi_task_id] = use_jumbo")
+    assert putprints._prints(f"pkg/to_process.py:{put}", "", "work_queue", *_jm_trees(fragment, before)) == []
+    for name, text in (("after", after), ("some", some), ("rebound", rebound)):
+        fragment = _jm_build(tmp_path / name, text)
+        test = _kw_at(text, "if (maxNumJobs is not None and maxNumJobs <= 0) or task_with_jumbo_map[jediTaskID]")
+        guard = next(one for one in fragment.guard_froms if one.test_line == test and one.name == "task_with_jumbo_map")
+        (source,) = [one for one in guard.sources if one.made_empty]
+        (change,) = source.changes
+        if name == "rebound":
+            assert change.prints == [_kw_at(text, "tmp_log.debug(", _kw_at(text, "in res_list:", _kw_at(text, "def _make_dicts")))], name
+            status = _kw_at(text, "task_status_map[jedi_task_id] = task_status")
+            assert putprints._prints(f"pkg/to_process.py:{status}", "jedi_task_id", "task_status", *_jm_trees(fragment, text)) == [], name
+        else:
+            assert change.prints == [], name
+
+
+def _jm_trees(fragment, text):
+    """The trees and print holes putprints reads, for *text* at pkg/to_process.py."""
+    tree = ast.parse(text)
+    attach_parents(tree)
+    holes = {}
+    for node in fragment.function_prints:
+        for statement in node.statements:
+            holes.setdefault(node.owner.partition("::")[0], {})[statement.line] = [
+                hole.expression for row in statement.rows for hole in row.holes or []
+            ]
+    return {"pkg/to_process.py": tree}, holes
+
+
+def test_the_item_steps_and_the_names_a_put_s_print_must_hold_are_read_as_spelled():
+    """JM: a test's subscript steps on the name itself, the longest chain once -- getTasksToExecCommand_JEDI's
+    ``commandStatusMap[commandStr]["doing"]`` by ``[commandStr]`` then ``['doing']``; a subscript of an attribute
+    (``JediTaskSpec.enum_useJumbo['pending']``) is no step of ``JediTaskSpec``.  A put's texts are read by names and the
+    attribute chains off them as spelled: a print of ``self.taskID`` says nothing of ``self.pid``."""
+    from bamboo.codemap.panda import putprints
+
+    def items(text, name):
+        test = ast.parse(text, mode="eval").body
+        attach_parents(test)
+        return heldfrom._items_read(test, name)
+
+    jumbo = "task_with_jumbo_map[jediTaskID] == JediTaskSpec.enum_useJumbo['pending'] or mergeUnThrottled"
+    assert items(jumbo, "task_with_jumbo_map") == [["[jediTaskID]"]]
+    assert items(jumbo, "JediTaskSpec") == []
+    assert items('commandStatusMap[commandStr]["doing"] != "dummy"', "commandStatusMap") == [["[commandStr]", "['doing']"]]
+    assert putprints._names("self.pid") == {"self.pid"}
+    assert putprints._names("task_dataset_map[jedi_task_id] + data.items") == {"task_dataset_map", "jedi_task_id", "data.items"}

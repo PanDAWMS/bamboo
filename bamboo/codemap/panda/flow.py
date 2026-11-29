@@ -84,7 +84,11 @@ def runs_after(
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
 ) -> bool:
     """Whether one call can run *then* after *first* has started -- or, *printed*, after the print *first* printed
-    -- with none of *stops* (prints, passed once they printed) run between."""
+    -- with none of *stops* (prints, passed once they printed) run between.
+
+    *once* for a question about one turn -- *then* after *first* in the same turn of each loop holding both -- is
+    every such loop (:func:`turn_loops`): a loop holding both left out of it is gone round, and a way leaving the
+    turn after *first* comes to *then* in a later one."""
     _one_function(first, then)
     killers = [stop for stop in stops if stop is not first]
     return bool(
@@ -112,7 +116,9 @@ def runs_between(
 
     A run's two records in a row of a function's prints then hold the call's pass by *site*, though no print
     every way runs is next to it: ``feed_contents_to_tasks`` calls ``updateTaskStatusByContFeeder_JEDI`` at the
-    end of an arm, and its next print is in another."""
+    end of an arm, and its next print is in another.
+
+    *once* as :func:`runs_after` says, for both halves: for one turn, every loop holding *first*, *site* and *last*."""
     if any(site is one for one in prints):
         return False
     return runs_after(
