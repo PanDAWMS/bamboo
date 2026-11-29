@@ -6901,6 +6901,87 @@ class LoopTarget(BaseModel):
             "2024 and is in no record.  Empty where none is read."
         ),
     )
+    carried: list[TurnCarry] = Field(
+        default_factory=list,
+        description=(
+            "The names the loop's own turns carry that a loop cut's conditions read (:class:`TurnCarry`, "
+            ":mod:`bamboo.codemap.panda.turncarry`): getTasksToBeProcessed_JEDI's 3297 (pin s) carries ``maxNumJobs``, "
+            "taken down at 3495 by each chunk a turn took, which 3301's cut reads.  Sorted by name."
+        ),
+    )
+
+
+class CarryStep(BaseModel):
+    """One rebinding of a carried name in its loop's body (:class:`TurnCarry`): getTasksToBeProcessed_JEDI's 3495
+    ``maxNumJobs -= int(math.ceil(float(len(input_chunk.masterDataset.Files)) / float(typical_num_files_per_job)))``,
+    once per chunk a turn takes.
+
+    What a turn's step took off is not printed: the reader reads it from its *sources*' prints, where one says it --
+    the divisor's ``typicalNumFilesPerJob`` at 2828, in the call at 3463 --, and not where a print says the same number
+    by another expression: 3145's ``has {M} files`` counts the files the master dataset was given, not
+    ``len(masterDataset.Files)`` as read here."""
+
+    line: int = Field(description="The rebinding's line.")
+    op: str = Field(description="Its operator, ``-=``, ``+=`` ...; ``=`` for a value read off the name itself (``x = f(x)``).")
+    loops: list[int] = Field(
+        default_factory=list,
+        description="The loops of the turn holding it, innermost first: it runs once per turn of each (3489, 3370).",
+    )
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description="The ``if``s of the turn holding it, outermost first: a turn that ran it took each such branch.",
+    )
+    prints: TurnPrints = Field(description="The turn's prints around it, the turn the carrying loop's (:class:`TurnPrints`).")
+    calls: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the turn's calls whose callee the reach rows place and every way of the turn to it passes: "
+            "their prints are their callees' (3463's _read_unprocessed_inputs prints 2828 and 3145)."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description=(
+            "The ways of what it takes off or adds, the carried name's own read left out (as :class:`WriteFrom` "
+            "reads an arm's value).  A callee reading the carried name itself (3463 sizes what it reads by "
+            "``max_num_jobs``) makes the step depend on what is left; the ways do not say so."
+        ),
+    )
+    stops: list[KeyStop] = Field(default_factory=list)
+
+
+class TurnCarry(BaseModel):
+    """A name a loop's own turns carry: bound before the loop and again in its body off its own value or by an
+    augmented assignment, read where both reach -- so a turn reads what the turns before it left
+    (:mod:`bamboo.codemap.panda.turncarry`).  getTasksToBeProcessed_JEDI (pin s) cuts a task's turn at 3329, its
+    ``skipping no pmerge or jumbo`` at 3325, under 3301's ``maxNumJobs is not None and maxNumJobs <= 0 or ...``:
+    ``maxNumJobs`` came in as the parameter (printed at 3225) and the turns before took it down at 3495.  The cut's
+    print does not say which of its conditions held; ``mergeUnThrottled`` and the task's jumbo state are the others."""
+
+    name: str
+    before: list[int] = Field(
+        default_factory=list,
+        description="The lines of the bindings outside the loop reaching its reads; 0 for the function's entry, a parameter's ParameterFrom.",
+    )
+    before_prints: list[int] = Field(
+        default_factory=list,
+        description="The lines of the function's prints outside the loop whose holes read it with only *before* reaching: 3225 ``max_num_jobs=``.",
+    )
+    rebinds: list[CarryStep] = Field(default_factory=list)
+    reads: list[int] = Field(
+        default_factory=list,
+        description="The lines of the ``if`` / ``while`` tests in the loop, at any depth, that read it where a rebinding reaches.",
+    )
+    cuts: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The anchor lines of the loop cuts (:class:`LoopCutNode`) whose conditions read it where a rebinding "
+            "reaches -- in this loop's turn or a loop's inside it: 3297 carries ``numNewTaskWithJumbo`` for the cuts "
+            "3415 and 3430 in the turns of 3370.  A cut inside nested carrying loops is listed on each: 3430's "
+            "``maxNumJobs`` comes from an earlier turn of 3370 in the same turn of 3297, or from an earlier turn of "
+            "3297, so both 3370's record and 3297's list it."
+        ),
+    )
 
 
 class MessageEdge(BaseModel):

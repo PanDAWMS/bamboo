@@ -75,6 +75,7 @@ from bamboo.codemap.panda import (
     sqltext,
     timing,
     transactions,
+    turncarry,
     wakers,
 )
 from bamboo.codemap.panda.attribution import (
@@ -1087,6 +1088,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The random draws deciding the order of each container a function builds.
         drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
         logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)
+        # The names a loop's own turns carry that its cuts read: what the turns before a cut one left.
+        carried = turncarry.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d name(s) a loop's turns carry to a cut", carried)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "

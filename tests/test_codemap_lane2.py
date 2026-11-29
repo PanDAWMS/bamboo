@@ -11514,3 +11514,638 @@ def test_a_flag_a_count_s_side_sets_to_open_the_put_ties_nothing(tmp_path, monke
         _kw_at(KW_ACHIEVED, "retTasks.append(jediTaskID)"),
         [(run, [(count, "one", "", [count])])],
     )
+
+
+#: TC: pin s's getTasksToBeProcessed_JEDI (task_complex_module 3159-3545) whole, the helpers it calls stood in for by
+#: stubs giving what it unpacks (_read_unprocessed_inputs printing typicalNumFilesPerJob as 2828 does).
+TC_TO_PROCESS = r'''
+import copy
+import datetime
+import math
+import os
+from typing import Any
+
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+from pandaserver.config import panda_config
+from pandaserver.srvcore import CoreUtils
+from pandaserver.taskbuffer.InputChunk import InputChunk
+from pandaserver.taskbuffer.JediDatasetSpec import JediDatasetSpec
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+from pandaserver.taskbuffer.WorkQueue import WorkQueue
+
+from pkg.proxy import DBProxy
+
+
+class TaskComplexModule(DBProxy):
+    def _get_tasks_datasets_with_unprocessed_inputs(self, comment, tmp_log, *args, **kwargs):
+        return []
+
+    def _make_dicts_tasks_datasets_with_unprocessed_inputs(self, res_list, tmp_log, *args):
+        return {}, {}, [], {}, {}, {}
+
+    def _read_task_with_unprocessed_inputs(self, jedi_task_id, task_status_map, locked_tasks_list, tmp_log, *args):
+        tmp_log.debug(f"jediTaskID={jedi_task_id} read")
+        return False, JediTaskSpec(), locked_tasks_list, []
+
+    def _check_task_with_unprocessed_inputs(self, jedi_task_id, comment, tmp_log, task_spec, is_dry_run):
+        return False, None, None
+
+    def _get_memory_requirements_unprocessed_inputs(self, comment, tmp_log, jedi_task_id, *args):
+        return False, [0]
+
+    def _get_datasets_with_unprocessed_inputs(self, comment, tmp_log, input_chunk_list, task_spec, jedi_task_id, dataset_id, dataset_type, dataset_id_list, *args):
+        return False, dataset_id_list, input_chunk_list
+
+    def _read_unprocessed_inputs(self, comment, tmp_log, input_chunk_list, task_spec, jedi_task_id, *args):
+        typical_num_files_per_job = 5
+        tmp_log.debug(f"jediTaskID={jedi_task_id} typicalNumFilesPerJob={typical_num_files_per_job}")
+        return input_chunk_list, typical_num_files_per_job
+
+    def getTasksToBeProcessed_JEDI(
+        self,
+        pid: str | None,
+        vo: str | None,
+        workQueue: WorkQueue | None,
+        prodSourceLabel: str | None,
+        cloudName: str | None,
+        nTasks: int = 50,
+        nFiles: int = 100,
+        isPeeking: bool = False,
+        simTasks: list[int] | None = None,
+        minPriority: int | None = None,
+        maxNumJobs: int | None = None,
+        typicalNumFilesMap: dict[str, int] | None = None,
+        fullSimulation: bool | None = False,
+        simDatasets: list[int] | None = None,
+        mergeUnThrottled: bool | None = None,
+        readMinFiles: bool = False,
+        numNewTaskWithJumbo: int = 0,
+        resource_name: str | None = None,
+        ignore_lock: bool = False,
+        target_tasks: list[int] | None = None,
+        is_dry_run: bool = False,
+        excluded_sites: list[str] | None = None,
+    ) -> list[tuple[int, list[tuple[JediTaskSpec, str, InputChunk]]]] | int | None:
+        """
+        Get tasks to generate jobs.
+        This method is also used for task brokerage and job throttler.
+
+        :param pid: Process ID.
+        :param vo: Virtual organization.
+        :param workQueue: Work queue object.
+        :param prodSourceLabel: Production source label.
+        :param cloudName: Cloud name.
+        :param nTasks: Max number of tasks to read.
+        :param nFiles: Max number of files per task.
+        :param isPeeking: Whether for job throttler to peek at the highest priority among waiting tasks without any interventions.
+        :param simTasks: The list of tasks to read for dry run without locking them.
+        :param minPriority: Minimum priority of tasks to read.
+        :param maxNumJobs: Maximum number of jobs to generate.
+        :param typicalNumFilesMap: Map of the typical number of input files per work type.
+        :param fullSimulation: Whether to read files by ignoring file counts of the dataset for dry run.
+        :param simDatasets: The list of datasets to read for dry run without locking them.
+        :param mergeUnThrottled: Whether to read tasks with unprocessed unmerged inputs even if enough tasks have been already read.
+        :param readMinFiles: Whether to read minimum files for task brokerage.
+        :param numNewTaskWithJumbo: The Number of new tasks with jumbo jobs while the total number of running tasks with jumbo jobs is limited.
+        :param resource_name: Resource name.
+        :param ignore_lock: Whether to ignore lock when reading tasks.
+        :param target_tasks: The list of tasks to read for message-driven processing or dry run.
+        :param is_dry_run: Whether to read tasks for dry run.
+        :param excluded_sites: Sites whose pinned tasks are skipped, e.g. sites the job throttler found saturated.
+
+        :return: List of tasks to generate jobs, the highest priority among waiting tasks if isPeeking is True, or None in case of failure.
+        """
+        comment = " /* JediDBProxy.getTasksToBeProcessed_JEDI */"
+        time_now = naive_utcnow().strftime("%Y/%m/%d %H:%M:%S")
+        if simTasks is not None:
+            target_tasks = simTasks
+            is_dry_run = True
+        if target_tasks:
+            tmp_log = self.create_tagged_logger(comment, f"jediTasks={str(target_tasks)}")
+        elif workQueue is None:
+            tmp_log = self.create_tagged_logger(comment, f"vo={vo} queue={None} cloud={cloudName} pid={pid} {time_now}")
+        else:
+            tmp_log = self.create_tagged_logger(comment, f"vo={vo} queue={workQueue.queue_name} cloud={cloudName} pid={pid} {time_now}")
+        tmp_log.debug(f"start label={prodSourceLabel} nTasks={nTasks} nFiles={nFiles} minPriority={minPriority}")
+        tmp_log.debug(f"max_num_jobs={maxNumJobs} typicalNumFilesMap={str(typicalNumFilesMap)}")
+        tmp_log.debug(f"is_dry_run={is_dry_run} mergeUnThrottled={str(mergeUnThrottled)} readMinFiles={readMinFiles}")
+        tmp_log.debug(f"numNewTaskWithJumbo={numNewTaskWithJumbo}")
+        if excluded_sites:
+            tmp_log.debug(f"excluded_sites={excluded_sites}")
+
+        mem_start = CoreUtils.getMemoryUsage()
+        tmp_log.debug(f"memUsage start {mem_start} MB pid={os.getpid()}")
+        # return value for failure
+        failed_return = None
+        # set max number of jobs if undefined
+        if maxNumJobs is None:
+            tmp_log.debug(f"set max_num_jobs={maxNumJobs} since undefined ")
+        super_high_prio_task_ratio = self.getConfigValue("dbproxy", "SUPER_HIGH_PRIO_TASK_RATIO", "jedi")
+        if super_high_prio_task_ratio is None:
+            super_high_prio_task_ratio = 30
+        # time limit to avoid duplication
+        if hasattr(self.jedi_config.jobgen, "lockInterval"):
+            lock_interval = self.jedi_config.jobgen.lockInterval
+        else:
+            lock_interval = 10
+        time_limit = naive_utcnow() - datetime.timedelta(minutes=lock_interval)
+        try:
+            # attribute for GROUP BY
+            if workQueue is not None:
+                attr_name_for_group_by = self.getConfigValue("jobgen", f"GROUPBYATTR_{workQueue.queue_name}", "jedi")
+            else:
+                attr_name_for_group_by = None
+            if attr_name_for_group_by is None or attr_name_for_group_by not in JediTaskSpec.attributes:
+                attr_name_for_group_by = "userName"
+                set_group_by_attr = False
+            else:
+                set_group_by_attr = True
+            # get tasks and datasets with unprocessed inputs
+            res_list = self._get_tasks_datasets_with_unprocessed_inputs(
+                comment,
+                tmp_log,
+                vo,
+                workQueue,
+                prodSourceLabel,
+                cloudName,
+                attr_name_for_group_by,
+                time_limit,
+                minPriority,
+                fullSimulation,
+                simDatasets,
+                mergeUnThrottled,
+                resource_name,
+                target_tasks,
+                excluded_sites=excluded_sites,
+            )
+
+            # no tasks
+            if res_list == [] and isPeeking:
+                return 0
+
+            # make dictionaries with tasks and datasets
+            if isPeeking:
+                return self._make_dicts_tasks_datasets_with_unprocessed_inputs(
+                    res_list, tmp_log, workQueue, True, super_high_prio_task_ratio, set_group_by_attr
+                )
+
+            task_dataset_map, task_status_map, jedi_task_id_list, task_prio_map, task_with_jumbo_map, task_group_by_attr_map = (
+                self._make_dicts_tasks_datasets_with_unprocessed_inputs(res_list, tmp_log, workQueue, False, super_high_prio_task_ratio, set_group_by_attr)
+            )
+
+            # loop over all tasks to make return
+            i_tasks = 0
+            locked_tasks_list: list[Any] = []
+            locked_tasks_by_another_list: list[Any] = []
+            memory_exceed = False
+            return_map: dict[int, list[tuple[JediTaskSpec, str, InputChunk]]] = {}
+            for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):
+                # process only merging if enough jobs are already generated
+                dataset_with_fake_co_jumbo = set()
+                contain_merging = False
+                if (maxNumJobs is not None and maxNumJobs <= 0) or task_with_jumbo_map[jediTaskID] == JediTaskSpec.enum_useJumbo["pending"] or mergeUnThrottled:
+                    for dataset_id, n_files_unprocessed, dataset_type, total_input_files, total_input_events, n_files_waiting, use_jumbo in task_dataset_map[
+                        jediTaskID
+                    ]:
+                        if dataset_type in JediDatasetSpec.getMergeProcessTypes():
+                            # internal merging
+                            contain_merging = True
+                            if use_jumbo is None or use_jumbo == JediTaskSpec.enum_useJumbo["disabled"]:
+                                break
+                        elif (
+                            use_jumbo is None
+                            or use_jumbo == JediTaskSpec.enum_useJumbo["disabled"]
+                            or (n_files_unprocessed - n_files_waiting <= 0 and use_jumbo != JediTaskSpec.enum_useJumbo["lack"])
+                        ):
+                            # no jumbo or no more co-jumbo
+                            pass
+                        elif use_jumbo in [
+                            JediTaskSpec.enum_useJumbo["running"],
+                            JediTaskSpec.enum_useJumbo["pending"],
+                            JediTaskSpec.enum_useJumbo["lack"],
+                        ] or (use_jumbo == JediTaskSpec.enum_useJumbo["waiting"] and numNewTaskWithJumbo > 0):
+                            # jumbo with fake co-jumbo
+                            dataset_with_fake_co_jumbo.add(dataset_id)
+                    if not contain_merging and len(dataset_with_fake_co_jumbo) == 0:
+                        tmp_log.debug(
+                            f"skipping no pmerge or jumbo jediTaskID={jediTaskID} {tmpIdxTask}/{len(jedi_task_id_list)}/{i_tasks} prio={task_prio_map[jediTaskID]}"
+                        )
+
+                        continue
+                tmp_log.debug(
+                    f"getting jediTaskID={jediTaskID} {tmpIdxTask}/{len(jedi_task_id_list)}/{i_tasks} prio={task_prio_map[jediTaskID]} by={task_group_by_attr_map[jediTaskID]}"
+                )
+                # locked by another
+                if jediTaskID in locked_tasks_by_another_list:
+                    tmp_log.debug(f"skip locked by another jediTaskID={jediTaskID}")
+                    continue
+                # begin transaction
+                self.conn.begin()
+                # read task
+                to_skip_task, orig_task_spec, locked_tasks_list, locked_tasks_by_another_list = self._read_task_with_unprocessed_inputs(
+                    jediTaskID,
+                    task_status_map,
+                    locked_tasks_list,
+                    tmp_log,
+                    comment,
+                    pid,  # type: ignore[arg-type]  # the id is a column, which is declared optional
+                    locked_tasks_by_another_list,
+                    is_dry_run,
+                    ignore_lock,
+                    task_dataset_map,
+                    contain_merging,
+                    dataset_with_fake_co_jumbo,
+                    time_limit,
+                    target_tasks,
+                )
+                if to_skip_task or orig_task_spec is None:
+                    # the task spec is None only when the helper tells the caller to skip
+                    continue
+                # count the number of files for avalanche, check username, and get the number of samples for HPO tasks
+                to_skip_task, num_avalanche, num_hpo_samples = self._check_task_with_unprocessed_inputs(
+                    jediTaskID, comment, tmp_log, orig_task_spec, is_dry_run
+                )
+                if to_skip_task:
+                    continue
+                # read datasets
+                if not to_skip_task:
+                    i_ds_per_task = 0
+                    n_ds_per_task = 10
+                    task_with_new_jumbo = False
+                    for dataset_id, n_files_unprocessed, dataset_type, total_input_files, total_input_events, n_files_waiting, use_jumbo in task_dataset_map[
+                        jediTaskID
+                    ]:
+                        primary_dataset_id = dataset_id
+                        dataset_id_list = [dataset_id]
+                        task_spec = copy.copy(orig_task_spec)
+                        orig_n_files_unprocessed = n_files_unprocessed
+                        # reduce NumInputFiles for HPO to avoid redundant workers
+                        if num_hpo_samples is not None:
+                            if dataset_id not in num_hpo_samples or num_hpo_samples[dataset_id] <= 0:
+                                continue
+                            if n_files_unprocessed > num_hpo_samples[dataset_id]:
+                                n_files_unprocessed = num_hpo_samples[dataset_id]
+                        # See if there are different memory requirements that need to be mapped to different chunks
+                        to_skip_dataset, memory_requirements = self._get_memory_requirements_unprocessed_inputs(
+                            comment,
+                            tmp_log,
+                            jediTaskID,
+                            dataset_id,
+                            dataset_type,
+                            primary_dataset_id,
+                            fullSimulation,
+                            orig_n_files_unprocessed,
+                            use_jumbo,
+                            dataset_with_fake_co_jumbo,
+                        )
+
+                        # make InputChunks by ram count
+                        input_chunk_list = []
+                        if not to_skip_dataset:
+                            if not to_skip_dataset:
+                                for tmp_mem in memory_requirements:
+                                    input_chunk_list.append(InputChunk(task_spec, ramCount=tmp_mem))
+                                # merging
+                                if dataset_type in JediDatasetSpec.getMergeProcessTypes():
+                                    for input_chunk in input_chunk_list:
+                                        input_chunk.isMerging = True
+                                elif (
+                                    use_jumbo in [JediTaskSpec.enum_useJumbo["running"], JediTaskSpec.enum_useJumbo["pending"]]
+                                    or (use_jumbo == JediTaskSpec.enum_useJumbo["waiting"] and numNewTaskWithJumbo > 0)
+                                ) and n_files_unprocessed > n_files_waiting:
+                                    # set jumbo flag only to the first chunk
+                                    if dataset_id in dataset_with_fake_co_jumbo:
+                                        if orig_task_spec.useScout() and not orig_task_spec.isPostScout():
+                                            tmp_log.debug(f"skip jediTaskID={jediTaskID} datasetID={primary_dataset_id} due to jumbo for scouting")
+                                            continue
+                                        input_chunk_list[0].useJumbo = "fake"
+                                    else:
+                                        input_chunk_list[0].useJumbo = "full"
+                                    # overwrite tmpNumFiles
+                                    n_files_unprocessed -= n_files_waiting
+                                    if use_jumbo == JediTaskSpec.enum_useJumbo["waiting"]:
+                                        task_with_new_jumbo = True
+                                elif use_jumbo == JediTaskSpec.enum_useJumbo["lack"]:
+                                    input_chunk_list[0].useJumbo = "only"
+                                    n_files_unprocessed = 1
+                                else:
+                                    # only process merging or jumbo if enough jobs are already generated
+                                    if maxNumJobs is not None and maxNumJobs <= 0:
+                                        tmp_log.debug(f"skip jediTaskID={jediTaskID} datasetID={primary_dataset_id} due to non-merge + enough jobs")
+                                        continue
+
+                        # read datasets
+                        if not to_skip_dataset:
+                            to_skip_dataset, dataset_id_list, input_chunk_list = self._get_datasets_with_unprocessed_inputs(
+                                comment,
+                                tmp_log,
+                                input_chunk_list,
+                                task_spec,
+                                jediTaskID,
+                                dataset_id,
+                                dataset_type,
+                                dataset_id_list,
+                                is_dry_run,
+                                fullSimulation,
+                                num_avalanche,
+                                readMinFiles,
+                            )
+
+                        # read job params and files
+                        if not to_skip_dataset:
+                            # sql to read template
+                            sql_read_job_param_template = (
+                                f"SELECT jobParamsTemplate FROM {panda_config.schemaJEDI}.JEDI_JobParams_Template WHERE jediTaskID=:jediTaskID "
+                            )
+                            # read template to generate job parameters
+                            var_map = {":jediTaskID": jediTaskID}
+                            self.cur.execute(sql_read_job_param_template + comment, var_map)
+                            for (clobJobP,) in self.cur:
+                                if clobJobP is not None:
+                                    task_spec.jobParamsTemplate = clobJobP
+                                break
+                            # read files
+                            input_chunk_list, typical_num_files_per_job = self._read_unprocessed_inputs(
+                                comment,
+                                tmp_log,
+                                input_chunk_list,
+                                task_spec,
+                                jediTaskID,
+                                dataset_id_list,
+                                total_input_files,
+                                total_input_events,
+                                typicalNumFilesMap,
+                                maxNumJobs,
+                                is_dry_run,
+                                readMinFiles,
+                                nFiles,
+                                fullSimulation,
+                                n_files_unprocessed,
+                                primary_dataset_id,
+                                use_jumbo,
+                                orig_n_files_unprocessed,
+                                dataset_with_fake_co_jumbo,
+                            )
+
+                            # add to return
+                            if jediTaskID not in return_map:
+                                return_map[jediTaskID] = []
+                                i_tasks += 1
+                            for input_chunk in input_chunk_list:
+                                if not input_chunk.isEmpty:
+                                    return_map[jediTaskID].append((task_spec, cloudName, input_chunk))  # type: ignore[arg-type]
+                                    i_ds_per_task += 1
+                                # reduce the number of jobs
+                                if maxNumJobs is not None and not input_chunk.isMerging and input_chunk.masterDataset is not None:
+                                    maxNumJobs -= int(math.ceil(float(len(input_chunk.masterDataset.Files)) / float(typical_num_files_per_job)))
+                            if i_ds_per_task > n_ds_per_task:
+                                tmp_log.debug("escape due to too many datasets to process")
+                                break
+
+                        if maxNumJobs is not None and maxNumJobs <= 0:
+                            pass
+                        # memory check
+                        try:
+                            mem_limit = 1 * 1024
+                            mem_now = CoreUtils.getMemoryUsage()
+                            tmp_log.debug(f"memUsage now {mem_now} MB pid={os.getpid()}")
+                            if mem_now is not None and mem_start is not None and mem_now - mem_start > mem_limit:
+                                tmp_log.warning(f"memory limit exceeds {mem_now}-{mem_start} > {mem_limit} MB : jediTaskID={jediTaskID}")
+                                memory_exceed = True
+                                break
+                        except Exception:
+                            pass
+                    if task_with_new_jumbo:
+                        numNewTaskWithJumbo -= 1
+                if not to_skip_task:
+                    # commit
+                    if not self._commit():
+                        raise RuntimeError("Commit error")
+                else:
+                    tmp_log.debug(f"rollback for jediTaskID={jediTaskID}")
+                    # roll back
+                    self._rollback()
+                # enough tasks
+                if i_tasks >= nTasks:
+                    break
+                # already read enough files to generate jobs
+                if maxNumJobs is not None and maxNumJobs <= 0:
+                    pass
+                # memory limit exceeds
+                if memory_exceed:
+                    break
+            tmp_log.debug(f"returning {i_tasks} tasks")
+            # change map to list
+            return_list = []
+            for tmpJediTaskID, tmpTaskDsList in return_map.items():
+                return_list.append((tmpJediTaskID, tmpTaskDsList))
+            tmp_log.debug(f"memUsage end {CoreUtils.getMemoryUsage()} MB pid={os.getpid()}")
+            return return_list
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmp_log)
+            return failed_return
+
+'''
+
+
+def _tc_build(tmp_path, text, targets=()):
+    """Read *text* (and the runs tests' SPEC / PROXY) as the build does -- the loop cuts, the function prints, the reach
+    rows and their call bindings, the value reader -- with the LoopTargets of *targets*' lines, and fill
+    LoopTarget.carried.  Returns the fragment's loop targets by line."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach, trace
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        FunctionPrintsNode,
+        LoopTarget,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import objects as panda_objects
+    from bamboo.codemap.panda import turncarry
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import PROXY, SPEC
+
+    files = {"pkg/spec.py": SPEC, "pkg/proxy.py": PROXY, "pkg/to_process.py": text}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    roots = {"pkg": tmp_path / "pkg"}
+    calls = sqlwrite.corpus_calls(modules, roots)
+    with sql.across_calls(calls):
+        cuts, _silent = loopcut.extract(modules, MAP_ID, VERSION, set())
+        prints = [
+            FunctionPrintsNode(
+                name=f"m:{found.owner}",
+                map_id=MAP_ID,
+                derived_from=VERSION,
+                owner=found.owner,
+                cls=found.cls,
+                function=found.func.name,
+                count=len(found.statements),
+                statements=found.statements,
+            )
+            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+        ]
+        fragment = MapFragment(
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            loop_cuts=cuts,
+            function_prints=prints,
+            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+            loop_targets=[LoopTarget(owner="pkg/to_process.py::getTasksToBeProcessed_JEDI", line=line) for line in targets],
+        )
+        panda_objects.attach(fragment, modules, calls)
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
+        values = heldfrom.value_reader(
+            [], sites, {module.rel_path: module.tree for module in modules}, calls, reach.ReachGraph(fragment.reach_graph)
+        )
+        turncarry.attach(fragment, modules, values)
+    return {one.line: one for one in fragment.loop_targets}
+
+
+def _tc_lines(text, snippet):
+    return [number for number, line in enumerate(text.splitlines(), 1) if snippet in line]
+
+
+def test_a_cut_reading_what_earlier_turns_took_down_says_the_name_each_turn_carries(tmp_path):
+    """TC (the querier's P61 stage 2): getTasksToBeProcessed_JEDI's turn of a task is cut at 3329 under 3301's
+    ``maxNumJobs is not None and maxNumJobs <= 0 or ...``; ``maxNumJobs`` is the parameter (printed at 3225 and, None,
+    at 3237) and 3495 takes it down by each chunk a turn took -- under 3366 / 3450 / 3494, in the turns of 3489 and
+    3370, after 3330's print and the calls 3340 / 3360 / 3384 / 3463, by the chunk's files over the typical files per
+    job 3463 printed.  3297 carries it, and 3370 too for the cut 3430 in its turn; 3297 carries
+    ``numNewTaskWithJumbo`` (3514) for the cuts 3415 and 3430 in 3370's turns.  ``i_tasks``, carried and read by no
+    cut, has no record; 3370's LoopTarget, which none made before, is made."""
+    text = TC_TO_PROCESS
+    loop = _kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):")
+    held = _kw_at(text, "if not to_skip_task:", loop)
+    datasets = _kw_at(text, "for dataset_id, n_files_unprocessed, dataset_type", held)
+    decrement = _kw_at(text, "maxNumJobs -= int(math.ceil(")
+    chunks = _kw_at(text, "for input_chunk in input_chunk_list:", _kw_at(text, "# add to return"))
+    read = _kw_at(text, "# read job params and files") + 1
+    jumbo = _kw_at(text, "numNewTaskWithJumbo -= 1")
+    skipping = _kw_at(text, "continue", _kw_at(text, "skipping no pmerge"))
+    scouting = _kw_at(text, "continue", _kw_at(text, "due to jumbo for scouting"))
+    enough = _kw_at(text, "continue", _kw_at(text, "due to non-merge + enough jobs"))
+    calls = [
+        _kw_at(text, "= self._read_task_with_unprocessed_inputs("),
+        _kw_at(text, "= self._check_task_with_unprocessed_inputs("),
+        _kw_at(text, "= self._get_memory_requirements_unprocessed_inputs("),
+        _kw_at(text, "= self._read_unprocessed_inputs("),
+    ]
+    targets = _tc_build(tmp_path, text, targets=[loop])
+
+    assert {line: [one.name for one in target.carried] for line, target in targets.items()} == {
+        loop: ["maxNumJobs", "numNewTaskWithJumbo"],
+        datasets: ["maxNumJobs"],
+    }
+    assert targets[datasets].iter == "task_dataset_map[jediTaskID]" and targets[datasets].last > decrement
+    budget, taken = targets[loop].carried
+    (step,) = budget.rebinds
+    assert (budget.before, budget.before_prints) == ([0], [_kw_at(text, 'f"max_num_jobs='), _kw_at(text, "set max_num_jobs=")])
+    assert (step.line, step.op, step.loops, [test.line for test in step.tests]) == (
+        decrement, "-=", [chunks, datasets], [held, read, decrement - 1]
+    )
+    assert (step.prints.turn, step.prints.before, step.calls) == (loop, [_kw_at(text, "getting jediTaskID") - 1], calls)
+    assert {(one.kind, one.name, tuple(one.steps)) for one in step.sources} >= {("constant", "5", ())}
+    assert any(one.steps[-2:] == [".masterDataset", ".Files"] for one in step.sources)
+    assert [printed.statement for one in step.sources if one.kind == "constant" for printed in one.printed] == [
+        f"pkg/to_process.py:{_kw_at(text, 'typicalNumFilesPerJob=')}"
+    ]
+    assert not [one for one in step.sources if one.kind == "parameter" and one.name == "maxNumJobs"]
+    assert budget.reads == sorted([_kw_at(text, "if (maxNumJobs is not None and maxNumJobs <= 0)"), decrement - 1, *_tc_lines(text, "if maxNumJobs is not None and maxNumJobs <= 0:")])
+    assert budget.cuts == [skipping, enough]
+    (inner,) = targets[datasets].carried[0].rebinds
+    assert (targets[datasets].carried[0].cuts, inner.prints.turn, [test.line for test in inner.tests]) == (
+        [enough], datasets, [read, decrement - 1]
+    )
+    assert (taken.before_prints, [(one.line, one.op, [test.line for test in one.tests]) for one in taken.rebinds], taken.cuts) == (
+        [_kw_at(text, 'f"numNewTaskWithJumbo=')], [(jumbo, "-=", [held, jumbo - 1])], [scouting, enough]
+    )
+
+
+def test_a_name_bound_again_off_another_value_or_only_before_the_loop_is_carried_by_no_turn(tmp_path):
+    """TC's counter-cases on getTasksToBeProcessed_JEDI: ``maxNumJobs`` bound again in the turn to another value
+    (``n_jobs_left``) carries nothing from the turns before; ``numNewTaskWithJumbo`` taken down once before the loop,
+    not in it, neither.  Bound again off its own value (``maxNumJobs = maxNumJobs - ...``), it is carried, the step's
+    sources what it takes off, not the name's own.  Set anew for each task (``maxNumJobs = budget_per_task`` before
+    its datasets), 3430's cut reads what the dataset loop's turns left and none of the task loop's, whose own cut 3329
+    still reads what it carries."""
+    text = TC_TO_PROCESS.replace("maxNumJobs -= int(math.ceil(", "maxNumJobs = maxNumJobs - int(math.ceil(")
+    targets = _tc_build(tmp_path / "self", text)
+    loop = _kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):")
+    (step,) = targets[loop].carried[0].rebinds
+    assert (targets[loop].carried[0].name, step.op) == ("maxNumJobs", "=")
+    assert ("constant", "5") in {(one.kind, one.name) for one in step.sources}
+    assert not [one for one in step.sources if one.kind == "parameter" and one.name == "maxNumJobs"]
+
+    text = TC_TO_PROCESS.replace(
+        "maxNumJobs -= int(math.ceil(float(len(input_chunk.masterDataset.Files)) / float(typical_num_files_per_job)))",
+        "maxNumJobs = n_jobs_left",
+    )
+    targets = _tc_build(tmp_path / "other", text)
+    assert {line: [one.name for one in target.carried] for line, target in targets.items()} == {
+        _kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):"): ["numNewTaskWithJumbo"]
+    }
+
+    text = TC_TO_PROCESS.replace(
+        "                    if task_with_new_jumbo:\n                        numNewTaskWithJumbo -= 1\n", ""
+    ).replace("            i_tasks = 0\n", "            i_tasks = 0\n            numNewTaskWithJumbo -= 1\n")
+    targets = _tc_build(tmp_path / "before", text)
+    assert [(line, [one.name for one in target.carried]) for line, target in sorted(targets.items())] == [
+        (_kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):"), ["maxNumJobs"]),
+        (_kw_at(text, "for dataset_id, n_files_unprocessed, dataset_type", _kw_at(text, "if not to_skip_task:")), ["maxNumJobs"]),
+    ]
+
+    # A budget set anew for each task before its datasets: 3430 reads what 3370's turns left, not 3297's.
+    text = TC_TO_PROCESS.replace(
+        "                if not to_skip_task:\n                    i_ds_per_task = 0\n",
+        "                if not to_skip_task:\n                    maxNumJobs = budget_per_task\n                    i_ds_per_task = 0\n",
+    )
+    targets = _tc_build(tmp_path / "anew", text)
+    loop = _kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):")
+    datasets = _kw_at(text, "for dataset_id, n_files_unprocessed, dataset_type", _kw_at(text, "if not to_skip_task:", loop))
+    assert (targets[loop].carried[0].name, targets[loop].carried[0].cuts, targets[datasets].carried[0].cuts) == (
+        "maxNumJobs",
+        [_kw_at(text, "continue", _kw_at(text, "skipping no pmerge"))],
+        [_kw_at(text, "continue", _kw_at(text, "due to non-merge + enough jobs"))],
+    )
+
+
+def test_what_a_loop_carries_comes_from_before_it_through_its_body(tmp_path):
+    """TC on getTasksToBeProcessed_JEDI's shape: 3430's cut reading ``i_ds_per_task`` (bound anew to 0 at the top of
+    each task's turn, 3367, and counted up in the dataset loop, 3492) reads what 3370's turns carry and none of 3297's;
+    ``numNewTaskWithJumbo`` taken down in the dataset loop's ``else`` is 3297's, not 3370's; the budget printed after
+    the loop is not a print of the value the loop starts with."""
+    text = TC_TO_PROCESS.replace(
+        "                                    if maxNumJobs is not None and maxNumJobs <= 0:\n"
+        '                                        tmp_log.debug(f"skip jediTaskID={jediTaskID} datasetID={primary_dataset_id} due to non-merge + enough jobs")',
+        "                                    if i_ds_per_task > n_ds_per_task:\n"
+        '                                        tmp_log.debug(f"skip jediTaskID={jediTaskID} datasetID={primary_dataset_id} due to non-merge + enough jobs")',
+    )
+    text = text.replace(
+        "                    if task_with_new_jumbo:\n                        numNewTaskWithJumbo -= 1\n",
+        "                    else:\n                        if task_with_new_jumbo:\n                            numNewTaskWithJumbo -= 1\n",
+    )
+    text = text.replace(
+        '            tmp_log.debug(f"returning {i_tasks} tasks")\n',
+        '            tmp_log.debug(f"left max_num_jobs={maxNumJobs}")\n            tmp_log.debug(f"returning {i_tasks} tasks")\n',
+    )
+    targets = _tc_build(tmp_path, text)
+    loop = _kw_at(text, "for tmpIdxTask, jediTaskID in enumerate(jedi_task_id_list):")
+    datasets = _kw_at(text, "for dataset_id, n_files_unprocessed, dataset_type", _kw_at(text, "if not to_skip_task:", loop))
+    assert {line: [one.name for one in target.carried] for line, target in targets.items()} == {
+        loop: ["maxNumJobs", "numNewTaskWithJumbo"],
+        datasets: ["i_ds_per_task"],
+    }
+    assert targets[datasets].carried[0].before == [_kw_at(text, "i_ds_per_task = 0")]
+    assert targets[loop].carried[0].before_prints == [_kw_at(text, 'f"max_num_jobs='), _kw_at(text, "set max_num_jobs=")]
