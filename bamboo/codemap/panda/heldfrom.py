@@ -249,6 +249,9 @@ class _Way(NamedTuple):
     #: For a stop: where in the value read it sits (:attr:`KeyStop.paths`), given by :func:`_at` as a source's paths
     #: are; kept apart from *paths*, which every other reading takes for a source's.
     stop_paths: tuple[str, ...] = ()
+    #: :attr:`HeldSource.iterated`: the way's first step, an element step at its end, came from iterating the value
+    #: there (:func:`_taken`'s *iterated*).
+    iterated: bool = False
 
 
 class _Printed(NamedTuple):
@@ -877,6 +880,7 @@ def _taken(
     unread: Optional[_Way] = None,
     keys: bool = False,
     select: Optional[tuple[str, str]] = None,
+    iterated: bool = False,
 ) -> list[_Way]:
     """*ways* with *step* taken (:func:`_step`) and joined (:func:`_joined`), a stop as :func:`_stop_stepped` takes
     it.  An element step also
@@ -886,7 +890,8 @@ def _taken(
     put puts it -- the part is a value no way reaches: *unread*, else :func:`_unread_part` of the first way.
     *unread* is given once where several ways land on it.  *element* and *keys* as :func:`_step` takes them;
     *select*, a selection by a computed key, keys each part with the key it sat under, a put's value with the key it
-    was put under (:func:`_selected`)."""
+    was put under (:func:`_selected`); *iterated*, the step comes from iterating the value: a way taking it as its
+    first step says so (:attr:`_Way.iterated`)."""
     found: list[_Way] = []
     put: dict[int, tuple[_Change, _Way]] = {}
     for one in ways:
@@ -899,6 +904,8 @@ def _taken(
         ):
             if stepped is unread and unread in found:
                 continue
+            if iterated and stepped.kind != _STOP and not one.steps and stepped.steps:
+                stepped = stepped._replace(iterated=True)
             # The step is the way's first only where the end had none: there a put's value is the step's part.
             joined_select = select if len(stepped.steps) == 1 else None
             found += [stepped] if stepped.kind == _STOP else _joined(stepped, keys, joined_select)
@@ -1122,6 +1129,21 @@ def _puts_unread(change) -> bool:
     )
 
 
+def _key_kept(made_empty: str, step: str, iterated: bool, changes: Iterable[HeldChange]) -> bool:
+    """For :func:`held_elements`: whether a mapping made empty stays a way beside its puts' values for the element step
+    *step*: its ``[*]``, a key maybe never put (``m[k]``) -- but where the step comes from iterating it (*iterated*: a
+    ``for``, ``.items()``, ``.values()``), which reads only what was put, and no change of it is a method other than
+    the builtin containers' own (:data:`_CONTAINER_OWN`).  A change gone where it is not followed, a call not read
+    and a put not read keep it apart (:func:`_puts_unread`); a change of an element is carried onto the element's
+    ways.  The build's own reading (:func:`_joined`) keeps such a mapping and says how it was read
+    (:attr:`HeldSource.iterated`): leaving it out is the reader's call."""
+    if made_empty != callfacts.MAPPING or step != "[*]":
+        return False
+    return not iterated or any(
+        one.kind == CHANGE_METHOD and one.what.rpartition(".")[2] not in _CONTAINER_OWN for one in changes
+    )
+
+
 def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = None) -> list[_Way]:
     """*way*, where its end is a container made empty and its first step takes an element: the ways of the values
     its changes put that the step may take, with the rest of the steps -- each through the calls to its put
@@ -1296,7 +1318,9 @@ def _constants_only(ways: tuple["_Way", ...]) -> bool:
     )
 
 
-def held_elements(source: HeldSource, step: str, rest: Optional[Sequence[str]] = None) -> tuple[list[HeldSource], bool]:
+def held_elements(
+    source: HeldSource, step: str, rest: Optional[Sequence[str]] = None, iterated: bool = False
+) -> tuple[list[HeldSource], bool]:
     """:func:`_joined` on a record's way, for a step taken past its end (a FieldFrom's or ParameterFrom's way, read on
     with the steps still to take): where *source* ends at a container made empty and is the container whole, the
     ways of the values its changes put that the element step *step* may take -- each with the calls to its put and
@@ -1307,7 +1331,10 @@ def held_elements(source: HeldSource, step: str, rest: Optional[Sequence[str]] =
     (:attr:`KeyStop.paths`) is one those steps may reach -- TaskBuffer 476's stops at ``[1]['fileIDPool']`` and
     ``[1]['unprocessedMap']`` are not on a read of ``[0][1]``; the element steps before the first attribute step
     are compared, ``[*]`` agreeing with any, a place deeper than they go reached; a stop with no place stands for
-    the whole value.  Without *rest* every stop keeps it."""
+    the whole value.  Without *rest* every stop keeps it.
+
+    *iterated*: the read takes *step* by iterating the container (:attr:`HeldSource.iterated`); a mapping's ``[*]``
+    then keeps *source* only where a change reaches past its puts (:func:`_key_kept`)."""
     if not source.made_empty or source.steps or source.through or not step.startswith("["):
         return [], True
     puts = [one for one in source.changes if _puts_at(one, step)]
@@ -1329,7 +1356,7 @@ def held_elements(source: HeldSource, step: str, rest: Optional[Sequence[str]] =
         not puts
         or any(_puts_unread(one) for one in source.changes)
         or any(_stop_reached(stop, rest) for one in puts for stop in one.value_stops)
-        or (source.made_empty == callfacts.MAPPING and step == "[*]")
+        or _key_kept(source.made_empty, step, iterated, source.changes)
     )
     return values, stays
 
@@ -3455,9 +3482,9 @@ class _Reader:
             if made:
                 others = [one for one in ways if not any(one is mapped for mapped in made)]
                 return self._stepped(made, _KEY_STEP, element=True, keys=True) + self._stepped(
-                    others, step, element=element, keys=keys
+                    others, step, element=element, keys=keys, iterated=element
                 )
-        return self._stepped(ways, step, element=element, keys=keys)
+        return self._stepped(ways, step, element=element, keys=keys, iterated=element)
 
     @staticmethod
     def _stepped(
@@ -3466,8 +3493,9 @@ class _Reader:
         element: bool = False,
         keys: bool = False,
         select: Optional[tuple[str, str]] = None,
+        iterated: bool = False,
     ) -> list[_Way]:
-        return _taken(ways, step, element, keys=keys, select=select)
+        return _taken(ways, step, element, keys=keys, select=select, iterated=iterated)
 
     @classmethod
     def _of_field(cls, ways: list[_Way], field: Optional[str]) -> list[_Way]:
@@ -4141,7 +4169,10 @@ class _Reader:
                 )
             # A pair holds its value with its key: which key, the pair's selection keeps (:func:`_selected`).
             pairs = self._pair_selection(file, func, call) if spot in ("[*][1]", "[1]") else None
-            return _at(spot, self._stepped(receiver, "[*]", select=pairs)) + keyed
+            # A view of the values or the pairs holds what was put, each value once: its ``[*]`` iterates the
+            # receiver.  A copy (``SELF``) is read by subscript as the receiver is; ``popitem()``'s pair, by neither.
+            iterated = gives.part in (callfacts.VALUES, callfacts.ITEMS)
+            return _at(spot, self._stepped(receiver, "[*]", select=pairs, iterated=iterated)) + keyed
         if gives.part != callfacts.AT:
             return None
         key = call.args[gives.key] if gives.key is not None and gives.key < len(call.args) else None
@@ -5350,6 +5381,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 levelled=False,
                 caught=False,
                 read_through=(),
+                iterated=False,
             ),
             tuple(route),
         )
@@ -5386,8 +5418,11 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 sent=one.sent,
                 keyed=[HeldKeyed(at=at, by=by, key=key) for at, by, key in one.keyed],
                 aggregate=_aggregate_said(one.aggregate),
+                iterated=one.iterated,
             ),
         )
+        # Ways the same but for how their first step was taken are one, iterated only where each of them is.
+        held.iterated = held.iterated and one.iterated
         # A way the same but for the prints of a call's value: the prints of each, once.
         for printed in reversed(one.printed):
             said = _printed_said(printed)

@@ -12899,3 +12899,224 @@ def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_anothe
     put_stop = placed._replace(stop_paths=("[1]['k']",))
     appended = heldfrom._Change(at="pkg/store.py:1", kind="method", key="*", what="append", via=(), value=(put_stop,))
     assert [one.stop_paths for one in heldfrom._joined(held._replace(changes=(appended,)))] == [("['k']",)]
+
+
+UC_TASKS = r'''
+from pkg.proxy import DBProxy
+
+
+class Tasks(DBProxy):
+    def by_items(self, rows):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        return_list = []
+        for task_id, chunks in return_map.items():
+            return_list.append((task_id, chunks))
+        return return_list
+
+    def by_values(self, rows):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        return_list = []
+        for chunks in return_map.values():
+            return_list.append((0, chunks))
+        return return_list
+
+    def by_key(self, rows, task_ids):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        return_list = []
+        for task_id in task_ids:
+            return_list.append((task_id, return_map[task_id]))
+        return return_list
+
+    def handed_on(self, rows):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        self.sink.keep(return_map)
+        return_list = []
+        for task_id, chunks in return_map.items():
+            return_list.append((task_id, chunks))
+        return return_list
+
+    def by_handing(self, rows):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        self.take(return_map)
+
+    def take(self, task_map):
+        for task_id, chunks in task_map.items():
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_TAKE
+                    spec.jobStatus = "running"  # UC_TAKE_ARM
+
+    def by_handing_on(self, rows):
+        return_map = {}
+        for task_id, spec, chunk in rows:
+            if task_id not in return_map:
+                return_map[task_id] = []
+            return_map[task_id].append((spec, chunk))
+        self.sink.keep(return_map)
+        self.take_kept(return_map)
+
+    def take_kept(self, task_map):
+        for task_id, chunks in task_map.items():
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_KEPT
+                    spec.jobStatus = "running"  # UC_KEPT_ARM
+
+    def merged(self, rows, i, flag):
+        if flag:
+            spec = rows[i]
+        else:
+            for spec in rows:
+                break
+        if spec.jobStatus == "ready":  # UC_MERGED
+            spec.jobStatus = "running"  # UC_MERGED_ARM
+
+    def nested(self, rows):
+        for spec in rows[0]:
+            if spec.jobStatus == "ready":  # UC_NESTED
+                spec.jobStatus = "running"  # UC_NESTED_ARM
+
+    def run(self, rows, task_ids):
+        for task_id, chunks in self.by_items(rows):
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_ITEMS
+                    spec.jobStatus = "running"  # UC_ITEMS_ARM
+        for task_id, chunks in self.by_values(rows):
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_VALUES
+                    spec.jobStatus = "running"  # UC_VALUES_ARM
+        for task_id, chunks in self.by_key(rows, task_ids):
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_KEY
+                    spec.jobStatus = "running"  # UC_KEY_ARM
+        for task_id, chunks in self.handed_on(rows):
+            for spec, chunk in chunks:
+                if spec.jobStatus == "ready":  # UC_HANDED
+                    spec.jobStatus = "running"  # UC_HANDED_ARM
+'''
+
+
+def _uc_read(tmp_path):
+    """guard_froms and parameter_froms over UC_TASKS, a junction at each arm of ``run``."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import Anchor, Branch, JunctionNode, SourceModule
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import PROXY, SPEC
+
+    files = {"pkg/spec.py": SPEC, "pkg/proxy.py": PROXY, "pkg/tasks.py": UC_TASKS}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    junctions = [
+        JunctionNode(
+            name=f"m:uc:{marker}",
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            subject="JobSpec.jobStatus",
+            owner=f"pkg/tasks.py::Tasks.{function}",
+            anchor=Anchor(package="pkg", file="pkg/tasks.py", line_start=_kw_at(UC_TASKS, f"# {marker}_ARM")),
+            branches=[Branch(outcome="'running'", line=_kw_at(UC_TASKS, f"# {marker}_ARM"))],
+        )
+        for marker, function in (
+            ("UC_ITEMS", "run"),
+            ("UC_VALUES", "run"),
+            ("UC_KEY", "run"),
+            ("UC_HANDED", "run"),
+            ("UC_TAKE", "take"),
+            ("UC_KEPT", "take_kept"),
+            ("UC_MERGED", "merged"),
+            ("UC_NESTED", "nested"),
+        )
+    ]
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        guards, parameters, *_rest = heldfrom.guard_froms(junctions, [], {m.rel_path: m.tree for m in modules}, calls, record)
+    return guards, parameters
+
+
+def test_a_mapping_read_by_iterating_it_says_so_and_one_read_by_a_key_does_not(tmp_path):
+    """UC: getTasksToBeProcessed_JEDI fills ``return_map = {}`` (3296) by ``return_map[jediTaskID] = []`` (3487) and
+    ``return_map[jediTaskID].append(...)`` (3491), and reads it through ``return_map.items()`` (3535): the iteration
+    reads only the lists put, which the element ways beside the map say.  The map stays a way with the places of its
+    puts, and says it was iterated; a read by a key (``m[k]``, a key maybe never put) does not.  The step past a
+    parameter says it too: take's ``task_map.items()``."""
+    guards, _parameters = _uc_read(tmp_path)
+
+    def ways(marker):
+        line = _kw_at(UC_TASKS, f"# {marker}")
+        (guard,) = [one for one in guards if one.test_line == line and one.name == "spec"]
+        return [(one.kind, one.line, one.made_empty, one.steps, one.iterated) for one in guard.sources]
+
+    for marker, function in (("UC_ITEMS", "by_items"), ("UC_VALUES", "by_values")):
+        line = _kw_at(UC_TASKS, f"def {function}")
+        assert ways(marker) == [
+            ("parameter", line, "", ["[*]", "[1]"], True),
+            ("unknown", line + 1, "mapping", ["[*]", "[*]", "[0]"], True),
+        ], marker
+    by_key = _kw_at(UC_TASKS, "def by_key")
+    assert ways("UC_KEY") == [
+        ("parameter", by_key, "", ["[*]", "[1]"], True),
+        ("unknown", by_key + 1, "mapping", ["[*]", "[*]", "[0]"], False),
+    ]
+    handed = _kw_at(UC_TASKS, "def handed_on")
+    assert ("unknown", handed + 1, "mapping", ["[*]", "[*]", "[0]"], True) in ways("UC_HANDED")
+    # rows[i] and the loop over rows read rows' [*] alike: one way, not iterated, as a key maybe never put is not.
+    assert ways("UC_MERGED") == [("parameter", _kw_at(UC_TASKS, "def merged"), "", ["[*]"], False)]
+    # The loop iterates rows[0], not rows: the way's first step is the subscript.
+    assert ways("UC_NESTED") == [("parameter", _kw_at(UC_TASKS, "def nested"), "", ["[0]", "[*]"], False)]
+
+
+def test_held_elements_leaves_an_iterated_mapping_out_where_its_changes_reach_no_further_than_its_puts(tmp_path):
+    """UC: take's ``task_map`` is the map by_handing made empty and filled, whole: its reader iterates it
+    (``task_map.items()``), which reads only what was put -- held_elements with *iterated* says the map stays not and
+    gives the lists put; without *iterated*, a key maybe never put keeps it.  The map handed to a call not read before
+    take_kept has it keeps it either way."""
+    from bamboo.codemap.models import HeldChange
+
+    guards, parameters = _uc_read(tmp_path)
+
+    def whole(function):
+        (task_map,) = [one for one in parameters if one.owner.endswith(f"::{function}") and one.parameter == "task_map"]
+        (mapping,) = [one for one in task_map.sources if one.made_empty == "mapping"]
+        return mapping
+
+    (guard,) = [one for one in guards if one.test_line == _kw_at(UC_TASKS, "# UC_TAKE") and one.name == "spec"]
+    assert [(one.name, one.steps, one.iterated) for one in guard.sources] == [("task_map", ["[*]", "[*]", "[0]"], True)]
+    taken = whole("take")
+    values, stays = heldfrom.held_elements(taken, "[*]", iterated=True)
+    assert stays is False and [(one.made_empty, one.line) for one in values] == [
+        ("collection", _kw_at(UC_TASKS, "def by_handing") + 4)
+    ]
+    assert heldfrom.held_elements(taken, "[*]")[1] is True
+    assert heldfrom.held_elements(whole("take_kept"), "[*]", iterated=True)[1] is True
+    # A method other than the builtin containers' own may put what no put says: the map stays.
+    foreign = HeldChange(at="pkg/tasks.py:1", kind="method", key="*", what="WeightedLists.merge")
+    own = HeldChange(at="pkg/tasks.py:1", kind="method", key="*", what="setdefault")
+    assert heldfrom._key_kept("mapping", "[*]", True, [*taken.changes, foreign]) is True
+    assert heldfrom._key_kept("mapping", "[*]", True, [*taken.changes, own]) is False

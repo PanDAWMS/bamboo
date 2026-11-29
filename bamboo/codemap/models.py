@@ -5096,6 +5096,20 @@ class HeldSource(KeySource):
             "any other end."
         ),
     )
+    iterated: bool = Field(
+        default=False,
+        description=(
+            "How the read took the way's first step, an element step at its end: by iterating the value there -- a "
+            "``for`` over it, or its ``.items()`` / ``.values()`` view --, on every way the record keeps here, so the "
+            "step reads only what was put into the value.  It says how the step was taken, whatever the end is.  A "
+            "mapping made empty so read, whose changes reach no further than its puts, adds nothing to its puts' "
+            "values beside it -- getTasksToBeProcessed_JEDI's ``return_map = {}`` (3296, pin s) read through "
+            "``return_map.items()`` at 3535 --, though the record keeps it with the places of its puts: "
+            ":func:`bamboo.codemap.panda.heldfrom.held_elements` with *iterated* says so, as a reader going on past an "
+            "end (a parameter, an object's field) into its ParameterFrom's or FieldFrom's container asks.  False for "
+            "a subscript (``m[k]``, a key maybe never put) and where no step is taken."
+        ),
+    )
     elements: list["HeldSource"] = Field(
         default_factory=list,
         description=(
