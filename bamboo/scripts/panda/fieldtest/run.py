@@ -398,8 +398,9 @@ def querier_question(question: dict) -> dict:
 def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[dict]:
     """Lay *hops* into *rows_file* as ``hops``: each one's question, its rows (built as the case's are, from its
     answers and its records directory's rows answers, beside *rows_file*; or its own rows file) and its records
-    directory, as the querier is handed one by ``--records``.  A hop on another pin than *case*'s is not laid, and
-    the ``about`` says so.  A records directory no round has made yet is not named (the querier reads a path that is
+    directory, as the querier is handed one by ``--records``; and its case's ``about`` (why that case and that pin:
+    a provisional pin's premise, P123's rr17), for the querier to carry.  A hop on another pin than *case*'s is not
+    laid, and the ``about`` says so.  A records directory no round has made yet is not named (the querier reads a path that is
     not a directory as a file: NR-J-7424203630-gshare's run of 2026-11-27 05:51 UTC failed on it), and the ``about``
     says so.  Returns the hops laid."""
     if not hops:
@@ -430,6 +431,7 @@ def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[
                 "question": querier_question(hop["question"]),
                 "rows": json.loads(hop_rows.read_text()),
                 "records": [records] if records else [],
+                "about": hop.get("about", ""),
                 "inputs": [i["answers"] if "answers" in i else i["rows"]],
             }
         )

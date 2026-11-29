@@ -1015,6 +1015,27 @@ def test_a_default_hop_is_laid_with_the_querier_s_kind_asked(tmp_path, monkeypat
     }
 
 
+def test_a_hop_carries_its_case_s_about(tmp_path, monkeypatch):
+    def build_rows(answers, pair, out, records=None):
+        out.write_text(json.dumps({"about": "hop rows"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    hop = {
+        "name": "H2",
+        "about": "Pin abc, provisional: the stay straddles a deploy.",
+        "question": {"kind": "late", "subject": "S", "observed": "o", "key": "2"},
+        "inputs": {"answers": str(_write(tmp_path, "a.json", "{}"))},
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    (h,) = json.loads(rows_file.read_text())["hops"]
+    # the case's about, not its rows' (built from the fetch), so the querier can carry the pin's premise
+    assert h["about"] == hop["about"] and h["rows"]["about"] == "hop rows"
+    assert "inputs" not in h
+
+
 def test_a_hop_whose_records_directory_is_not_made_yet_is_laid_with_none(
     tmp_path, monkeypatch
 ):
