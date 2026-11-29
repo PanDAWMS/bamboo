@@ -1993,6 +1993,17 @@ MCORE"), the wrong P159 line gone from both; HT-pending-late 23 -> 24 (panda-Jed
 machine, updateTask_JEDI's key marks); nothing else moves; no END or STOP kind moves.  Asks 144 -> 148, END 45,
 STOP 24.  The runs' token / found_by / first are read by getattr since (a stub run in test_p26_a lacked them; real
 runs hold them all).
+*Changed (P176, 2026-11-29, the investigator's u43 Q1, NJ-defined-stuck 7, delegated design):* a write of the clock
+that moves no status leaves no statuslog row, so H2 found no writer's pass and stopped (K38) on the modificationTime
+getLibForWaitingRunJob_JEDI wrote, though Q3's P119 reading had found its caller AtlasAnalWatchDog.doForWaitingJobs's
+run beginning at the value's second (10:03:55) and the other writers' asks over the window answered with no pass.  Q3
+now keeps, per question, the caller runs P119 finds; where H2 leaves no arm and exactly one arm has a caller run
+within CLOCKS_APART of the value's second, the question ends on that arm, with the premise that the run reached the
+row (its turn on the row not read).  Two such arms, or none, stop as before (K38).
+Measured: qi95 (tree-QX95L4 = the map's x95 + this) against qh95: NJ-defined-stuck alone moves -- its nested "what
+wrote it" ends on getLibForWaitingRunJob_JEDI:2631 (its caller's run at 10:03:55), and its two lockJobsForReassign
+term lines say so; its last line and asks unchanged.  The other cases with this stop (MJ-assigned-stuck,
+NJ-assigned-stuck) are unchanged: no caller run there at the value's second.  Asks 148, END 45, STOP 24.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

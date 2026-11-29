@@ -877,6 +877,11 @@ TEMPLATES: dict[str, str] = {
     "the-call-that-ran-it": "{fn}:{line} ran inside {caller}'s call at {call_line}, which ran under its guards: {what} (KNOWN_ISSUES.md K56)",
     "files-not-searched-all-the-window": "{files:join=, } not searched all the window",
     "files-not-to-hand": "{files:join=, } not to hand",
+    "written-by-its-caller-s-run-at-the-value": ("{subject}={value!r} written by {arm}, the only writer with a run at the "
+                                                 "value's second: its caller {caller}'s run beginning {at} on {machine} "
+                                                 "(P119), no other writer's pass found in the window's records (H2 left "
+                                                 "none); a premise: that run reached the row, its turn on the row not "
+                                                 "read (P176)"),
     "a-pass-that-wrote-at-the-statuslog": "a pass that wrote {subject}={value!r} at the {of_rows} statuslog row(s) its writers' passes can write (none shows a writer's pass: KNOWN_ISSUES.md K38)",
     "a-print-of-s-text-and-binds": "a print of {where}'s text and binds in its function (the map's printed_by)",
     "a-run-of-at": "a run of {key} at {when}",

@@ -7206,6 +7206,9 @@ class Rerun:
         subject, value = q.asked.subject, q.asked.observed
         arms = self._possibilities(q.one_of.left)
         if not arms:
+            if (by_caller := self._only_caller_run_at_value(subject, value)) is not None:
+                self.end(by_caller)
+                return None
             raise self._one_of(subject, value, q.one_of)
         at, ends, result = self.hop, len(self.ends), dict(self.result)
         kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()), self.rests)
@@ -9575,6 +9578,28 @@ class Rerun:
                 self._turn_lists(j, subject, state, left)
         return out
 
+    def _only_caller_run_at_value(self, subject: str, value: str) -> T.Said | None:
+        """P176 (u43 Q1, NJ-defined-stuck 7): where H2 leaves no arm (K38: no statuslog row shows a writer's pass; a write
+        of the clock that moves no status leaves none) and Q3's P119 reading found, for exactly one arm writing the clock,
+        a run of a caller marking its runs by the row's own rows beginning within CLOCKS_APART of the value's second
+        (getLibForWaitingRunJob_JEDI's, by AtlasAnalWatchDog.doForWaitingJobs's run at 10:03:55), that arm wrote it:
+        the only writer with a run at that second, no other's pass found in the window's records (H2 left none).  A
+        premise said: that run reached the row (its turn on the row is not read).  None where the value is no time, or
+        no arm or more than one has such a run."""
+        near = self.__dict__.get("_caller_runs_near") or {}
+        try:
+            at = W.when(str(value)[:19])
+        except (TypeError, ValueError):
+            return None
+        hits = {arm: close for arm, found in near.items()
+                if (close := [x for x in found if abs(W.when(x[0][:19]) - at) <= CLOCKS_APART])}
+        if len(hits) != 1:
+            return None
+        (arm, runs), = hits.items()
+        stamp, machine, caller = min(runs)
+        return T.Said("written-by-its-caller-s-run-at-the-value", {
+            "subject": subject, "value": value, "arm": arm, "caller": caller, "at": stamp[:19], "machine": machine})
+
     def _possibilities(self, left: list[Possible]) -> dict[str, list[Possible]]:
         """The arms that wrote last or may have, each with its rows, newest first (result.json's ``possibilities``)."""
         arms: dict[str, list[Possible]] = {}
@@ -9638,6 +9663,7 @@ class Rerun:
         the time it runs (``attr_time.NOW``), around the value alone (``windows.near_value``).  Any other stops."""
         fragment = mapdump.fragment()
         self.__dict__.pop("_rows_unasked", None)  # P94: this question's alone
+        self.__dict__.pop("_caller_runs_near", None)  # P176: so are the caller runs Q3's P119 found
         # P43: a value set on an object a birth then persists is a birth too (JobGenerator's gshare at 1301)
         found = AT.arms(fragment, subject, readings, born=lambda owner, b: birth_arm(owner, b, subject))
         # P41 (the investigator's u4 NR-T userName cases): a writer whose change is taken back before its object is
@@ -9920,6 +9946,10 @@ class Rerun:
                                     self.__dict__["_hushed"] = kept
                                 self._keep_unanswered(missed)
                                 got = [r for rs in runs.values() for r in rs]
+                                if kind == "caller-marked":
+                                    self.__dict__.setdefault("_caller_runs_near", {}).setdefault(f"{func}:{a.line}", []).extend(
+                                        (str(r.records[0].stamp), (r.records[0].machine or "?").split(".")[0],
+                                         caller.split("::")[-1]) for r in got if r.records)
                                 outcome = (T.Said("caller-marked-unrecorded") if missed and not got else
                                            T.Said("caller-marked-runs", {"runs": sorted(
                                                f"{str(r.records[0].stamp)[:19]} on {(r.records[0].machine or '?').split('.')[0]}"

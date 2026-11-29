@@ -32597,3 +32597,31 @@ def test_p178_a_a_premise_arm_marking_its_runs_by_the_key_is_asked_over_the_stay
                                   f"the row there (P178)"], [dc]], got
     assert got["ran"] == [[], [ut, dc]] and got["holes"] == [[], [ut, dc]], got
     assert got["missed"] == [[], [ut, dc]] and got["kept"] == 1, got
+
+
+def test_p176_a_the_one_writer_whose_caller_ran_at_the_value_s_second_wrote_it(tmp_path):
+    """P176 (u43 Q1, NJ-defined-stuck 7): where H2 leaves no arm (K38) and Q3's P119 found, for exactly one arm writing
+    the clock, its caller's run beginning within CLOCKS_APART of the value's second, that arm wrote it, with the
+    premise that the run reached the row; two such arms, none within the second, or a value that is no time: None."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        def read(near, value="2026-11-15 10:03:55"):
+            r.__dict__["_caller_runs_near"] = near
+            said = r._only_caller_run_at_value("JobSpec.modificationTime", value)
+            return None if said is None else T.text(said)
+        one = {"getLib:2631": [("2026-11-15 09:03:54,100", "h1", "W.doFor"), ("2026-11-15 10:03:55,412", "h2", "W.doFor")]}
+        print(json.dumps({"one": read(one), "two": read({**one, "other:9": [("2026-11-15 10:03:56,000", "h3", "X.run")]}),
+                          "far": read({"getLib:2631": [("2026-11-15 10:03:58,000", "h2", "W.doFor")]}),
+                          "no-time": read(one, "managed")}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["one"] == ("JobSpec.modificationTime='2026-11-15 10:03:55' written by getLib:2631, the only writer with a "
+                          "run at the value's second: its caller W.doFor's run beginning 2026-11-15 10:03:55 on h2 (P119), "
+                          "no other writer's pass found in the window's records (H2 left none); a premise: that run "
+                          "reached the row, its turn on the row not read (P176)"), got
+    assert got["two"] is None and got["far"] is None and got["no-time"] is None, got
