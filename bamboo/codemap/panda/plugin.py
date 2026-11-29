@@ -60,6 +60,7 @@ from bamboo.codemap.panda import (
     handedguards,
     handlermarks,
     heldfrom,
+    jobfiles,
     messages,
     mustprints,
     objects,
@@ -1096,6 +1097,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The values the call of each function a test reads hands back: which of its returns a run's test took.
         returned_to = callreturns.attach(fragment, self._modules, values)
         logger.info("PandaCodeMapPlugin: %d function(s) a test calls, with their returns", returned_to)
+        # The files each function adds to a job it makes, and their types and names there: which maker a job is.
+        added = jobfiles.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d file(s) added to a job its function makes", added)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "

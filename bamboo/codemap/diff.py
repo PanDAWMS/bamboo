@@ -476,6 +476,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: each put of a turn's key into a container a function returns, or call "
         "handed it, and the writes of the key's rows before it -- see PutWrites; a dump's section compare reads them"
     ),
+    "job_files": (
+        "records beside the nodes, not nodes: each file a function adds to a job it makes, with its type and name "
+        "there -- see JobFile; a dump's section compare reads them"
+    ),
     "call_returns": (
         "records beside the nodes, not nodes: the returns of each function a test's call reads, with their values and "
         "the tests holding them -- see CallReturns; a dump's section compare reads them"

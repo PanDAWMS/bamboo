@@ -6928,6 +6928,29 @@ class ReturnRead(BaseModel):
     )
 
 
+class JobFile(BaseModel):
+    """A file a function adds to a job it makes, with what the value reader says of the file's type and name at the
+    call (:mod:`bamboo.codemap.panda.jobfiles`): doGenerateBuild's ``buildJobSpec.addFile(lib_file_spec)`` (pin s) adds
+    the lib.tgz typed ``'output'`` (2071); doGenerate's ``jobSpec.addFile(tmpBuildFileSpec)`` at 1801 a copy of the
+    build's run spec typed ``'input'`` (2134).  A way the reader leaves at the file's object (a field end) is one no
+    store can be read through: doGenerate 1801's reuse way is left at the file, which a dummy job at 1962 keeps."""
+
+    owner: str = Field(description="The function's :attr:`ReachNode.owner`.")
+    line: int = Field(description="The line of the ``addFile`` call.")
+    job: str = Field(description="The job the file is added to, as spelled: ``jobSpec``.")
+    made: list[int] = Field(
+        default_factory=list, description="The lines of the function making that job (its object ways made there)."
+    )
+    file: str = Field(description="The file added, as spelled: ``tmpBuildFileSpec``.")
+    type: list[HeldSource] = Field(default_factory=list, description="The ways of the file's ``type`` at the call.")
+    type_stops: list[KeyStop] = Field(default_factory=list)
+    lfn: list[HeldSource] = Field(
+        default_factory=list,
+        description="The ways of the file's ``lfn`` at the call; a name made of parts keeps its constants among them.",
+    )
+    lfn_stops: list[KeyStop] = Field(default_factory=list)
+
+
 class CallReturns(BaseModel):
     """The values a function's call hands back, for a function a call in an ``if`` or ``while`` test reads
     (:mod:`bamboo.codemap.panda.callreturns`).
@@ -7379,6 +7402,10 @@ class MapFragment(BaseModel):
             "writes of the key's rows before it on every way of the turn (:class:`PutWrites`), sorted by owner and "
             "line."
         ),
+    )
+    job_files: list[JobFile] = Field(
+        default_factory=list,
+        description="Each file a function adds to a job it makes (:class:`JobFile`), sorted by owner and line.",
     )
     call_returns: list[CallReturns] = Field(
         default_factory=list,
