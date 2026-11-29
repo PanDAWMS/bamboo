@@ -54,9 +54,9 @@ of panda-DBProxy.log's day files, so a file a round reads can be the oldest one
 (10-29's on four machines, 2026-11-29).  The file of the day before holds no
 line written after its mtime, and none was written from it to the rotation, so
 every line from it on is in this file or a later one; the start is that file's
-own mtime, not the machine's rotation,
-which a log written all evening can carry hours late (copyArchive's, 21:52 on
-2026-10-29).  With no such list the start is not known.  The current file is
+own mtime, no later than the machine's rotation that day, which the kept list
+may not show (it holds only the logs its round asked).  With no such list the
+start is not known.  The current file is
 read over its asks' windows alone:
 from the earliest start to the latest end, each widened by
 :data:`CONTINUE_SLACK`, which the server finds by the records' stamps
