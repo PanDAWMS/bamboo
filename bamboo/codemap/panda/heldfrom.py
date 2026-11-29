@@ -252,6 +252,9 @@ class _Way(NamedTuple):
     #: :attr:`HeldSource.iterated`: the way's first step, an element step at its end, came from iterating the value
     #: there (:func:`_taken`'s *iterated*).
     iterated: bool = False
+    #: :attr:`HeldSource.values_beside`: the way is a container made empty that :func:`_joined` kept beside the ways
+    #: its puts' values give only for a key never put, which the iteration taking its step does not read.
+    values_beside: bool = False
 
 
 class _Printed(NamedTuple):
@@ -1129,14 +1132,14 @@ def _puts_unread(change) -> bool:
     )
 
 
-def _key_kept(made_empty: str, step: str, iterated: bool, changes: Iterable[HeldChange]) -> bool:
+def _key_kept(made_empty: str, step: str, iterated: bool, changes: Iterable[HeldChange | _Change]) -> bool:
     """For :func:`held_elements`: whether a mapping made empty stays a way beside its puts' values for the element step
     *step*: its ``[*]``, a key maybe never put (``m[k]``) -- but where the step comes from iterating it (*iterated*: a
     ``for``, ``.items()``, ``.values()``), which reads only what was put, and no change of it is a method other than
     the builtin containers' own (:data:`_CONTAINER_OWN`).  A change gone where it is not followed, a call not read
     and a put not read keep it apart (:func:`_puts_unread`); a change of an element is carried onto the element's
-    ways.  The build's own reading (:func:`_joined`) keeps such a mapping and says how it was read
-    (:attr:`HeldSource.iterated`): leaving it out is the reader's call."""
+    ways.  The build's own reading (:func:`_joined`) keeps such a mapping beside its puts' values and says so by this
+    rule (:attr:`HeldSource.values_beside`): leaving it out is the reader's call."""
     if made_empty != callfacts.MAPPING or step != "[*]":
         return False
     return not iterated or any(
@@ -1173,20 +1176,21 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
         for value in values
         for stepped in _then(value, rest, fall_back=False)
     ]
-    if values and not found and not (
-        any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]")
-    ):
+    unread = any(_puts_unread(one) for one in way.changes)
+    if values and not found and not (unread or (way.made_empty == callfacts.MAPPING and step == "[*]")):
         found = _then(values[0], rest)
     if way.paths:
         # The end sits at parts of the value read: what its puts put sits there too, not at the value whole.
         found = [placed for path in way.paths for placed in (found if path == "()" else _at(path, found))]
-    if any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]"):
+    if unread or (way.made_empty == callfacts.MAPPING and step == "[*]"):
         # The container stays a way too -- a put not read, a mapping's key --, its puts' values said by the ways
         # beside it: the record keeps where and how each put was made, not the values again, but for a constant
         # (:func:`_valueless`).  A value stored in it may be a container made empty keeping its own puts
         # (:func:`_holds_puts`): a broker's map of candidate lists left beside its read elements held each list's
-        # every tuple again.
-        found.append(way._replace(changes=tuple(_valueless(one) for one in way.changes)))
+        # every tuple again.  Kept only for a key never put where the step iterates the mapping and no change of it
+        # reaches past its puts (:func:`_key_kept`), with ways beside it, it adds no value: it says so.
+        beside = bool(found) and not unread and not _key_kept(way.made_empty, step, way.iterated, way.changes)
+        found.append(way._replace(changes=tuple(_valueless(one) for one in way.changes), values_beside=beside))
     return found
 
 
@@ -1537,7 +1541,10 @@ def held_elements(
     the whole value.  Without *rest* every stop keeps it.
 
     *iterated*: the read takes *step* by iterating the container (:attr:`HeldSource.iterated`); a mapping's ``[*]``
-    then keeps *source* only where a change reaches past its puts (:func:`_key_kept`)."""
+    then keeps *source* only where a change reaches past its puts (:func:`_key_kept`).  A way the build joined
+    already -- its element step taken, kept beside the ways its puts' values give, its puts said without their values
+    (:func:`_valueless`) -- is no container whole: it says by :attr:`HeldSource.values_beside` whether it adds a
+    value of its own."""
     if not source.made_empty or source.steps or source.through or not step.startswith("["):
         return [], True
     puts = [one for one in source.changes if _puts_at(one, step)]
@@ -5585,6 +5592,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 caught=False,
                 read_through=(),
                 iterated=False,
+                values_beside=False,
             ),
             tuple(route),
         )
@@ -5622,10 +5630,13 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 keyed=[HeldKeyed(at=at, by=by, key=key) for at, by, key in one.keyed],
                 aggregate=_aggregate_said(one.aggregate),
                 iterated=one.iterated,
+                values_beside=one.values_beside,
             ),
         )
-        # Ways the same but for how their first step was taken are one, iterated only where each of them is.
+        # Ways the same but for how their first step was taken are one, iterated only where each of them is; so,
+        # where each adds no value of its own beside its puts' values.
         held.iterated = held.iterated and one.iterated
+        held.values_beside = held.values_beside and one.values_beside
         # A way the same but for the prints of a call's value: the prints of each, once.
         for printed in reversed(one.printed):
             said = _printed_said(printed)

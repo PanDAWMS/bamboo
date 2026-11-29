@@ -5126,11 +5126,26 @@ class HeldSource(KeySource):
             "``for`` over it, or its ``.items()`` / ``.values()`` view --, on every way the record keeps here, so the "
             "step reads only what was put into the value.  It says how the step was taken, whatever the end is.  A "
             "mapping made empty so read, whose changes reach no further than its puts, adds nothing to its puts' "
-            "values beside it -- getTasksToBeProcessed_JEDI's ``return_map = {}`` (3296, pin s) read through "
-            "``return_map.items()`` at 3535 --, though the record keeps it with the places of its puts: "
-            ":func:`bamboo.codemap.panda.heldfrom.held_elements` with *iterated* says so, as a reader going on past an "
-            "end (a parameter, an object's field) into its ParameterFrom's or FieldFrom's container asks.  False for "
-            "a subscript (``m[k]``, a key maybe never put) and where no step is taken."
+            "values beside it, though the record keeps it with the places of its puts: where the build took the step "
+            "(the way's *steps* begin with it), *values_beside* says so; where a reader takes it past an end (a "
+            "parameter, an object's field) into its ParameterFrom's or FieldFrom's container whole, "
+            ":func:`bamboo.codemap.panda.heldfrom.held_elements` with *iterated* does.  False for a subscript "
+            "(``m[k]``, a key maybe never put) and where no step is taken."
+        ),
+    )
+    values_beside: bool = Field(
+        default=False,
+        description=(
+            "The way ends at a mapping made empty whose ``[*]`` the build took (its *steps* begin with it), kept "
+            "beside the ways its puts' values give only for a key never put -- but the step iterates the mapping "
+            "(*iterated*) and no change of it reaches past its puts (no method but the builtin containers' own, no "
+            "escape, no call or put not read): its values are the ways beside it, and it adds none of its own, only "
+            "where and how its puts were made (its *changes*, said without their values).  "
+            "getTasksToBeProcessed_JEDI's ``return_map = {}`` (3296, pin s), filled by ``return_map[jediTaskID] = "
+            "[]`` (3487) and ``.append((task_spec, cloudName, input_chunk))`` on that list (3491), read through "
+            "``return_map.items()`` at 3535 into ``return_list``: beside it the list made at 3487 carries 3491's "
+            "tuple.  Ways merged into one source are so only where each is.  False wherever a way may stand for a "
+            "value no way beside it gives."
         ),
     )
     elements: list["HeldSource"] = Field(
