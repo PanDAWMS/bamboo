@@ -10418,18 +10418,26 @@ class Rerun:
         drawn = self._drawn_sites(owner, line, subject) if history is not None else None
         if history is None or drawn is None:
             return None
-        states =[s for s in (self.data.get("statuslog") or {}).get("states") or [] if _when(s.get("time_extended") or s["time"]) <= at]
-        if not states:
+        said = []
+        for site in {id(site): site for site in drawn}.values():
+            why = self._site_refuses(site, subject, at)
+            if not why:
+                return None
+            said.append(why)
+        return ", ".join(said)
+
+    def _site_refuses(self, site, subject: str, at: datetime.datetime) -> str | None:
+        """Q3's reading of one read site at *at* (:meth:`_selection_false`): judgement 3's refusals of its record
+        (:meth:`_route_refuses`) on the object's status the statuslog's then, said ``@line why``; None where none."""
+        history = PT.history_of_class(subject.partition(".")[0])
+        states = [s for s in (self.data.get("statuslog") or {}).get("states") or []
+                  if _when(s.get("time_extended") or s["time"]) <= at]
+        if history is None or not states:
             return None
         then = f"at {at.isoformat(' ')[:19]}"
         q = Missed(history.subject, states[-1]["status"], "", at, at, [], "", None, end=then, start=then)
-        said = []
-        for site in {id(site): site for site in drawn}.values():
-            why = self._route_refuses(site, q)
-            if not why:
-                return None
-            said.append(f"@{site.anchor.line_start} " + "; ".join(why))
-        return ", ".join(said)
+        why = self._route_refuses(site, q)
+        return f"@{site.anchor.line_start} " + "; ".join(why) if why else None
 
     @staticmethod
     def _drawn_sites(owner: str, line: int, subject: str) -> list | None:
@@ -21375,7 +21383,7 @@ class Rerun:
                     earliest = tl.first[0] - datetime.timedelta(seconds=v.offset_seconds)
                     earlier = sorted(o.arm for o in tl.opens if o.lo is None or o.lo < datetime.timedelta(0))
                     clock = len(tl.opens) - len(earlier)
-                    unwritten, earlier = self._earlier_unwritten(earlier, subject, q)
+                    unwritten, earlier, partly = self._earlier_unwritten(earlier, subject, q)
                     value, at_line, machine, _ = tl.start_written
                     said = T.Said("held-for-the-row-not-before", {
                         "earliest": f"{earliest:%Y-%m-%d %H:%M:%S.%f}"[:23], "term": leaf.text,
@@ -21384,12 +21392,13 @@ class Rerun:
                         "before": str(q.moved - earliest).split(".")[0] if q.moved > earliest else "",
                         "clock": clock,
                         "unwritten": T.Said("not-before-unwritten", {"arms": unwritten}) if unwritten else "",
-                        "premises": T.Said("not-before-if-none-of", {"arms": earlier}) if earlier else ""})
+                        "premises": (T.Said("not-before-if-none-of-read", {"arms": earlier, "read": partly}) if partly
+                                     else T.Said("not-before-if-none-of", {"arms": earlier})) if earlier else ""})
                     if best is None or earliest < best[0]:
                         best = (earliest, said)
         return best[1] if best else None
 
-    def _earlier_unwritten(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str]]:
+    def _earlier_unwritten(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str], list[T.Said]]:
         """P132b (walk w26 (b)): of *arms*, the open arms that may write *subject* earlier than the clock, those read as
         not writing it in the stay -- one every pass of which writes arms of the class's history column too, every pass of
         those recording a history row, the history holding none in the stay (P1's :meth:`_history_shows_no_write` on the
@@ -21406,11 +21415,12 @@ class Rerun:
         a file's state decides, and one whose callers' conditions on the row only rule it out (updateTask_JEDI 1441's
         setOldModTime, JobGenerator's at running or scouting alone), which the map does not give."""
         if not arms:
-            return [], []
+            return [], [], []
         states = list(((getattr(self, "data", None) or {}).get("statuslog") or {}).get("states") or [])
         moments = [q.since, *(t for s in states if q.since < (t := _when(s.get("time_extended") or s["time"])) < q.moved)]
         unwritten: list[T.Said] = []
         rest: list[str] = []
+        read: list[T.Said] = []
         kept = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
         self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
         try:
@@ -21421,7 +21431,7 @@ class Rerun:
                 history = [(j.owner, b) for j in self._subject_writers(q.subject) for b in j.branches if b.line is not None]
                 kfs = key_froms()
             except Stop:
-                return [], list(arms)
+                return [], list(arms), []
             # the history arms every pass of each arm writes; P1 read once for each function, its arms together
             attr = q.subject.partition(".")[2]
             ties: dict[str, set[int]] = {}
@@ -21484,13 +21494,101 @@ class Rerun:
                             said = T.Said("earlier-arm-unselected", {"arm": name, "why": whys[0]})
                     except Stop:
                         said = None
+                    if said is None:
+                        try:
+                            said = self._put_unwritten(name, owner, line, subject, q, moments)
+                        except Stop:
+                            said = None
                 if said is None:
                     rest.append(name)
+                elif said.kind == "earlier-arm-put-left":
+                    rest.append(name)
+                    read.append(said)
                 else:
                     unwritten.append(said)
         finally:
             self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
-        return unwritten, rest
+        return unwritten, rest, read
+
+    def _put_unwritten(self, name: str, owner: str, line: int, subject: str, q: Missed,
+                       moments: list) -> T.Said | None:
+        """KW (the investigator's u33 / u38 HT-pending-late 3, its walk of 5367; the map's put_writes, d73c8cb): an arm
+        whose key comes in only from rows of selections each read so -- the selection returns no row of the object at
+        every moment (Q3, :meth:`_site_refuses`), or its rows reach the arm only through puts of a turn's key that every
+        way puts after a write of the key's row on the object's table, on the put's side of its row count
+        (``EarlierWrite.ties``: ``one``), whose arms record the row's history (``recorded_at``) and the history holds
+        none in the stay (P1's :meth:`_history_shows_no_write` on the write's arms of the history column): no put of
+        the key in the stay, so no call handed it.  retryTask_JEDI's 5367, by TaskCommando 311 on the tasks
+        getTasksToExecCommand_JEDI returns: @4343's rows put at 4529 only past 4487's UPDATE of the task (4491's
+        ``nRow != 1`` sets toSkip), recorded at 4514; @4588's (the orphans) its selection's own.  A site's puts are
+        those of the loops whose key its rows bind (an earlier write's statement keyed off the site, the map's
+        KeyFrom); one with no such write read: the arm stays.  A put just before the stay, handed on in it, is not
+        read.  Read off the map and the rows at hand, asking and saying nothing."""
+        history = PT.history_of_class(q.subject.partition(".")[0])
+        fragment = mapdump.fragment()
+        drawn = self._drawn_sites(owner, line, subject)
+        if not drawn or fragment is None or history is None or history.subject != q.subject:
+            return None
+        cls = q.subject.partition(".")[0]
+        tables = {str(t.name).lower() for t in getattr(fragment, "tables", None) or [] if t.rows_of == cls}
+        kfs = key_froms()
+        puts = [p for p in getattr(fragment, "put_writes", None) or [] if getattr(p, "kind", "") == "put"]
+
+        def statement_kfs(p, e) -> list:
+            return [kf for kf in _kfs_of(kfs, p.owner) if getattr(kf, "statement", None) == e.line]
+
+        said: list[Any] = []
+        open_: set[int] = set()
+        for site in {id(s): s for s in drawn}.values():
+            whys = [self._site_refuses(site, subject, t) for t in moments]
+            if all(whys):
+                said.append(str(whys[0]))
+                continue
+            here = [p for p in puts if _bare(p.owner) == _bare(str(getattr(site, "owner", "")))]
+            loops = {p.loop for p in here for e in getattr(p, "earlier", None) or [] for kf in statement_kfs(p, e)
+                     for s in kf.sources if s.kind == "rows" and s.name == site.name}
+            mine = [p for p in here if p.loop in loops]
+            if not mine:
+                return None
+            for p in mine:
+                read = None
+                for e in getattr(p, "earlier", None) or []:
+                    if (str(e.table).lower() not in tables or not getattr(e, "recorded_at", None)
+                            or not any(getattr(t, "side", "") == "one" for t in getattr(e, "ties", None) or [])):
+                        continue
+                    lines = sorted({a for kf in statement_kfs(p, e) for a in kf.writes.get(q.subject) or []})
+                    if not lines:
+                        continue
+                    # KW-2 (the map's EarlierWrite.arms, 546f6d6): an arm no way from which comes to the put hands on
+                    # no row it wrote; the arms left are read on the history, together, else one by one
+                    arms = {getattr(a, "line", None): a for a in getattr(e, "arms", None) or []}
+                    shut = {a: sorted(getattr(arms[a], "shut_at", None) or []) for a in lines
+                            if a in arms and not getattr(arms[a], "reaches", True)}
+                    reach = [a for a in lines if a not in shut]
+                    h = self._history_shows_no_write(q, p.owner, reach) if reach else None
+                    if h is None and reach:
+                        shown = [a for a in reach if self._history_shows_no_write(q, p.owner, [a]) is not None]
+                        h = self._history_shows_no_write(q, p.owner, shown) if shown else None
+                        open_.update(a for a in reach if a not in shown)
+                    read = (e, h, shut)
+                    break
+                if read is None:
+                    return None
+                e, h, shut = read
+                tie = next(t for t in e.ties if getattr(t, "side", "") == "one")
+                by_test: dict[tuple, list[int]] = {}
+                for a, tests in shut.items():
+                    by_test.setdefault(tuple(tests), []).append(a)
+                shut_said = [T.Said("earlier-arm-put-shut", {"arms": a, "tests": list(k)}) for k, a in by_test.items()]
+                said.append(T.Said("earlier-arm-put-site", {
+                    "site": site.anchor.line_start, "put": p.line, "write": e.line, "table": e.table, "test": tie.test,
+                    "recorded": list(e.recorded_at), "shut": shut_said,
+                    "history": T.Said("earlier-arm-put-history", {"h": h}) if h is not None else ""}))
+        if not said:
+            return None
+        if open_:
+            return T.Said("earlier-arm-put-left", {"arm": name, "why": said, "left": sorted(open_)})
+        return T.Said("earlier-arm-put", {"arm": name, "why": said})
 
     def _handed_conditions(self, owner: str, atoms: list[str]) -> list[T.Said] | None:
         """P132b: *atoms*, conditions of *owner*'s, read as holding on every way its call comes in by -- ``P is not

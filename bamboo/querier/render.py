@@ -1390,6 +1390,19 @@ TEMPLATES: dict[str, str] = {
     "earlier-arm-condition-handed": "{test} holds there: {parameter} is handed {ends:join=, }",
     "earlier-arm-unselected": ("{arm}: its key's selections return no row of the object, or the writes persisting what it "
                                "sets take the row in other states, in the stay: {why} (P132b)"),
+    "earlier-arm-put-site": ("@{site} its rows put at {put} only past {write}'s write of the row ({table}; {test}'s "
+                             "count one), whose arms record the row's history ({recorded:join=, }){shut:join=}{history}"),
+    "earlier-arm-put-shut": "; arms {arms:join=, } reach no put (shut at {tests:join=, }, the map's arms)",
+    "earlier-arm-put-history": ": {h}",
+    "earlier-arm-put-left": ("{arm}: its key comes in only from selections whose rows return no row of the object in "
+                             "the stay, or reach it only through puts made past a recorded write of the row: "
+                             "{why:join=; }; left: {left:join=, }, which the map's arms say reach the put and whose "
+                             "write in the stay the history does not show (KW)"),
+    "not-before-if-none-of-read": ("; if none of {arms:join=, }, which may write an earlier time, wrote it in the stay "
+                                   "(read so far: {read:join=; })"),
+    "earlier-arm-put": ("{arm}: its key comes in only from selections whose rows return no row of the object in the "
+                        "stay, or reach it only through puts made past a recorded write of the row: {why:join=; } "
+                        "(KW, the map's put_writes)"),
     # P119: a writer whose own runs no mark of the row's key holds, read by a caller's marks keyed by what the row's
     # files reference (rerun.Rerun._caller_marked)
     "caller-marks-asked": "{caller}'s marks for {value}, from {lo} to {hi}, on every machine",

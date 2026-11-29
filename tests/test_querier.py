@@ -21612,7 +21612,7 @@ def test_p132_a_time_term_holds_only_from_the_stay_start_write_plus_its_amount(t
                       N(arm="any:3", lo=None, hi=None)])
         r._timeline = lambda subject, q: tl if subject == "T.modificationTime" else None
         r._filled = lambda st, q: st
-        r._earlier_unwritten = lambda arms, subject, q: ([], list(arms))
+        r._earlier_unwritten = lambda arms, subject, q: ([], list(arms), [])
         q = N(subject="T.status", moved=t("2026-11-13 22:58:02.258940"))
         st = lambda tree: N(condition_trees=[N(tree=tree)])
         said = r._earliest_true([st(N(node="all", items=[mod]))], q)
@@ -21701,7 +21701,7 @@ def test_p132b_an_earlier_time_arm_the_history_or_its_selections_rule_out_is_no_
         r._persisted_false = lambda owner, line, subject, at: None
         arms = ["admitsNone:307", "contFeeder:1373", "contFeeder:1379", "kickChildren:5181", "modTime:207", "unknown:9",
                 "updateTask:1441"]
-        unwritten, rest = r._earlier_unwritten(arms, "T.modificationTime", q)
+        unwritten, rest, _ = r._earlier_unwritten(arms, "T.modificationTime", q)
         got = {"unwritten": [[s.kind, s.facts.get("arms") or s.facts.get("arm")] for s in unwritten], "rest": rest,
                "history": seen, "lines": r.lines, "after": [r.__dict__.get("_no_asks"), r.__dict__.get("_hushed")],
                "moments": sorted(set(moments))}
@@ -21731,7 +21731,7 @@ def test_p132b_an_earlier_time_arm_the_history_or_its_selections_rule_out_is_no_
                            "no row of the object, or the writes persisting what it sets take the row in other states, in "
                            "the stay: @5194 parent_tid<>jediTaskID (P132b)"), got
     assert got["moments inside"] == ["2026-11-13 22:37:53.967069", "2026-11-13 22:47:00"], got
-    assert got["none"] == [[], []], got
+    assert got["none"] == [[], [], []], got
 
 
 def test_p129_a_term_on_rows_the_rows_file_links_none_of_asks_them_by_its_correlation(tmp_path):
@@ -29387,6 +29387,64 @@ def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking
                                     f"{loop} before the row's turn, by one of its exits ("), got
     assert got["cut"][1].endswith(f"): by the values each call printed, 1 by break at {brk} (i_tasks >= nTasks) (P152)"), got
     assert got["no loop"] is None, got
+
+
+def test_kw_an_earlier_write_s_arms_that_reach_no_put_go_and_the_others_are_read_on_the_history(tmp_path):
+    """KW (the investigator's u33 / u38 HT-pending-late 3; the map's put_writes and KW-2's EarlierWrite.arms): retryTask_JEDI
+    5367's key comes from getTasksToExecCommand_JEDI @4343's rows, put at 4529 only past 4487's write of the task's row
+    (4491's count one, recorded at 4514).  The arms no way from which comes to the put (4434, shut at 4528) go; those
+    that reach it are read on the history.  Where one of them is not shown (4469, the stub's history reading none with
+    it), the arm stays, said with what was read and the arms left; with 4469 shut too, it did not write.  A site whose
+    selection returns no row of the object at every moment (@4588) is said so."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py::getTasksToExecCommand_JEDI"
+        site = lambda line: N(owner=OWN, name=f"panda:{OWN}@{line}", anchor=N(line_start=line))
+        arms = {"4469": N(line=4469, reaches=True, shut_at=[])}
+        def fragment():
+            return N(tables=[N(name="JEDI_Tasks", rows_of="JediTaskSpec")], put_writes=[N(
+                kind="put", owner=OWN, line=4529, loop=4361, earlier=[N(
+                    line=4487, table="JEDI_Tasks", recorded_at=[4514], ties=[N(side="one", test="nRow != 1")],
+                    arms=[N(line=4434, reaches=False, shut_at=[4528]), N(line=4446, reaches=True, shut_at=[]),
+                          arms["4469"]])])])
+        RR.mapdump.fragment = fragment
+        RR.key_froms = lambda: [N(owner=OWN, statement=4487, sources=[N(kind="rows", name=f"panda:{OWN}@4343")],
+                                  writes={"JediTaskSpec.status": [4434, 4446, 4469]})]
+        RR.PT.history_of_class = lambda cls: N(subject="JediTaskSpec.status")
+        r = object.__new__(RR.Rerun)
+        r.lines, r.opened, r.hand, r.hand_used, r.hop, r.mode = [], [], {}, [], "L2", "m"
+        r._drawn_sites = lambda owner, line, subject: [site(4343), site(4588)]
+        r._site_refuses = lambda s, subject, at: "@4588 restricts status" if s.anchor.line_start == 4588 else None
+        r._history_shows_no_write = lambda q, owner, lines: None if 4469 in lines else f"no history row ({lines})"
+        q = N(subject="JediTaskSpec.status")
+        at = [datetime.datetime(2026, 11, 13, 22, 37, 53)]
+        def read():
+            said = r._put_unwritten("retryTask_JEDI:5367", "p/tcm.py::retryTask_JEDI", 5367, "JediTaskSpec.modificationTime",
+                                    q, at)
+            return None if said is None else [said.kind, T.text(said)]
+        got = {"left": read()}
+        arms["4469"] = N(line=4469, reaches=False, shut_at=[4528])
+        got["shut"] = read()
+        got["premise"] = T.text(T.Said("not-before-if-none-of-read", {"arms": ["a:1", "b:2"],
+                                                                      "read": [T.Said("earlier-arm-put-history", {"h": "x"})]}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    site = ("@4343 its rows put at 4529 only past 4487's write of the row (JEDI_Tasks; nRow != 1's count one), whose arms "
+            "record the row's history (4514)")
+    assert got["left"] == ["earlier-arm-put-left", "retryTask_JEDI:5367: its key comes in only from selections whose rows "
+                           "return no row of the object in the stay, or reach it only through puts made past a recorded "
+                           f"write of the row: {site}; arms 4434 reach no put (shut at 4528, the map's arms): no history row "
+                           "([4446]); @4588 restricts status; left: 4469, which the map's arms say reach the put and whose "
+                           "write in the stay the history does not show (KW)"], got
+    assert got["shut"][0] == "earlier-arm-put", got
+    assert f"{site}; arms 4434, 4469 reach no put (shut at 4528, the map's arms): no history row ([4446])" in got["shut"][1], got
+    assert got["premise"] == ("; if none of a:1, b:2, which may write an earlier time, wrote it in the stay (read so far: "
+                              ": x)"), got
 
 
 def test_p26_a_mover_with_no_arm_of_its_own_says_the_loop_dropped_the_rows_turns(tmp_path):

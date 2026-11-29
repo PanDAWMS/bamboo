@@ -1625,6 +1625,24 @@ place (KS), and task_complex_module 3296's unknown stops, return_map read at `[*
 Measured (x86): qx86e (tree-QX86F = tree-x86 + this, against qx86c, 72 runs, rc 0): 2 move, in the value line alone:
 NR-J-7424719827-prodUserName and NR-J-7425287514-VO lose TaskBuffer 510's 8 constant-through ways.  No last line and no
 ask moves.
+*Changed (KW, 2026-11-29, the investigator's u33 / u38 HT-pending-late 3, the map's put_writes = x85 and KW-2 =
+546f6d6, delegated design):* P132b's earlier-time arms (`_earlier_unwritten`) kept as a premise an arm whose key comes
+in from selections that may return the row, though their rows reach it only through a put made past a recorded write
+of the row.  `_put_unwritten` reads, for each read site the arm draws its key from (`_drawn_sites`): one whose
+selection returns no row of the object at each moment of the stay (`_site_refuses`, split out of
+`_selection_false`) is said so; else the puts of the turn whose key the site's rows bind (the map's `put_writes`, an
+earlier write's statement keyed off the site) must each follow a write of the row on the object's table, on the put's
+side of its row count (`EarlierWrite.ties`: `one`), recorded (`recorded_at`).  Of that write's arms, those no way
+from which comes to the put go (KW-2's `EarlierWrite.arms`: `reaches` false, `shut_at`); the others are read on the
+history (P1's `_history_shows_no_write`), together, else one by one.  Every arm shown: the arm did not write in the
+stay ("earlier-arm-put").  An arm left: the earlier-time arm stays a premise, said with what was read and the arms
+left ("earlier-arm-put-left", in "not-before-if-none-of-read").  HT-pending-late 3: retryTask_JEDI:5367 -- @4343's
+rows put at 4529 only past 4487's write (4491's count one, recorded at 4514); arms 4434 / 4436 / 4440 / 4443 shut at
+4528; 4446 left no history row in the stay; @4588 and @5471 refuse the row; left 4469 (`SET status=oldStatus`), which
+the map's arms say reach the put (by its flags; by its values it does not: asked as KW-3 (a)).  Not read:
+updateTask_JEDI:1441, whose statement keys the row by a parameter (no read site); asked as KW-3 (b).
+Measured (x87): qx87k (tree-QX87K = tree-x87 + this, against qx87 = tree-x87 + b40d274, 72 runs, rc 0): 1 moves,
+HT-pending-late, in its not-before line alone (what was read, the arm left 4469); its last line and its asks the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
