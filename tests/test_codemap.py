@@ -22032,6 +22032,89 @@ def test_a_plus_equals_on_a_loops_element_reaches_its_container_too(tmp_path):
     assert read == [("count", "job", KEY_KEPT, {"JobSpec.PandaID": [4, 6]})]
 
 
+_MADE_OF_ELEMENTS = '''
+import copy
+
+
+class Plugin:
+    def assign(self):
+        for job in self.jobs + [None]:
+            if job is None:
+                break
+            job.jobStatus = "failed"
+            for fileSpec in job.Files:
+                fileSpec.status = "dispatched"
+
+    def destination(self, start: int, n: int):
+        if start < 0:
+            jobs_list = self.jobs
+        else:
+            jobs_list = self.jobs[start : start + n]
+        for job in jobs_list:
+            job.jobStatus = "sliced"
+
+    def sort(self, jobs: list[JobSpec]):
+        for job in sorted(jobs):
+            job.jobStatus = "sorted"
+
+    def tail(self):
+        for job in self.jobs[1:]:
+            job.jobStatus = "tail"
+
+    def one(self, first: JobSpec):
+        for job in [first]:
+            job.jobStatus = "entry"
+
+    def copied(self):
+        for job in copy.deepcopy(self.jobs):
+            job.jobStatus = "copied"
+
+    def made(self):
+        jobs_list = self.jobs
+        if not jobs_list:
+            jobs_list = make_jobs()
+        for job in jobs_list:
+            job.jobStatus = "made"
+
+    def grown(self, extra: list[JobSpec]):
+        jobs_list = self.jobs[:2]
+        jobs_list += extra
+        for job in jobs_list:
+            job.jobStatus = "grown"
+'''
+
+
+def test_a_field_set_on_an_element_of_a_value_made_of_others_elements_reaches_their_containers(tmp_path):
+    """The querier's P90 ask 2: setupper's ``for job in self.jobs + [None]:`` (assign_dispatch_data_blocks 379 on pin
+    s) and ``for job in jobs_list:`` after ``jobs_list = self.jobs`` or ``self.jobs[i:j]`` (setup_destination 999)
+    set ``job.jobStatus = "failed"`` on the plugin's own jobs, which its caller persists -- read as no use where the
+    carry took the loop's iterable only as a name or an access path.  An element of a ``+``, of a slice, of a builtin
+    copy, or a display's entry is the containers' it is made of, and so is one of a name bound only to such values;
+    a deep copy's, or one of a name bound also to a call's value or grown by ``+=``, is not."""
+    rel = "pandaserver/dataservice/setupper_plugin.py"
+    froms, _keys = _flushed(tmp_path, _MADE_OF_ELEMENTS, rel, more={"pandaserver/taskbuffer/JobSpec.py": _ADDERS})
+
+    lines = _MADE_OF_ELEMENTS.split("\n")
+    at = {
+        value: next(n for n, line in enumerate(lines, 1) if f'= "{value}"' in line)
+        for value in ("failed", "dispatched", "sliced", "sorted", "tail", "entry", "copied", "made", "grown")
+    }
+    read = sorted(
+        (one.owner.rpartition("::")[2], one.object, one.unread, one.writes) for one in froms if not one.term
+    )
+    assert read == [
+        ("assign", "fileSpec", KEY_KEPT, {"FileSpec.status": [at["dispatched"]]}),
+        ("assign", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["failed"]]}),
+        ("copied", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["copied"]]}),
+        ("destination", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["sliced"]]}),
+        ("grown", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["grown"]]}),
+        ("made", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["made"]]}),
+        ("one", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["entry"]]}),
+        ("sort", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["sorted"]]}),
+        ("tail", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["tail"]]}),
+    ]
+
+
 def test_a_plus_equals_arm_says_what_its_field_reaches(tmp_path):
     """A ``+=`` that adds to a value and leaves is an arm of its own (the attribute slice's runtime branch), and like
     an assignment's it has a record of what its field reaches next: ``job`` was handed in, so the caller holds it."""

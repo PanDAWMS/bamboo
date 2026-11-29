@@ -5625,6 +5625,120 @@ def _loop_iterables(func: ast.AST, dicts: frozenset[str]) -> dict[tuple[int, str
     return found
 
 
+def _element_places(expression: Optional[ast.AST], dicts: frozenset[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Where each element of *expression*'s value sits, as ``(name, steps)``: the elements of the containers it is
+    made of -- an access path's own (``self.jobs`` gives ``self`` at ``.jobs[*]``), a slice's or a builtin copy's of
+    its value (``self.jobs[i:j]``, ``list(xs)``, ``sorted(xs)``; ``filter(f, xs)``'s kept ones), each operand's of a
+    ``+`` (setupper's ``self.jobs + [None]``), either side's of an ``a if t else b`` or an ``or`` -- and a display's
+    entries themselves (``[job]`` gives ``job``).  A dict's elements are its keys, so none is said; nor where the
+    value is made anew (``copy.deepcopy(xs)``, a comprehension, any other call)."""
+    if expression is None or _is_dict(expression, dicts):
+        return []
+    found = _access_path(expression)
+    if found is not None:
+        return [(found[0], found[1] + (_ALL,))]
+    if isinstance(expression, ast.Subscript) and isinstance(expression.slice, ast.Slice):
+        return _element_places(expression.value, dicts)
+    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+        return _element_places(expression.left, dicts) + _element_places(expression.right, dicts)
+    if isinstance(expression, ast.IfExp):
+        return _element_places(expression.body, dicts) + _element_places(expression.orelse, dicts)
+    if isinstance(expression, ast.BoolOp):
+        return [place for value in expression.values for place in _element_places(value, dicts)]
+    if isinstance(expression, (ast.List, ast.Tuple, ast.Set)):
+        places: list[tuple[str, tuple[str, ...]]] = []
+        for entry in expression.elts:
+            if isinstance(entry, ast.Starred):
+                places += _element_places(entry.value, dicts)
+            elif (path := _access_path(entry)) is not None:
+                places.append(path)
+        return places
+    if isinstance(expression, ast.Call):
+        function = callfacts.builtin_function_at(expression)
+        gives = function.gives if function is not None else None
+        args = expression.args
+        if gives == callfacts.COPY and args and not isinstance(args[0], ast.Starred):
+            return _element_places(args[0], dicts)
+        if gives == callfacts.KEPT and len(args) >= 2 and not isinstance(args[1], ast.Starred):
+            return _element_places(args[1], dicts)
+    return []
+
+
+def _element_shaped(expression: Optional[ast.AST], dicts: frozenset[str]) -> bool:
+    """Whether every element of *expression*'s value is one :func:`_element_places` says where it sits, or the value
+    has none (``[]``)."""
+    if expression is None or _is_dict(expression, dicts):
+        return False
+    if _access_path(expression) is not None:
+        return True
+    if isinstance(expression, ast.Subscript) and isinstance(expression.slice, ast.Slice):
+        return _element_shaped(expression.value, dicts)
+    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+        return _element_shaped(expression.left, dicts) and _element_shaped(expression.right, dicts)
+    if isinstance(expression, ast.IfExp):
+        return _element_shaped(expression.body, dicts) and _element_shaped(expression.orelse, dicts)
+    if isinstance(expression, ast.BoolOp):
+        return all(_element_shaped(value, dicts) for value in expression.values)
+    if isinstance(expression, (ast.List, ast.Tuple, ast.Set)):
+        return all(
+            _element_shaped(entry.value, dicts) if isinstance(entry, ast.Starred) else _access_path(entry) is not None
+            or (isinstance(entry, ast.Constant) and entry.value is None)
+            for entry in expression.elts
+        )
+    if isinstance(expression, ast.Call):
+        function = callfacts.builtin_function_at(expression)
+        gives = function.gives if function is not None else None
+        args = expression.args
+        if gives == callfacts.COPY and args and not isinstance(args[0], ast.Starred):
+            return _element_shaped(args[0], dicts)
+        if gives == callfacts.KEPT and len(args) >= 2 and not isinstance(args[1], ast.Starred):
+            return _element_shaped(args[1], dicts)
+    return False
+
+
+def _element_aliases(func: ast.AST, dicts: frozenset[str]) -> dict[str, list[ast.expr]]:
+    """``{name: values}``: the names *func* binds only by plain assignments (``x = v``, ``x: T = v``) of values whose
+    elements :func:`_element_places` places, each binding's value -- setup_destination's ``jobs_list = self.jobs``
+    and ``jobs_list = self.jobs[start_idx : start_idx + n_jobs_in_loop]``.  A parameter, a loop's target, an unpack,
+    a ``with`` / ``except`` / walrus name, an augmented or deleted name is none: its elements may be others."""
+    values: dict[str, list[ast.expr]] = {}
+    other: set[str] = set()
+    arguments = getattr(func, "args", None)
+    if arguments is not None:
+        for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg):
+            if one is not None:
+                other.add(one.arg)
+    for node in own_nodes(func):
+        if isinstance(node, ast.Assign) and all(isinstance(target, ast.Name) for target in node.targets):
+            for target in node.targets:
+                values.setdefault(cast(ast.Name, target).id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            values.setdefault(node.target.id, []).append(node.value)
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.AsyncFor, ast.Delete)):
+            targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]
+            other |= {
+                name.id
+                for target in targets
+                for name in walk(target)
+                if isinstance(name, ast.Name) and isinstance(name.ctx, (ast.Store, ast.Del))
+            }
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            other |= {name.id for name in walk(node.optional_vars) if isinstance(name, ast.Name)}
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif isinstance(node, ast.NamedExpr):
+            other.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            other |= {(alias.asname or alias.name).split(".")[0] for alias in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not func:
+            other.add(node.name)
+    return {
+        name: made
+        for name, made in values.items()
+        if name not in other and all(_element_shaped(value, dicts) for value in made)
+    }
+
+
 def _dict_names(func: ast.AST) -> frozenset[str]:
     """The names *func* holds dicts in: annotated as one (``**kwargs`` among them), or bound only to values making
     one."""
@@ -6068,19 +6182,31 @@ class _PathCarry:
         source: Optional[ast.AST],
         take: Optional[Callable[[_Paths], _Paths]],
         seen: set[str],
+        element: bool = False,
     ) -> None:
         """A field written on an element a loop took is written in the loop's iterable too -- the element is the
         container's: ``for f in job.Files: f.status = v`` puts what ``v`` holds at ``.Files[*].status`` of ``job``,
         and on up where ``job`` is a loop's element as well.  Only for a name loops alone bind
-        (:func:`attribution.loop_only_names`), of an iterable not known as a dict that is a name or an access
-        path of one."""
-        found = _access_path(self._iterables.get((id(node), name)))
-        if found is None or found[0] in seen:
+        (:func:`attribution.loop_only_names`), of an iterable not known as a dict, where :func:`_element_places`
+        says where its elements sit: setupper's ``for job in self.jobs + [None]:`` puts at ``.jobs[*]`` of ``self``.
+        So too, on the way up from a loop's element (*element*), for an element of a name bound only to such values
+        (:func:`_element_aliases`): ``jobs_list[*]``, ``jobs_list = self.jobs[i:j]``, is ``self.jobs[*]``.  A write
+        made on such a name itself (``taskData["nEvents"] = n`` after ``taskData = tasksWithJumbo[jediTaskID]``) is
+        not carried: the name is read as a container of others' elements, not as the object it may be."""
+        iterable = self._iterables.get((id(node), name))
+        if iterable is not None:
+            places, rest = _element_places(iterable, self.dicts), steps
+        elif element and steps[:1] == (_ALL,) and name in self._aliases:
+            places = [place for value in self._aliases[name] for place in _element_places(value, self.dicts)]
+            rest = steps[1:]
+        else:
             return
-        base, inner = found
-        steps = inner + (_ALL,) + steps
-        self._add(_Write(base, node, steps, source, take, True))
-        self._into_container(base, steps, node, source, take, seen | {base})
+        for base, place in dict.fromkeys(places):
+            if base in seen:
+                continue
+            held = place + rest
+            self._add(_Write(base, node, held, source, take, True))
+            self._into_container(base, held, node, source, take, seen | {base}, True)
 
     def _augmented_kinds(self, node: ast.AugAssign) -> set[Optional[str]]:
         """What the two sides of ``x += v`` are (:func:`_operand`)."""
@@ -6114,6 +6240,7 @@ class _PathCarry:
             for name in walk(node.target)
         }
         self._iterables = _loop_iterables(func, self.dicts)
+        self._aliases = _element_aliases(func, self.dicts)
         self._keyed = {
             id(node): held
             for node in own_nodes(func)
