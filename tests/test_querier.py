@@ -23496,6 +23496,28 @@ def test_p153_b_the_map_s_held_elements_is_told_the_read_s_later_steps_and_an_it
     assert got["old"] == [["[*]"], ["[*]"], ["[*]"]], got
 
 
+def test_p153_c_a_values_beside_way_is_no_way_of_the_value(tmp_path):
+    """P153 (the map's UC2, x95): a source the map marks ``values_beside`` -- a mapping made empty whose ``[*]`` the
+    build took by iterating it, its changes reaching no further than its puts (getTasksToBeProcessed_JEDI's return_map
+    at 3296) -- adds no value beside the ways its puts' values give: _param_source_ways gives it no way.  Unmarked, it
+    is read as before (a stop where it ends)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import sources as SR
+
+        def src(beside):
+            return N(kind="unknown", name="{}", made_empty="mapping", steps=["[*]"], through=[], route=["p/t.py:3535"],
+                     at=["p/t.py:3296"], line=3296, changes=[], iterated=True, values_beside=beside)
+        SR._uncut = lambda s: list(s.at)
+        got = {"beside": SR._param_source_ways(src(True), ("[*]", "[0]"), frozenset()),
+               "not": [w.end for w in SR._param_source_ways(src(False), ("[*]", "[0]"), frozenset())]}
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["beside"] == [] and got["not"] == ["stop"], got
+
+
 def test_k4a_a_source_placed_in_the_value_is_read_where_the_steps_reach_its_place_and_stops_named_else(tmp_path):
     """K-4a: JediTaskBuffer.updateTask_JEDI's ``oldStatus`` comes in as the default ``None`` from some callers and as
     ``[taskStatus]`` from TaskRefiner.runImpl (a source the map places at ``[0]``).  Its elements (``[*]``) read that

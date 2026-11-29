@@ -1904,6 +1904,18 @@ My slip in P174: the other reader of the reading moment was not checked; found b
 its case's before a round.
 Measured: probe p174b-umssuck (x94 + this bundle, rows as qb94-umssuck's) against qb94: MT-scouting-stuck's 5 asks
 go, with their two window lines and a note; nothing else moves.  No other case reads a cut hop (P174's measure).
+*Changed (P153's last piece, 2026-11-29, the map's UC2 (x95), delegated design):* after KS and UC, NR-J
+prodUserName kept 3 'unknown' stops at getTasksToBeProcessed_JEDI's return_map (3296 pin s): the build kept the
+mapping made empty as a way beside its puts' values, with its element step taken, and nothing of those ways carries
+a value the puts do not.  The map's UC2 marks such a source (`HeldSource.values_beside`: kept beside its puts'
+values only for a key never put, no put unread at the join, the step iterating, no change past its puts), and
+`_param_source_ways` gives it no way.  An unmarked source is read as before; a mapping filled by setdefault is left
+unmarked by the map (its gap, not a part until a case meets one).
+Measured: qe95 (tree-QX95A = the map's x95 + 7ae67d4 + this) against qd94 on 69 cases: NR-J prodUserName's 3 stops
+go (ways off the run's route left out 12 -> 9); nothing else moves by it.  MT-scouting-stuck moves by the harness's
+round rr19, not by this: its records give the server DBProxy's oldest file a start, so the 'not searched' lines go
+and 5 movers are said as K19 (STOP 4 of 8, as before; against p174b-umssuck, its run with P174 (b) on rr18's
+records).  END 45, STOP 24, asks 144.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

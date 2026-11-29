@@ -1494,7 +1494,11 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
     callee's test rules out on its call's constants is none (CRO (ii), :func:`_cut`).  A value a container read whole
     holds is a part of the value read: a literal there is not its value (:func:`as_part`).  *truth*: the read takes the
     value's truth alone, so a container made empty is read by its empty start and its puts (Q6's (a),
-    :func:`_truth_ways`)."""
+    :func:`_truth_ways`).  P153 (the map's UC2, ``HeldSource.values_beside``, x95): a mapping made empty whose ``[*]``
+    the build took by iterating it, its changes reaching no further than its puts, adds no value of its own beside the
+    ways its puts' values give (getTasksToBeProcessed_JEDI's return_map, 3296 pin s): it is no way."""
+    if getattr(s, "values_beside", False):
+        return []
     each = _uncut(s)
     if not each:
         return []
