@@ -5927,6 +5927,23 @@ def _cut_at(rows: dict, moment: str) -> dict:
     return {**rows, "statuslog": cut}
 
 
+def _ask_by(ask: Any, moment: str) -> Any:
+    """P174 (c) (the investigator's u43 Q2, NJ-defined-stuck / MJ-defined-stuck): *ask*, an ask a hop read on left, as
+    the asking run's question has it at *moment*, its window's end.  A hop's rows are fetched after its asker's, so a
+    hop whose stay ended after the moment is read as late to that end -- NJ-defined-stuck's build job, moved at
+    2026-11-15 10:35:24 for a question as of 10:17:38 -- and its asks ran past the case's as_of (19 there, one in
+    MJ-defined-stuck three hours past).  An ask over the moment is cut there; one wholly after it is no ask of this run
+    (None).  The hop's reading is not cut: its move and why the others passed it over are what the hand reads of the
+    wait (NJ-defined-stuck 11: getJobs@2398 refused the build job), and a stuck reading at the moment stops on its
+    movers' asks before that.  No *moment*: *ask* as it is."""
+    if not moment:
+        return ask
+    start, stop = (str(w)[:19] for w in ask.window)
+    if start > moment[:19]:
+        return None
+    return replace(ask, window=(ask.window[0], moment[:19])) if stop > moment[:19] else ask
+
+
 def _iso(text: str | None) -> str | None:
     """A time as result.json writes it: ISO 8601 in UTC with ``Z``, to the precision its source gives (a statuslog row's
     microseconds, a rows file's seconds)."""
@@ -13092,13 +13109,15 @@ class Rerun:
                                           "key": question["key"], "since": question.get("since"),
                                           "late": question["kind"] == "late", "stuck": question["kind"] == "stuck",
                                           "records": records or None, "rows": "", "hand": "", "read_at": read_at})
+        # this run's moment, its window's end: a hop is this run's question's, not the hop rows' later fetch's
+        end = str(((getattr(self, "result", None) or {}).get("window") or {}).get("end") or "")
+        moment = end.rstrip("Z").replace("T", " ", 1) if end else ""
         made = list(A.made)
         try:
             rows = hop.get("rows") or {}
-            if question["kind"] == "stuck":
-                # P174: a stuck hop is asked at this run's moment, its window's end, not at the hop rows' later fetch
-                end = str(((getattr(self, "result", None) or {}).get("window") or {}).get("end") or "")
-                rows = _cut_at(rows, end.rstrip("Z").replace("T", " ", 1)) if end else rows
+            if question["kind"] == "stuck" and moment:
+                # P174: a stuck hop is asked at this run's moment, not at the hop rows' later fetch
+                rows = _cut_at(rows, moment)
             sub = Rerun(sub_args, rows, self.depth + 1)
             try:
                 sub.walk(sub.question_asked())
@@ -13123,14 +13142,30 @@ class Rerun:
         # an ask of another object's walk names its question, for the harness to record into that object's records; one
         # of this object's (P94's asked question on another column of the row) is this case's own
         other = (question["subject"].partition(".")[0], str(question["key"])) != (a.subject.partition(".")[0], str(a.key))
+        # P174 (c): an ask of the hop is this run's question's, up to its moment -- cut there, or, wholly after it, not
+        # asked; the hop's reading (its move, why the others passed it over) is as its rows give it
+        # each ask once, as the asks file holds it: movers that share a log ask it alike
+        cut_keys: set[str] = set()
+        after_keys: set[str] = set()
+        n_kept = 0
         for at, ask, why in sub.unanswered:
-            self.unanswered.append((f"{self.hop}>{at}", ask, why))
+            asked = _ask_by(ask, moment)
+            if asked is None:
+                after_keys.add(ask.key)
+                continue
+            if asked is not ask:
+                cut_keys.add(asked.key)
+            n_kept += 1
+            self.unanswered.append((f"{self.hop}>{at}", asked, why))
             if other:
-                self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", ask.key)] = asked_by
+                self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", asked.key)] = asked_by
+        if cut_keys or after_keys:
+            self.say(f"  | its asks are this run's question's, up to its moment {moment}: {len(cut_keys)} cut there, "
+                     f"{len(after_keys)} wholly after it not asked (P174 (c))")
         outcome["branches"] = sub.branches or None
         kept = _records_json(outcome)
-        if sub.unanswered:
-            kept["asks"] = len(sub.unanswered)
+        if n_kept:
+            kept["asks"] = n_kept
         if sub.rows_asks:
             kept["rows_asks"] = list(sub.rows_asks.values())
         return kept, read
@@ -22594,9 +22629,10 @@ class Rerun:
                         passes += [p for p in passes_of(fn, run, self.mode)[0]
                                    if W.when(p.first) - datetime.timedelta(seconds=1) <= at <= W.when(p.last) + datetime.timedelta(seconds=1)]
         if passes:
-            # the records already hold a pass at the write (MT-scouting-stuck's on aipanda082): read it, and leave the
-            # machines whose logs the records lack unasked -- a pass there then is not ruled out (the harness's
-            # reading of r10's 26 asks, 2026-11-19)
+            # the records already hold a pass at the write (MT-scouting-stuck's on aipanda082): read it.  The machines
+            # whose logs the records lack were left unasked (the harness's reading of r10's 26 asks, 2026-11-19), and
+            # the END rested on "a pass there then is not ruled out" with nothing to settle it; P177 (the
+            # investigator's u43 Q1, NR-T assessmentTime 3): they are asked, kept without a stop
             for p in passes:
                 out.append(T.Said("took-it-by-the-row-value", {**where, "machine": p.machine.split(".")[0],
                                                                "first": p.first[:23], "last": p.last[:23]}))
@@ -22604,8 +22640,10 @@ class Rerun:
                 if (unprinted := self._unprinted_take(q, fn, p, lines)) is not None:
                     out.append(unprinted)
             if missed:
+                self._keep_unanswered(missed)
                 out.append(T.Said("took-it-by-the-row-value-others", {
-                    **where, "n": len({(ask.name, ask.machine) for ask, _ in missed})}))
+                    **where, "n": len({(ask.name, ask.machine) for ask, _ in missed}), "first": window[0],
+                    "last": window[1]}))
         elif missed:
             self._keep_unanswered(missed)
             out.append(T.Said("took-it-by-the-row-value-asked", {

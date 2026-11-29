@@ -1520,7 +1520,7 @@ TEMPLATES: dict[str, str] = {
     "every-machine": "every machine",
     "every-jedi-machine": "every JEDI machine",
     "not-asked-off-jedi": "{func}'s passes are not asked of {logs:join=, }, machines the records name another service's: every route into it passes {entered:join=, }, in pandajedi, whose code runs in JEDI's processes alone (H-3)",
-    "took-it-by-the-row-value-others": "{func}'s logs on {n} other machine-file(s) around {at} are not in the records and not asked: another pass of it there writing {column} then is not ruled out",
+    "took-it-by-the-row-value-others": "{func}'s logs on {n} other machine-file(s) around {at} are not in the records: asked by its mark from {first} to {last} (P177); till answered, another pass of it there writing {column} then is not ruled out",
     "took-it-by-the-row-value-unread": "{func} took it{then} at {at}, writing {column} by {arms:join= or } (the row's value): its pass then is not read",
     "unprinted-take": "and that pass printed no key at {line}, which {func} prints for a row it selects and keeps: its condition, {condition}, was false for the row then (read: {read:join=, }; open: {open:join=, }); premises: {premises:join=; }",
     "unprinted-take-count-zero": "and that pass printed no key at {line}, which {func} prints for a row it selects and keeps: its condition, {condition}, holds for every {name} from 1 to {n} (read: {read:join=, }), so {name} was 0 then; premises: {premises:join=; }",

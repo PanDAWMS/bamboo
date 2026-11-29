@@ -32376,3 +32376,76 @@ def test_p174_b_a_cut_stuck_hop_s_takes_are_not_read_to_its_later_reading(tmp_pa
     """))
     got = json.loads(out.splitlines()[-1])
     assert got == {"cut later": [], "cut by then": "went on", "uncut": "went on"}, got
+
+
+def test_p174_c_a_hop_s_asks_stop_at_its_asker_s_moment(tmp_path):
+    """P174 (c) (the investigator's u43 Q2, NJ-defined-stuck's build job, moved at 10:35:24 for a question as of
+    10:17:38): an ask a hop read on left is its asker's question's, up to the asker's moment -- one over it cut there,
+    one wholly after it not asked (None), one before it as it is, and every one as it is where no moment is known."""
+    out = _ok(_run(tmp_path, """
+        import json
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import Ask
+
+        moment = "2026-11-15 10:17:38"
+        over = Ask("panda-DBProxy.log", ("x",), ("2026-11-14 22:00:15", "2026-11-15 10:35:24"), None)
+        after = Ask("panda-DBProxy.log", ("x",), ("2026-11-15 10:35:24", "2026-11-15 10:35:24"), "m1")
+        before = Ask("panda-DBProxy.log", ("x",), ("2026-11-14 21:50:15", "2026-11-14 22:10:15"), None)
+        cut = RR._ask_by(over, moment)
+        print(json.dumps({"over": list(cut.window), "over same": cut is over, "key moved": cut.key != over.key,
+                          "after": RR._ask_by(after, moment), "before": RR._ask_by(before, moment) is before,
+                          "no moment": RR._ask_by(after, "") is after}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"over": ["2026-11-14 22:00:15", "2026-11-15 10:17:38"], "over same": False, "key moved": True,
+                   "after": None, "before": True, "no moment": True}, got
+
+
+def test_p177_a_an_end_s_unasked_machine_files_are_asked(tmp_path):
+    """P177 (the investigator's u43 Q1, NR-T assessmentTime 3): F-4's take read a pass the records hold at the write's
+    second (on one machine) and left the machines whose logs the records lack unasked, saying "not in the records and not
+    asked" -- the END rested on another pass there being not ruled out.  Those asks are now kept (no stop), and the
+    line says what is asked."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import Ask
+        from bamboo.querier.records import Unrecorded
+
+        other = Ask("panda-JediDBProxy.log", ("head",), ("2026-11-15 02:06:28", "2026-11-15 02:06:48"), "m2")
+
+        class Logs:
+            def names(self, files):
+                return ["panda-JediDBProxy.log"]
+
+            def log(self, name, key, window, machine=None, owners=None, strings=None):
+                if machine is None:
+                    return "listed"
+                if machine == "m2":
+                    raise Unrecorded([(other, "")])
+                return "log-m1"
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.unanswered, r.hop, r.lines = [], "S3", []
+        r.args, r.mode, r.logs = N(key="1"), "s", Logs()
+        r.files_of = lambda owner, today, lines: ["f"]
+        r._row_mark_heads = lambda owner, lines: (("head",), {})
+        r._route_machines = lambda q, listed: (["m1", "m2"], [], [])
+        r._unprinted_take = lambda q, fn, p, lines: None
+        one = N(machine="m1.x", first="2026-11-15 02:06:38,100", last="2026-11-15 02:06:38,900")
+        RR.runs_for = lambda log, bare: ["run"] if log == "log-m1" else []
+        RR.of_mover = lambda run, m: True
+        RR.passes_of = lambda fn, run, mode: ([one], None)
+        RR.owners_of = lambda ids: {}
+        q = N(mover="p/t.py::C.prepareTasksToBeFinished_JEDI", run=None)
+        got = r._take_by_row_value(q, None, "JediTaskSpec.assessmentTime", datetime.datetime(2026, 11, 15, 2, 6, 38),
+                                   ["prepareTasksToBeFinished_JEDI:3768"])
+        print(json.dumps({"said": [s.kind for s in got], "text": RR.T.text(got[-1]),
+                          "asked": [(at, a.machine) for at, a, _ in r.unanswered]}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == ["took-it-by-the-row-value", "took-it-by-the-row-value-others"], got
+    assert got["asked"] == [["S3", "m2"]], got
+    assert "1 other machine-file(s) around 2026-11-15 02:06:38 are not in the records: asked by its mark from" in got["text"]
+    assert "(P177)" in got["text"], got

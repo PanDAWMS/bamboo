@@ -1916,6 +1916,29 @@ go (ways off the run's route left out 12 -> 9); nothing else moves by it.  MT-sc
 round rr19, not by this: its records give the server DBProxy's oldest file a start, so the 'not searched' lines go
 and 5 movers are said as K19 (STOP 4 of 8, as before; against p174b-umssuck, its run with P174 (b) on rr18's
 records).  END 45, STOP 24, asks 144.
+*Changed (P174 (c), 2026-11-29, the investigator's u43 Q2, NJ-defined-stuck / MJ-defined-stuck, delegated design):*
+a hop's rows are fetched after its asker's, so a hop whose stay ended after the asker's moment was read as late to
+that end, and its asks ran past the case's as_of: NJ-defined-stuck's build job, moved at 2026-11-15 10:35:24 for a
+question as of 10:17:38 (19 asks), and MJ-defined-stuck's one at 17:13:17, three hours past its 13:57:34.  Each ask
+a hop leaves is now its asker's question's, up to the asker's moment (`_ask_by`): one over it is cut there, one
+wholly after it is not asked, and a line under the hop says how many.  The hop's reading is not cut.  Reading it as
+stuck at the moment (P174's cut) was tried and dropped: in NJ-defined-stuck the stuck S1 closes getJobs by its
+history and stops on six asks, and the hop's L2 reading of why getJobs@2398 refused the build job -- the hand's
+stage 11, the build job waited for a pilot -- went (asks 19 -> 29, MJ-defined-stuck 1 -> 22, all inside the
+window, none for a stage).
+Measured: p174d / p177e (tree-QX95E = the map's x95 + this bundle) against qe95 on the two cases whose laid hop
+moved after their window's end (by qe95's result.json next; no other hop does): NJ-defined-stuck's 19 asks are cut
+to its as_of (10:17:38), MJ-defined-stuck's one (17:13:17) is not asked; a note line each; no END or STOP line
+moves.
+*Changed (P177, 2026-11-29, the investigator's u43 Q1, NR-T assessmentTime 3, delegated design):* F-4's take read
+the pass the records hold at the write's second (prepareTasksToBeFinished_JEDI's on one JEDI machine) and left the
+machines whose logs the records lack unasked (the harness's reading of r10's 26 asks, 2026-11-19, MT-scouting-stuck):
+the END rested on "another pass there then is not ruled out" with nothing to settle it.  Those asks -- the mover's
+mark, the write's second with the slack, each machine the records lack -- are now kept, without a stop, and the line
+says what is asked.
+Measured (as P174 (c)'s): the two cases that said the line ask now -- MT-scouting-stuck 0 -> 7
+(panda-JediDBProxy.log, one machine each, 2026-10-29 13:44:18 ..  14:04:18), NR-T-<task>-assessmentTime 0 -> 9 (the
+same log, 2026-11-14 01:56:38 ..  02:16:38); no END or STOP line moves.  Asks 144 -> 159.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
