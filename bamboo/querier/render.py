@@ -909,6 +909,7 @@ TEMPLATES: dict[str, str] = {
                             "its records of the key show the row's turns dropped by a loop before what the loop hands "
                             "on: {cuts:join=; }{left} (P26){before}"),
     # P159 (u42 Q7): the mover's calls in the window's spans with none naming the row
+    "rows-writer-asked": "for {func}'s runs that wrote the rows of {site}, by its prints naming the row's key (P160)",
     "calls-before-asked": ("for {mover}'s calls in a span with none naming the row, by its start print at {line}, on "
                            "every machine (P159)"),
     "calls-in-spans": ("; in {n} span(s) of the window with no call of it naming the row, its calls under the {marks} "

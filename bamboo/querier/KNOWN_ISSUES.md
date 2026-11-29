@@ -1951,6 +1951,20 @@ NJ-defined-stuck 19 -> 18 (its Watcher.log; the P174 (c) note line counts one cu
 by the history), HT-scouting-late 42 -> 38; no END or STOP line moves.  NJ-defined-stuck's Watcher.log ask at the
 stay's start and killJob's two come from other readings and stay.  Asks 159 -> 140 with the harness's round rr20
 (8 of the 11 asks of the five cases it answers).  END 45, STOP 24.
+*Changed (P160, 2026-11-29, the investigator's u40 Q10, NR-T userName 2, delegated design):* P58 said where a value's
+ways end -- the rows of a read site (getTaskParamsWithID_JEDI@1410, JEDI_TaskParams: the task's params) -- and read
+no further, while the hand asks whether the params' userName was the submitter's (insertTaskParamsPanda's mark
+``userName={}``, compact_dn) or a production role's (its 3583 keeps the params' own).  Now each writer of that table
+whose run mark has a hole the map ties to the subject (insertTaskParamsPanda's, to JediTaskSpec.userName) is asked by
+the prints the map says name the written row by its key (the junctions' must_names and after_prints with row
+'written': 3883 "add new params for jediTaskID=... with", 3754; not 3593's parent_tid), in its logs on every machine,
+from the row's making less STUCK_SPAN to the pass that read the rows; its run's value in that hole is said beside the
+row's: the same, or another.  An ask no record answers is kept, no stop.  A site whose tables hold the row's own
+class (its own earlier values) is not read.  key_texts' shape check is `_key_text`, shared.
+Measured: qg95 (tree-QX95H4 = the map's x95 + this, before the own-table narrowing) against qf95, and p160c
+(tree-QX95H6, with it) on the 9 cases with P58 lines: the two NR-T userName cases ask 2 each (the server and JEDI
+DBProxy logs, every machine); NR-J gshare's 3 lines from the narrowing's first form are gone; no END or STOP line
+moves.  Asks 140 -> 144.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

@@ -32485,3 +32485,56 @@ def test_p180_a_a_mover_the_history_closes_leaves_no_ask(tmp_path):
     got = json.loads(out.splitlines()[-1])
     assert got == {"history": {"verdict": "did not run", "asks": 0},
                    "none": {"verdict": "asks unanswered", "asks": 1}}, got
+
+
+def test_p160_a_a_value_from_rows_is_read_at_their_writer_s_mark(tmp_path):
+    """P160 (the investigator's u40 Q10, NR-T userName 2): a value whose ways end at a read site's rows
+    (getTaskParamsWithID_JEDI@1410, JEDI_TaskParams) is read at the run of the table's writer whose mark has a hole the
+    map ties to the subject (insertTaskParamsPanda's userName={}), found by the prints the map says name the written
+    row by its key (3883, after the write), not by another print naming a task (3593's parent): its mark's value said
+    beside the row's; an ask no record answers is kept, said, and stops nothing."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        writer = "p/t.py::insertTaskParamsPanda"
+        frag = N(read_sites=[N(name="p/s.py::getTaskParamsWithID_JEDI@1410", tables=["JEDI_TaskParams"],
+                               owner="p/s.py::getTaskParamsWithID_JEDI")],
+                 junctions=[N(owner=writer, subject="JEDI_TaskParams.taskParams", branches=[N(
+                     line=3881, must_names=[],
+                     after_prints=[N(names=[N(line=3883, expression="jediTaskID", row="written", part="message")]),
+                                   N(names=[N(line=3593, expression="parent_tid", row="", part="message")])])])])
+        RR.mapdump.fragment = lambda *a, **k: frag
+        RR.key_froms = lambda: [N(table="JEDI_TaskParams", writes={"JEDI_TaskParams.taskParams": [3881]}, owner=writer)]
+        RR._holes_around = lambda: {}
+        prints = N(runs=[N(mark="userName={}", key=[N(columns=["JediTaskSpec.userName"])])], log_files=["panda-DBProxy.log"],
+                   statements=[N(line=3883, rows=[N(capture=r"add\\ new\\ params\\ for\\ jediTaskID=([^\\ ]*)\\ with\\ (.*)",
+                                                    holes=[N(expression="jediTaskID", group=1), N(expression="p", group=2)])]),
+                               N(line=3593, rows=[N(capture=r"found\\ parent\\ ([^\\ ]*)\\ with\\ user=(.*)",
+                                                    holes=[N(expression="parent_tid", group=1)])])])
+        RR.R._prints_of = lambda owner, lines: prints
+
+        def run(records, missed):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args, r.unanswered, r.hop, r.lines = N(key="53", subject="JediTaskSpec.userName"), [], "", []
+            r._made_at = lambda cls: "2026-11-15 01:14:09"
+            asked = []
+
+            def records_asked(logs, asking, key):
+                asked.append(list(asking.strings))
+                return records, missed
+            r._records_asked = records_asked
+            words = r._rows_writer_marks(["p/s.py::getTaskParamsWithID_JEDI@1410"], "JediTaskSpec.userName", "A",
+                                         "2026-11-15 01:14:10")
+            return {"words": words, "asked": asked, "kept": len(r.unanswered)}
+
+        rec = lambda v: N(token=f"insertTaskParamsPanda < userName={v} >", stamp="2026-11-14 23:00:00,123", machine="m1")
+        print(json.dumps({"same": run([rec("A")], []), "other": run([rec("B")], []),
+                          "missed": run([], [("ask", "why")])}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["same"]["asked"] == [["add new params for jediTaskID=53 with"]], got
+    assert any("holds 'A' for JediTaskSpec.userName in its mark: the row's value (P160)" in w for w in got["same"]["words"]), got
+    assert any("holds 'B'" in w and "another than the row's 'A'" in w for w in got["other"]["words"]), got
+    assert got["missed"]["kept"] == 1 and any("not in the records yet (P160)" in w for w in got["missed"]["words"]), got

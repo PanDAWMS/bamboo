@@ -4936,7 +4936,13 @@ def key_texts(writers: list, owner: str, lines, columns: set[str], key: str) -> 
             for n in b.must_names or []:
                 if n.row == MUST_ROW_WRITTEN and n.column in columns and getattr(n, "part", MUST_PART_MESSAGE) == MUST_PART_MESSAGE:
                     expressions.setdefault(n.line, set()).add(n.expression)
-    found = R._prints_of(owner, lines) if expressions else None
+    return _texts_of_holes(owner, lines, expressions, key)
+
+
+def _texts_of_holes(owner: str, lines, expressions: dict[int, set[str]], key: str) -> dict[int, tuple[str, ...]]:
+    """The texts of *owner*'s prints at the lines of *expressions* around their holes of those expressions, *key* in
+    each (:func:`_key_text`): :func:`key_texts`' and :func:`written_key_texts`' ``{print line: texts}``."""
+    found = R._prints_of(owner, list(lines)) if expressions else None
     if found is None:
         return {}
     others = [around for o, held in _holes_around().items() if o != _bare(owner) for around in held]
@@ -4944,18 +4950,45 @@ def key_texts(writers: list, owner: str, lines, columns: set[str], key: str) -> 
     for st in getattr(found, "statements", None) or []:
         for row in st.rows or [] if st.line in expressions else []:
             for h in row.holes or []:
-                if h.expression not in expressions[st.line]:
-                    continue
-                around = R.hole_literals(row.capture or "", h.group or 0)
-                if around is None:
-                    continue
-                before, after = (side.replace(" ", "") for side in around)
-                if not (len(before) >= R.MIN_SHAPE and len(after) >= R.MIN_SHAPE or len(before) >= LONE_SIDE):
-                    continue
-                if any(b.endswith(around[0]) and a.startswith(around[1]) for b, a in others):
-                    continue
-                out.setdefault(st.line, set()).add((around[0] + key + around[1]).strip())
+                if h.expression in expressions[st.line] and (text := _key_text(row, h, key, others)):
+                    out.setdefault(st.line, set()).add(text)
     return {line: tuple(sorted(texts)) for line, texts in sorted(out.items())}
+
+
+def _key_text(row: Any, hole: Any, key: str, others: list[tuple[str, str]]) -> str | None:
+    """:func:`key_texts`' text for one print *row*'s *hole*: the literal text either side of it with *key* in it, None
+    where a side is too short (``rows.MIN_SHAPE`` either side, or ``LONE_SIDE`` before) or another function's hole
+    could print it (*others*: :func:`_holes_around`'s, the owner's own left out)."""
+    around = R.hole_literals(row.capture or "", hole.group or 0)
+    if around is None:
+        return None
+    before, after = (side.replace(" ", "") for side in around)
+    if not (len(before) >= R.MIN_SHAPE and len(after) >= R.MIN_SHAPE or len(before) >= LONE_SIDE):
+        return None
+    if any(b.endswith(around[0]) and a.startswith(around[1]) for b, a in others):
+        return None
+    return (around[0] + key + around[1]).strip()
+
+
+def written_key_texts(owner: str, lines, table: str, key: str) -> dict[int, tuple[str, ...]]:
+    """P160: the texts of *owner*'s prints that name the row its write at *lines* makes in *table* by its key -- a hole
+    of the message the map says holds the written row's key, before the write (``Branch.must_names``) or after it
+    (``Branch.after_prints``' names), in the map's junctions of the table's columns: insertTaskParamsPanda's 3883
+    "add new params for jediTaskID={} with {}" after its 3881 (JEDI_TaskParams.jediTaskID, written); not 3593's
+    parent_tid nor 3913's int(val).  Each the literal text either side of the hole with *key* in it
+    (:func:`_key_text`).  Any such print counts, not only one every run prints: a line found shows a run on the key,
+    none found rules nothing out.  ``{print line: texts}``; empty where none is read."""
+    expressions: dict[int, set[str]] = {}
+    for j in getattr(mapdump.fragment(), "junctions", None) or []:
+        if _bare(j.owner) != _bare(owner) or not str(getattr(j, "subject", "")).startswith(f"{table}."):
+            continue
+        for b in j.branches:
+            if b.line not in lines:
+                continue
+            for n in [*(b.must_names or []), *(n for a in b.after_prints or [] for n in a.names or [])]:
+                if n.row == MUST_ROW_WRITTEN and getattr(n, "part", MUST_PART_MESSAGE) == MUST_PART_MESSAGE:
+                    expressions.setdefault(n.line, set()).add(n.expression)
+    return _texts_of_holes(owner, lines, expressions, key)
 
 
 def jedi_routes(mover: str, entries: list[str]) -> list[str]:
@@ -7384,7 +7417,12 @@ class Rerun:
                 clock = _clock_premise(chosen)
                 # P58: an attribute's value, what the arm made it of and where that came from
                 if attribute:
-                    for words in self._value_inputs(chosen.candidate.owner, chosen.line, entered):
+                    sites: list[str] = []
+                    for words in self._value_inputs(chosen.candidate.owner, chosen.line, entered, sites=sites):
+                        self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
+                    # P160: those rows, at their writer's run by its mark
+                    upto = str(w.row["time"])[:19] if w.row else hi
+                    for words in self._rows_writer_marks(sites, q.subject, str(q.observed), upto):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
                 if shown:
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
@@ -10615,7 +10653,7 @@ class Rerun:
         return "; ".join(f"{end} ({len(ws)} way(s), from {ws[0].route[0] if ws[0].route else 'here'})"
                          for end, ws in by.items())
 
-    def _value_inputs(self, owner: str, line: int, entered: str | None = None) -> list[str]:
+    def _value_inputs(self, owner: str, line: int, entered: str | None = None, sites: list[str] | None = None) -> list[str]:
         """P58 (the investigator's u4 NR-J-7424719827-prodUserName 2; the map's P58, codemap 751cbfc): what the arm's
         value is made of -- each input its expression reads (the map's WriteFrom of role ``input``, or the value read
         whole, role ``value``), the calls it goes through, and where it came from: a store of the attribute in the
@@ -10626,13 +10664,17 @@ class Rerun:
 
         P87s (the investigator's notes-u38 (b)): where H2 read the call the run came in by (*entered*), a parameter of
         *owner* is read on the ways of the routes through it that run (:func:`_routes_by`, :func:`_on_routes`), the
-        others counted apart -- insertNewJob's user, by JobGenerator.py:845, not on job_api.py:742's ways nor TB 455's."""
+        others counted apart -- insertNewJob's user, by JobGenerator.py:845, not on job_api.py:742's ways nor TB 455's.
+
+        P160: the read sites whose rows a way ends at (the ways read), put in *sites* where it is given."""
         fragment = mapdump.fragment()
         out = []
         routes = _routes_by(owner, entered) if entered else frozenset()
 
         def ends(site: str, ways: list) -> str:
             kept = [w for w in ways if _on_routes(getattr(w, "route", None) or (), routes)] if routes and _bare(site) == _bare(owner) else ways
+            if sites is not None:
+                sites.extend(str(w.site) for w in kept or ways if w.end == SR.DATABASE and w.site)
             if not kept or len(kept) == len(ways):
                 return self._ends_said(ways)
             call = f"{Path(str(entered).rpartition(':')[0]).name}:{str(entered).rpartition(':')[2]}"
@@ -10677,6 +10719,95 @@ class Rerun:
                     said += f": from {s.kind} {s.name}"
                 out.append(said + " (P58)")
         return list(dict.fromkeys(out))
+
+    def _rows_writer_marks(self, sites: list[str], subject: str, observed: str, upto: str) -> list[str]:
+        """P160 (the investigator's u40 Q10, NR-T userName 2): where a value's ways end at the rows of a read site
+        (:meth:`_value_inputs`' *sites*: getTaskParamsWithID_JEDI@1410, JEDI_TaskParams, the task's params), the runs
+        of each writer of that table (the map's KeyFrom writing a column of it) whose run mark has a hole the map ties
+        to *subject* (insertTaskParamsPanda's ``userName={}``, compact_dn, JediTaskSpec.userName), found by its prints
+        naming the row it writes by its key (:func:`written_key_texts`: 3883 "add new params for jediTaskID=... with") in its logs
+        on every machine, from the row's making (its class's creation column, :meth:`_made_at`) less ``STUCK_SPAN`` to
+        *upto* (the pass that read the rows wrote then: they were written before).  Each run's value in that hole is
+        said beside the row's *observed*: the same, or another -- then the row's value is not the mark's (for
+        insertTaskParamsPanda, its 3583 keeps the params' own userName under a production role).  An ask no record
+        answers is kept without a stop, and said.  The table's other writers, whose marks hold no *subject*, are
+        counted, where one was asked: not read.  A site whose tables hold the row's own class (getTasksToRefine_JEDI@1369's
+        JEDI_Tasks: its own earlier values) is not read here.  A premise: the rows read are the row's, by its key.  The
+        words; empty where no site's table has a writer so marked."""
+        fragment = mapdump.fragment()
+        args = getattr(self, "args", None)
+        cls = subject.partition(".")[0]
+        key = str(getattr(args, "key", "") or "")
+        if fragment is None or not sites or not key or not str(getattr(args, "subject", "")).startswith(f"{cls}."):
+            return []
+        by_name = {str(rs.name): rs for rs in getattr(fragment, "read_sites", None) or []}
+        own = {str(getattr(tb, "name", "")).lower() for tb in getattr(fragment, "tables", None) or []
+               if str(getattr(tb, "rows_of", "") or "") == cls}
+        made = self._made_at(cls)
+        lo = f"{(W.when(made or upto) - W.STUCK_SPAN):%Y-%m-%d %H:%M:%S}"
+        hi = str(upto)[:19]
+        out: list[str] = []
+        for name in dict.fromkeys(sites):
+            rs = by_name.get(name)
+            tables = set(getattr(rs, "tables", None) or []) if rs is not None else set()
+            # rows of the row's own table are its own earlier values: its history's question, not this one
+            if rs is None or not tables or {tb.lower() for tb in tables} & own:
+                continue
+            site = name.rpartition("::")[2]
+            writers: dict[str, set[int]] = {}
+            for kf in key_froms():
+                if kf.table in tables and kf.writes and _bare(kf.owner) != _bare(rs.owner):
+                    writers.setdefault(kf.owner, set()).update(x for xs in kf.writes.values() for x in xs)
+            others: list[str] = []
+            n_asked = 0
+            for owner, lines in sorted(writers.items()):
+                func = _bare(owner).rpartition("::")[2]
+                prints = R._prints_of(owner, sorted(lines))
+                holes = [(r.mark, i) for r in getattr(prints, "runs", None) or [] for i, k in enumerate(r.key or [])
+                         if subject in (k.columns or [])]
+                if not holes:
+                    others.append(func)
+                    continue
+                where = f"the rows of {site} ({', '.join(sorted(tables))}) are written by {func} at {sorted(lines)}"
+                texts: dict[int, tuple[str, ...]] = {}
+                for table in sorted(tables):
+                    texts.update(written_key_texts(owner, sorted(lines), table, key))
+                if not texts:
+                    out.append(f"{where}; none of its prints names the row by its key: its runs are not asked (P160)")
+                    continue
+                logs = list(getattr(prints, "log_files", None) or [])
+                n_asked += 1
+                asking = W.Asking((lo, hi), None, T.Said("rows-writer-asked", {"func": func, "site": site}),
+                                  strings=tuple(x for xs in texts.values() for x in xs))
+                got, missed = self._records_asked(logs, asking, key)
+                asked = f"by its print(s) at {sorted(texts)} naming the row's key, from {lo} to {hi}, {', '.join(logs)} on every machine"
+                if missed:
+                    self._keep_unanswered(missed)
+                    out.append(f"{where}; its runs asked {asked}: not in the records yet (P160)")
+                    continue
+                runs: dict[tuple[str, str], tuple[str, str]] = {}
+                for r in got:
+                    token = str(getattr(r, "token", "") or "")
+                    if not token.startswith(f"{func} <"):
+                        continue
+                    for mark, i in holes:
+                        values = mark_values(token, mark)
+                        if values is not None and i < len(values):
+                            at = str(r.stamp)[:19]
+                            if (r.machine, token) not in runs or at < runs[(r.machine, token)][0]:
+                                runs[(r.machine, token)] = (at, values[i])
+                if not runs:
+                    out.append(f"{where}; no run of it found {asked}: the rows were written before, or by another writer (P160)")
+                    continue
+                for (machine, _), (at, value) in sorted(runs.items(), key=lambda kv: kv[1][0]):
+                    same = value == observed
+                    out.append(f"{where}; its run naming the row's key at {at} on {machine} holds {value!r} for {subject} in "
+                               f"its mark: " + ("the row's value (P160)" if same else
+                                                f"another than the row's {observed!r}: the row's value is not its mark's (P160)"))
+            if others and n_asked:
+                out.append(f"the rows of {site}: {len(others)} other writer(s) of {', '.join(sorted(tables))}, whose marks hold "
+                           f"no {subject}, not read ({', '.join(sorted(others))}) (P160)")
+        return out
 
     def _key_selection_held(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
         """P25 (the investigator's u4 NR-T-53646395-assessmentTime 1): the selection whose rows the arm's key comes
