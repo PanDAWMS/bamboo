@@ -1733,6 +1733,36 @@ writing a run-time value) would not have closed the branch: arm 227 (`jobStatus 
 Measured (x87): qg41 (tree-QX87G = tree-x87 + this, against qf41 = tree-x87 + P166, every case on its newest rows file,
 69 runs, rc 0): 1 move, the probe's.  NJ-merging-late ends on branch 2: updateJobStatus's test at 192 is false in its
 one pass on oldJobStatus, the row's own JobSpec.jobStatus read by its key at 120, and the stay held merging.
+*Changed (P170 and P167 (d), 2026-11-29, walk w35 (the investigator's first P168 form; b-3), delegated design):* two
+readings at the movers that the history closes.  (P170) P1 (`_history_shows_no_write`) read an arm writing a literal
+other than the stay's value, where a call taken on every way records the row's history after it, a call recording
+only a change among them.  An arm writing a value known at run time (`runtime(...)`, `passthrough(...)`:
+updateUnmergedJobs 1236's passthrough, TaskCommando 181, getTasksToExecCommand_JEDI 4469, retryTask_JEDI 4988 / 5082 /
+5354) left P1 unread, though a pass of it either writes the stay's own value, which moves nothing, or another, which
+such a call records.  The question at a mover is whether the row moved, so `recorders(..., moved=True)` now counts
+such an arm too.  Where some arm of the set is read only so, the reading is "history-shows-no-move" and S1 and L2 say
+the mover "moved no row" (`_ruled_out_said`), not "did not run": its pass may have run, writing the stay's own value.
+(P167 (d)) At a fork over the movers, a mover with no arm of its own (S2 has none to judge: K14) stopped though its
+writes are only those of the writers its reach reaches.  Where one of those writers is the mover of another branch of
+the fork that ended, was excluded or is not needed -- the branch that answers it -- and every other one is a mover S1
+ruled out (did not run, refused, not reached, reaching no write, moved no row), no pass of it moved the row but
+through them, and its branch is not needed ("mover-not-needed-its-writers-closed"), its stop said and its asks kept.
+The walk's two folds are of this form: datasetManager main in NJ-transferring-stuck 1 (FinisherThr.run's END, the
+same selection) and in NJ-assigned-stuck 2 (activateJob's branch, whose caller's END reads the same loop's turn).  A
+mover whose writers S1 ruled out alone keeps its stop: that they did not run is what its own stop explains.  The
+first build closed so getTasksToBeProcessed_JEDI in MT-ready-stuck 1 and NT-ready-stuck 1 (its one writer did not
+run), turning both cases to END on the branch that holds the hand's stage 3; that was caught in the measure and not
+committed.  No chain is read, so a writer reached two ways is one; a writer that is no mover of S1's, or one left
+open, keeps the stop.  P168's end now says the value is the row's own "at the pass's select" (walk w35).
+Measured (x87): qi41 (tree-QX87H3 = tree-x87 + this, against qg41 = tree-x87 + 452740d; 69 runs, rc 0): 41 move, 6 in
+their END / STOP lines.  NJ-assigned-stuck STOP -> END (updateUnmergedJobs moved no row; datasetManager main not needed,
+its loop-cut reading held by activateJob's branch 3.3, whose END reads the same loop's turn).  NJ-transferring-stuck
+keeps its STOP, branch 1 (datasetManager main) not needed.  With P166, the history closes MT-exhausted-stuck 1
+(TaskCommando 181 / 197) and MT-scouting-stuck 5 (TaskRefiner.runImpl); no hand stage sits on either (u41).
+MT-paused-stuck's END forks its lone mover; NJ-merging-late's END takes P168's words.  In the other 35, L1 / S1 movers
+whose run-time arms the history closes say "moved no row" (not-ruled-out counts fall: NT-scouting-late 10 -> 6), and
+HT-pending-late's not-before line leaves no arm (4469 was left).  MT-ready-stuck and NT-ready-stuck stay STOP.  STOP
+cases from 25 to 24.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

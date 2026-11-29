@@ -1001,11 +1001,21 @@ TEMPLATES: dict[str, str] = {
     "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
                                "{landed}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
                                "it did not write the row in the stay{given} (P1)"),
+    # P170: some arm writes a value known at run time, recorded where it changed the value
+    "history-shows-no-move": ("every pass of its arm(s) {arms:join=, } that changed the value records the row's history "
+                              "after it ({calls:join=, }){landed}{changed}, and the history{kept} holds no row from the "
+                              "stay's start ({since}) to {end} ({moved}): it moved no row in the stay{given} -- a pass of "
+                              "{same:join=, } writes a value known at run time, the stay's own, which moves nothing, or "
+                              "another, which it records (P1, P170)"),
     "history-kept": ", kept from {start} to {end},",
     "history-written-if-changed": (" where the value changed ({tests:join=; }), as a write of another value than the row "
                                    "held changes it (P90)"),
     "history-recorded-where-landed": " where its write changed the row",
     "history-written-given": ", given {tests:join=; }",
+    # P167 (d) (walk w35 b-3): a mover with no arm of its own whose every writer reached is closed
+    "mover-not-needed-its-writers-closed": ("not needed: {mover} has no arm of its own, and every writer its reach reaches "
+                                            "is closed -- {writers:join=, } -- so no pass of it moved the row but through "
+                                            "them ({stop}) (P167)"),
     # P161 (walk w34 a): the I-2 callers of a mover whose arms writing another value left no history row in the stay
     "callers-history-held": ("its arm(s) writing another value wrote no row in the stay ({history}): a caller branch its "
                              "records do not read ends on that (P161)"),
@@ -1240,9 +1250,9 @@ TEMPLATES: dict[str, str] = {
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
     # P168 (u41 Q9 (4)): S4's guard decided on the row's own history column, which the stay held
     "false-on-the-row-s-own-value": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by "
-                                    "{parts:rjoin=, }{whatever}: {name} is the row's own {subject}, read by its key at "
-                                    "{sites:join=, }, and the stay held {value!r} -- the stay's own value kept the arms "
-                                    "off there (P168){aside}",
+                                    "{parts:rjoin=, }{whatever}: {name} is the row's own {subject} at the pass's select, "
+                                    "read by its key at {sites:join=, }, and the stay held {value!r} -- the stay's own "
+                                    "value kept the arms off there (P168){aside}",
     # P53's rest: every pass that ran no arm handed the key at once to a function that writes only the observed value
     "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): {kept}{under}{why}",
     "kept-or-refused": "it kept the value, or its call refused the row",

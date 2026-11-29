@@ -27236,7 +27236,8 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
                                    ("b.py:723 cfg is True",))],
                 1984: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), (), False,
                                    (), ("tcm.py:1569 statusUpdated is True",))]}
-        RR.recorders = lambda subject, owner, line, taken=False, held=None: recs.get(line, []) if taken and held == "exhausted" else []
+        RR.recorders = lambda subject, owner, line, taken=False, held=None, moved=False: (
+            recs.get(line, []) if taken and held == "exhausted" else [])
         r = RR.Rerun.__new__(RR.Rerun)
         edge = [{"time": "2026-11-13 23:14:21.652010", "status": "exhausted"}, {"time": "2026-11-14 10:18:13.418200", "status": "running"}]
 
@@ -29652,6 +29653,106 @@ def test_p168_a_guard_name_the_map_reads_back_to_the_row_s_own_status_holds_the_
     assert {k: v for k, v in got.items() if k != "own"} == {
         "other table": None, "other column": None, "not by identity": None, "carried": None, "near a row": None,
         "no history": None, "none": None}, got
+
+
+def test_p170_a_run_time_arm_s_if_changed_recorder_holds_p1_as_no_move(tmp_path):
+    """P170 (walk w35, updateUnmergedJobs 1236, TaskCommando 181): for P1's question -- whether the row moved -- a
+    recorder writing where the value changed records an arm writing a value known at run time too (a write of the held
+    value moves nothing); without *moved* it does not, as before.  P1 so read says "moved no row", not "did not run"."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        def pair():
+            return N(order=RR.HISTORY_AFTER, writes=["p/b.py::Base.record_job_status_change:9"], taken=True,
+                     taken_if_landed=False, taken_if_changed=False, writes_taken=False, writes_taken_if_changed=True,
+                     row=RR.HISTORY_ROW_SAME, caller="p/j.py::J.updateUnmergedJobs", call=1253, point=1,
+                     writes_given=[], taken_tests=[], writes_if_changed=["record_statuschange"])
+
+        outcomes = {1236: "passthrough(JobSpec.jobStatus)", 1240: "'closed'"}
+        RR.mapdump.fragment = lambda: N()
+        RR.AT.arms = lambda frag, subject, ats: [N(line=ats[0].lines[0], outcome=outcomes[ats[0].lines[0]], placed=[pair()])]
+        got = {"before": len(RR.recorders("JobSpec.jobStatus", "p/j.py::updateUnmergedJobs", 1236, taken=True, held="assigned")),
+               "moved": len(RR.recorders("JobSpec.jobStatus", "p/j.py::updateUnmergedJobs", 1236, taken=True, held="assigned",
+                                         moved=True)),
+               "literal": len(RR.recorders("JobSpec.jobStatus", "p/j.py::updateUnmergedJobs", 1240, taken=True, held="assigned"))}
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"as_of": "2026-11-15 10:17:33", "states": [
+            {"status": "assigned", "time": "2026-11-14 21:32:49", "time_extended": "2026-11-14 21:32:49.982834"}]}}
+        q = N(subject="JobSpec.jobStatus", observed="assigned", since=RR.W.when("2026-11-14 21:32:49.982834"),
+              moved=RR.W.when("2026-11-15 10:17:33"))
+        said = r._history_shows_no_write(q, "p/j.py::updateUnmergedJobs", [1236], stuck=True)
+        lit = r._history_shows_no_write(q, "p/j.py::updateUnmergedJobs", [1240], stuck=True)
+        got["kinds"] = [said.kind, lit.kind]
+        got["same"] = said.facts["same"]
+        got["said"] = [RR._ruled_out_said(said), RR._ruled_out_said(lit), RR._ruled_out_said(None)]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out)
+    assert got["before"] == 0 and got["moved"] == 1 and got["literal"] == 1, got
+    assert got["kinds"] == ["history-shows-no-move", "history-shows-no-write"] and got["same"] == [1236], got
+    assert got["said"] == ["moved no row", "did not run", "did not run"], got
+
+
+def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_is_closed(tmp_path):
+    """P167 (d) (walk w35 b-3, NJ-transferring-stuck 1, NJ-assigned-stuck 2): at a fork over the movers, a mover with no
+    arm of its own whose stop is S2's (no arm to judge) is not needed where every writer its S1 reach reaches is closed
+    -- one another branch's mover that ended, the others ones S1 ruled out.  One writer left open keeps the stop; so do
+    writers S1 ruled out alone, with no branch answering (MT-ready-stuck's getTasksToBeProcessed_JEDI)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def fresh():
+            r = object.__new__(RR.Rerun)
+            r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
+            r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
+
+            def walk(q):
+                if not q.arms:
+                    raise RR.Stop(T.Said("an-arm-of-s-own-that-writes", {"func": "main"}))
+                r.ends.append((r.hop, T.Said("window-not-asked")))
+            r.steps = {RR.Passes: walk}
+            return r
+
+        def passes(owner, arms):
+            return RR.Passes(owner=owner, logs=["a.log"], arms=arms, key="7", asking=N(window=("a", "b")))
+
+        def movers(open_one):
+            return [{"owner": "p/dm.py::main", "verdict": "ran", "reasons": [],
+                     "reach": {"writes": [{"function": "p/dm.py::main.FinisherThr.run"}, {"function": "p/tb.py::TaskBuffer.updateJobs"},
+                                          {"function": "p/j.py::J.updateUnmergedJobs"}]}},
+                    {"owner": "p/dm.py::main.FinisherThr.run", "verdict": "ran", "reasons": []},
+                    {"owner": "p/tb.py::updateJobs", "verdict": "did-not-run", "reasons": []},
+                    {"owner": "p/j.py::updateUnmergedJobs", "verdict": "no-run-found" if open_one else "did-not-run",
+                     "reasons": [] if open_one else [{"code": "K15", "record": T.Said("history-shows-no-move", {})}]}]
+
+        def fork(open_one, alone=False):
+            r = fresh()
+            entries = movers(open_one)
+            if alone:
+                entries[1] = {**entries[1], "verdict": "did-not-run"}
+            branches = [passes("p/dm.py::main", [])] + ([] if alone else [passes("p/dm.py::main.FinisherThr.run", [N(line=735)])])
+            q = RR.Fork(branches, ["1", "2"][:len(branches)], movers=entries)
+            try:
+                r.fork(q)
+                head = ["end"]
+            except RR.Stop as e:
+                head = ["stop"]
+            return head + [[b["kind"] for b in r.branches], [T.text(b["record"]) for b in r.branches if b["kind"] == "not-needed"]]
+
+        print(json.dumps({"closed": fork(False), "open": fork(True), "ruled out alone": fork(False, alone=True)}))
+    """))
+    got = json.loads(out)
+    assert got["closed"][:2] == ["end", ["not-needed", "end"]], got
+    assert got["closed"][2][0].startswith("not needed: main has no arm of its own, and every writer its reach reaches is "
+                                          "closed -- run (branch 2), updateJobs (did not run), "
+                                          "updateUnmergedJobs (moved no row) -- so no pass of it moved the row"), got
+    assert got["open"] == ["stop", ["stop", "end"], []], got
+    assert got["ruled out alone"] == ["stop", ["stop"], []], got
 
 
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):

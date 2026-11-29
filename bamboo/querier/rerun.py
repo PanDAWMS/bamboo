@@ -1343,6 +1343,17 @@ def birth_arm(owner: str, branch, subject: str) -> bool:
     return born(branch, birth_marks(owner, subject)) or made_then_born(owner, branch, subject)
 
 
+#: S1's verdicts (and L2's, spelled with hyphens) that rule a mover out: it did not move the row in the window
+RULED_OUT = ("did-not-run", "refused", "not-reached", "reaches-no-write", "write-refuses", "writes-only-it")
+
+
+def _ruled_out_said(history: Any) -> str:
+    """How S1 and L2 say a mover P1 rules out (:meth:`Rerun._history_shows_no_write`): "did not run" where every arm's
+    write is recorded; "moved no row" where an arm writes a value known at run time, which may have run writing the
+    stay's own value (P170)."""
+    return "moved no row" if getattr(history, "kind", None) == "history-shows-no-move" else "did not run"
+
+
 def _history_held(entries: list) -> dict:
     """P166: S1's movers whose arms writing another value left no history row in the stay (their 'history' reason,
     P1's reading), by owner, to their reading."""
@@ -3948,7 +3959,8 @@ def _joined_calls(calls: list[str]) -> str:
     return ", ".join(f"{f}:{' / '.join(lines)}" if f else " / ".join(lines) for f, lines in files.items())
 
 
-def recorders(subject: str, owner: str, line: int, taken: bool = False, held: str | None = None) -> list[Recorder]:
+def recorders(subject: str, owner: str, line: int, taken: bool = False, held: str | None = None,
+              moved: bool = False) -> list[Recorder]:
     """The calls that record the history row of *owner*'s arm at *line* after it, in its pass (:class:`Recorder`).
     A history pair is reachable, not taken (``HistoryPair``): a call made on some ways only pairs too.  With *taken*,
     only the pairs the map reads as taken on every way from the arm -- or on every way where the arm's own statement
@@ -3962,7 +3974,9 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
     other than *held*, so that every write of it changes the value.  An arm writing a value known at run time can
     write the held one, which such a call does not record: it ran, and no row shows it.  BL T2 (the map's
     ``taken_if_changed``, ``taken_tests``): a call made only where the arm's statement changed the value is read so
-    too, its tests kept with the others."""
+    too, its tests kept with the others.  P170 (*moved*: the question is whether the row moved, not whether the arm
+    ran): such a call records an arm writing a value known at run time (``runtime(...)``, ``passthrough(...)``) as
+    well -- a write of the held value moves nothing, and a write of another changes the value, which it records."""
     found: dict[tuple, list[int]] = {}
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
@@ -3971,6 +3985,8 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
         # every write of the arm changes the value: a literal other than the one held
         moves = (held is not None and a.outcome is not None and not a.outcome.startswith(SV.RUN_TIME)
                  and a.outcome not in ("NO_TRANSITION", "None") and a.outcome.strip("'\"") != held)
+        # P170: for whether the row moved, a run-time value either is the held one (no move) or changes it
+        moves = moves or (moved and held is not None and a.outcome is not None and a.outcome.startswith(SV.RUN_TIME))
         for p in a.placed:
             if p.order != HISTORY_AFTER or not p.writes:
                 continue
@@ -6765,6 +6781,8 @@ class Rerun:
             {b.callers.mover for b in q.branches}) == 1 and q.branches[0].callers.kind == "before"
         read_move: list[int] = []
         stopped: list[tuple[int, Stop, int]] = []
+        # where each of this fork's branches sits in self.branches (a branch's own forks append theirs between)
+        mine: list[int] = []
         for n, (branch, label) in enumerate(zip(q.branches, q.labels, strict=True), 1):
             said, before = len(self.ends), len(moves)
             stop = self._branch(n, len(q.branches), branch, label, kept)
@@ -6781,6 +6799,7 @@ class Rerun:
                 self.branches.append({"label": label, "kind": "stop", "step": self.hop,
                                       "record": T.Said("stop-line", {"stop": stop.said}), "code": stop.code})
                 stopped.append((n, stop, len(self.branches) - 1))
+            mine.append(len(self.branches) - 1)
         # P166 (u41 Q9 (4), the JEDI side of P161 / P162): a fork over the movers, a branch of one whose arms writing
         # another value left no history row in the stay (P1, S1's 'history' reason): what its passes or callers did
         # is not read, but none of them moved the row -- its stop is an end on that, its asks kept
@@ -6805,6 +6824,11 @@ class Rerun:
             self.say(f"==== {n}: {T.text(ended)}")
             self.ends.append((self.hop, ended))
             self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
+        for n, stop, i, folded in self._writers_closed(q, stopped, mine):
+            # P167 (d): a mover with no arm of its own, every writer it reaches closed -- not needed, its asks kept
+            stopped.remove((n, stop, i))
+            self.say(f"==== {n}: {T.text(folded)}")
+            self.branches[i] = {**self.branches[i], "kind": "not-needed", "record": folded, "code": None}
         for n, stop, i in stopped:
             if read_move:
                 # the move's route is read in another caller's branch: one run has one caller's way in, and the stay
@@ -6819,6 +6843,52 @@ class Rerun:
         if stops:
             raise Stop(T.Said("of-branch-es-stopped", {"n_stops": len(stops), "n_q_branches": len(q.branches), "stops": stops}), codes.pop() if len(codes) == 1 else None)
         self.need(T.Said("a-branch-not-excluded", {"n_branches": len(q.branches)}), excluded < len(q.branches))
+
+    def _writers_closed(self, q: Fork, stopped: list, mine: list[int]) -> list[tuple[int, Stop, int, T.Said]]:
+        """P167 (d) (walk w35 b-3, NJ-transferring-stuck 1 / NJ-assigned-stuck 2): of a fork over the movers, each
+        stopped branch of a mover with no arm of its own -- S2 has none to judge (K14; P26's loop cut) -- whose writes
+        are only those of the writers its reach reaches (S1's ``reach``), one of them the mover of another branch here
+        that ended, was excluded or is not needed -- the branch that answers it (walk w35 b-3: FinisherThr.run's END
+        for datasetManager main, the same selection; activateJob's caller END on the same loop's turn) -- and every
+        other one a mover S1 ruled out (did not run, refused, not reached, reaching no write, moved no row).  No pass
+        of it moved the row but through them.  A mover whose writers S1 ruled out alone keeps its stop: that they did
+        not run is what its own stop explains (getTasksToBeProcessed_JEDI's loop cut in MT-ready-stuck and
+        NT-ready-stuck, whose one writer did not run; MJ-assigned-stuck 2, the walk's counter-case).  No chain is read,
+        so a writer reached two ways is one; a writer that is no mover of S1's, or one left open, keeps the stop."""
+        entries = [e for e in getattr(q, "movers", None) or [] if isinstance(e, dict)]
+        if not entries or not stopped:
+            return []
+        by_owner = {_bare(str(e.get("owner", ""))): e for e in entries}
+        closed_kinds = ("end", "excluded", "not-needed")
+        ended = {_bare(str(getattr(b, "owner", ""))): n for n, b in enumerate(q.branches, 1)
+                 if isinstance(b, Passes) and self.branches[mine[n - 1]].get("kind") in closed_kinds}
+        out = []
+        for n, stop, i in stopped:
+            b = q.branches[n - 1]
+            if not isinstance(b, Passes) or b.arms:
+                continue
+            writes = ((by_owner.get(_bare(b.owner)) or {}).get("reach") or {}).get("writes") or []
+            how: list[str] = []
+            left_open = answered = False
+            for w in writes:
+                f = _bare(str(w.get("function", "") if isinstance(w, dict) else getattr(w, "function", "")))
+                e = by_owner.get(f) or {}
+                if f in ended and ended[f] != n:
+                    how.append(f"{f.split('::')[-1]} (branch {ended[f]})")
+                    answered = True
+                elif e.get("verdict") in RULED_OUT:
+                    said = next((x.get("record") for x in e.get("reasons") or []
+                                 if getattr(x.get("record"), "kind", None) == "history-shows-no-move"), None)
+                    how.append(f"{f.split('::')[-1]} "
+                               f"({_ruled_out_said(said) if said is not None else str(e['verdict']).replace('-', ' ')})")
+                else:
+                    left_open = True
+                    break
+            if left_open or not answered:
+                continue
+            out.append((n, stop, i, T.Said("mover-not-needed-its-writers-closed", {
+                "n": n, "mover": b.owner.split("::")[-1], "writers": how, "stop": stop.said})))
+        return out
 
     def _branch(self, n: int, of: int, branch, label: T.Said | str, kept: tuple) -> Stop | None:
         """Branch *n* of a fork walked to its end (None) or its stop, from the state *kept* the fork was reached in."""
@@ -11404,7 +11474,7 @@ class Rerun:
                 # its asks no record answers are kept for the asks file, stopping nothing: the history decided it
                 self._keep_unanswered(missed)
                 missed = []
-                self.say(f"  {owner.split('::')[-1]}: did not run -- {T.text(unwritten)}")
+                self.say(f"  {owner.split('::')[-1]}: {_ruled_out_said(unwritten)} -- {T.text(unwritten)}")
                 entry["verdict"] = "did-not-run"
                 entry["reasons"].append({"code": "K15", "record": unwritten})
             elif unwritten is not None and passes:
@@ -21270,7 +21340,10 @@ class Rerun:
                             lacked += [subject] if why[0] == "rows-no-row" else []
                     if kinds.get((st.owner, st.line)) != "refused":
                         said += [f"{where}: {note}" for note in self.ask_linked(st, lacked, q)]
-            self.say(f"  {name}: {verdict} -- {'; '.join(map(T.text, said)) if said else q.movers.get(owner, 'a writer of another value')}")
+            shown = verdict
+            if verdict == "did not run" and any(getattr(s, "kind", None) == "history-shows-no-move" for s in said):
+                shown = _ruled_out_said(next(s for s in said if getattr(s, "kind", None) == "history-shows-no-move"))
+            self.say(f"  {name}: {shown} -- {'; '.join(map(T.text, said)) if said else q.movers.get(owner, 'a writer of another value')}")
             if armed and verdict not in ("moved it", "write refuses", "refused", "not reached", "writes only it", "reaches no write"):
                 # P13: the makers of the object whose field the key comes as; P14: an arm keyed through another
                 # class's rows, whose linked row's value is another object's field
@@ -21455,10 +21528,12 @@ class Rerun:
         hist = PT.history_of_class(cls)
         if hist is None or hist.subject != q.subject or not lines:
             return None
-        # a call recording only a change records an arm writing a literal other than the stay's value too
-        found = {line: recorders(q.subject, owner, line, taken=True, held=q.observed) for line in lines}
+        # a call recording only a change records an arm writing a literal other than the stay's value too; P170: one
+        # writing a value known at run time too, the question being whether the row moved
+        found = {line: recorders(q.subject, owner, line, taken=True, held=q.observed, moved=True) for line in lines}
         if not all(found.values()):
             return None
+        same = [line for line in lines if not recorders(q.subject, owner, line, taken=True, held=q.observed)]
         log = (self.data.get("statuslog") or {}) if isinstance(getattr(self, "data", None), dict) else {}
         since, moved = q.since, q.moved
         if (kept := log.get("retained_from")) and W.when(str(kept)[:19]) > since:
@@ -21481,8 +21556,9 @@ class Rerun:
         calls = sorted({f"{Path(r.caller.partition('::')[0]).name}:{r.call}" for r in recs})
         given = sorted({g for r in recs for g in r.given})
         if_changed = sorted({t for r in recs for t in r.if_changed})
-        return T.Said("history-shows-no-write", {
-            "arms": sorted(lines), "calls": calls,
+        # P170: an arm read so only as a run-time value's: no row moved, not "no row written"
+        return T.Said("history-shows-no-move" if same else "history-shows-no-write", {
+            "arms": sorted(lines), "calls": calls, "same": sorted(same),
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
             "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
