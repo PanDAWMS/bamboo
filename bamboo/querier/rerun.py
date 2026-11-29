@@ -11683,8 +11683,8 @@ class Rerun:
             passes, missed = self._absence(owner, arms, files or follow.reader_log_files, entry, writers, q.subject, q.key,
                                            asking, rest, way, owners)
             if unwritten is not None and not passes and entry["verdict"] != "did-not-run":
-                # its asks no record answers are kept for the asks file, stopping nothing: the history decided it
-                self._keep_unanswered(missed)
+                # P180 (the investigator's u43 Q2): the history decided it -- its asks no record answers are no question
+                # of this run's, and are not asked (they were kept, stopping nothing, and served no stage)
                 missed = []
                 self.say(f"  {owner.split('::')[-1]}: {_ruled_out_said(unwritten)} -- {T.text(unwritten)}")
                 entry["verdict"] = "did-not-run"
@@ -11993,7 +11993,7 @@ class Rerun:
         entry["premises"] = self._premises(subject, key, owner, lines, to_hand, asking, searched, missed, holes, writers, rest, asked)
         if holes:
             # not found is not "did not run" where the search did not reach
-            self.say(f"  {name}: no run of its own found, but {', '.join(holes)} were not searched all the window: it may have run there")
+            self.say(f"  {name}: no run of its own found, but {', '.join(sorted(holes))} were not searched all the window: it may have run there")
             entry["verdict"] = "not-searched"
         elif missed:
             entry["verdict"] = "asks-unanswered"
@@ -21951,7 +21951,10 @@ class Rerun:
                 return verdict, {"window": {"held": None, "why": T.Said("window-not-asked")}, **static}
         entry: dict = {"verdict": None, "reasons": [], "premises": None}
         passes, missed = self._absence(owner, arms, today, entry, q.writers, q.subject, key, asking, rest, way, owners())
-        self._keep_unanswered(missed)
+        # P180 (the investigator's u43 Q2, NT-scouting-late's Watcher.log): where the history decides it did not run (no
+        # pass, and the logs did not), its asks no record answers are no question of this run's
+        if passes or unwritten is None or entry["verdict"] == "did-not-run":
+            self._keep_unanswered(missed)
         reasons += entry["reasons"]
         if not passes and entry["verdict"] == "no-run-found" and unwritten is None:
             self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
@@ -22079,7 +22082,7 @@ class Rerun:
                   *([T.Said("files-not-searched-all-the-window", {"files": list(holes)})] if holes else []),
                   *([T.Said("files-not-to-hand", {"files": unasked})] if unasked else [])]
         if holes:
-            self.say(f"  {func}: {', '.join(holes)} not searched all the window: a pass there is not read")
+            self.say(f"  {func}: {', '.join(sorted(holes))} not searched all the window: a pass there is not read")
         return Passes(q.mover, self._runs_of(found, q.mover, asking), list(arms.values()), self.args.key, asking,
                       since=since, before=before, unsure=unsure, subject=q.subject, entries=_entries_of(q.writers, q.mover))
 

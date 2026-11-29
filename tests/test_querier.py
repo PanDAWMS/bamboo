@@ -32449,3 +32449,39 @@ def test_p177_a_an_end_s_unasked_machine_files_are_asked(tmp_path):
     assert got["asked"] == [["S3", "m2"]], got
     assert "1 other machine-file(s) around 2026-11-15 02:06:38 are not in the records: asked by its mark from" in got["text"]
     assert "(P177)" in got["text"], got
+
+
+def test_p180_a_a_mover_the_history_closes_leaves_no_ask(tmp_path):
+    """P180 (the investigator's u43 Q2, NT-scouting-late's Watcher.log): L2 asked a mover's logs over the rest of the
+    window, and the history then said it did not run -- the ask stayed in the asks file, serving no stage.  Where the
+    history decides it (no pass, the logs not deciding), the asks no record answers are not kept; where it does not,
+    they are kept as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import Ask
+
+        ask = Ask("panda-Watcher.log", ("1",), ("2026-11-13 21:00:12", "2026-11-14 11:44:34"), None)
+        RR.prints_nothing = lambda owner, lines: True
+
+        def run(history):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args, r.unanswered, r.hop, r.lines = N(key="1"), [], "L2", []
+            r._history_shows_no_write = lambda q, owner, lines: RR.T.Said("window-not-asked", {}) if history else None
+
+            def absence(owner, arms, today, entry, *a):
+                entry.update(verdict="asks-unanswered", reasons=[], premises={})
+                return None, [(ask, "why")]
+            r._absence = absence
+            r._say_judged = lambda *a, **k: None
+            q = N(writers=[], reader_log_files=["f"], paths={}, movers={}, subject="JobSpec.jobStatus")
+            verdict, _ = r._late_absence(q, "p/W.py::Watcher.run", {117: "x"}, "v", [], [], N(why="w", window=None), None,
+                                          lambda: None)
+            return {"verdict": verdict, "asks": len(r.unanswered)}
+
+        print(json.dumps({"history": run(True), "none": run(False)}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"history": {"verdict": "did not run", "asks": 0},
+                   "none": {"verdict": "asks unanswered", "asks": 1}}, got

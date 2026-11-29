@@ -1939,6 +1939,18 @@ says what is asked.
 Measured (as P174 (c)'s): the two cases that said the line ask now -- MT-scouting-stuck 0 -> 7
 (panda-JediDBProxy.log, one machine each, 2026-10-29 13:44:18 ..  14:04:18), NR-T-<task>-assessmentTime 0 -> 9 (the
 same log, 2026-11-14 01:56:38 ..  02:16:38); no END or STOP line moves.  Asks 144 -> 159.
+*Changed (P180, 2026-11-29, the investigator's u43 Q2, NT-scouting-late's Watcher.log, delegated design):* where the
+history decides a mover did not write the row (S1's P90 reading and L2's `_late_absence`: no pass of it found, the
+history holding no row of its write), its asks no record answers were still kept: they stopped nothing and served no
+stage (NT-scouting-late asked Watcher.log over the rest of its window for a mover said "did not run" there).  They
+are no longer kept.  A mover the logs said did not run keeps its asks, as before.  The two "not searched all the
+window" lines name their logs sorted (they followed a set's order).
+Measured: qf95 (tree-QX95G = the map's x95 + this) against qe95 and p177e (62a293a): NT-scouting-late 1 -> 0,
+NJ-defined-stuck 19 -> 18 (its Watcher.log; the P174 (c) note line counts one cut, not two), HT-pending-late 28 -> 23
+(throttleTask_JEDI, appendDatasets_JEDI, reactivateTask, setScoutJobData_JEDI and one more, each said "did not run"
+by the history), HT-scouting-late 42 -> 38; no END or STOP line moves.  NJ-defined-stuck's Watcher.log ask at the
+stay's start and killJob's two come from other readings and stay.  Asks 159 -> 140 with the harness's round rr20
+(8 of the 11 asks of the five cases it answers).  END 45, STOP 24.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
