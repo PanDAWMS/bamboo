@@ -1354,6 +1354,19 @@ def _ruled_out_said(history: Any) -> str:
     return "moved no row" if getattr(history, "kind", None) == "history-shows-no-move" else "did not run"
 
 
+#: P166 (b): the stops that read why a mover's passes did not take the row -- its selection's term false on rows the
+#: row waits on (``h-rows-it-waits-on``, K77; ``p96-false-at-every-pass``, P96), or its loop dropping the row's turn
+#: (``the-row-s-turns-cut``, P26) -- a reading of the passes that P1's history does not stand in for
+PASSES_READ = ("h-rows-it-waits-on", "p96-false-at-every-pass", "the-row-s-turns-cut")
+
+
+def _stop_reads_passes(said: Any) -> bool:
+    """P166 (b): whether a branch's stop (*said*, through its steps' ``at-step``) is one of :data:`PASSES_READ`."""
+    while getattr(said, "kind", None) == "at-step":
+        said = (getattr(said, "facts", None) or {}).get("what")
+    return getattr(said, "kind", None) in PASSES_READ
+
+
 def _history_held(entries: list) -> dict:
     """P166: S1's movers whose arms writing another value left no history row in the stay (their 'history' reason,
     P1's reading), by owner, to their reading."""
@@ -6802,13 +6815,15 @@ class Rerun:
             mine.append(len(self.branches) - 1)
         # P166 (u41 Q9 (4), the JEDI side of P161 / P162): a fork over the movers, a branch of one whose arms writing
         # another value left no history row in the stay (P1, S1's 'history' reason): what its passes or callers did
-        # is not read, but none of them moved the row -- its stop is an end on that, its asks kept
+        # is not read, but none of them moved the row -- its stop is an end on that, its asks kept; a stop that read
+        # what its passes did (:data:`PASSES_READ`) is not closed so (P166 (b))
         held = _history_held(getattr(q, "movers", None) or [])
         closed: list[tuple[int, Stop, int, Any]] = []
         if held:
             # each branch that is a mover's passes (a late fork's first, the mover that moved it, is another question)
             for n, stop, i in list(stopped):
-                if not isinstance(q.branches[n - 1], Passes):
+                # P166 (b): a stop that read why the passes did not take the row is that branch's explanation
+                if not isinstance(q.branches[n - 1], Passes) or _stop_reads_passes(stop.said):
                     continue
                 history = held.get(str(getattr(q.branches[n - 1], "owner", "")))
                 if history is not None:

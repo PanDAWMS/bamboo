@@ -29658,7 +29658,8 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
     """P166 (u41 Q9 (4), the JEDI side of P161): at a fork over the movers, a branch of a mover whose arms writing
     another value left no history row in the stay (S1's 'history' reason, P1) ends on that where it stops, its stop
     said; another mover's stop stands, and a fork with no mover records is as before.  A late fork's first branch (the
-    mover that moved it, not a Passes) is not closed so."""
+    mover that moved it, not a Passes) is not closed so.  P166 (b): a stop that read why the passes did not take the
+    row (S2's term false at every pass, K77 / P96) is that branch's explanation, and stays."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -29670,12 +29671,14 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         movers = [{"owner": "p/jg.py::runImpl", "verdict": "ran", "reasons": [{"code": "history", "record": held}]},
                   {"owner": "p/cf.py::runImpl", "verdict": "ran", "reasons": [{"code": "ran", "record": None}]}]
 
-        def fresh():
+        def fresh(said=None):
             r = object.__new__(RR.Rerun)
             r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
             r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
 
             def stop(q):
+                if said is not None:
+                    raise RR.Stop(T.at("S2", said), "K77")
                 raise RR.Stop(T.Said("window-not-asked"), "K55")
             r.steps = {RR.Passes: stop, RR.Callers: stop}
             return r
@@ -29683,8 +29686,8 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         def passes(owner):
             return RR.Passes(owner=owner, logs=["a.log"], arms=[], key="7", asking=N(window=("a", "b")))
 
-        def fork(branches, with_movers):
-            r = fresh()
+        def fork(branches, with_movers, said=None):
+            r = fresh(said)
             q = RR.Fork(branches, [str(i) for i in range(len(branches))], movers=movers if with_movers else [])
             try:
                 r.fork(q)
@@ -29699,6 +29702,9 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
                "none": fork([passes("p/jg.py::runImpl"), passes("p/cf.py::runImpl")], False),
                "late": fork([RR.Callers("p/jg.py::runImpl", [], "JediTaskSpec.status", "1", ("a", "b"), "after", []),
                              passes("p/cf.py::runImpl")], True),
+               "read": fork([passes("p/jg.py::runImpl")], True, T.Said("p96-false-at-every-pass", {
+                   "where": "f@3694", "polarity": "NOT EXISTS", "inner": "D", "n": 1, "first": "a", "last": "b", "cls": "D",
+                   "rows": ["1/2"], "mover": "f", "columns": [], "premises": [], "prints": []})),
                "map": sorted(RR._history_held(movers)), "bad": RR._history_held([None, {"owner": "x", "reasons": [{}]}])}
         print(json.dumps(got))
     """))
@@ -29711,6 +29717,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
     assert got["alone"] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
     assert got["none"][:4] == ["stop", "K55", ["stop", "stop"], []], got
     assert got["late"][:4] == ["stop", "K55", ["stop", "stop"], []], got
+    assert got["read"][:4] == ["stop", "K77", ["stop"], []], got
     assert got["map"] == ["p/jg.py::runImpl"] and got["bad"] == {}, got
 
 

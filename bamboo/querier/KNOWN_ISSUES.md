@@ -1797,6 +1797,19 @@ lines, pass 1's printed values now the key's turn's alone (totFinished, totJobs,
 numMutable, another task's, no longer put).  MJ-defined-stuck and NJ-defined-stuck lost setupper 205's reg_time.seconds,
 which the loop clause puts back: probes p173e-mds / p173e-nds on tree-QX91J6 (the commit's code) equal qi91.  END 45,
 STOP 24, as qi91.
+*Changed (P166 (b), 2026-11-29, a fix of P166, delegated design):* P166 closed by the mover's history (P1) every
+branch of the movers' fork whose mover holds it, though P1 says only that the mover moved no row -- in a stuck case
+always so, and never why.  It closed three branches whose stop had read why the passes did not take the row:
+MT-scouting-stuck 4 (prepareTasksToBeFinished_JEDI's NOT EXISTS term false on the jobs the task waits on, K77, the
+hand's stage 4), and MT-ready-stuck 3 / NT-ready-stuck 3 (the term false at every pass, P96, and the loop's cut of
+the row's turns, P26).  A stop of those kinds (`PASSES_READ`: "h-rows-it-waits-on", "p96-false-at-every-pass",
+"the-row-s-turns-cut", read through its steps' "at-step") is that branch's explanation and is not closed so; a stop
+that read none (no run found, a key-less caller's runs not read, an arm S2 cannot judge) is closed as before.
+Measured (x91): qp91 (tree-QX91N2 = tree-x91 + 3dfdde4 + this + P174, against qm91 = tree-x91 + 3dfdde4 before P173's
+loop clause; 69 runs, rc 0): 5 move, 3 in their STOP lines, read apart.  This keeps the stops of MT-scouting-stuck 4,
+MT-ready-stuck 3 and NT-ready-stuck 3 (their STOP lines name 4 of 8, 2 of 4 and 2 of 3 branches, were 3, 1 and 1); P174
+moves MT-scouting-stuck's read-on; MJ-defined-stuck and NJ-defined-stuck are P173's loop clause, back as qi91.  END 45,
+STOP 24.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
