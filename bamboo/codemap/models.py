@@ -5408,6 +5408,18 @@ class KeptWrite(BaseModel):
             "on the way through ``bulk_insert_new_jobs``, which hands ``no_late_bulk_exec=False``."
         ),
     )
+    recorders: list[HistoryPair] = Field(
+        default_factory=list,
+        description=(
+            "Where the write is a flush (a call whose record says :attr:`KeyFrom.flushed_in`) of an object whose "
+            "record writes a history column: the calls the flushed function makes after its persisting statement "
+            "that lead to a history row, each read as a branch's pair at level 0 there "
+            "(:mod:`bamboo.codemap.panda.keptrecorders`) -- the statement the point, the object the flushed "
+            "function's own record names the arm's -- with its row and where it is taken.  TaskBuffer.updateJobs' "
+            "``proxy.archiveJob(job, ...)`` (663, pin s): archiveJob's ``record_job_status_change(job.PandaID, ...)`` "
+            "at 1850 records the job's row, 1392 a downstream job's.  Not walked up; empty for any other write."
+        ),
+    )
     #: While the build reads it: the call making the write and the function it is in.  Not dumped.
     _taker: Optional[tuple] = PrivateAttr(default=None)
 

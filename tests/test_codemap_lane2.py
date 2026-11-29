@@ -13294,3 +13294,135 @@ def test_a_recorder_keyed_by_an_object_packed_from_a_select_of_the_arms_key_reco
     # pandaID bound again between the pack and the recorder: the arm's key is another value, its row not dJob's.
     found = later("after_key", HRA_AFTER.replace("# HRB_BETWEEN", "pandaID = None"))
     assert (found.row, found.row_ties) == ("another: dJob.PandaID", [])
+
+
+HRC_FLOW = r'''
+from pkg.spec import JobSpec
+
+
+class OtherProxy:
+    def archiveJob(self, job: JobSpec, downID):
+        return job
+
+
+class Proxy:
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def archiveJob(self, job: JobSpec, downID):
+        self.record_job_status_change(job.PandaID, "before")  # HRC_BEFORE
+        sql = "INSERT INTO ATLAS_PANDA.jobsActive4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute(sql, varMap)  # HRC_FLUSH
+        self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HRC_REC
+        self.record_job_status_change(downID, "closed")  # HRC_DOWN
+
+
+class Buffer:
+    def __init__(self, proxy: Proxy):
+        self.proxy = proxy
+
+    def updateJobs(self, jobs, downID):
+        for job in jobs:
+            self.proxy.archiveJob(job, downID)  # HRC_CALL
+
+
+class Plugin:
+    def __init__(self, buffer: Buffer):
+        self.buffer = buffer
+
+    def run(self, job: JobSpec, downID):
+        job.jobStatus = "failed"  # HRC_ARM
+        self.buffer.updateJobs([job], downID)  # HRC_HAND
+'''
+
+
+def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(tmp_path):
+    """HR-c (1), P162: setupper_atlas_plugin's ``job.jobStatus = "failed"`` (557, pin s) is persisted where
+    TaskBuffer.updateJobs hands the job to ``proxy.archiveJob`` (663), a flush; archiveJob records the job's row after
+    its INSERT (1850) and a downstream job's (1392).  The kept write at the flush says each call after the flushed
+    statement that leads to a history row, read as a branch's pair there: the job's own recorder the arm's row, the
+    downstream one another's, the one before the flush not at all.  A record writing no history column, or a write
+    at no flush, has none."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import HISTORY_ROW_SAME, KeptHop, KeptWrite, KeyFrom, MapFragment, SourceModule
+    from bamboo.codemap.panda import keptrecorders, runs
+    from bamboo.codemap.panda import objects as panda_objects
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import ENTITIES, SPEC, _line
+
+    files = {"pkg/spec.py": SPEC, "pkg/flow.py": HRC_FLOW}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    flow_file = "pkg/flow.py"
+
+    def at(marker):
+        return _line(HRC_FLOW, marker)
+
+    def kept(writes, statement):
+        return KeyFrom(
+            owner=f"{flow_file}::run",
+            file=flow_file,
+            term="PandaID=job.PandaID",
+            statement=at("HRC_HAND"),
+            writes=writes,
+            unread="handed to a call",
+            kept_hops=[
+                KeptHop(
+                    way="handed",
+                    via=[f"{flow_file}:{at('HRC_HAND')}"],
+                    owner=f"{flow_file}::updateJobs",
+                    held=["jobs[*]"],
+                    persisted=[KeptWrite(statement=statement, object="job")],
+                )
+            ],
+        )
+
+    with sql.across_calls(calls):
+        fragment = MapFragment(
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            entities=[one.model_copy() for one in ENTITIES],
+            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+        )
+        panda_objects.attach(fragment, modules, calls)
+        reader = runs.start(fragment, modules, calls)
+        runs.attach(fragment, modules, calls, reader=reader)
+        fragment.key_froms = [
+            kept({"JobSpec.jobStatus": [at("HRC_ARM")]}, at("HRC_CALL")),
+            kept({"JobSpec.computingSite": [at("HRC_ARM")]}, at("HRC_CALL")),
+            kept({"JobSpec.jobStatus": [at("HRC_ARM")]}, at("HRC_CALL") - 1),
+            KeyFrom(
+                owner=f"{flow_file}::updateJobs",
+                file=flow_file,
+                term="PandaID=job.PandaID",
+                statement=at("HRC_CALL"),
+                object="job",
+                flushed_in=f"{flow_file}::archiveJob",
+                flushed_lines=[at("HRC_FLUSH")],
+            ),
+            KeyFrom(
+                owner=f"{flow_file}::archiveJob",
+                file=flow_file,
+                term="PandaID=:PandaID",
+                statement=at("HRC_FLUSH"),
+                object="job",
+            ),
+        ]
+        assert keptrecorders.attach(fragment, reader) == 1
+    status, other, elsewhere = (record.kept_hops[0].persisted[0] for record in fragment.key_froms[:3])
+    assert [(pair.level, pair.point, pair.call, pair.row.split(":")[0], pair.taken) for pair in status.recorders] == [
+        (0, at("HRC_FLUSH"), at("HRC_REC"), HISTORY_ROW_SAME, True),
+        (0, at("HRC_FLUSH"), at("HRC_DOWN"), "another", True),
+    ]
+    assert other.recorders == [] and elsewhere.recorders == []

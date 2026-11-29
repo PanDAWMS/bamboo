@@ -61,6 +61,7 @@ from bamboo.codemap.panda import (
     handlermarks,
     heldfrom,
     jobfiles,
+    keptrecorders,
     keptsorts,
     messages,
     mustprints,
@@ -1146,6 +1147,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             if run_reader is not None:
                 put = putwrites.attach(fragment, run_reader)
                 logger.info("PandaCodeMapPlugin: %d put(s) and call(s) of a turn's key after a write of its rows", put)
+                # The history rows a kept object's flush records after it persists the object.
+                recorded_after = keptrecorders.attach(fragment, run_reader)
+                logger.info("PandaCodeMapPlugin: %d kept write(s) at a flush with a recorder after it", recorded_after)
             # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
             keyed, parameters_added, fields_added = heldfrom.run_key_ways(
                 fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls
