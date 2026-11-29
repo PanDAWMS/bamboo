@@ -29601,6 +29601,59 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
     assert got["map"] == ["p/jg.py::runImpl"] and got["bad"] == {}, got
 
 
+def test_p168_a_guard_name_the_map_reads_back_to_the_row_s_own_status_holds_the_stay_s_value(tmp_path):
+    """P168 (u41 Q9 (4), NJ-merging-late 2): S4 reads a guard's name the map's GuardFrom reads back, on every way, to
+    the question row's own history column -- a select in the function by the class's identity, its item the subject's
+    column in a row table (updateJobStatus@120, jobsactive4.jobstatus) -- as the stay's value in a pass within the
+    stay.  Another table's column, a select not by the identity, a carried way, a pass within a second of a statuslog
+    row, or a subject no history keeps: not so read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        owner = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::updateJobStatus"
+        site = "panda:" + owner + "@120"
+
+        def src(column="jobsactive4.jobstatus", via=()):
+            return N(kind="rows", name=site, site_owner=owner, site_line=120, column=column, via=list(via), steps=[],
+                     aggregate=None)
+
+        def read(sources, keys=("JobSpec.PandaID", "JobSpec.attemptNr"), subject="JobSpec.jobStatus",
+                 first="2026-11-14 05:07:02,588", last="2026-11-14 05:07:02,589"):
+            RR.guard_froms = lambda o: [N(owner=owner, test_line=192, name="oldJobStatus", sources=sources)]
+            RR.mapdump.fragment = lambda: N(read_sites=[N(name=site, keys=list(keys))])
+            RR._identity_attrs = lambda cls: ["JobSpec.PandaID"]
+            r = object.__new__(RR.Rerun)
+            r.args = N(subject=subject, observed="merging")
+            r.data = {"statuslog": {"states": [{"status": "holding", "time": "2026-11-14 05:04:57"},
+                                               {"status": "merging", "time": "2026-11-14 05:05:13"},
+                                               {"status": "finished", "time": "2026-11-15 05:05:13"}]}}
+            fn = N(owner=owner, shown="updateJobStatus")
+            q = RR.Input(fn, "not (oldJobStatus == 'merging')", 192, [N(first=first, last=last)], [], [])
+            got = r._row_own_value(fn, q, "oldJobStatus")
+            return None if got is None else [got[0], got[2], got[1]]
+
+        print(json.dumps({
+            "own": read([src()]),
+            "other table": read([src("jedi_tasks.status")]),
+            "other column": read([src("jobsactive4.computingsite")]),
+            "not by identity": read([src()], keys=("JobSpec.jediTaskID",)),
+            "carried": read([src(via=["x"])]),
+            "near a row": read([src()], first="2026-11-14 05:05:13,400", last="2026-11-14 05:05:13,500"),
+            "no history": read([src("jobsactive4.computingsite")], subject="JobSpec.computingSite"),
+            "none": read([]),
+        }))
+    """))
+    got = json.loads(out)
+    assert got["own"][:2] == ["merging", [120]], got
+    assert got["own"][2].startswith("the map's GuardFrom: the row's own JobSpec.jobStatus as updateJobStatus read it "
+                                    "by its key at 120 (jobsactive4.jobstatus)"), got
+    assert {k: v for k, v in got.items() if k != "own"} == {
+        "other table": None, "other column": None, "not by identity": None, "carried": None, "near a row": None,
+        "no history": None, "none": None}, got
+
+
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
     """P152 (b) (walk w33 (d)): S3's exit reading (``_left_calls``) handed the marks' every line already at hand
     (*held*, by token) reads each call's exit from them and asks nothing: 'returning 1' after 'start nTasks=1' took the

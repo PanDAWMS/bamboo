@@ -1238,6 +1238,11 @@ TEMPLATES: dict[str, str] = {
     "for-a-callee-s-print": "for {callee}'s print at {line} of what its call at {at} gives, inside the pass {first} .. {last}",
     "false-on-the-values-read": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by {parts:rjoin=, }{whatever}: the arms were kept off there; why those values were what they were is not read here{aside}",
     "whatever-they-held": ", whatever {unread:rjoin=, } held",
+    # P168 (u41 Q9 (4)): S4's guard decided on the row's own history column, which the stay held
+    "false-on-the-row-s-own-value": "{fn_name}'s test at {line} was false in every pass ({n}) on the values read, by "
+                                    "{parts:rjoin=, }{whatever}: {name} is the row's own {subject}, read by its key at "
+                                    "{sites:join=, }, and the stay held {value!r} -- the stay's own value kept the arms "
+                                    "off there (P168){aside}",
     # P53's rest: every pass that ran no arm handed the key at once to a function that writes only the observed value
     "rewrote-the-observed-value": "every pass ({n}) of {fn_name} ran none of its arms, and on the key printed {rows:join=, } and then called {callees:join=, } at {calls:join=, }, which writes only {observed!r} (S1): {kept}{under}{why}",
     "kept-or-refused": "it kept the value, or its call refused the row",

@@ -1717,6 +1717,22 @@ the probes named, and 13 branches end so.  NT-scouting-late ends (branch 2, setS
 on 1 branch of 5, not 2 (3, post_process_tasks); MT-scouting-late on 1 of 4, not 2 (2, setScoutJobData_JEDI);
 MT-scouting-stuck on 4 of 8, not 8 (3, 4, 7, 8); MT-ready-stuck on 1 of 4, not 4 (2, 3, 4); NT-ready-stuck on 1 of 3,
 not 3 (2, 3); NT-pending-stuck on 1 of 2, not 2 (1, reactivatePendingTasks_JEDI).
+*Changed (P168, 2026-11-29, the investigator's u41 Q9 (4), NJ-merging-late 2, delegated design):* S4 walked the bindings
+of the name a guard reads itself, and stopped at a value fetched from a select (updateJobStatus's `oldJobStatus =
+res[3]` at 124: "a way on from oldJobStatus = res[3]"), though S3 had read the guard off the pass's print (194, "skip to
+change from merging").  The map's GuardFrom reads the name back to the select's item: the rows of updateJobStatus@120,
+`jobsactive4.jobstatus`.  Where every way of the name so ends at the question row's own history column -- a select in
+the function itself, by the class's identity (the read site's keys: JobSpec.PandaID), its item the subject's column in a
+table the class's rows live in (`parts.row_tables`) -- and each pass lies within the stay (the statuslog's row of the
+value a second or more before it, none after it to a second past its end), the name holds the stay's value
+(`_row_own_value`): the guard is read on it before any walk, and where that decides it false in every pass, the branch
+ends on the stay's own value ("false-on-the-row-s-own-value").  A way ending at another table's column, another row's, a
+carried or aggregated value, or a subject no history keeps, is walked as before.  The investigator's form (P1 for an arm
+writing a run-time value) would not have closed the branch: arm 227 (`jobStatus = oldJobStatus`) has only TaskBuffer
+683's 'can' pair, so P1 does not hold for updateJobStatus's arms.
+Measured (x87): qg41 (tree-QX87G = tree-x87 + this, against qf41 = tree-x87 + P166, every case on its newest rows file,
+69 runs, rc 0): 1 move, the probe's.  NJ-merging-late ends on branch 2: updateJobStatus's test at 192 is false in its
+one pass on oldJobStatus, the row's own JobSpec.jobStatus read by its key at 120, and the stay held merging.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

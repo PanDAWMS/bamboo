@@ -73,6 +73,12 @@ _ROW_TABLES = {
 }
 
 
+def row_tables(cls: str) -> list[str]:
+    """The tables a row of *cls* lives in (:data:`_ROW_TABLES`), lowered with no schema, as the map spells a select's
+    column's table (``jobsactive4``); none for a class with no row tables."""
+    return [t.split(".")[-1].lower() for t, _ in _ROW_TABLES.get(cls, [])]
+
+
 def history(subject: str) -> History | None:
     """Part H's shape for ``Class.attr``; None when no history records the subject."""
     found = _HISTORIES.get(subject)

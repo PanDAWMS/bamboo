@@ -20413,6 +20413,24 @@ class Rerun:
         names = list(dict.fromkeys(n for n in names if all(E.ev(ast.Name(n), env) is E.UNKNOWN for env in q.envs)))
         self.say(f"{q.guard!r} at {q.line} reads {names} (unknown from the passes)")
         name = self.need(T.Said("one-name-the-guard-reads"), names[0] if len(names) == 1 else None)
+        # P168 (u41 Q9 (4), NJ-merging-late 2): a name the map reads back to the row's own history column holds the
+        # stay's value in a pass within the stay -- the guard is read on it before any walk of the bindings
+        if q.envs and (own := self._row_own_value(fn, q, name)) is not None:
+            value, where, sites = own
+            views = []
+            for env in q.envs:
+                view = copy.copy(env)
+                view.values = dict(env.values)
+                view.put(name, value, where)
+                views.append(view)
+            by = [false_by_values(test, view) for view in views]
+            if all(b is not None for b in by):
+                # the passes' values are kept where they decide the guard, as S3's held readings are
+                for env in q.envs:
+                    env.put(name, value, where)
+                self.say(f"  {name} = {value!r} ({where})")
+                return self._false_on_values(fn, q, test, by, own={
+                    "name": name, "subject": self.args.subject, "sites": sites, "value": value})
         steps = A.walk(fn, q.line)
         self.say(f"walk from {fn.shown}:{q.line}: asked by question" + (f"; {steps.note}" if steps.note else ""))
         takens = [E.taken(steps, name, env, owner=fn.owner) for env in q.envs]
@@ -20432,11 +20450,56 @@ class Rerun:
         self.say(f"stops: {step.terminal} -- {step.detail}")
         return Rows(fn, name, step, q.passes, q.envs, q.outcomes, q.aside)
 
-    def _false_on_values(self, fn: R.Function, q: Input, test: ast.AST, by: list) -> None:
+    def _row_own_value(self, fn: R.Function, q: Input, name: str) -> tuple[Any, str, list[int]] | None:
+        """P168 (u41 Q9 (4), NJ-merging-late 2): what *name*, read by the guard at ``q.line``, holds in the passes where
+        the map's GuardFrom reads it back, on every way, to the question row's own history column: the rows of a select
+        in the function itself, by the class's identity (updateJobStatus@120 by JobSpec.PandaID), their item the
+        subject's column in a table the class's rows live in (``jobsactive4.jobstatus``).  In a pass within the stay
+        that is the stay's value: ``(value, where)``.  None where a way ends elsewhere (another table's or row's, a
+        value carried or aggregated), the subject is no history's, or a pass is not shown within the stay -- the
+        statuslog's row of the value a second or more before it, none after it until a second past its end.  With
+        the select lines the value is read at."""
+        subject, observed = self.args.subject, self.args.observed
+        cls, _, attr = subject.partition(".")
+        hist = PT.history_of_class(cls)
+        if hist is None or hist.subject != subject or not q.passes:
+            return None
+        tables, ident = set(PT.row_tables(cls)), set(_identity_attrs(cls))
+        guards = [g for g in guard_froms(fn.owner) if getattr(g, "test_line", None) == q.line and str(g.name) == name]
+        sources = [s for g in guards for s in getattr(g, "sources", None) or []]
+        if not guards or not sources or any(not getattr(g, "sources", None) for g in guards):
+            return None
+        fragment = mapdump.fragment()
+        named = {str(rs.name): rs for rs in getattr(fragment, "read_sites", None) or []}
+        lines = set()
+        for s in sources:
+            table, _, column = str(getattr(s, "column", "") or "").partition(".")
+            site = named.get(str(s.name))
+            if (s.kind != KEY_ROWS or _bare(str(s.site_owner)) != _bare(fn.owner) or getattr(s, "via", None)
+                    or getattr(s, "steps", None) or getattr(s, "aggregate", None) is not None
+                    or table not in tables or column != attr.lower()
+                    or site is None or not ident & set(getattr(site, "keys", None) or [])):
+                return None
+            lines.add(int(s.site_line))
+        states = sorted((W.when(str(r.get("time_extended") or r["time"])), str(r.get("status")))
+                        for r in ((self.data.get("statuslog") or {}).get("states") or []))
+        second = datetime.timedelta(seconds=1)
+        for p in q.passes:
+            first, last = W.when(str(p.first)), W.when(str(p.last))
+            before = [v for t, v in states if t <= first - second]
+            if not before or before[-1] != observed or any(first - second < t <= last + second for t, _ in states):
+                return None
+        where = (f"the map's GuardFrom: the row's own {subject} as {fn.shown} read it by its key at "
+                 f"{', '.join(str(n) for n in sorted(lines))} ({', '.join(sorted({str(s.column) for s in sources}))}), "
+                 f"in each pass within the stay, which held {observed!r} (P168)")
+        return observed, where, sorted(lines)
+
+    def _false_on_values(self, fn: R.Function, q: Input, test: ast.AST, by: list, own: dict | None = None) -> None:
         """S-3b: the guard S3 handed is false in every pass on the values read (:func:`false_by_values`), so no name it
         reads is followed: the parts that make it false are said, each value they read in each pass with where it was
         read, the parts no pass gives a value as ones it is false whatever they hold, and the branch ends.  Why the
-        values were what they were (nNewJobs 0) is another question, not read here."""
+        values were what they were (nNewJobs 0) is another question, not read here -- but where the name is the row's
+        own history column (P168, *own*: :meth:`_row_own_value`), whose value is the stay's: the stay kept it off."""
         parts: dict[str, ast.AST] = {}
         for atom in E.atoms(test):
             parts.setdefault(ast.unparse(atom), atom)
@@ -20452,9 +20515,10 @@ class Rerun:
                 read = "; ".join(f"{k} = {view.lookup(k)!r} ({source})" if view.knows(k) else f"{k}: {source}"
                                  for k, source in list(view.used.items()))
                 self.say(f"  pass {n}: {text} is {value!r}: {read}")
-        self.end(T.Said("false-on-the-values-read", {
+        self.end(T.Said("false-on-the-row-s-own-value" if own else "false-on-the-values-read", {
             "fn_name": fn.shown, "line": q.line, "n": len(q.passes), "parts": deciding,
-            "whatever": T.Said("whatever-they-held", {"unread": unread}) if unread else "", "aside": _aside_said(q.aside)}))
+            "whatever": T.Said("whatever-they-held", {"unread": unread}) if unread else "", "aside": _aside_said(q.aside),
+            **(own or {})}))
 
     # ------------------------------------------------------------ Rows: what the call returned
     def rows(self, q: Rows):
