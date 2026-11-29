@@ -199,6 +199,7 @@ from bamboo.codemap.models import (
     ROWS_SOME,
     RUN_KEY_TIME,
     Branch,
+    CallBinding,
     FunctionPrintsNode,
     HistoryCall,
     HistoryPair,
@@ -613,6 +614,10 @@ class _Reader:
         ] = _Cycles((False, ()))
         #: Whether a function, as a class, may change the value of attributes in its row (:meth:`_changes_rows`).
         self._rows_changed: _Cycles[tuple[str, str, frozenset[str]], bool] = _Cycles(False)
+        #: Whether a function, as a class, records the history row of every row of the attributes it changes
+        #: (:meth:`_self_recording`), and the readings still open: one met again is read as not recording.
+        self._recording: dict[tuple[str, str, frozenset[str]], bool] = {}
+        self._recording_open: set[tuple[str, str, frozenset[str]]] = set()
         #: Each function's arm statements with their subjects (:meth:`_subject_sites`), read once when asked.
         self._sites_by_owner: Optional[defaultdict[str, list[tuple[ast.stmt, str]]]] = None
         self._handeds: dict[
@@ -1334,7 +1339,11 @@ class _Reader:
                 if writes:
                     given.update(premises)
                     sites.append(site)
-                elif self._call_changes_rows(call, attributes) and not self._changes_made_only(owner, func, site):
+                elif (
+                    self._call_changes_rows(call, attributes)
+                    and not self._changes_made_only(owner, func, site)
+                    and not self._records_its_changes(call, attributes)
+                ):
                     # A call writing the value's row and no history on some way: the value may change there too.
                     starts.append(site)
         if not starts:
@@ -1343,6 +1352,83 @@ class _Reader:
         changed: list[str] = []
         passes, own = _always_passes(func, sites, values, file, changed, attributes, starts)
         return (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
+
+    def _records_its_changes(self, call: ReachCall, attributes: frozenset[str]) -> bool:
+        """Whether *call*'s callee, as each class it runs as, records the history row of every row of *attributes*
+        it changes (:meth:`_self_recording`): wherever its changes fall -- the arm's row among them or not -- none goes
+        unrecorded, so the call starts no change :meth:`_if_changed_read` must see recorded."""
+        classes = self._runs_as(call)
+        return bool(classes) and all(self._self_recording(call.to, one, attributes) for one in classes)
+
+    def _self_recording(self, owner: str, cls: str, attributes: frozenset[str]) -> bool:
+        """Whether *owner*'s function, run as *cls*, follows each change of a row's *attributes* by the history record
+        of that row's key on every way after it.  killChildTasks_JEDI updates each child it selects (1578, ``WHERE
+        jediTaskID=:jediTaskID`` filled by ``cJediTaskID``), records ``cJediTaskID`` at 1581 on every way on, and
+        calls itself at 1584 for the child's children: wherever its changes fall, each is recorded -- though the rows
+        are its own selection, which may hold any task.
+
+        Each value write (:meth:`_value_writes`) is an SQL arm's statement keyed by paths -- not an object arm's save
+        nor a parameter's flush, whose row the record would have to read off the object --; a call of a history
+        writer handed one of those paths as
+        its key follows it on every way the write stands (:func:`_every_way`, *standing*).  The path is the
+        record's binding of the name as the arm's (a version, ``x@12``, where the name is bound more than once), so a
+        key bound again between is another path.  Every call that may change such rows (:meth:`_call_changes_rows`)
+        records its own changes in turn.  A call back into the function being read is read as recording while it
+        is -- the greatest reading of the recursion --; any other reading met again before it is done is read as
+        not recording, as :class:`_Cycles` reads its others from False."""
+        key = (owner, cls, attributes)
+        if key in self._recording:
+            return self._recording[key]
+        if key in self._recording_open:
+            return False
+        self._recording_open.add(key)
+        try:
+            found = self._self_recording_read(owner, cls, attributes)
+        finally:
+            self._recording_open.discard(key)
+        self._recording[key] = found
+        return found
+
+    def _self_recording_read(self, owner: str, cls: str, attributes: frozenset[str]) -> bool:
+        """:meth:`_self_recording` read, not kept."""
+        held = self.funcs.get(owner)
+        row = self.rows.get(owner)
+        if held is None or row is None or self._flushes(held[1]):
+            return False
+        func = held[1]
+        records = [
+            one
+            for one in row.call_bindings
+            if one.to in self.writers and one.parameter == self._key_parameter(one.to)
+        ]
+        for statement, subject in self._subject_sites().get(owner, []):
+            if subject.rpartition(".")[2] not in attributes:
+                continue
+            arm = self._arm(owner, func, statement, subject)
+            if arm.objects:
+                # An object's row, which its record would read off the object: not read here.
+                return False
+            for at in sorted(arm.at):
+                change = self._statement(func, at)
+                if change is None or not any(
+                    self._records_after(func, change, record) for record in records if record.path in arm.keys
+                ):
+                    return False
+        for call in row.calls:
+            if not _in_pass(call) or call.to in self.writers or (call.for_classes and cls not in call.for_classes):
+                continue
+            if call.to == owner:
+                # A call back into this function: recording while the function is.
+                continue
+            if self._call_changes_rows(call, attributes) and not self._records_its_changes(call, attributes):
+                return False
+        return True
+
+    def _records_after(self, func: ast.AST, change: ast.stmt, record: CallBinding) -> bool:
+        """Whether *record*, a history writer's call handed a key path, follows *change* on every way the change
+        stands."""
+        site = self._statement(func, record.line)
+        return site is not None and _every_way(func, change, site, standing=True)
 
     def _changes_made_only(self, owner: str, func: ast.AST, statement: ast.stmt) -> bool:
         """Whether *statement* changes only objects *func* makes itself: the arguments of its calls name one

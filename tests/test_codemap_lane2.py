@@ -10330,3 +10330,299 @@ def test_a_branch_s_literal_decides_no_comparison_with_a_number_nor_a_value_comp
         fragment, commands = _p90a(tmp_path / name, outcomes, test=test, rebound=rebound)
         (marker,) = outcomes
         assert _p90a_flags(fragment, commands, marker) == (False, False, False), name
+
+
+# P90 (S): killChildTasks_JEDI's shape (task_utils_module 1548-1590 on pin s): the children its select picks are
+# updated and recorded one by one, and its children's children by its call of itself; doBasicPostProcess' shape
+# (PostProcessorBase 74-123) calls it after its own updateTask_JEDI; doPostProcess (AtlasProdPostProcessor 108 / 129)
+# writes 'paused' and calls doBasicPostProcess.
+P90S_TASKS = """\
+from pkg.spec import JediTaskSpec
+
+
+class TaskModule:
+    def record_task_status_change(self, jedi_task_id):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID"
+        self.cur.execute(sql, {":jediTaskID": jedi_task_id})
+
+    def updateTask_JEDI(self, taskSpec):
+        statusUpdated = False
+        self.cur.execute("SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID", {":jediTaskID": taskSpec.jediTaskID})
+        res = self.cur.fetchone()
+        if res is not None:
+            (statusInDB,) = res
+            if statusInDB != taskSpec.status:
+                statusUpdated = True
+        sqlU = f"UPDATE ATLAS_PANDA.JEDI_Tasks SET {taskSpec.bindUpdateChangesExpression()} WHERE jediTaskID=:jediTaskID"
+        varMap = {":jediTaskID": taskSpec.jediTaskID}
+        for key, value in taskSpec.valuesMap(onlyChanged=True).items():
+            varMap[key] = value
+        self.cur.execute(sqlU, varMap)
+        nRows = self.cur.rowcount
+        if nRows > 0:
+            if statusUpdated:
+                self.record_task_status_change(taskSpec.jediTaskID)
+
+    def killChildTasks_JEDI(self, jediTaskID, taskStatus, useCommit=True):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status,errorDialog=:errorDialog WHERE jediTaskID=:jediTaskID "
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        self.cur.execute(sqlGT, varMap)
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            if cTaskStatus in ["done", "finished", "aborted"]:
+                continue
+            cTaskStatus = "aborting"  # KC_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            varMap[":errorDialog"] = f"parent task is {taskStatus}"
+            self.cur.execute(sqlCT, varMap)
+            self.record_task_status_change(cJediTaskID)
+            tmpStat = self.killChildTasks_JEDI(cJediTaskID, cTaskStatus, useCommit=False)
+            if not tmpStat:
+                raise RuntimeError("Failed to kill child tasks")
+        return True
+
+    def killSometimes(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            cTaskStatus = "aborting"  # KS_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            self.cur.execute(sqlCT, varMap)
+            if self.verbose:
+                self.record_task_status_change(cJediTaskID)
+        return True
+
+    def killOther(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            cTaskStatus = "aborting"  # KO_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            self.cur.execute(sqlCT, varMap)
+            self.record_task_status_change(self.current_task)
+        return True
+
+    def killHalf(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            cTaskStatus = "aborting"  # KH_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            self.cur.execute(sqlCT, varMap)
+            self.record_task_status_change(cJediTaskID)
+            self.killOtherHalf(cJediTaskID, cTaskStatus)
+        return True
+
+    def killRebound(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            cTaskStatus = "aborting"  # KR_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            self.cur.execute(sqlCT, varMap)
+            cJediTaskID = self.next_task(cJediTaskID)
+            self.record_task_status_change(cJediTaskID)
+        return True
+
+    def killObject(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            childSpec = JediTaskSpec()
+            childSpec.jediTaskID = cJediTaskID
+            childSpec.status = "aborting"  # KB_A
+            sqlU = f"UPDATE ATLAS_PANDA.JEDI_Tasks SET {childSpec.bindUpdateChangesExpression()} WHERE jediTaskID=:jediTaskID"
+            varMap = {":jediTaskID": childSpec.jediTaskID}
+            for key, value in childSpec.valuesMap(onlyChanged=True).items():
+                varMap[key] = value
+            self.cur.execute(sqlU, varMap)
+            self.record_task_status_change(childSpec.jediTaskID)
+        return True
+
+    def flushTask(self, taskSpec):
+        sqlU = f"UPDATE ATLAS_PANDA.JEDI_Tasks SET {taskSpec.bindUpdateChangesExpression()} WHERE jediTaskID=:jediTaskID"
+        varMap = {":jediTaskID": taskSpec.jediTaskID}
+        for key, value in taskSpec.valuesMap(onlyChanged=True).items():
+            varMap[key] = value
+        self.cur.execute(sqlU, varMap)
+        return True
+
+    def killOtherHalf(self, jediTaskID, taskStatus):
+        sqlGT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE parent_tid=:jediTaskID AND parent_tid<>jediTaskID "
+        sqlCT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        self.cur.execute(sqlGT, {":jediTaskID": jediTaskID})
+        resList = self.cur.fetchall()
+        for cJediTaskID, cTaskStatus in resList:
+            cTaskStatus = "aborting"  # KT_A
+            varMap = {}
+            varMap[":jediTaskID"] = cJediTaskID
+            varMap[":status"] = cTaskStatus
+            self.cur.execute(sqlCT, varMap)
+            self.record_task_status_change(cJediTaskID)
+            self.killHalf(cJediTaskID, cTaskStatus)
+        return True
+"""
+
+P90S_POST = """\
+from pkg.tasks import TaskModule
+
+
+class PostProcessor:
+    def __init__(self):
+        self.taskBufferIF = TaskModule()
+
+    def final_status(self, taskSpec):
+        if taskSpec.status == "paused":
+            return "paused"
+        return "done"
+
+    def doBasicPostProcess(self, taskSpec):
+        taskSpec.status = self.final_status(taskSpec)  # BP_A
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        if taskSpec.status in ["failed", "broken", "aborted"]:
+            self.taskBufferIF.killChildTasks_JEDI(taskSpec.jediTaskID, taskSpec.status)  # BP_K
+
+    def basicSometimes(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.killSometimes(taskSpec.jediTaskID, taskSpec.status)
+
+    def basicOther(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.killOther(taskSpec.jediTaskID, taskSpec.status)
+
+    def basicHalf(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.killHalf(taskSpec.jediTaskID, taskSpec.status)
+
+    def basicRebound(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.killRebound(taskSpec.jediTaskID, taskSpec.status)
+
+    def basicObject(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.killObject(taskSpec.jediTaskID, taskSpec.status)
+
+    def basicFlush(self, taskSpec):
+        self.taskBufferIF.updateTask_JEDI(taskSpec)
+        self.taskBufferIF.flushTask(taskSpec)
+
+    def doPostProcess(self, taskSpec, dup):
+        if dup:
+            taskSpec.status = "paused"  # PP_A
+        self.doBasicPostProcess(taskSpec)  # PP_C
+
+    def postSometimes(self, taskSpec):
+        taskSpec.status = "paused"  # PS_A
+        self.basicSometimes(taskSpec)  # PS_C
+
+    def postOther(self, taskSpec):
+        taskSpec.status = "paused"  # PO_A
+        self.basicOther(taskSpec)  # PO_C
+
+    def postHalf(self, taskSpec):
+        taskSpec.status = "paused"  # PH_A
+        self.basicHalf(taskSpec)  # PH_C
+
+    def postRebound(self, taskSpec):
+        taskSpec.status = "paused"  # PR_A
+        self.basicRebound(taskSpec)  # PR_C
+
+    def postObject(self, taskSpec):
+        taskSpec.status = "paused"  # PB_A
+        self.basicObject(taskSpec)  # PB_C
+
+    def postFlush(self, taskSpec):
+        taskSpec.status = "paused"  # PF_A
+        self.basicFlush(taskSpec)  # PF_C
+"""
+
+
+def _p90s(tmp_path):
+    from tests.test_codemap_runs import _build as _runs_build
+
+    arms = [
+        ("tasks", f"TaskModule.{owner}", marker, "JediTaskSpec.status")
+        for owner, marker in (
+            ("killChildTasks_JEDI", "KC_A"),
+            ("killSometimes", "KS_A"),
+            ("killOther", "KO_A"),
+            ("killHalf", "KH_A"),
+            ("killOtherHalf", "KT_A"),
+            ("killRebound", "KR_A"),
+            ("killObject", "KB_A"),
+        )
+    ] + [
+        ("post", f"PostProcessor.{owner}", marker, "JediTaskSpec.status")
+        for owner, marker in (
+            ("doBasicPostProcess", "BP_A"),
+            ("doPostProcess", "PP_A"),
+            ("postSometimes", "PS_A"),
+            ("postOther", "PO_A"),
+            ("postHalf", "PH_A"),
+            ("postRebound", "PR_A"),
+            ("postFlush", "PF_A"),
+            ("postObject", "PB_A"),
+        )
+    ]
+    return _runs_build(
+        tmp_path, arms, spec=P90_SPEC, tasks=P90S_TASKS, post=P90S_POST, outcomes={"BP_A": "runtime(self.final_status(taskSpec))"}
+    )
+
+
+def _p90s_written(fragment, marker, call):
+    from tests.test_codemap_runs import _branch, _line
+
+    text = P90S_POST if marker[:1] in "BP" else P90S_TASKS
+    (pair,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(text, call)]
+    return pair.writes_taken, pair.writes_taken_if_changed
+
+
+def test_a_call_whose_callee_records_every_row_it_changes_starts_no_unrecorded_change(tmp_path):
+    """P90 (S): doBasicPostProcess calls killChildTasks_JEDI after its own updateTask_JEDI.  killChildTasks_JEDI
+    updates each child its select picks and records that child's row on every way on, and calls itself for the
+    children's children: every change it makes is recorded, wherever it falls, so its call is no change after the
+    record that would go unrecorded.  doPostProcess' 'paused' (PP_A) is then written with a record wherever its value
+    changed (writes_taken_if_changed), as are doBasicPostProcess' arm to the killChildTasks_JEDI call and
+    killChildTasks_JEDI's own arm to its call of itself."""
+    fragment = _p90s(tmp_path)
+
+    assert _p90s_written(fragment, "PP_A", "PP_C") == (False, True)
+    assert _p90s_written(fragment, "BP_A", "BP_K") == (False, True)
+    from tests.test_codemap_runs import _branch, _line
+
+    (own,) = [one for one in _branch(fragment, "KC_A").history or [] if one.call == _line(P90S_TASKS, "KC_A") + 7]
+    assert (own.writes_taken, own.writes_taken_if_changed) == (False, True)
+
+
+def test_a_callee_recording_some_changes_only_or_another_row_s_starts_a_change(tmp_path):
+    """P90 (S)'s counter-cases: the record under a test the change does not decide (``killSometimes``), keyed by
+    another name (``killOther``), keyed by the name bound again after the change (``killRebound``), a call into a
+    function that calls back into it (``killHalf`` / ``killOtherHalf``: only a call back into the function being
+    read is read as recording while it is), a flush of the object with no record (``flushTask``), and an object arm's
+    save, recorded but its row read off the object -- not read here (``killObject``)."""
+    fragment = _p90s(tmp_path)
+
+    cases = (("PS_A", "PS_C"), ("PO_A", "PO_C"), ("PR_A", "PR_C"), ("PH_A", "PH_C"), ("PF_A", "PF_C"), ("PB_A", "PB_C"))
+    for marker, call in cases:
+        assert _p90s_written(fragment, marker, call) == (False, False), marker
