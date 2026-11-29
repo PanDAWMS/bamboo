@@ -29492,6 +29492,55 @@ def test_w34e_a_caller_branch_beside_the_one_that_read_the_move_is_not_needed(tm
     assert got["callees"] == [True, False, False, True], got
 
 
+def test_p155_a_a_birth_arm_writes_at_the_row_s_birth_row_alone(tmp_path):
+    """P155 (walk w34 d, u40 NR-J gshare 1): of H2's rows each writer can write, an arm writing the column as the row is
+    made (P43's birth: doGenerate:1301 through storeJobs -> insertNewJob) is kept on the statuslog's first row alone;
+    the other arms stay where they were, and a row left with no arm goes."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        states = [{"status": "running", "time": "2026-11-14 15:44:01"},
+                  {"status": "pending", "time": "2026-11-14 13:49:43", "time_extended": "2026-11-14 13:49:43.100000"},
+                  {"status": "defined", "time": "2026-11-14 13:49:43", "time_extended": "2026-11-14 13:49:43.900000"}]
+        gen, later = N(owner="g::doGenerate", line=1301), N(owner="r::reassign", line=477)
+        rows = [(states[0], [gen, later]), (states[1], [gen]), (states[2], [gen])]
+        got, gone = RR.births_at_birth(rows, states, {id(gen)})
+        same, none = RR.births_at_birth(rows, states, set())
+        print(json.dumps([[s["status"], [a.line for a in arms]] for s, arms in got] + [gone, len(same), none]))
+    """))
+    assert json.loads(out) == [["running", [477]], ["pending", [1301]], 2, 3, 0], out
+
+
+def test_p87_the_call_a_run_came_in_by_is_noted_at_a_lone_row_as_at_one_of_several(tmp_path):
+    """P87's rest (P155 (a) leaves NR-J VO one statuslog row): _note_entered keeps, for a shown run, the call whose
+    recorded runs (a maybe arm's, K67's _recorded) share a line with it -- runImpl's storeJobs at JobGenerator.py:845
+    for insertNewJob's run -- and, where none does, the call by the service the run ran in (P87s).  A run already
+    noted, or with no records, is left as it is."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        r = object.__new__(RR.Rerun)
+        line = N(stamp="2026-11-15 05:00:19,040", text="insert")
+        run = lambda first, recs, machine="m1": N(log=N(name="panda-JediDBProxy.log"), first=first, records=recs, machine=machine)
+        shown = run("2026-11-15 05:00:19,039", [line])
+        other = run("2026-11-15 06:00:00,000", [N(stamp="2026-11-15 06:00:00,000", text="x")], "m2")
+        rec = N(caller="pandajedi/jediorder/JobGenerator.py::JobGeneratorThread.runImpl", call=845)
+        maybe = [N(recorded=((rec, (run("2026-11-15 05:00:19,039", [line]),)),))]
+        r.logs = N(service_of=lambda machine: "jedi" if machine == "m2" else None)
+        RR._entered_by_service = lambda owner, service: "pandaserver/taskbuffer/TaskBuffer.py:510"
+        r._note_entered([(shown, "p/j.py::insertNewJob"), (other, "p/j.py::insertNewJob"), (run("x", []), "o")], maybe)
+        print(json.dumps([sorted([list(k), v] for k, v in r._entered_by.items()), sorted(r.__dict__.get("_entered_how", {}).values())]))
+    """))
+    got, how = json.loads(out)
+    assert got == [[["panda-JediDBProxy.log", "2026-11-15 05:00:19,039"], "pandajedi/jediorder/JobGenerator.py:845"],
+                   [["panda-JediDBProxy.log", "2026-11-15 06:00:00,000"], "pandaserver/taskbuffer/TaskBuffer.py:510"]], got
+    assert how == ["service"], how
+
+
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
     """P152 (b) (walk w33 (d)): S3's exit reading (``_left_calls``) handed the marks' every line already at hand
     (*held*, by token) reads each call's exit from them and asks nothing: 'returning 1' after 'start nTasks=1' took the

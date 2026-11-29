@@ -1674,10 +1674,33 @@ caller's way, and a move through another caller before it would show in the hist
 Left at the map: resetDefinedJob's pair row 'can' (HR-a), pin d's activateJob recorder in a try after the commit
 (HR-b), the Setupper plugin arms' and update_jobs's writes through TaskBuffer's proxy calls (HR-c, P162).
 Measured (x87): qa41 (tree-QX87A2 = tree-x87 + this, against qu41 = tree-x87 + c5c64bf, every case on its
-newest rows file, 69 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-late STOP -> END (callers
+newest rows file, 68 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-late STOP -> END (callers
 1 / 2 / 5 not needed beside 4's 'run moved it'); NJ-merging-late stops on updateJobStatus alone (1.1.2 and
 1.2 not needed); NJ-assigned-stuck and NJ-defined-stuck: activateJob's I-2 callers end on P1, NJ-assigned-stuck
 stopping on datasetManager's loop cut alone, NJ-defined-stuck on update_jobs and the plugin arms (P162).
+*Changed (P155 (a), 2026-11-29, the investigator's u40 NR-J gshare 1 and walk w34 d, delegated design):* H2 read an
+arm writing the column as the row is made (P43's `birth_arm`: a value set on an object a birth then persists --
+JobGenerator's doGenerate:1301, doGenerateBuild:1999 and doGeneratePrePro:2183 through storeJobs -> insertNewJob, and
+insertNewJob's own 3136) as able to write each of the job's statuslog rows, so NR-J gshare asked their logs at all 8.
+A birth writes as the row is made, never at a later row: such an arm is now kept on the statuslog's first row alone
+(`births_at_birth`, "births-at-the-birth-row").  With one row left, H2 reads it alone (`_wrote_at`), where P87's rest
+-- the call the run came in by, off the unshown arms' recorded runs or the run's service -- was not read: it is now
+(`_note_entered`, shared with `_row_at`, read there off the records at hand, asking and saying nothing), so NR-J VO
+and prodUserName keep insertNewJob:3200 ruled out on the object's way.  A birth arm P94 pins to its clock with no
+row left near it -- getTasksToRefine_JEDI:1200, a task's modificationTime -- did not write the value: its birth row is
+not at the value's time ("birth-clock-apart"; it was asked around the clock before).  Left (P155 (b), (c)):
+insertNewJob:3136 is read false by its guard 3135 only where the job's gshare as the generator copied it (the task's
+at the birth) is read; and the three generator arms, each copying the same taskSpec.gshare, need no telling apart.
+NR-J prodUserName's insertNewJob:3085, which H2's scan walked and H3 ruled out (a copy of prodUserID, the rows
+holding the two apart), is at the one row left the judge's kept arm beside 3082's shown one, and is not walked: K38's
+single window is judged as before, and the scan alone walks an arm that may have written (P169, open).
+Measured (x87): qe41 (tree-QX87E = tree-x87 + this, against qa41 = tree-x87 + P161 and walk w34 e, every case on its
+newest rows file, 68 runs, rc 0): 9 move.  NR-J gshare's H2 asks 12 -> 3 (its birth row's), the STOP the same; NR-J
+prodUserName's END the same arm, its "the other 1 arm(s) left excluded (2)" gone; NR-J VO's END the same, read at its
+birth row.  getTasksToRefine_JEDI:1200 is ruled out at H2 in NT-pending-stuck and NR-T-53639338-modificationTime (it
+was ruled out by K29 at the rows around its clock) and asked at its birth row alone in NR-T-53655760-modificationTime;
+insertNewJob's clock arms (3053, 3074, 3076) are ruled out so in the sub-questions of MJ-assigned-stuck,
+NJ-assigned-stuck, NJ-defined-stuck and NJ-transferring-stuck: one row fewer each, their stops the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

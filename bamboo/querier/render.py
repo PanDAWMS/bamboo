@@ -1010,6 +1010,12 @@ TEMPLATES: dict[str, str] = {
     "callers-history-held": ("its arm(s) writing another value wrote no row in the stay ({history}): a caller branch its "
                              "records do not read ends on that (P161)"),
     # walk w34 e (u40 Q9 (c)): a caller branch of the mover that moved the row, beside the one that read the move
+    # P155 (walk w34 d): H2's birth arms on the birth row alone
+    # P155 (a) with P94: a birth arm writing its clock, the birth row not at the value's time
+    "birth-clock-apart": ("as a birth it wrote at the row's birth row alone, which is not within the slack of {at}: it did "
+                          "not write the value (P155, P94)"),
+    "births-at-the-birth-row": ("each writes as the row is made (P43's birth), so at the row's birth row alone: off "
+                                "{n} later row pair(s) (P155)"),
     "caller-not-needed-the-move-read": ("not needed: the pass that moved the row is read in branch(es) {by:join=, } "
                                         "with positive evidence, and one run comes in by one caller's way ({stop})"),
     "caller-closed-by-history": ("{caller} (calling at {lines}) is not read on the row, but {mover}'s arm(s) "

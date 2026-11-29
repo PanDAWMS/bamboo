@@ -1343,6 +1343,24 @@ def birth_arm(owner: str, branch, subject: str) -> bool:
     return born(branch, birth_marks(owner, subject)) or made_then_born(owner, branch, subject)
 
 
+def births_at_birth(rows: list, states: list, births: set[int]) -> tuple[list, int]:
+    """P155 (walk w34 d, u40 NR-J gshare 1): H2's rows each writer can write (``AT.row_writers``' ``(state, arms)``),
+    with the arms *births* names (by id: P43's :func:`birth_arm`, an arm writing the column as the row is made -- a value
+    set on an object a birth then persists, JobGenerator's doGenerate:1301 through storeJobs -> insertNewJob) kept on
+    the row's birth row alone, the statuslog's first: a birth writes as the row is made, never at a later row.  Rows
+    left with no arm go.  ``(rows, how many (row, arm) pairs went)``."""
+    if not rows or not states or not births:
+        return rows, 0
+    first = min(states, key=lambda s: W.when(str(s.get("time_extended") or s.get("time"))))
+    out, gone = [], 0
+    for s, arms in rows:
+        kept = [a for a in arms if id(a) not in births or s is first]
+        gone += len(arms) - len(kept)
+        if kept:
+            out.append((s, kept))
+    return out, gone
+
+
 def birth_statements(owner: str, branch, subject: str) -> tuple[tuple[str, int], ...]:
     """P43: the INSERTs (``(function, statement)``) that make the row *owner*'s birth arm *branch* writes *subject* in:
     its own statement for a birth (:func:`born`), the persisting ones for a value made then born (insertNewJob's 3200
@@ -9049,6 +9067,33 @@ class Rerun:
                 unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
         return out, unanswered
 
+    def _note_entered(self, shown: list[tuple[Any, str]], maybe: list[Possible]) -> None:
+        """P87's rest: the call whose run recorded the row, where a shown arm's run (*shown*) is one of that call's runs
+        at the row -- runImpl's storeJobs at JobGenerator.py:845 for insertNewJob's run, read off the recorded runs of the
+        arms that may have written there (*maybe*, :meth:`_recorded`) -- kept by the run for the END's saves
+        (_row_saves_said): the run came in through that call."""
+        for run, _ in shown:
+            if run is None or not run.records:
+                continue
+            mine = {(r.stamp, r.text) for r in run.records}
+            for p in maybe:
+                for rec, inner in p.recorded:
+                    if any(x.log.name == run.log.name and mine & {(r.stamp, r.text) for r in x.records} for x in inner):
+                        vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = (
+                            f"{_bare(rec.caller).partition('::')[0]}:{rec.call}")
+        # P87s (the investigator's notes-u38 (b)): a shown run no recorder read names the call of (every arm shown, so
+        # none was read: NR-J prodUserName's insertNewJob) -- the call by the service its run ran in (H-3 turned round)
+        service_of = getattr(getattr(self, "logs", None), "service_of", None)
+        for run, owner in shown:
+            if (run is None or not run.records or service_of is None
+                    or (run.log.name, run.first) in vars(self).get("_entered_by", {})):
+                continue
+            if (service := service_of(str(getattr(run, "machine", "") or ""))) is None:
+                continue
+            if (by := _entered_by_service(owner, service)) is not None:
+                vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = by
+                vars(self).setdefault("_entered_how", {})[(run.log.name, run.first)] = "service"
+
     def _row_at(self, subject: str, attr: str, value: str, key: str, readings: list, state: dict, asking: W.Asking,
                 named: set[str]) -> list[Possible]:
         """One row of :meth:`_scan`: the arms whose pass at the row wrote, or may have.  No run of the key there, in logs
@@ -9120,30 +9165,8 @@ class Rerun:
         # P87's rest: the call whose run recorded the row, where a shown arm's run is one of that call's runs at the row
         # (runImpl's storeJobs at JobGenerator.py:845 for insertNewJob's run), for the END's saves (_row_saves_said):
         # the run came in through that call
-        for shown_p in out:
-            run = shown_p.branch.question if shown_p.wrote and shown_p.branch is not None else None
-            if run is None or not run.records:
-                continue
-            mine = {(r.stamp, r.text) for r in run.records}
-            for p in maybe:
-                for rec, inner in p.recorded:
-                    if any(x.log.name == run.log.name and mine & {(r.stamp, r.text) for r in x.records} for x in inner):
-                        vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = (
-                            f"{_bare(rec.caller).partition('::')[0]}:{rec.call}")
-        # P87s (the investigator's notes-u38 (b)): a shown run no recorder read names the call of (every arm shown, so
-        # none was read: NR-J prodUserName's insertNewJob) -- the call by the service its run ran in (H-3 turned round)
-        service_of = getattr(getattr(self, "logs", None), "service_of", None)
-        for shown_p in out:
-            wrote_by = shown_p.branch if shown_p.wrote else None
-            run = wrote_by.question if wrote_by is not None else None
-            if (wrote_by is None or run is None or not run.records or service_of is None
-                    or (run.log.name, run.first) in vars(self).get("_entered_by", {})):
-                continue
-            if (service := service_of(str(getattr(run, "machine", "") or ""))) is None:
-                continue
-            if (by := _entered_by_service(wrote_by.chosen.candidate.owner, service)) is not None:
-                vars(self).setdefault("_entered_by", {})[(run.log.name, run.first)] = by
-                vars(self).setdefault("_entered_how", {})[(run.log.name, run.first)] = "service"
+        self._note_entered([(shown_p.branch.question, shown_p.branch.chosen.candidate.owner) for shown_p in out
+                            if shown_p.wrote and shown_p.branch is not None], maybe)
         for p in out:
             self.say(f"  {'wrote' if p.wrote else 'may have written'}: {p.arm}" + (f" ({'; '.join(p.premises)})" if p.premises else ""))
         # P136b: a late question's mover where H2 chose none and left one arm (K38's, which the walk goes on with): the
@@ -9331,6 +9354,12 @@ class Rerun:
             rows, persisted_said = self._rows_persisted(rows, states, subject)
             if persisted_said:
                 self.say(persisted_said)
+        born_ids = {id(a) for a in on_rows
+                    if birth_arm(a.owner, _ArmLine(a.line, tuple(getattr(a, "other_lines", None) or ())), subject)}
+        rows, gone = births_at_birth(rows, states, born_ids)
+        if gone:
+            self.say(f"  {', '.join(sorted({a.owner.split('::')[-1] + ':' + str(a.line) for a in on_rows if id(a) in born_ids}))}: "
+                     f"{T.text(T.Said('births-at-the-birth-row', {'n': gone}))}")
         if pinned:
             # P94: a pass of an arm writing its clock wrote the value only when it ran at the value less the offset: its
             # statuslog rows at other times (by more than SLACK) are not where it wrote it, and are not asked for it;
@@ -9356,7 +9385,12 @@ class Rerun:
                     self.say(f"  {a.owner.split('::')[-1]}:{a.line}: its write is its clock, so its pass wrote {value!r} only "
                              f"at {pinned[id(a)][0]}: asked at {n_on} of its rows within {int(W.SLACK.total_seconds())} s of "
                              f"then (P94)")
-                    if not n_on:
+                    if not n_on and id(a) in born_ids:
+                        # P155 (a) with P94: a birth writes at the row's birth row alone and a clock write only in a pass
+                        # at the value less its offset; the birth row is not within SLACK of then, so it did not write it
+                        self.say(f"  {a.owner.split('::')[-1]}:{a.line}: "
+                                 f"{T.text(T.Said('birth-clock-apart', {'at': str(pinned[id(a)][0])[:19]}))}")
+                    elif not n_on:
                         # taken off every row it was on: asked around then, as an unplaced one is (one on no row before is
                         # read as it was)
                         clocked.append((a, pinned[id(a)][1]))
@@ -9898,6 +9932,21 @@ class Rerun:
             self.say(f"the run: {question.describe()}" if chosen.kind == "positive" else
                      f"the run it was read on (no run shows {chosen.candidate.func}:{chosen.line} ran): {question.describe()}")
         self.question = question
+        if row and state is not None and question is not None and getattr(question, "records", None):
+            # P87's rest at a lone row (P155 (a) leaves NR-J VO one): the call the run came in by, read as _row_at reads
+            # it, off the records at hand alone -- the arms with no run at the row read on their recorded runs, asking
+            # nothing and saying nothing here
+            unrun = [c for c in cands if c is not chosen.candidate and not any(f in at for f in c.log_files)]
+            kept = self.__dict__.get("_no_asks"), self.__dict__.get("_hushed")
+            self.__dict__["_no_asks"] = self.__dict__["_hushed"] = True
+            try:
+                maybe = self._recorded(subject, key, state, asking,
+                                       self._unshown(readings, unrun, key, state, env, (lo, hi))) if unrun else []
+                self._note_entered([(question, chosen.candidate.owner)], maybe)
+            except Stop:
+                pass
+            finally:
+                self.__dict__["_no_asks"], self.__dict__["_hushed"] = kept
         return Wrote(readings, question, cands, env, chosen, row=state, window=(lo, hi),
                      unsearched={f: holes[f] for f in chosen.candidate.log_files if f in holes})
 
