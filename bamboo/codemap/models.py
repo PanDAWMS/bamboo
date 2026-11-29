@@ -6875,6 +6875,60 @@ class PutWrites(BaseModel):
     earlier: list[EarlierWrite]
 
 
+class ReturnRead(BaseModel):
+    """One way a call of a function hands back its value (:class:`CallReturns`): a ``return`` of the function's own
+    body, or its end where a run falls off it.  compare_share_task's ``return False`` at 755 (pin s) sits under 750's
+    rtype test and 754's, in a ``try`` whose ``except`` returns False at 757; ``return True`` at 759 under none."""
+
+    line: int = Field(description="The ``return``'s line; for *fall*, the line of the statement the body falls off after.")
+    fall: bool = Field(
+        default=False, description="The body's end, which a run comes to with no ``return``: the value is ``None``."
+    )
+    value: str = Field(
+        default="",
+        description=(
+            "The value's text where it is a constant (``False``, ``'input'``), ``None`` for a bare ``return`` and a "
+            "fall; empty where it is not, and *sources* says its ways."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description="The ways of a value that is no constant, read at the ``return`` as a ParameterFrom's sources are.",
+    )
+    stops: list[KeyStop] = Field(default_factory=list)
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description="Every ``if`` whose branch holds it, outermost first: a run that came to it took each such branch.",
+    )
+    handler: int = Field(
+        default=0,
+        description=(
+            "The line of the innermost ``except`` whose body holds it: a run came to it only by a raise in that "
+            "``try``'s body; 0 where none does."
+        ),
+    )
+
+
+class CallReturns(BaseModel):
+    """The values a function's call hands back, for a function a call in an ``if`` or ``while`` test reads
+    (:mod:`bamboo.codemap.panda.callreturns`).
+
+    EntityModule.get_share_for_task (pin s, entity_module 795) takes the first leaf share for which ``if
+    self.compare_share_task(share, task):`` holds: which leaf a task gets is which of compare_share_task's returns its
+    run comes to -- False at 732 / 739 / 742 / 745 / 748 under the prodsourcelabel, workinggroup, campaign,
+    processingtype and transpath tests, at 755 under the rtype tests, at 757 in the ``except``; True at 759.
+
+    A generator's or a coroutine's call hands back no return: such a function has no record.  The calls are the reach
+    rows' (:attr:`ReachNode.calls`), matched to the test's calls by their callee's text and line."""
+
+    owner: str = Field(description="The function's :attr:`ReachNode.owner`.")
+    line: int = Field(description="The line of its ``def``.")
+    tests: list[str] = Field(
+        default_factory=list, description="``file:line`` of each ``if`` / ``while`` whose test calls it, sorted."
+    )
+    returns: list[ReturnRead] = Field(default_factory=list, description="Sorted by line, a fall after a return there.")
+
+
 class OrderDraw(BaseModel):
     """The random draws that decide the order of a container a function binds (:mod:`bamboo.codemap.panda.orderdraw`).
 
@@ -7305,6 +7359,13 @@ class MapFragment(BaseModel):
             "Each put of a turn's key into a container a function returns, and each call handed the key, with the "
             "writes of the key's rows before it on every way of the turn (:class:`PutWrites`), sorted by owner and "
             "line."
+        ),
+    )
+    call_returns: list[CallReturns] = Field(
+        default_factory=list,
+        description=(
+            "For each function a call in an ``if`` / ``while`` test reads, the values its call hands back "
+            "(:class:`CallReturns`), sorted by owner."
         ),
     )
     change_points: list[ChangePoint] = Field(

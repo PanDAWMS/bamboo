@@ -51,6 +51,7 @@ from bamboo.codemap.models import (
 from bamboo.codemap.objects import across_records
 from bamboo.codemap.panda import (
     aftermade,
+    callreturns,
     endpoints,
     entered,
     exitkeeps,
@@ -1092,6 +1093,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The names a loop's own turns carry that its cuts read: what the turns before a cut one left.
         carried = turncarry.attach(fragment, self._modules, values)
         logger.info("PandaCodeMapPlugin: %d name(s) a loop's turns carry to a cut", carried)
+        # The values the call of each function a test reads hands back: which of its returns a run's test took.
+        returned_to = callreturns.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d function(s) a test calls, with their returns", returned_to)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "
