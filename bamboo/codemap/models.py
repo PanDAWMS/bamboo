@@ -9645,13 +9645,27 @@ class GuardFrom(BaseModel):
     A selection by a key computed at run time a way goes through (:class:`HeldKeyed`) is a test of its key: each name
     the key reads has a GuardFrom at the selection, *test* the selection as written
     (``JediTaskSpec.commandStatusMap()[commandStr]``), *test_line* its line, which is among its *calls*.
+
+    A class's attribute a test reads off the class's name is a name too, where the class holds it as a constant
+    (:func:`bamboo.codemap.panda.heldfrom._class_constant`): its body binds it once, to a literal, and nothing in
+    the corpus binds or changes an attribute of that name on any object.  ``getTasksToBeProcessed_JEDI`` 3301 (pin
+    s) reads ``JediTaskSpec.enum_useJumbo["pending"]``: its GuardFrom, *name* ``JediTaskSpec.enum_useJumbo`` and
+    *items* ``[["['pending']"]]``, has the literal's ways -- the dict as written (``container``), at
+    ``JediTaskSpec.py`` 247 with the class as *site_owner*, and each value at its key, ``'P'`` at ``['pending']``.
+    A method, a value no literal (a tuple of the class's other names), one bound twice, one any object's attribute
+    of the name is stored, deleted or changed through, and a list, dict or set that holds one or that a read of the
+    name anywhere hands on as a value (not a subscript's value, a comparison's operand, a loop's iterable or a
+    receiver) has none.
     """
 
     owner: str = Field(description="The function's owner, as the junction's (``file::name``).")
     test_line: int = Field(description="The line of the test.")
     test: str = Field(description="The test, as written (``'reqID' in taskParamMap``).")
     name: str = Field(
-        description="The name the test reads, or the path of the object on ``self`` it reads off (``self.taskSpec``)."
+        description=(
+            "The name the test reads, the path of the object on ``self`` it reads off (``self.taskSpec``), or a "
+            "class constant as spelled (``JediTaskSpec.enum_useJumbo``)."
+        )
     )
     arms: list[int] = Field(
         default_factory=list, description="The lines of the junction branches the test is on the way to."

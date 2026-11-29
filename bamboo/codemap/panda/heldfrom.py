@@ -1294,9 +1294,212 @@ def _items_read(test: ast.expr, name: str) -> list[list[str]]:
         while isinstance(value, ast.Subscript):
             steps.insert(0, f"[{ast.unparse(value.slice)}]")
             value = value.value
-        if isinstance(value, ast.Name) and value.id == name and steps not in found:
+        named = (isinstance(value, ast.Name) and value.id == name) or (
+            isinstance(value, ast.Attribute) and _self_path(value) is None and ast.unparse(value) == name
+        )
+        if named and steps not in found:
             found.append(steps)
     return found
+
+
+#: The methods of a builtin container that change it in place: a class's attribute one is called on is no constant
+#: (:func:`_attribute_uses`).
+_CHANGING_METHODS = frozenset(
+    {
+        "append",
+        "extend",
+        "insert",
+        "update",
+        "pop",
+        "popitem",
+        "clear",
+        "setdefault",
+        "remove",
+        "add",
+        "discard",
+        "sort",
+        "reverse",
+    }
+)
+#: The displays :func:`_class_constant` reads a class's attribute's literal value as a container of.
+_DISPLAYS = (ast.List, ast.Tuple, ast.Set, ast.Dict)
+
+
+def _attribute_uses(trees: dict[str, ast.AST]) -> tuple[frozenset[str], frozenset[str]]:
+    """``(changed, escaped)``: the attribute names some statement of *trees* binds or changes on any object -- a
+    store, ``del`` or augmented assignment of ``x.f``, a store or ``del`` of an item of ``x.f``, a changing method
+    called on ``x.f`` or on an item of it, ``setattr`` or ``delattr`` naming ``f`` --, and those some read of ``x.f``
+    hands on as a value, where a change through another name could reach it: anything but a subscript's value, a
+    comparison's operand, a loop's iterable, the receiver of an attribute or a method.  By name, any object's."""
+    changed: set[str] = set()
+    escaped: set[str] = set()
+    for tree in trees.values():
+        for node in walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                changed.add(node.attr)
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                held = _subscripted(node)
+                if isinstance(held, ast.Attribute):
+                    changed.add(held.attr)
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr in _CHANGING_METHODS:
+                    held = _subscripted(node.func.value)
+                    if isinstance(held, ast.Attribute):
+                        changed.add(held.attr)
+                elif (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in ("setattr", "delattr")
+                    and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                ):
+                    changed.add(node.args[1].value)
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Attribute) and isinstance(child.ctx, ast.Load) and not _read_in_place(node, child):
+                    escaped.add(child.attr)
+    return frozenset(changed), frozenset(escaped)
+
+
+def _subscripted(node: ast.expr) -> ast.expr:
+    """What the subscripts *node* is spelled of take their items of: ``x.f`` for ``x.f["a"][0]``."""
+    while isinstance(node, ast.Subscript):
+        node = node.value
+    return node
+
+
+def _read_in_place(parent: ast.AST, child: ast.Attribute) -> bool:
+    """Whether *parent* reads *child*'s value where it is, handing it on to nothing: as a subscript's value, an
+    operand of a comparison, a loop's iterable, the receiver of an attribute or a method, or the method called."""
+    if isinstance(parent, (ast.Subscript, ast.Attribute)):
+        return parent.value is child
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return parent.iter is child
+    if isinstance(parent, ast.Call):
+        return parent.func is child
+    return isinstance(parent, ast.Compare)
+
+
+def _class_binds(cls: ast.ClassDef, name: str) -> list[ast.AST]:
+    """What binds *name* in *cls*'s body, its own statements only -- not a method's, a nested class's or a
+    comprehension's --: a name stored or deleted, a ``def`` or ``class`` of it, an import of it."""
+    found: list[ast.AST] = []
+    stack: list[ast.AST] = list(cls.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                found.append(node)
+            continue
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and node.id == name:
+            found.append(node)
+        elif isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name:
+            found.append(node)
+        stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _frozen(value: object) -> bool:
+    """Whether a literal's value cannot be changed in place: a constant, or a tuple of such values."""
+    if isinstance(value, tuple):
+        return all(_frozen(one) for one in value)
+    return not isinstance(value, (list, dict, set))
+
+
+def _class_constant(
+    calls: Calls, file: str, node: ast.Attribute, changed: frozenset[str], escaped: frozenset[str]
+) -> Optional[tuple[str, ast.ClassDef, ast.expr]]:
+    """``(file, class, value)`` where *node*, ``C.f`` in *file* with ``C`` a module's name, reads a class's attribute
+    the class holds as a constant: ``C`` names a class of the corpus (:meth:`Types.class_named`), the first class of
+    its lineage whose body binds ``f`` binds it once, by an assignment of the name alone to a value
+    :func:`ast.literal_eval` reads, and nothing in the corpus binds or changes ``f`` on any object (*changed*) -- nor,
+    for a list, dict or set, hands a read of ``f`` on (*escaped*), and none of its items is one.  By name: a constant
+    so read is never another value, and one another object's ``f`` shares is left out.  None else."""
+    if node.attr in changed or not isinstance(node.value, ast.Name):
+        return None
+    named = calls.types.class_named(file, node.value)
+    if named is None:
+        return None
+    for where, cls in calls.types.lineage(*named):
+        binds = _class_binds(cls, node.attr)
+        if not binds:
+            continue
+        # The one binding, an assignment of the name alone: two bindings are no one's targets.
+        value = next(
+            (
+                one.value
+                for one in cls.body
+                if (isinstance(one, ast.Assign) and one.targets == binds)
+                or (isinstance(one, ast.AnnAssign) and [one.target] == binds)
+            ),
+            None,
+        )
+        if value is None:
+            return None
+        try:
+            held = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return None
+        if not _frozen(held):
+            items = list(held.items()) if isinstance(held, dict) else list(held)
+            if node.attr in escaped or not all(_frozen(one) for one in items):
+                return None
+        return where, cls, value
+    return None
+
+
+def _class_constants(
+    test: ast.expr,
+    file: str,
+    func: ast.AST,
+    calls: Calls,
+    uses: tuple[frozenset[str], frozenset[str]],
+) -> dict[str, tuple[ast.Attribute, tuple[str, ast.ClassDef, ast.expr]]]:
+    """The class constants *test* reads off a class's name (:func:`_class_constant`), each spelled as read
+    (``JediTaskSpec.enum_useJumbo``) at its first read: ``C.f`` where ``C`` is no name of *func*'s -- not a parameter,
+    a local, a closure's or a comprehension's, nor ``self`` or ``cls`` --, which :func:`_names` leaves out."""
+    inner = {
+        target.id
+        for node in walk(test)
+        if isinstance(node, ast.comprehension)
+        for target in walk(node.target)
+        if isinstance(target, ast.Name)
+    }
+    own = _parameters(func)
+    found: dict[str, tuple[ast.Attribute, tuple[str, ast.ClassDef, ast.expr]]] = {}
+    for node in walk(test):
+        if not (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and isinstance(node.value, ast.Name)
+            and node.value.id not in ("self", "cls")
+            and node.value.id not in inner
+        ):
+            continue
+        root = node.value.id
+        if root in own or _binds(func, root) or _enclosed(func, root):
+            continue
+        read = ast.unparse(node)
+        if read in found:
+            continue
+        constant = _class_constant(calls, file, node, *uses)
+        if constant is not None:
+            found[read] = (node, constant)
+    return found
+
+
+def _constant_ways(reader: "_Reader", func: ast.AST, file: str, cls: ast.ClassDef, value: ast.expr) -> list["_Way"]:
+    """The ways of a class constant's literal *value* (:func:`_class_constant`), as the reader reads a literal: a
+    display's own way (:data:`KEY_CONTAINER`, the literal as written) and its elements' at their places, else the
+    constant's; each placed at the class's body in *file*, the value's own way's *site_owner* the class."""
+    ways = reader._placed(value, value, file, func) if isinstance(value, _DISPLAYS) else None
+    if ways is None:
+        kind = KEY_CONTAINER if isinstance(value, _DISPLAYS) else KEY_CONSTANT
+        text = repr(value.value) if isinstance(value, ast.Constant) else ast.unparse(value)
+        ways = [_Way(kind, name=text, line=getattr(value, "lineno", None))]
+    ways = [ways[0]._replace(site_owner=_class_key(file, cls)), *ways[1:]]
+    return _placed_in(ways, file, cls)
 
 
 def _valueless(change: "_Change") -> "_Change":
@@ -6523,23 +6726,47 @@ def guard_froms(
     uncut: dict[int, tuple[list[HeldSource], list[KeyStop]]] = {}
     objects_at: dict[tuple[str, int, str, str, str], tuple[int, str, ast.AST]] = {}
     methods = _methods(trees)
+    uses: list[tuple[frozenset[str], frozenset[str]]] = []
+
+    def constants_read(test: ast.expr, file: str, func: ast.AST) -> dict:
+        """The class constants *test* reads (:func:`_class_constants`); the corpus's uses of attributes read once."""
+        if not uses:
+            uses.append(_attribute_uses(trees))
+        return _class_constants(test, file, func, calls, uses[0])
 
     def guards_on(owner: str, file: str, func: ast.AST, stmt: ast.stmt) -> list[GuardFrom]:
-        """The GuardFrom of each test on the way to *stmt* in *func* and name it reads, each read once."""
-        return [
-            guard_of(owner, file, func, test, test, read, node)
-            for test in pathcond.tests_on(stmt, func)
-            for read, node in _names(test, func).items()
-        ]
+        """The GuardFrom of each test on the way to *stmt* in *func* and name it reads, each read once: a parameter's,
+        a local's, an object's on ``self``, and a class constant read off the class's name."""
+        guards: list[GuardFrom] = []
+        for test in pathcond.tests_on(stmt, func):
+            guards += [guard_of(owner, file, func, test, test, read, node) for read, node in _names(test, func).items()]
+            guards += [
+                guard_of(owner, file, func, test, test, read, node, constant)
+                for read, (node, constant) in constants_read(test, file, func).items()
+            ]
+        return guards
 
     def guard_of(
-        owner: str, file: str, func: ast.AST, test: ast.expr, reads: ast.expr, read: str, node: ast.expr
+        owner: str,
+        file: str,
+        func: ast.AST,
+        test: ast.expr,
+        reads: ast.expr,
+        read: str,
+        node: ast.expr,
+        constant: Optional[tuple[str, ast.ClassDef, ast.expr]] = None,
     ) -> GuardFrom:
-        """The GuardFrom of *test* and the name *read* (*node*) the part *reads* of it reads, read once."""
+        """The GuardFrom of *test* and the name *read* (*node*) the part *reads* of it reads, read once; of a class
+        constant, *constant* (:func:`_class_constant`) its literal's ways (:func:`_constant_ways`)."""
         key = (owner, test.lineno, test.col_offset, read)
         guard = found.get(key)
         if guard is None:
-            sources, stops = reader.said(reader._safely(node, node, file, func), read, f"{file}:{node.lineno}")
+            ways = (
+                reader._safely(node, node, file, func)
+                if constant is None
+                else _constant_ways(reader, func, *constant)
+            )
+            sources, stops = reader.said(ways, read, f"{file}:{node.lineno}")
             reader.queue(sources)
             if read == "self":
                 for field in _self_values(reads):
