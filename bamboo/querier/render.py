@@ -858,6 +858,12 @@ TEMPLATES: dict[str, str] = {
     "for-a-print-of-the-column": "from {start} to {end}, for the key: {where}'s print of {column}",
     "ran-at-the-first-pass-reaching-it-after-its-turn": "{caller} ran on the row at its first pass to reach {where} after its turn {turn}: {where} returns every row it holds (no cap), and a pass reaching it prints each row's key at {line} before any exit; no line of {caller}'s with the key from {turn} to {first}, its logs searched whole on every machine; premises: {premises:join=; }",
     "a-pass-reaching-it-after-its-turn": "a pass of {caller} reaching {where} from its turn {turn} to {end}, the window's end: none -- each would print the row's key at {line}, and no line of {caller}'s holds it, its logs searched whole on every machine; premises: {premises:join=; } (KNOWN_ISSUES.md K55)",
+    # P157 (walk w36): the caller's runs beside its first pass after the turn
+    "caller-runs-asked": "for {caller}'s runs, by its start print at {line}, on every machine (P157)",
+    "caller-runs-read": ("{caller}'s runs by its start print at {line} ({text!r}), asked on every machine from {lo} to "
+                         "{hi}: {n} began on {machines} machine(s); the last to begin by its turn at {before}, the one the "
+                         "moving pass is in at {after}; between them began {between:join=, } -- each printing no line of "
+                         "the key (P157)"),
     "a-pass-stopped-before-it-not-told": "a pass that stopped before {where} (an error before it) is not told from one that did not run: its lines hold no key",
     "written-outside-too": "; {writers:join=, }",
     "written-here-alone": "",
@@ -901,7 +907,16 @@ TEMPLATES: dict[str, str] = {
     # P26: a mover with no arm of its own, whose loop dropped the row's turns before what it hands on
     "the-row-s-turns-cut": ("{mover} has no arm of its own that writes (KNOWN_ISSUES.md K14), but from {start} to {end} "
                             "its records of the key show the row's turns dropped by a loop before what the loop hands "
-                            "on: {cuts:join=; }{left} (P26)"),
+                            "on: {cuts:join=; }{left} (P26){before}"),
+    # P159 (u42 Q7): the mover's calls in the window's spans with none naming the row
+    "calls-before-asked": ("for {mover}'s calls in a span with none naming the row, by its start print at {line}, on "
+                           "every machine (P159)"),
+    "calls-in-spans": ("; in {n} span(s) of the window with no call of it naming the row, its calls under the {marks} "
+                       "mark(s) of those that did, by its start print at {line} on every machine: {parts:join=; } -- a "
+                       "call that ran named no row of it: its selection returned none, unless it left before printing a "
+                       "row it got (not read) (P159)"),
+    "calls-in-a-span-ran": "from {lo} to {hi}, {n} began on {machines} machine(s) ({first} .. {last})",
+    "calls-in-a-span-none": "from {lo} to {hi}, none began",
     "cut-calls-left-before-the-row": ("; and {n} {unit} naming the row from {first} to {last} on {machines} machine(s) "
                                       "came to no turn of it: each left the loop at {loop} before the row's turn, by one "
                                       "of its exits ({exits:join=; }){how} (P152)"),

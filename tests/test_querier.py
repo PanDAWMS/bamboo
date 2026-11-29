@@ -21067,6 +21067,161 @@ def test_a_print_of_a_time_column_closes_its_clock_arms_and_a_key_print_tells_a_
     assert got["stuck"][0] == "stop" and "the window's end: none" in got["stuck"][1], got
 
 
+def test_p157_a_caller_s_runs_are_read_by_its_start_print_beside_its_first_pass_after_the_turn(tmp_path):
+    """P157 (walk w36, NJ-pending-late 5): beside M3(a)-2's "its first pass after the turn", the caller's runs over the
+    window, each told by its start print -- the first line every exit but an uncaught one is past (the map's
+    ExitKeeps.before: copyArchive main's 36) -- asked by its text on every machine: the last to begin by the turn, the
+    one the moving pass is in, and those between.  An ask no record answers is kept and nothing is said; a caller
+    with no start print reads nothing."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        eks = [N(owner="c.py::main", exit="continue@102", before=[36, 86]),
+               N(owner="c.py::main", exit="break@160", before=[36, 86, 108]),
+               N(owner="c.py::main", exit="uncaught@30", before=[])]
+        RR.mapdump.fragment = lambda: N(exit_keeps=eks)
+        row = N(capture="=====================\\\\ start\\\\ =====================", holes=[])
+        RR.R._prints_of = lambda owner, lines=None: N(statements=[N(line=36, rows=[row], log_files=["c.log"])])
+        RR._print_values = lambda row, r, loose=False: [] if "start" in r.message else None
+        def rec(stamp, machine, message="===================== start ====================="):
+            return N(stamp=stamp, machine=machine, message=message)
+        state = {"got": [rec("2026-01-01 08:34:58,001", "h1.x"), rec("2026-01-01 08:35:10,000", "h2.x", "other"),
+                         rec("2026-01-01 09:14:55,002", "h2.x")], "missed": []}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "U2", [], N(key="7")
+        asked = []
+        def records_asked(names, asking, key):
+            asked.append([names, list(asking.window), list(asking.strings), key])
+            return state["got"], state["missed"]
+        r._records_asked = records_asked
+        t = datetime.datetime.fromisoformat
+        moving = [N(first="2026-01-01 09:14:58,166", machine="h2.x")]
+        def read():
+            said = r._caller_runs(N(owner="c.py::main"), ("2026-01-01 07:37:57", "2026-01-01 09:14:58"),
+                                  t("2026-01-01 08:37:56"), moving)
+            return None if said is None else T.text(said)
+        got = {"start": [RR.start_print("c.py::main"), RR.start_print("d.py::other")], "none between": read()}
+        state["got"].append(rec("2026-01-01 08:54:57,000", "h1.x"))
+        got["between"] = read()
+        state["missed"] = [("ask", "why")]
+        got["unanswered"] = [read(), len(r.unanswered)]
+        got["asked"] = asked[0]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["start"] == [36, None], got
+    assert ("main's runs by its start print at 36 ('===================== start ====================='), asked on every "
+            "machine from 2026-01-01 07:37:57 to 2026-01-01 09:14:58: 2 began on 2 machine(s); the last to begin by its "
+            "turn at 2026-01-01 08:34:58 on h1, the one the moving pass is in at 2026-01-01 09:14:55 on h2; between them "
+            "began none -- each printing no line of the key (P157)") == got["none between"], got
+    assert "3 began on 2 machine(s)" in got["between"] and "between them began 2026-01-01 08:54:57 on h1" in got["between"], got
+    assert got["unanswered"] == [None, 1], got
+    assert got["asked"] == [["c.log"], ["2026-01-01 07:37:57", "2026-01-01 09:14:58"],
+                            ["===================== start ====================="],
+                            "===================== start ====================="], got
+
+
+def test_p157_b_l2_reads_the_caller_s_turns_where_its_statement_handing_the_mover_rows_is_not_settled(tmp_path):
+    """P157 (walk w36 2-1, MJ-assigned-late 6): P117 on the late side.  For a mover L2 reads with a statement of its
+    caller handing it rows not settled (copyArchive main's 1190 handing killJob), whose call into it sits in the loop
+    holding that statement, the caller's turns on the row's combination over the stay are read in P9's context mode
+    (its asks kept, no END) and returned.  None where no caller is the statement's owner or the call is out of the
+    loop."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        t = datetime.datetime.fromisoformat
+        st = N(owner="c.py::main", line=1190)
+        q = N(subject="JobSpec.jobStatus", since=t("2026-01-01 09:06:09"), moved=t("2026-01-01 13:33:46"), writers=[])
+        state = {"callers": [N(owner="c.py::main", lines=[1197, 900])], "loop": (N(line=1109, last=1200), {1129})}
+        RR._entries_of = lambda writers, owner: ["c.py::main"]
+        RR.callers_of = lambda entries, cls, key, cols: state["callers"]
+        RR._turns_loop = lambda frag, owner, calls: state["loop"] if calls[0] > 1109 else None
+        RR.mapdump.fragment = lambda: N()
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args = N(key="7")
+        r._key_columns = lambda s, k: {"JobSpec.PandaID"}
+        seen = []
+        def turns(c, up, calls, context=False):
+            seen.append([c.owner, calls, list(up.window), up.before, context, up.mover])
+            return T.Said("window-not-asked")
+        r._combination_turns = turns
+        got = {"read": getattr(r._late_turns(q, "j.py::killJob", [st]), "kind", None), "seen": seen[0]}
+        state["loop"] = (N(line=1109, last=1180), {1129})
+        got["out of the loop"] = r._late_turns(q, "j.py::killJob", [st])
+        state["loop"] = (N(line=1109, last=1200), {1129})
+        state["callers"] = [N(owner="d.py::other", lines=[1197])]
+        got["other caller"] = r._late_turns(q, "j.py::killJob", [st])
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["read"] == "window-not-asked", got
+    assert got["seen"] == ["c.py::main", [1197], ["2026-01-01 09:06:09", "2026-01-01 13:33:46"], "2026-01-01 13:33:46",
+                           True, "j.py::killJob"], got
+    assert got["out of the loop"] is None and got["other caller"] is None, got
+
+
+def test_p159_a_mover_s_calls_in_a_span_with_none_naming_the_row_are_read_by_its_start_print(tmp_path):
+    """P159 (u42 Q7, MT-ready-stuck 4): a span of the window longer than CALLS_GAP with no call of the mover naming
+    the row (08:25 .. 12:31 between two) is read for its calls there: its start print (getTasksToBeProcessed_JEDI's
+    3224 'start label=', three rows one text) asked over the span on every machine, the calls under the marks of
+    those that named the row counted -- some ran and named no row of it, or none ran.  A call under another mark is
+    not counted; spans shorter than CALLS_GAP are not read; an ask no record answers is kept and its span not said."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/t.py::M.getTasks"
+        eks = [N(owner=OWN, exit="return@3300", before=[3224, 3290]), N(owner=OWN, exit="raise@3516", before=[3224])]
+        RR.mapdump.fragment = lambda: N(exit_keeps=eks)
+        rows = [N(capture="start label=(.*) queue=(.*)", holes=[N(group=1)]) for _ in range(3)]
+        RR.R._prints_of = lambda owner, lines=None: N(statements=[N(line=3224, rows=rows, log_files=["j.log"])])
+        RR._lead_text = lambda row: "start label="
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith("start label=") else None
+        MARK = "getTasks <vo=a queue=q>"
+        def rec(stamp, machine, token=MARK, message="start label=x queue=q"):
+            return N(stamp=stamp, machine=machine, token=token, message=message)
+        named = [N(token=MARK, found_by=[1], first="2026-01-01 08:25:48,403", last="2026-01-01 08:25:50,000"),
+                 N(token=MARK, found_by=[1], first="2026-01-01 12:31:27,177", last="2026-01-01 13:52:05,125")]
+        state = {"got": [rec("2026-01-01 08:40:00,000", "h1"), rec("2026-01-01 09:10:00,000", "h2"),
+                         rec("2026-01-01 09:20:00,000", "h3", token="getTasks <vo=a queue=other>")], "missed": []}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "S2", [], N(key="7")
+        asked = []
+        def records_asked(names, asking, key):
+            asked.append([names, list(asking.window), list(asking.strings)])
+            return state["got"], state["missed"]
+        r._records_asked = records_asked
+        q = N(owner=OWN, logs=["j.log"])
+        def read(runs):
+            said = r._calls_before(q, {"j.log": runs}, "2026-01-01 08:15:50", "2026-01-01 13:58:26")
+            return None if said is None else T.text(said)
+        got = {"ran": read(named), "asked": asked}
+        state["got"] = [rec("2026-01-01 09:20:00,000", "h3", token="getTasks <vo=a queue=other>")]
+        got["none"] = read(named)
+        got["short"] = read([N(**{**vars(named[0]), "last": "2026-01-01 12:20:00,000"}), named[1]])
+        state["missed"] = [("ask", "why")]
+        got["unanswered"] = [read(named), len(r.unanswered)]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["ran"] == ("; in 1 span(s) of the window with no call of it naming the row, its calls under the 1 mark(s) "
+                          "of those that did, by its start print at 3224 on every machine: from 2026-01-01 08:25:51 to "
+                          "2026-01-01 12:31:26, 2 began on 2 machine(s) (2026-01-01 08:40:00 .. 2026-01-01 09:10:00) -- a "
+                          "call that ran named no row of it: its selection returned none, unless it left before printing "
+                          "a row it got (not read) (P159)"), got
+    assert got["asked"][0] == [["j.log"], ["2026-01-01 08:25:51", "2026-01-01 12:31:26"], ["start label="]], got
+    assert "from 2026-01-01 08:25:51 to 2026-01-01 12:31:26, none began" in got["none"], got
+    assert got["short"] is None and got["unanswered"] == [None, 1], got
+
 def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_question_goes_on_to_them(tmp_path):
     """H (KNOWN_ISSUES.md K77): a mover's statement selecting the value with a NOT EXISTS term the map structures
     (``rows``) waits on the rows its correlation links; their carriers are the functions nearest the writers of the
@@ -32164,3 +32319,38 @@ def test_p174_a_stuck_hop_is_read_at_its_asker_s_moment(tmp_path):
     assert got["said"] == ["the movers' statements are not read at 2026-10-29 13:58:52: the row's values were read at "
                            "2026-11-29 07:45:36, after it left running (holding at 2026-10-29 14:33:11.000000); a hop "
                            "read on at its question's moment (P174)"], got
+
+
+def test_p174_b_a_cut_stuck_hop_s_takes_are_not_read_to_its_later_reading(tmp_path):
+    """P174 (b) (MT-scouting-stuck after rr18): in a stuck hop cut at its question's moment, P25 (i)'s takes read the
+    time columns' writes from the stay's start to the moment the rows file read the row -- a month on, after the row
+    left the value -- and asked the logs over that month.  Where the statuslog is cut and the row's values were read
+    after it, nothing is read; an uncut one, or one read by then, goes on as before."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        t = datetime.datetime.fromisoformat
+        def read(cut, at):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.lines, r.hop = [], "S2"
+            log = {"as_of": "2026-10-29 13:58:52", "states": [{"status": "running", "time": "2026-10-29 09:20:07"}]}
+            if cut:
+                log["cut_after"] = {"time": "2026-10-29 14:33:11", "status": "holding"}
+            r.data = {"statuslog": log}
+            r.logs = N(needs_window=True)
+            r._reading_moment = lambda subject, as_of: (t(at), "w", "h")
+            reached = []
+            RR.Missed = lambda *a, **k: reached.append("missed") or (_ for _ in ()).throw(RuntimeError("went on"))
+            q = N(subject="JobSpec.jobStatus", observed="running")
+            try:
+                got = r._stuck_value_takes(q, "o", [N()], [])
+            except RuntimeError:
+                return "went on"
+            return got
+        print(json.dumps({"cut later": read(True, "2026-11-29 07:45:36"), "cut by then": read(True, "2026-10-29 13:58:52"),
+                          "uncut": read(False, "2026-11-29 07:45:36")}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"cut later": [], "cut by then": "went on", "uncut": "went on"}, got

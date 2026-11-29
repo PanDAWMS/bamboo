@@ -2263,6 +2263,34 @@ def _turns_read(fragment: Any) -> bool:
     return any(getattr(tk, "ends", "") for ek in getattr(fragment, "exit_keeps", None) or [] for tk in ek.turns or [])
 
 
+def start_print(owner: str) -> int | None:
+    """P157 (walk w36): the print a run of *owner* makes before anything else it may print: the first line every exit
+    of it is past on every way from its entry (the map's ``ExitKeeps.before``), its uncaught exits left out (a raise
+    before it prints nothing) -- copyArchive main's 36 '===================== start ====================='.  None where
+    the map holds no exit of it, or the exits share no print."""
+    eks = [ek for ek in getattr(mapdump.fragment(), "exit_keeps", None) or []
+           if _bare(str(ek.owner)) == _bare(owner) and not str(ek.exit).startswith("uncaught@")]
+    if not eks:
+        return None
+    common = set.intersection(*(set(getattr(ek, "before", None) or []) for ek in eks))
+    return min(common) if common else None
+
+
+def start_text(owner: str) -> tuple[int, list, str, list[str]] | None:
+    """P157 / P159: *owner*'s start print (:func:`start_print`) as it is asked -- ``(line, its rows, the literal text
+    they all begin with, its logs)``: getTasksToBeProcessed_JEDI's 3224 (pin s), three rows all 'start label='.  None
+    where it has none, or its rows begin with different texts or none to ask by."""
+    at = start_print(owner)
+    if at is None:
+        return None
+    st = {s.line: s for s in getattr(R._prints_of(owner), "statements", None) or []}.get(at)
+    rows = list(getattr(st, "rows", None) or [])
+    texts = {_lead_text(r) for r in rows}
+    if not rows or len(texts) != 1 or None in texts:
+        return None
+    return at, rows, str(next(iter(texts))), list(getattr(st, "log_files", None) or [])
+
+
 def _turns_loop(fragment: Any, owner: str, calls: list[int]) -> tuple[Any, set[int]] | None:
     """P9's loop (:meth:`Rerun._combination_turns`): the innermost ``LoopTarget`` of *owner* holding one of *calls*, and
     the lines every turn of it prints whose holes the map names columns of by its targets (:func:`_turn_printed`);
@@ -12166,8 +12194,63 @@ class Rerun:
             left = self._cut_left_calls(q, runs, start, end)
         except Stop:
             left = None
+        before = self._calls_before(q, runs, start, end)
         return T.Said("the-row-s-turns-cut", {"mover": func, "cuts": said, "start": start_, "end": end_,
-                                              "left": left if left is not None else ""})
+                                              "left": left if left is not None else "",
+                                              "before": before if before is not None else ""})
+
+    #: P159: a span of the window with no record of the key shorter than this is not read for the mover's calls
+    CALLS_GAP = datetime.timedelta(minutes=20)
+
+    def _calls_before(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:
+        """P159 (u42 Q7, u25a MT-ready-stuck 4): the spans of the window longer than :data:`CALLS_GAP` with no call of
+        the mover naming the row (before the first, between two, after the last: MT-ready-stuck's 08:25 .. 12:31),
+        each read for the mover's calls there: its start print (:func:`start_text`: getTasksToBeProcessed_JEDI's 3224
+        'start label=') asked over the span on every machine, those under a mark of the calls that named the row
+        (the same label and queue) counted.  Some: calls of that mark ran then and named no row of it -- their
+        selection returned no row of it, unless a call left before printing a row it got (a premise, not read).
+        None: no call of that mark ran then.  An ask no record answers is kept and stops nothing, and its span is not
+        said.  None where the mover has no start print, no call names the row, or no span is that long."""
+        started = start_text(q.owner)
+        if started is None:
+            return None
+        rel, func = q.owner.split("::", 1)
+        callee = func.rpartition(".")[2]
+        named = sorted((r for rs in runs.values() for r in rs
+                        if str(r.token).startswith(f"{callee} <") and r.found_by and start <= r.first[:19] <= end),
+                       key=lambda r: r.first)
+        if not named:
+            return None
+        marks = sorted({str(r.token) for r in named})
+        at, rows, text, logs = started
+        # the spans with no call naming the row: from the window's start, between calls, to its end
+        edges = [(W.when(start), W.when(start))] + [(W.when(r.first), W.when(r.last)) for r in named] + [
+            (W.when(end), W.when(end))]
+        gaps = []
+        reach = edges[0][1]
+        for lo_, hi_ in edges[1:]:
+            if lo_ - reach > self.CALLS_GAP:
+                gaps.append((reach + CLOCKS_APART, lo_ - CLOCKS_APART))
+            reach = max(reach, hi_)
+        parts = []
+        for lo_, hi_ in gaps:
+            span = (f"{lo_:%Y-%m-%d %H:%M:%S}", f"{hi_:%Y-%m-%d %H:%M:%S}")
+            asking = W.Asking(span, None, T.Said("calls-before-asked", {"mover": callee, "line": at}), strings=(text,))
+            got, missed = self._records_asked([n for n in logs if n in set(q.logs)] or logs, asking, text)
+            if missed:
+                self._keep_unanswered(missed)
+                continue
+            calls = sorted({(W.when(r.stamp), r.machine) for r in got
+                            if str(r.token) in marks and lo_ - CLOCKS_APART <= W.when(r.stamp) <= hi_ + CLOCKS_APART
+                            and any(_print_values(rw, r) is not None for rw in rows)})
+            parts.append(T.Said("calls-in-a-span-ran", {
+                "lo": span[0], "hi": span[1], "n": len(calls), "machines": len({m for _, m in calls}),
+                "first": f"{calls[0][0]:%Y-%m-%d %H:%M:%S}", "last": f"{calls[-1][0]:%Y-%m-%d %H:%M:%S}"})
+                         if calls else T.Said("calls-in-a-span-none", {"lo": span[0], "hi": span[1]}))
+        if not parts:
+            return None
+        return T.Said("calls-in-spans", {"mover": callee, "line": at, "marks": len(marks), "n": len(parts),
+                                         "parts": parts})
 
     def _cut_left_calls(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:
         """P152 (b) (walk w33 (d), u25a MT-ready-stuck 3): beside a loop's cut turns, the mover's calls over the window
@@ -17109,7 +17192,7 @@ class Rerun:
                 return Turns(c, up, calls, mq)
         return None
 
-    def _combination_turns(self, c: Caller, up: Callers, calls: list[int]) -> bool | T.Said:
+    def _combination_turns(self, c: Caller, up: Callers, calls: list[int], context: bool = False) -> bool | T.Said:
         """P9's rest (out/gm/qk-design.md, the section on P9's rest, delegated design; the investigator's u1
         NJ-defined-late 6 and walk w2): U2 asked the caller *c* by the row's key alone and found no pass, and its call
         (*calls*, the ones P9 left) sits in a loop (``LoopTarget``) every turn of which prints a line whose holes the map
@@ -17132,7 +17215,8 @@ class Rerun:
         the caller's one selection of aggregate rows began to return the row (:meth:`_turn`); else, the turns read and
         said, the words of what of them is not read, for the caller to stop on (P89, the investigator's u24 W20: not
         K55's "none found").  An ask no record answers is a stop with the asks.  False where the loop, the line or a
-        held column is not read, or no turn is found."""
+        held column is not read, or no turn is found.  *context* (P157, walk w36 2-1): read beside L2's reading of a
+        mover -- the turns said and returned, no END, an unanswered ask kept with no stop."""
         q = getattr(self, "_missed_q", None)
         fragment = mapdump.fragment()
         found_loop = _turns_loop(fragment, c.owner, calls)
@@ -17202,6 +17286,10 @@ class Rerun:
             "where": where, "n": len(strings), "compared": compared,
             "unheld": [col.partition(".")[2] for _, col in unheld] or ["none"]}), strings=strings), strings[0])
         if missed:
+            if context:
+                # P157: read beside another reading, its asks are kept and stop nothing
+                self._keep_unanswered(missed)
+                return False
             self._stop_unanswered(missed)
         lo, hi = W.when(start) - CLOCKS_APART, W.when(end) + CLOCKS_APART
         found: dict[tuple[str, str, int], Any] = {}
@@ -17307,6 +17395,8 @@ class Rerun:
             "gap": f"{_minutes(longest[0])} ({longest[1]:%H:%M:%S} .. {longest[2]:%H:%M:%S})" if longest else "none",
             "groups": parts, "caller": func})
         self.say(T.text(said))
+        if context:
+            return said
         # P89 (the investigator's u24 W20): the turns are read, so a branch that cannot end here stops on what is not
         # read of them, not on K55's "none found" -- MJ-starting-late's 8 turns, its pin's dump holding no aggregate
         # selection of main
@@ -17607,15 +17697,58 @@ class Rerun:
             return False
         common = {"caller": func, "where": where, "turn": f"{turn:%Y-%m-%d %H:%M:%S}", "line": line}
         stopped = T.Said("a-pass-stopped-before-it-not-told", {"where": where})
+        # P157 (walk w36, NJ-pending-late 5): the caller's runs over the stay beside it, read where answered
+        upto = first if up.before is not None and first else end
+        runs = self._caller_runs(c, (up.window[0][:19], str(upto)[:19]), turn, moving)
+        told = [stopped, *([runs] if runs is not None else [])]
         if up.before is None:
             self.need(T.Said("a-pass-reaching-it-after-its-turn", {
-                **common, "end": end, "premises": [stopped, *self._held_premises(assumed, printed, end)]}), None, "K55")
+                **common, "end": end, "premises": [*told, *self._held_premises(assumed, printed, end)]}), None, "K55")
         if first is None or W.when(first) < turn:
             self.say(f"{where}: the pass that moved it on ({first}) is not after its turn {turn:%Y-%m-%d %H:%M:%S} (M3(a)-2)")
             return False
         self.end(T.Said("ran-at-the-first-pass-reaching-it-after-its-turn", {
-            **common, "first": first[:23], "premises": [stopped, *self._held_premises(assumed, printed, first)]}))
+            **common, "first": first[:23], "premises": [*told, *self._held_premises(assumed, printed, first)]}))
         return True
+
+    def _caller_runs(self, c: Caller, window: tuple[str, str], turn: datetime.datetime,
+                     moving: list | None) -> T.Said | None:
+        """P157 (walk w36, u2 NJ-pending-late 5; u42 Q7): the runs of the caller *c* over *window*, each told by its
+        start print (:func:`start_print`: copyArchive main's 36 '== start ==', a line with no key), asked by its text
+        on every machine -- beside M3(a)-2's reading of its first pass after the statement's *turn*: the last run to
+        begin before the turn, the one the moving pass is in (the last to begin by its first line, on its machine), and
+        those that began between them, each printing no line of the key.  copyArchive runs one node at a time (a sync
+        daemon), so its starts in time are its cycle.  Said where its log answers; an ask no record answers is kept
+        for the asks file and stops nothing (the reading it stands beside holds without it).  None where the caller
+        has no start print to ask by."""
+        started = start_text(c.owner)
+        if started is None:
+            return None
+        at, rows, text, logs = started
+        func = c.owner.split("::")[-1].rpartition(".")[2]
+        asking = W.Asking(window, None, T.Said("caller-runs-asked", {"caller": func, "line": at}), strings=(text,))
+        got, missed = self._records_asked(logs, asking, text)
+        if missed:
+            self._keep_unanswered(missed)
+            return None
+        lo, hi = W.when(window[0]) - CLOCKS_APART, W.when(window[1]) + CLOCKS_APART
+        starts = sorted({(W.when(r.stamp), r.machine) for r in got
+                         if any(_print_values(rw, r) is not None for rw in rows) and lo <= W.when(r.stamp) <= hi})
+        moved = min(moving or [], key=lambda p: p.first, default=None)
+        last = W.when(window[1])
+        mine = [s for s in starts if s[0] <= last and (moved is None or s[1] == moved.machine)]
+        after = mine[-1] if moved is not None and mine else None
+        before = [s for s in starts if s[0] <= turn]
+        between = [s for s in starts if s[0] > turn and (after is None or s[0] < after[0])]
+
+        def said(s: tuple[datetime.datetime, str]) -> str:
+            return f"{s[0]:%Y-%m-%d %H:%M:%S} on {s[1].split('.')[0]}"
+        return T.Said("caller-runs-read", {
+            "caller": func, "line": at, "text": text, "n": len(starts), "lo": window[0], "hi": window[1],
+            "machines": len({m for _, m in starts}),
+            "before": said(before[-1]) if before else f"none from {window[0]}",
+            "after": said(after) if after is not None else "none read",
+            "between": [said(s) for s in between] or ["none"]})
 
     def _row_key_print(self, owner: str, st, subject: str, under_ifs: bool = False) -> int | None:
         """The line of a print in the statement *st*'s loop over its rows (its ``rows_handled``) whose hole the map says
@@ -21228,6 +21361,10 @@ class Rerun:
         if not rows or not as_of or not statements or not self.logs.needs_window:
             return []
         at, words, _ = self._reading_moment(q.subject, as_of)
+        if self.data.get("statuslog", {}).get("cut_after") and at > _when(str(as_of)):
+            # P174 (b): a stuck hop read at its question's moment, the row's values read after it left the value: its
+            # takes are not read to that later reading (MT-scouting-stuck's scout job, a month on), nor before it
+            return []
         since = _when(str(rows[-1].get("time_extended") or rows[-1]["time"]))
         if since >= at:
             return []
@@ -21501,6 +21638,7 @@ class Rerun:
                                                     and arms_of(q.writers, o, q.subject, q.observed)]))
         out = []
         entries = []
+        turned: set[tuple[str, int]] = set()
         for owner in listed:
             rel, func = owner.split("::", 1)
             name = f"{Path(rel).name}::{func}"
@@ -21614,6 +21752,14 @@ class Rerun:
                 for line in self._producer_reads(q, owner, armed):
                     self.say(f"  {name}: {line}")
                     reasons.append({"code": "P14", "record": line})
+                # P157 (walk w36 2-1, MJ-assigned-late 6): a statement of its caller's handing it rows, not settled, in
+                # a loop every turn of which prints the row's combination: the caller's turns there over the stay, once
+                # a statement
+                unsettled = [st for st in paths if kinds.get((st.owner, st.line)) == "not settled"
+                             and (st.owner, st.line) not in turned]
+                if unsettled and (read := self._late_turns(q, owner, unsettled)) is not None:
+                    turned |= {(st.owner, st.line) for st in unsettled}
+                    reasons.append({"code": "P157", "record": read})
             out.append((owner, verdict))
             entries.append({"owner": owner, "reached": "select" if paths else "guard" if owner in guarded else "key",
                             "statements": [f"{st.owner.split('::')[-1]}@{st.line}" for st in paths],
@@ -21624,6 +21770,33 @@ class Rerun:
                                                "writes only it")]
         self.say(f"not ruled out: {len(left)} mover(s)")
         return out
+
+    def _late_turns(self, q: Missed, owner: str, statements: list) -> T.Said | None:
+        """P157 (walk w36 2-1, u3 MJ-assigned-late 6): P117 on the late side.  Where L2 reads a statement of the mover
+        *owner*'s caller handing it rows as not settled (*statements*: copyArchive main's 1190 handing killJob the jobs
+        of a rebro combination, its 1074 the combinations), and that caller's call into the mover sits in the loop
+        holding the statement, every turn of which prints the row's combination (:func:`_turns_loop`), the caller's
+        turns on the row's combination over the stay are read as P9 reads them (:meth:`_combination_turns`, its
+        context mode): 1129's rebro line and its turn's 1151 time limit (pin d).  Said beside the mover, never a stop.
+        None where no such caller or call is, or the turns are not read."""
+        cls = q.subject.partition(".")[0]
+        key = self.args.key
+        entries = _entries_of(q.writers, owner)
+        callers = callers_of(entries, cls, key, self._key_columns(q.subject, key))
+        fragment = mapdump.fragment()
+        window = (f"{q.since:%Y-%m-%d %H:%M:%S}", f"{q.moved:%Y-%m-%d %H:%M:%S}")
+        for st in statements:
+            for c in callers:
+                if LK.norm(c.owner) != LK.norm(st.owner):
+                    continue
+                calls = [x for x in c.lines if (tl := _turns_loop(fragment, c.owner, [x])) is not None
+                         and tl[0].line < st.line <= tl[0].last]
+                if not calls:
+                    continue
+                up = Callers(owner, [], q.subject, key, window, "window", entries, before=window[1])
+                got = self._combination_turns(c, up, calls, context=True)
+                return got if isinstance(got, T.Said) else None
+        return None
 
     def _last_take(self, owner: str, q: Missed) -> tuple[str, T.Said] | None:
         """P70 (out/gm/qk-design.md, the P70 walk continued, the delegated design): where one of *owner*'s own selections of

@@ -1870,6 +1870,40 @@ handle_failed_job and parse_job_output_report, Setupper's plugin arms; NJ-pendin
 movers).  P166 now closes NJ-defined-stuck's branches 5, 8, 9 and 10 (STOP 7 -> 3 of 10; left: update_jobs 174
 'assigned', assign_dispatch_data_blocks 379, setup_destination) and NJ-transferring-stuck's 4 and 5, the adder's
 (STOP 5 -> 3 of 7; neither branch is a hand stage there, the Finisher's is).  END 45, STOP 24, as before.
+*Changed (P157, 2026-11-29, u42 Q7 and walk w36, NJ-pending-late 5 / MJ-assigned-late 6, delegated design):* two
+readings of a cyclic caller's turns that the hand reads and the querier did not ask.  (a) Beside M3(a)-2's "ran on the
+row at its first pass to reach <statement> after its turn" (and its stuck stop), the caller's runs over the window:
+its start print -- the first line every exit but an uncaught one is past (`start_print`, the map's ExitKeeps.before:
+copyArchive main's 36 '== start ==') -- asked by its text on every machine; said are the last run to begin by the turn,
+the one the moving pass is in, and those between, each printing no line of the key.  copyArchive runs one node at a
+time, so its starts in time are its cycle.  (b) A late-side P117: L2 reads, for a mover with an arm whose caller's
+statement handing it rows is not settled and sits in a loop every turn of which prints the row's combination
+(killJob <- main@1190 in the rebro loop at 1109, pin d), the caller's turns on the row's combination over the stay,
+by P9's reading in a context mode (`_combination_turns(context=True)`: the turns said and returned, no END, its asks
+kept).  Both ask, where no record answers, and stop nothing.  The run's end print (1365) has no map fact (ExitKeeps
+lists no fall-off exit) and is not asked.
+Measured (x94): qd94 (tree-QX94G = tree-x94 + this but P174 (b)) against qb94 (69 cases; rr18's 7 on its
+records): no END or STOP line moves.  (a) leaves one ask in NJ-pending-late (copyArchive.log, every machine, its
+start print); (b) one in MJ-assigned-late (killJob <- main@1190, the loop's 8 prints) and likewise in
+HJ-starting-late-7424482728 and NJ-starting-late.  Each is said once a record answers it.
+*Changed (P159, 2026-11-29, u42 Q7, MT-ready-stuck 4 / NT-ready-stuck 7, delegated design):* S2 read a mover's records
+of the key, and said nothing of the spans of the window with no call naming the row (MT-ready-stuck's
+getTasksToBeProcessed_JEDI: calls naming the task at 08:25:48 and from 12:31:27, none between).  Each such span longer
+than 20 min (before the first call, between two, after the last) is read for the mover's calls there: its start print
+(`start_text`: 3224 'start label=') asked over the span on every machine, those under a mark of the calls that named
+the row counted -- some ran and named no row of it (their selection returned none, unless a call left before printing
+a row it got: not read), or none of that mark ran.  An unanswered ask is kept and stops nothing.
+Measured (qd94, as P157's): MT-ready-stuck leaves 1 ask (2026-10-29 08:25:49 .. 12:31:07), NT-ready-stuck 2
+(2026-11-15 03:44:29 .. 06:23:13, 08:21:46 .. 09:44:27), JediDBProxy on every machine; nothing else moves.
+*Changed (P174 (b), 2026-11-29, a fix of P174, MT-scouting-stuck after rr18, delegated design):* P174 cut a stuck
+hop's statuslog at its question's moment and stopped S1's statement reading where the row's values were read after
+it left the value.  P25 (i)'s takes in the same hop (`_stuck_value_takes`) still read the time columns' writes from
+the stay's start to that later reading, a month on: once rr18 answered the hop's asks, they asked the logs over
+2026-10-29 09:10:07 .. 2026-11-29 07:45:36 (4 asks), and one short span more.  Such a hop's takes are now not read.
+My slip in P174: the other reader of the reading moment was not checked; found by setting each ask's window beside
+its case's before a round.
+Measured: probe p174b-umssuck (x94 + this bundle, rows as qb94-umssuck's) against qb94: MT-scouting-stuck's 5 asks
+go, with their two window lines and a note; nothing else moves.  No other case reads a cut hop (P174's measure).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
