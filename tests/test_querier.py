@@ -23246,6 +23246,34 @@ def test_k0_an_index_after_an_element_step_keeps_the_put_value_parts_at_that_pla
     assert got["none_stepped"] == [True, False, False], got
 
 
+def test_p153_a_subscript_by_a_key_takes_no_key_of_the_dict(tmp_path):
+    """P153 (the investigator's u39, NR-J prodUserName 2): TaskBuffer 476 appends ``[[job, user, ...], {'origEsJob':
+    origEsJob, ...}]``; the map places the list's user at ``[0][1]``, the dict's values at ``[1]['origEsJob']`` and its
+    keys at ``[1][key]``.  insertNewJob's ``user``, read at ``[*][1]['user']``, takes no key and no other entry (only
+    the dict whole, with the step left); ``[*][1]['origEsJob']`` takes its entry; ``[*][0][1]`` the list's user.  A
+    walk of the dict (``[*][1][*]``) may take its keys: kept as parts, as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import sources as SR
+
+        parts = [N(name="user", paths=["[0][1]"]), N(name="'origEsJob'", paths=["[1][key]"]),
+                 N(name="False", paths=["[1]['origEsJob']"]), N(name="dict", paths=["[1]"])]
+        placed = lambda rest: [[v.name, list(steps), part] for v, steps, part in SR._placed(parts, rest)]
+        print(json.dumps({"user": placed(("[*]", "[1]", "['user']")), "entry": placed(("[*]", "[1]", "['origEsJob']")),
+                          "list": placed(("[*]", "[0]", "[1]")), "walk": placed(("[*]", "[1]", "[*]")),
+                          "same": [SR._same_place("['user']", "[key]"), SR._same_place("[0]", "[key]"),
+                                   SR._same_place("[*]", "[key]"), SR._same_place("[key]", "[key]"),
+                                   SR._same_place("['a']", "['a']")]}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["user"] == [["dict", ["['user']"], False]], got
+    assert got["entry"] == [["False", [], False], ["dict", ["['origEsJob']"], False]], got
+    assert got["list"] == [["user", [], False]], got
+    assert got["walk"] == [["'origEsJob'", ["[*]"], True], ["False", ["[*]"], True], ["dict", ["[*]"], False]], got
+    assert got["same"] == [False, False, None, None, True], got
+
+
 def test_k4a_a_source_placed_in_the_value_is_read_where_the_steps_reach_its_place_and_stops_named_else(tmp_path):
     """K-4a: JediTaskBuffer.updateTask_JEDI's ``oldStatus`` comes in as the default ``None`` from some callers and as
     ``[taskStatus]`` from TaskRefiner.runImpl (a source the map places at ``[0]``).  Its elements (``[*]``) read that

@@ -348,7 +348,15 @@ _CONSTANT_PLACE = re.compile(r"\[\d+\]|\[(['\"]).*\1\]|\.\w+")
 def _same_place(step: str, seg: str) -> bool | None:
     """K-4a: whether a read's *step* takes the place *seg* of a source's *paths*: an index and every index (``[*]``)
     are; two places each spelled by a constant are where they are spelled the same; else -- a key held in a name
-    (``[key]``), every element of what is not a list -- unknown."""
+    (``[key]``), every element of what is not a list -- unknown.
+
+    P153 (the investigator's u39, NR-J prodUserName 2): a place ``[key]`` is a dict's keys (the map's
+    ``heldfrom._KEY_STEP``, the path carry's ``KEY_STEP``), which no subscript by a key reads -- it takes the value at
+    the key -- as the map's own ``sqlwrite._same_step`` reads it.  TaskBuffer 476's kwargs dict holds its 8 keys at
+    ``[1][key]``: insertNewJob's ``user``, read at ``[*][1]['user']``, takes none of them.  Against ``[*]`` (a walk of
+    the dict may take its keys) or a read's own ``[key]``, unknown as before."""
+    if seg == "[key]" and step.startswith("[") and step not in ("[*]", "[key]"):
+        return False
     if step == seg == "[*]" or (step == "[*]" and _INDEX.fullmatch(seg)) or (seg == "[*]" and _INDEX.fullmatch(step)):
         return True
     if _CONSTANT_PLACE.fullmatch(step) and _CONSTANT_PLACE.fullmatch(seg):

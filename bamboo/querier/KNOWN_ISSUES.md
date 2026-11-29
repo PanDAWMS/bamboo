@@ -1614,6 +1614,17 @@ exit ask is not made; a tree without held asked one).  NT-ready-stuck (pin s, no
 from 07:36:55 to 08:02:00 came to no turn of the row, each left the loop by the break at 3531 (memory_exceed).  Its
 disjuncts are not read and nothing is said of them: its 64 calls' records are the key's lines, without the entry print
 of maxNumJobs (3225 / 3237); an ask by the call's mark would hold it, and no stage needs it yet.
+*Changed (P153's querier part, 2026-11-29, the investigator's u39, NR-J prodUserName 2, delegated design):* a value
+the map places at a dict's keys (a path ending `[key]`, its `heldfrom._KEY_STEP`) was read as a part of what a
+subscript by a key takes (`_same_place` unknown), so insertNewJob's `user`, read at `[*][1]['user']` off TaskBuffer
+476's `[[job, user, ...], {'origEsJob': ..., ...}]`, kept the kwargs dict's 8 keys as 8 constant-through ways.  A
+subscript reads the value at its key, never a key, as the map's `sqlwrite._same_step` reads it: such a place is not on
+the read's way.  Against `[*]` (a walk of a dict may take its keys) or a read's own `[key]`, unknown as before.  Left,
+at the map: TaskBuffer 353's and task_complex_module 3534's container stops, from puts whose cycle value_stops have no
+place (KS), and task_complex_module 3296's unknown stops, return_map read at `[*]` with its changes uncarried (UC).
+Measured (x86): qx86e (tree-QX86F = tree-x86 + this, against qx86c, 72 runs, rc 0): 2 move, in the value line alone:
+NR-J-7424719827-prodUserName and NR-J-7425287514-VO lose TaskBuffer 510's 8 constant-through ways.  No last line and no
+ask moves.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
