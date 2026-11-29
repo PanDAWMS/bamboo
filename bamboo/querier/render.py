@@ -1006,6 +1006,16 @@ TEMPLATES: dict[str, str] = {
                                    "held changes it (P90)"),
     "history-recorded-where-landed": " where its write changed the row",
     "history-written-given": ", given {tests:join=; }",
+    # P161 (walk w34 a): the I-2 callers of a mover whose arms writing another value left no history row in the stay
+    "callers-history-held": ("its arm(s) writing another value wrote no row in the stay ({history}): a caller branch its "
+                             "records do not read ends on that (P161)"),
+    # walk w34 e (u40 Q9 (c)): a caller branch of the mover that moved the row, beside the one that read the move
+    "caller-not-needed-the-move-read": ("not needed: the pass that moved the row is read in branch(es) {by:join=, } "
+                                        "with positive evidence, and one run comes in by one caller's way ({stop})"),
+    "caller-closed-by-history": ("{caller} (calling at {lines}) is not read on the row, but {mover}'s arm(s) "
+                                 "{arms:join=, } writing another value wrote no row in the stay, whatever it handed "
+                                 "{mover}: each records the row's history ({calls:join=, }), and the history holds no "
+                                 "row from {since} to {moved}{given} (P1, P161)"),
     # P95: a caller's test on the way to its call into a mover that did not run, read off the value its callee printed
     "caller-judged": ("{caller} calls {mover} (at {calls:join=, }) only where `{test}` ({test_line}), {name} being what "
                       "{callee} gives, printed at {print} ({expression}) (the map's GuardFrom): of its {n} run(s) of "

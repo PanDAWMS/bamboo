@@ -1658,6 +1658,26 @@ NT-ready-stuck alone, the 2 of the 72 whose records hold one file under two name
 Both move; their asks the same.  NT-ready-stuck's last STOP line says the above.  NT-pending-stuck: a key line
 held twice goes from reactivatePendingTasks_JEDI's run (its first record now its file's first), and
 timeLimit=20 is read off 082's run beside 086's; its last line the same.
+*Changed (P161 and walk w34 e, 2026-11-29, the investigator's u40 Q9 (b) / (c) and walk w34, delegated design):* two
+readings of a mover's callers (U1 / U2) the hand closes without their records.  P161, a stuck stay's mover read by its
+callers after its last pass (I-2, `_callers_after`): where P1 holds for its arms writing another value over the whole
+stay (`_stay_history`: activateJob's 72 'activated', recorded at 136 where its write landed, no history row from the
+stay's start to as_of), a caller branch that stops on what its records do not read -- no key printed, no log to hand,
+asks not answered -- ends on that instead (`caller`, over `_caller`; "caller-closed-by-history"), its asks kept for the
+asks file: the branch's question, whether the row moved through that caller, is closed; why the caller did not come
+is another stage's (NJ-defined-stuck's build job, the investigator's walk w34 a-2).  A caller branch its records read
+is as before; the else arm, writing the stay's own value, is not read.  Walk w34 e: of one mover's callers asked
+before a move (kind `before`), where one branch's END ties the run that moved the row to its caller (`MOVE_READ`, or
+a callees' pass into the mover on the moving run's machine within a second of it, `_reads_the_move`), the other
+branches' stops are not needed ("caller-not-needed-the-move-read", branch kind `not-needed`): one run comes in by one
+caller's way, and a move through another caller before it would show in the history first.  Their asks are kept.
+Left at the map: resetDefinedJob's pair row 'can' (HR-a), pin d's activateJob recorder in a try after the commit
+(HR-b), the Setupper plugin arms' and update_jobs's writes through TaskBuffer's proxy calls (HR-c, P162).
+Measured (x87): qa41 (tree-QX87A2 = tree-x87 + this, against qu41 = tree-x87 + c5c64bf, every case on its
+newest rows file, 69 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-late STOP -> END (callers
+1 / 2 / 5 not needed beside 4's 'run moved it'); NJ-merging-late stops on updateJobStatus alone (1.1.2 and
+1.2 not needed); NJ-assigned-stuck and NJ-defined-stuck: activateJob's I-2 callers end on P1, NJ-assigned-stuck
+stopping on datasetManager's loop cut alone, NJ-defined-stuck on update_jobs and the plugin arms (P162).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

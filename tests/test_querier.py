@@ -29360,6 +29360,138 @@ def test_p152_a_cut_s_disjuncts_are_read_in_each_call_up_to_its_cut_record(tmp_p
     assert got["no entry"] is None, got
 
 
+def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_history(tmp_path):
+    """P161 (walk w34 a, u40 Q9 (b): NJ-assigned-stuck 3): I-2 reads a stuck mover's callers after its last pass.  Where
+    P1 holds for the mover's arms writing another value over the stay (activateJob's 72, recorded at 136), a caller
+    branch that stops on what its records do not read ends on that history instead, its stop said; an exclusion, and
+    a branch with no history, are as before.  _stay_history reads P1 from the observed value's last row to as_of."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        r = object.__new__(RR.Rerun)
+        r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
+        hist = T.Said("window-not-asked")
+        held = T.Said("history-shows-no-write", {"arms": [72], "calls": ["j.py:136"], "landed": "", "since": "s", "end": "as_of",
+                                                 "moved": "m", "given": "", "changed": "", "kept": ""})
+        callers = RR.Callers("p/j.py::activateJob", [], "JobSpec.jobStatus", "1", ("a", "b"), "after", [], history=held)
+        bare = RR.Callers("p/j.py::activateJob", [], "JobSpec.jobStatus", "1", ("a", "b"), "after", [])
+        cp = lambda c: RR.CallerPasses(N(owner="p/c.py::process_file_callback", lines=[128]), c)
+        out = {}
+
+        def stop(q):
+            raise RR.Stop(T.Said("window-not-asked"), "K55")
+        r._caller = stop
+        out["ended"] = r.caller(cp(callers))
+        out["ends"] = [w.kind for _, w in r.ends]
+        out["closed"] = r.ends[-1][1].facts["caller"] if r.ends else None
+        out["text"] = T.text(r.ends[-1][1]) if r.ends else None
+        try:
+            r.caller(cp(bare))
+            out["bare"] = "no stop"
+        except RR.Stop as e:
+            out["bare"] = e.code
+
+        def excluded(q):
+            raise RR.Excluded(T.Said("window-not-asked"))
+        r._caller = excluded
+        try:
+            r.caller(cp(callers))
+            out["excluded"] = "no stop"
+        except RR.Excluded:
+            out["excluded"] = "excluded"
+        r.data = {"statuslog": {"as_of": "2026-11-15 10:17:33", "states": [
+            {"status": "assigned", "time": "2026-11-14 21:19:13"},
+            {"status": "assigned", "time": "2026-11-14 21:32:49", "time_extended": "2026-11-14 21:32:49.982834"}]}}
+        r.args = N(observed="assigned")
+        seen = []
+        r._history_shows_no_write = lambda q, owner, lines, stuck=False: seen.append(
+            [str(q.since), str(q.moved), owner, lines, stuck]) or hist
+        out["stay"] = r._stay_history("p/j.py::activateJob", "JobSpec.jobStatus", [72, 72]).kind
+        out["seen"] = seen
+        out["none"] = r._stay_history("p/j.py::activateJob", "JobSpec.jobStatus", [])
+        print(json.dumps(out))
+    """))
+    got = json.loads(out)
+    assert got["ended"] is None and got["ends"] == ["caller-closed-by-history"], got
+    assert got["closed"] == "process_file_callback", got
+    assert got["text"] == ("process_file_callback (calling at [128]) is not read on the row, but activateJob's arm(s) 72 "
+                           "writing another value wrote no row in the stay, whatever it handed activateJob: each records "
+                           "the row's history (j.py:136), and the history holds no row from s to m (P1, P161)"), got
+    assert got["bare"] == "K55" and got["excluded"] == "excluded", got
+    assert got["stay"] == "window-not-asked", got
+    assert got["seen"] == [["2026-11-14 21:32:49.982834", "2026-11-15 10:17:33", "p/j.py::activateJob", [72], True]], got
+    assert got["none"] is None, got
+
+
+def test_w34e_a_caller_branch_beside_the_one_that_read_the_move_is_not_needed(tmp_path):
+    """Walk w34 e (u40 Q9 (c): MJ-assigned-late, NJ-merging-late, HT-scouting-late): of one mover's callers asked
+    before a move (U1 kind ``before``), where one branch's END reads the pass that moved the row with positive evidence,
+    the others' stops are not needed: one run comes in by one caller's way.  Without such an END, or over a stuck
+    stay's callers (kind ``after``), the stops stand.  A callees' reading counts where a pass that called the mover lies
+    on the moving run's machine within a second of it."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def fresh():
+            r = object.__new__(RR.Rerun)
+            r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
+            r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
+            r.steps = {RR.CallerPasses: r.caller}
+            # an END is kept as end() keeps it, unrendered (the stub ENDs carry no facts)
+            r.end = lambda what: r.ends.append((r.hop, what))
+            r.result = {"moved_by": {"run": {"machine": "aipanda084.cern.ch", "first": "2026-11-13 23:14:20,188",
+                                             "last": "2026-11-13 23:14:22,267"}}}
+            return r
+
+        def step(r, moved):
+            def walk(q):
+                if q.caller.owner.endswith("::a"):
+                    raise RR.Stop(T.Said("window-not-asked"), "K55")
+                r.end(T.Said(moved, {}) if moved else T.Said("window-not-asked"))
+                return None
+            return walk
+
+        def fork(kind, moved):
+            r = fresh()
+            r._caller = step(r, moved)
+            c = RR.Callers("p/j.py::activateJob", [], "JobSpec.jobStatus", "1", ("a", "b"), kind, [])
+            q = RR.Fork([RR.CallerPasses(N(owner="p/c.py::a", lines=[1]), c), RR.CallerPasses(N(owner="p/c.py::b", lines=[2]), c)],
+                        ["a", "b"])
+            try:
+                r.fork(q)
+                return [b["kind"] for b in r.branches]
+            except RR.Stop as e:
+                return ["stop", e.code, [b["kind"] for b in r.branches]]
+
+        got = {"moved": fork("before", "moved-by-the-caller-through-a-linked-callee"), "other": fork("before", None),
+               "stuck": fork("after", "moved-by-the-caller-through-a-linked-callee")}
+        r = fresh()
+        way = lambda kind: T.Said(kind)
+        p = lambda m, a, b, kind: T.Said("a-caller-pass-by-its-callees", {"machine": m, "first": a, "last": b,
+                                                                           "callees": [], "way": way(kind)})
+        on = T.Said("the-caller-s-passes-by-its-callees", {"passes": [p("aipanda084", "2026-11-13 23:14:20,635",
+                                                                         "2026-11-13 23:14:21,650", "it-called-the-mover")]})
+        off = T.Said("the-caller-s-passes-by-its-callees", {"passes": [p("aipanda081", "2026-11-13 23:14:20,635",
+                                                                          "2026-11-13 23:14:21,650", "it-called-the-mover")]})
+        into = T.Said("the-caller-s-passes-by-its-callees", {"passes": [p("aipanda084", "2026-11-13 23:14:20,635",
+                                                                           "2026-11-13 23:14:21,650", "not-into-the-mover")]})
+        wrapped = T.Said("an-end-resting-on", {"what": T.Said("caller-ran-on-a-row-its-wakers-wrote", {}), "rests": ""})
+        got["callees"] = [r._reads_the_move(x) for x in (on, off, into, wrapped)]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out)
+    assert got["moved"] == ["not-needed", "end"], got
+    assert got["other"] == ["stop", "K55", ["stop", "end"]], got
+    assert got["stuck"] == ["stop", "K55", ["stop", "end"]], got
+    assert got["callees"] == [True, False, False, True], got
+
+
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
     """P152 (b) (walk w33 (d)): S3's exit reading (``_left_calls``) handed the marks' every line already at hand
     (*held*, by token) reads each call's exit from them and asks nothing: 'returning 1' after 'start nTasks=1' took the

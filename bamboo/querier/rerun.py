@@ -3652,6 +3652,9 @@ class Callers:
     #: P20: the ways the run that moved the row came in by, as its printed parameters choose them
     #: (:meth:`Rerun._ways_in`), which the hop up from a caller absent keeps to
     ways_in: WaysIn | None = None
+    #: P161 (walk w34 a), kind ``after``: P1's reading of the mover's arms writing another value over the stay -- none
+    #: wrote the row there -- which ends a caller's branch its records do not read (:meth:`Rerun.caller`)
+    history: T.Said | None = None
 
 
 @dataclass(frozen=True)
@@ -6728,9 +6731,17 @@ class Rerun:
         stops, codes, excluded = [], set(), 0
         kept = (list(self.touched), dict(self.row_facts), self.question, getattr(self, "unread", ()), self.rests)
         at = self.hop
+        # walk w34 e (u40 Q9 (c)): a fork over one mover's callers, one of which read the pass that moved the row
+        moves = self.__dict__.setdefault("_moves_read", [])
+        callers = q.branches and all(isinstance(b, CallerPasses) for b in q.branches) and len(
+            {b.callers.mover for b in q.branches}) == 1 and q.branches[0].callers.kind == "before"
+        read_move: list[int] = []
+        stopped: list[tuple[int, Stop, int]] = []
         for n, (branch, label) in enumerate(zip(q.branches, q.labels, strict=True), 1):
-            said = len(self.ends)
+            said, before = len(self.ends), len(moves)
             stop = self._branch(n, len(q.branches), branch, label, kept)
+            if callers and stop is None and len(moves) > before:
+                read_move.append(n)
             if stop is None:
                 self.branches.append({"label": label, "kind": "end", "step": self.hop, "record": _ends(self.ends[said:])})
             elif isinstance(stop, Excluded):
@@ -6739,10 +6750,19 @@ class Rerun:
                 self.branches.append({"label": label, "kind": "excluded", "step": self.hop,
                                       "record": T.Said("excluded-line", {"stop": stop.said}), "code": None})
             else:
-                stops.append(T.Said("numbered", {"n": n, "said": stop.said}))
-                codes.add(stop.code)
                 self.branches.append({"label": label, "kind": "stop", "step": self.hop,
                                       "record": T.Said("stop-line", {"stop": stop.said}), "code": stop.code})
+                stopped.append((n, stop, len(self.branches) - 1))
+        for n, stop, i in stopped:
+            if read_move:
+                # the move's route is read in another caller's branch: one run has one caller's way in, and the stay
+                # (P1 at the mover's arms) rules out a move by this one before it -- not needed, its asks kept
+                folded = T.Said("caller-not-needed-the-move-read", {"n": n, "by": read_move, "stop": stop.said})
+                self.say(f"==== {n}: {T.text(folded)}")
+                self.branches[i] = {**self.branches[i], "kind": "not-needed", "record": folded, "code": None}
+                continue
+            stops.append(T.Said("numbered", {"n": n, "said": stop.said}))
+            codes.add(stop.code)
         self.hop = at
         if stops:
             raise Stop(T.Said("of-branch-es-stopped", {"n_stops": len(stops), "n_q_branches": len(q.branches), "stops": stops}), codes.pop() if len(codes) == 1 else None)
@@ -12118,8 +12138,27 @@ class Rerun:
         self.say(f"{func} runs on the row only as its callers hand it (the keys of its arms' writes are parameters, by the "
                  f"map's KeyFrom), and no pass of it is on the row from {last[:23]} to {window[1]}: its callers' passes "
                  "after it are read, not the guard its last pass left by (I-2)")
+        history = self._stay_history(q.owner, subject, [a.line for a in q.arms])
+        if history is not None:
+            self.say(f"{func}: {T.text(T.Said('callers-history-held', {'history': history}))}")
         return Callers(q.owner, q.arms, subject, q.key, (last[:19], window[1]), "after", q.entries, after=last[:23],
-                       left=T.Said("the-mover-s-last-pass", {"mover": func, "last": last[:23], "way": way}))
+                       left=T.Said("the-mover-s-last-pass", {"mover": func, "last": last[:23], "way": way}),
+                       history=history)
+
+    def _stay_history(self, owner: str, subject: str, lines: list[int]) -> T.Said | None:
+        """P161 (walk w34 a): P1's reading (:meth:`_history_shows_no_write`, *stuck*) of *owner*'s arms writing another
+        value than the stay's over the whole stay, from the observed value's row to as_of -- activateJob's 72
+        ('activated'), recorded at 136 where its write landed: no history row of the stay after its start, so no pass of
+        it wrote the row another value there, whichever caller handed it the row.  Its else arm, writing the stay's own
+        value, is not read: it does not move it.  None where a premise is missing."""
+        statuslog = self.data.get("statuslog", {}) if isinstance(getattr(self, "data", None), dict) else {}
+        observed = str(getattr(getattr(self, "args", None), "observed", None) or "")
+        rows = [r for r in statuslog.get("states", []) if r.get("status") == observed]
+        if not observed or not rows or not statuslog.get("as_of") or not lines:
+            return None
+        stay = _window_question(subject, observed, (str(rows[-1].get("time_extended") or rows[-1]["time"]),
+                                                    str(statuslog["as_of"])))
+        return self._history_shows_no_write(stay, owner, sorted(set(lines)), stuck=True)
 
     def _callers_of_mover(self, q: Passes, since: str | None, kind: str) -> Callers | None:
         """U1's question where no pass of the mover *q* asks of took the row in the window: its callers' passes there,
@@ -15260,6 +15299,62 @@ class Rerun:
         return None
 
     def caller(self, q: CallerPasses):
+        """U2 (:meth:`_caller`); P161 (walk w34 a): where the mover's arms writing another value wrote no row in the
+        stay (``Callers.history``, I-2), a caller branch that stops on what its records do not read -- no key printed,
+        no log to hand, asks not answered -- ends on that instead, its asks kept for the asks file: the branch's question
+        (did the row move through this caller) is closed by the history; why the caller did not come is another
+        stage's (NJ-defined-stuck's build job).  A branch its records read (an END, an exclusion) is as before."""
+        history = q.callers.history
+        if history is None:
+            said = len(self.ends)
+            got = self._caller(q)
+            if got is None and any(self._reads_the_move(w) for _, w in self.ends[said:]):
+                self.__dict__.setdefault("_moves_read", []).append(q.caller.owner)
+            return got
+        try:
+            return self._caller(q)
+        except Excluded:
+            raise
+        except Stop as stop:
+            func = q.caller.owner.split("::")[-1]
+            self.say(f"  {func}: {T.text(stop.said)}")
+            facts = getattr(history, "facts", None) or {}
+            self.end(T.Said("caller-closed-by-history", {
+                "caller": func, "lines": q.caller.lines, "mover": q.callers.mover.split("::")[-1],
+                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""),
+                "moved": facts.get("moved", ""), "given": facts.get("given", "")}))
+            return None
+
+    #: the END kinds that tie the run that moved the row (L1's ``moved_by``) to one caller's pass (walk w34 e)
+    MOVE_READ = ("moved-by-the-caller-through-a-linked-callee", "caller-ran-on-a-row-its-wakers-wrote",
+                 "took-it-in-the-next-step")
+
+    def _reads_the_move(self, said: Any) -> bool:
+        """Walk w34 e: whether an END reads the pass that moved the row with positive evidence -- one of
+        :attr:`MOVE_READ`, or a caller's passes read by its callees one of which called the mover on the moving run's
+        machine within a second of it (HT-scouting-late's start, 084 23:14:20).  The wrappers an END may carry
+        (``an-end-resting-on``, ``an-end-taking-passes-unread``) are read through."""
+        while getattr(said, "kind", None) in ("an-end-resting-on", "an-end-taking-passes-unread"):
+            said = (getattr(said, "facts", None) or {}).get("what")
+        kind = getattr(said, "kind", None)
+        if kind in self.MOVE_READ:
+            return True
+        if kind != "the-caller-s-passes-by-its-callees":
+            return False
+        run = ((self.result.get("moved_by") or {}).get("run") or {}) if isinstance(getattr(self, "result", None), dict) else {}
+        if not run.get("machine") or not run.get("first") or not run.get("last"):
+            return False
+        one = datetime.timedelta(seconds=1)
+        lo, hi = W.when(str(run["first"])) - one, W.when(str(run["last"])) + one
+        for p in (getattr(said, "facts", None) or {}).get("passes") or []:
+            f = getattr(p, "facts", None) or {}
+            if (getattr(f.get("way"), "kind", None) == "it-called-the-mover"
+                    and f.get("machine") == str(run["machine"]).split(".")[0]
+                    and W.when(str(f.get("first"))) <= hi and W.when(str(f.get("last"))) >= lo):
+                return True
+        return False
+
+    def _caller(self, q: CallerPasses):
         """U2: which way each pass of one caller went on the row in the window -- its calls into the mover are its arms,
         S2's reading -- and so what kept it from calling: S3 on the call's guard.  No pass of it on the row, where the
         window was searched whole and every line of its runs holds the key: it did not run on the row, and U1 goes up
@@ -16528,7 +16623,7 @@ class Rerun:
         if c.hop == 1 and up.up is None and outer:
             self.say(f"up to {func}'s callers: {outer}")
             return Callers(c.owner, up.arms, up.subject, up.key, up.window, up.kind, outer, up.before, up=c.owner,
-                           after=up.after, left=up.left)
+                           after=up.after, left=up.left, history=up.history)
         if moving and up.before is not None and self._agent_cycles(c, up, moving, absent=True):
             return None
         if moving and self._caller_waker_turn(c, up):
