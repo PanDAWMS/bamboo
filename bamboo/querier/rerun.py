@@ -5953,6 +5953,25 @@ def plugin_left_out(owner: str, vo: str | None, label: str | None) -> str | None
                      for cfg in configs)
 
 
+def _same_test(a: str, b: str) -> bool:
+    """P152: whether two spellings of a test are one test, read as Python spells them back."""
+    try:
+        return ast.unparse(ast.parse(E.strip_annotation(a), mode="eval")) == ast.unparse(
+            ast.parse(E.strip_annotation(b), mode="eval"))
+    except SyntaxError:
+        return False
+
+
+def _span(values: list) -> str:
+    """P152: the values one reading took over calls, as one (``250``), a range of numbers (``250 to 300``), or
+    their distinct reprs."""
+    if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        lo, hi = min(values), max(values)
+        return str(lo) if lo == hi else f"{lo} to {hi}"
+    seen = list(dict.fromkeys(repr(v) for v in values))
+    return seen[0] if len(seen) == 1 else ", ".join(seen)
+
+
 def guard_froms(owner: str) -> list:
     """The map's ``GuardFrom`` of *owner* (``file::function``, as :func:`_bare` spells it): what each name a test on
     the way to its arms reads holds, way by way."""
@@ -11773,21 +11792,173 @@ class Rerun:
         said = []
         for lc, pattern in sorted(cuts, key=lambda c: (str(c[0].owner), int(getattr(c[0], "order", 0) or 0))):
             # a message that begins with a hole may have it read off as the record's mark (datasetManager's PandaID)
+            def cut_at(rec, pattern=pattern) -> bool:
+                return bool(start <= rec.stamp[:19] <= end and (
+                    pattern.search(rec.message)
+                    or (getattr(rec, "token", "") and pattern.search(f"{rec.token} {rec.message}"))))
             stamps = sorted({rec.stamp for name in sorted(set(lc.log_files) & set(q.logs)) for run in runs.get(name, [])
-                             for rec in run.records if start <= rec.stamp[:19] <= end
-                             and (pattern.search(rec.message)
-                                  or (getattr(rec, "token", "") and pattern.search(f"{rec.token} {rec.message}")))})
+                             for rec in run.records if cut_at(rec)})
             if not stamps:
                 continue
             anchor = getattr(lc, "anchor", None)
-            said.append(T.Said("loop-cut-turns", {
-                "owner": str(lc.owner).partition("::")[2], "loop": lc.loop_line,
-                "line": getattr(anchor, "line_start", None) or "?", "message": lc.message, "n": len(stamps),
-                "first": stamps[0][:23], "last": stamps[-1][:23], "conditions": list(lc.conditions or [])}))
+            # P152: each call holding a cut record, read up to its first one
+            calls = [(run, i) for name in sorted(set(lc.log_files) & set(q.logs)) for run in runs.get(name, [])
+                     if (i := next((n for n, rec in enumerate(run.records) if cut_at(rec)), None)) is not None]
+            facts = {"owner": str(lc.owner).partition("::")[2], "loop": lc.loop_line,
+                     "line": getattr(anchor, "line_start", None) or "?", "message": lc.message, "n": len(stamps),
+                     "first": stamps[0][:23], "last": stamps[-1][:23], "conditions": list(lc.conditions or [])}
+            disjuncts = self._cut_disjuncts(lc, calls)
+            said.append(T.Said("loop-cut-turns-read", {**facts, "read": disjuncts}) if disjuncts is not None
+                        else T.Said("loop-cut-turns", facts))
         if not said:
             return None
         start_, end_ = cast("tuple[str, str]", q.asking.window)
-        return T.Said("the-row-s-turns-cut", {"mover": func, "cuts": said, "start": start_, "end": end_})
+        try:
+            left = self._cut_left_calls(q, runs, start, end)
+        except Stop:
+            left = None
+        return T.Said("the-row-s-turns-cut", {"mover": func, "cuts": said, "start": start_, "end": end_,
+                                              "left": left if left is not None else ""})
+
+    def _cut_left_calls(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:
+        """P152 (b) (walk w33 (d), u25a MT-ready-stuck 3): beside a loop's cut turns, the mover's calls over the window
+        that named the row but came to no turn of it -- they left the loop before the row's turn, by one of its exits
+        (S3's reading, :meth:`_left_calls`: the loop over the rows' keys every turn of which prints a row naming the
+        key, :func:`_take_loop`; the exit read on the values each call printed, where they tell it).
+        getTasksToBeProcessed_JEDI's 13:50:45 call: 13 tasks got, 3506's 'memory limit exceeds', 3528's break.  None
+        where the mover has no such loop, returns before it, or no call left so."""
+        rel, func = q.owner.split("::", 1)
+        cls = (q.subject or getattr(getattr(self, "args", None), "subject", None) or "").partition(".")[0]
+        names = {a.partition(".")[2] for a in _identity_attrs(cls)}
+        try:
+            sfn = R.function(rel, func, [])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        took = _take_loop(sfn, names)
+        if took is None:
+            return None
+        loop, turn_rows, exits = took
+        early, why = _returns_before(sfn, loop)
+        if why:
+            return None
+        callee = func.rpartition(".")[2]
+        # S3 reads a mark's records of the key alone: a run here holds the call's every line (other rows' turn rows
+        # among them), so it is read by the records the key was on
+        calls = [replace(r, records=list(r.found_by)) for rs in runs.values() for r in rs
+                 if str(r.token).startswith(f"{callee} <") and r.found_by
+                 and start <= r.first[:19] and r.last[:19] <= end]
+        if not calls:
+            return None
+        held: dict[str, list] = {}
+        for rs in runs.values():
+            for r in rs:
+                if str(r.token).startswith(f"{callee} <"):
+                    held.setdefault(str(r.token), []).extend(r.records)
+        cut = self._left_calls(sfn, loop, callee, calls, turn_rows, early, list(q.logs), start, end, held=held)
+        if cut is None or not cut["left"]:
+            return None
+        left = cut["left"]
+        return T.Said("cut-calls-left-before-the-row", {
+            "n": len(left), "unit": cut["unit"], "machines": len({m for m, _, _ in left}),
+            "first": min(f for _, f, _ in left)[:23], "last": max(e for _, _, e in left)[:23], "loop": loop.lineno,
+            "exits": [words for _, words in exits], "how": cut["how"]})
+
+    def _cut_disjuncts(self, lc, calls: list) -> T.Said | None:
+        """P152 (walk w33, u25a MT-ready-stuck 3; the map's TC = 7a3f8c9, ``LoopTarget.carried``): what the calls holding
+        a cut's records show of the cut's disjuncts, each call read up to its first cut record (*calls*: ``(run,
+        index)``).  A name the loop carries to the cut (the map's ``TurnCarry`` listing the cut): its value at the
+        call's entry, from the print of it before the loop (``before_prints``), and the turns before the row's that
+        passed the prints every way to its steps passes (each step's ``prints.before``) -- the only turns that can take
+        it down; the steps' values are printed nowhere (TC's limit).  A name only the call's parameter binds (the
+        cut's GuardFrom, every source the parameter): its value printed before the cut record, in a hole of the name.
+        A disjunct of such names alone is read on those values (a bare name for its truth); one of a carried name may
+        hold where a turn before the row's could step it; one with another name is not read.  Where every disjunct but
+        the carried one is false in every call, the carried one held: getTasksToBeProcessed_JEDI's ``maxNumJobs <= 0``
+        at 3327 (pin d), 250 to 300 at entry (3223), mergeUnThrottled None (3224).  None where the cut has no carried
+        name or a call shows none of it."""
+        fragment = mapdump.fragment()
+        owner = str(getattr(lc, "owner", ""))
+        anchor_line = getattr(getattr(lc, "anchor", None), "line_start", None)
+        carry = [c for lt in getattr(fragment, "loop_targets", None) or []
+                 if _bare(str(getattr(lt, "owner", ""))) == _bare(owner) and getattr(lt, "line", None) == lc.loop_line
+                 for c in getattr(lt, "carried", None) or [] if anchor_line in (getattr(c, "cuts", None) or [])]
+        conds = list(getattr(lc, "conditions", None) or [])
+        if not carry or not conds or not calls:
+            return None
+        try:
+            test = ast.parse(E.strip_annotation(conds[0]), mode="eval").body
+        except SyntaxError:
+            return None
+        text = ast.unparse(test)
+        parts = list(test.values) if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) else [test]
+        guards = [g for g in guard_froms(owner) if _same_test(str(getattr(g, "test", "")), text)]
+        bound = {str(g.name) for g in guards if g.sources and all(
+            s.kind == KEY_PARAMETER and s.name == g.name and not getattr(s, "steps", None) for s in g.sources)}
+        carried = {str(c.name): c for c in carry}
+        # a ``{str(N)}`` hole reads as the literal it spells where N's annotation names no str (mergeUnThrottled's
+        # ``bool | None``: 'None' is None, not the text): the signature, as the map holds it (``declared``)
+        literal = {str(p.parameter) for p in getattr(fragment, "parameter_froms", None) or []
+                   if _bare(str(p.owner)) == _bare(owner) and str(p.parameter) in bound
+                   and (ann := str(getattr(getattr(p, "declared", None), "annotation", "") or ""))
+                   and not re.search(r"\b(str|Any|object)\b", ann)}
+        rel, _, func = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, func.rpartition(".")[2], [])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        rows = {r.line: r for r in fn.rows}
+        entries: dict[str, list[Any]] = {n: [] for n in carried}
+        turns: dict[str, list[int]] = {n: [] for n in carried}
+        printed: dict[str, list[Any]] = {n: [] for n in bound}
+        for run, cut in calls:
+            hits = R.seen(fn, run, self.mode).hits
+            at = {i: line for line, found in hits.items() for i, _, _ in found if i < cut}
+            for n, c in carried.items():
+                got = [_hole_value(str(v)) for i in sorted(at) if at[i] in (c.before_prints or [])
+                       for k, v in rows[at[i]].capture(run.records[i]).items() if k == n] if at else []
+                if not got or got[-1] is E.UNKNOWN:
+                    return None
+                entries[n].append(got[-1])
+                steps = [set(getattr(getattr(st, "prints", None), "before", None) or []) for st in c.rebinds or []]
+                if not steps or not all(steps):
+                    return None
+                turns[n].append(sum(1 for i in at if any(at[i] in b for b in steps)))
+            for n in bound:
+                got = [_hole_value(str(v)) for i in sorted(at) for k, v in rows[at[i]].capture(run.records[i]).items()
+                       if k == n or (k == f"str({n})" and n in literal)]
+                printed[n].append(got[-1] if got else E.UNKNOWN)
+        read: list[str] = []
+        held = True
+        for part in parts:
+            names = {x.id for x in ast.walk(part) if isinstance(x, ast.Name)} - {"JediTaskSpec", "None"}
+            shown = ast.unparse(part)
+            if names & set(carried):
+                n = sorted(names & set(carried))[0]
+                vals, ns = entries[n], turns[n]
+                lines = sorted({st.line for st in carried[n].rebinds or []})
+                read.append(f"{shown}: {n} {_span(vals)} at the call's entry ({', '.join(map(str, carried[n].before_prints))}), "
+                            f"taken down only at {', '.join(map(str, lines))} in turns before the row's that printed "
+                            f"{', '.join(str(b) for st in carried[n].rebinds or [] for b in st.prints.before)}: "
+                            f"{_span(ns)} of them (its steps not printed)")
+                if not all(isinstance(v, (int, float)) and v > 0 for v in vals) or not all(ns):
+                    held = False
+                continue
+            # a bare name, or its negation, read for its truth on the value printed
+            bare = part.operand if isinstance(part, ast.UnaryOp) and isinstance(part.op, ast.Not) else part
+            if (isinstance(bare, ast.Name) and bare.id in bound
+                    and all(v is not E.UNKNOWN for v in printed[bare.id])):
+                truths = [bool(v) is (bare is part) for v in printed[bare.id]]
+                said = f"{bare.id} printed {_span(printed[bare.id])}"
+                if not any(truths):
+                    read.append(f"{shown}: false in each ({said})")
+                    continue
+                read.append(f"{shown}: {said}")
+                held = False
+                continue
+            read.append(f"{shown}: not read")
+            held = False
+        return T.Said("cut-disjuncts-held" if held else "cut-disjuncts", {"n": len(calls), "read": read,
+                                                                          "carried": sorted(carried)})
 
     # ------------------------------------------------------------ Passes: which way each pass went
     def passes(self, q: Passes):
@@ -17655,7 +17826,7 @@ class Rerun:
             "places": [f"{Path(s.rel).name}:{s.made}" for s in places]})
 
     def _left_calls(self, sfn: R.Function, loop: Any, callee: str, marks: list, turn_rows: list, early: list[str],
-                    files: list[str], since: str, before: str) -> dict | None:
+                    files: list[str], since: str, before: str, held: dict[str, list] | None = None) -> dict | None:
         """S3c/S3d (out/gm/qk-design.md, batch S; P61's rest, the investigator's NT-ready-late 2; the harness's shape
         and its rnd17 finding): the calls of *callee* naming the row over the stay, each read for where it left the
         loop over the rows.  *marks* are the key's runs: a mark holds every call one process made in one second for
@@ -17669,7 +17840,8 @@ class Rerun:
         line and nothing after the loop, not told from a peek.  A mark whose cut holds two 'returning' lines in one
         call interleaves two threads: its calls are not told apart.  Where the asks come back empty, the marks are read
         as marks (the unit said) and the exits asked.  ``{left: [(machine, first, last)], came: [(machine, at)],
-        unsure, interleaved, unit, how}``; None where the exits' rows are not read."""
+        unsure, interleaved, unit, how}``; None where the exits' rows are not read.  *held* (P152 (b)): the marks' every
+        line already at hand, by token -- read in place of the asks."""
         rows = _exit_rows(sfn, loop)
         entry = R.entry_row(sfn)
         turned = [m for m in marks if any(row.matches(rec, self.mode)[0] for rec in m.records for row in turn_rows)]
@@ -17694,9 +17866,9 @@ class Rerun:
         by_machine: dict[str, set[str]] = {}
         for m in listing:
             by_machine.setdefault(m.machine, set()).update(f"{m.token} {h}" for h in heads.values())
-        got: dict[str, list] = {}
+        got: dict[str, list] = dict(held or {})
         asked = 0
-        for machine, strings in sorted(by_machine.items()):
+        for machine, strings in sorted(by_machine.items()) if held is None else ():
             why = T.Said("for-each-call-s-exit", {"callee": callee, "machine": machine.split(".")[0],
                                                   "n": len(strings) // max(len(heads), 1)})
             found, missed = self._string_records(files, machine, since, before, strings, why)

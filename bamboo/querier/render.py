@@ -901,9 +901,19 @@ TEMPLATES: dict[str, str] = {
     # P26: a mover with no arm of its own, whose loop dropped the row's turns before what it hands on
     "the-row-s-turns-cut": ("{mover} has no arm of its own that writes (KNOWN_ISSUES.md K14), but from {start} to {end} "
                             "its records of the key show the row's turns dropped by a loop before what the loop hands "
-                            "on: {cuts:join=; } (P26)"),
+                            "on: {cuts:join=; }{left} (P26)"),
+    "cut-calls-left-before-the-row": ("; and {n} {unit} naming the row from {first} to {last} on {machines} machine(s) "
+                                      "came to no turn of it: each left the loop at {loop} before the row's turn, by one "
+                                      "of its exits ({exits:join=; }){how} (P152)"),
     "loop-cut-turns": ("{owner}'s loop at {loop} left the row's turn at {line}, printing {message!r}, {n} time(s) from "
                        "{first} to {last} (the map's loop cut, under: {conditions:join=; })"),
+    "loop-cut-turns-read": ("{owner}'s loop at {loop} left the row's turn at {line}, printing {message!r}, {n} time(s) "
+                            "from {first} to {last} (the map's loop cut, under: {conditions:join=; }); {read}"),
+    "cut-disjuncts": ("of its disjuncts, in each of the {n} call(s) holding it, read up to its cut record (the map's "
+                      "carry of {carried:join=, }): {read:join=; } (P152)"),
+    "cut-disjuncts-held": ("of its disjuncts, in each of the {n} call(s) holding it, read up to its cut record (the map's "
+                           "carry of {carried:join=, }): {read:join=; }; so the one of {carried:join=, } held, every "
+                           "other false (P152)"),
     "an-arm-of-that-writes-another-value": "an arm of {func} that writes another value than {q_observed!r}",
     "an-arm-that-could-have-written-each": "an arm that could have written {subject}={value!r}: each of the {n_entries} left is excluded ({items:join=; }; KNOWN_ISSUES.md K38)",
     "an-input-the-two-sides-part-on": "an input the two sides part on, ending in a stop",

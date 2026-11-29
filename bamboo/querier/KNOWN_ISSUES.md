@@ -1593,6 +1593,27 @@ guard false against each arm (goForward against 810, readyToSubmitJob against 90
 its STOP moves from "a guard the passes made false against every arm" to rule 21's "one guard against the nearest
 arm(s)": two guards, readyToSubmitJob False because 818 did not run, which is not read as goForward's doing.  No hand
 step of the investigator's u39 table reads that branch.  No ask moves but NR-J gshare's.
+*Changed (P152, 2026-11-29, walk w33, u25a MT-ready-stuck 3, the map's TC = 7a3f8c9, delegated design):* P26's loop
+cut reading (`_loop_cut_turns`) said a loop dropped the row's turns, under which conditions, not which disjunct held.
+Each call holding a cut record is now read up to it (`_cut_disjuncts`).  A name the loop carries to the cut (the map's
+`LoopTarget.carried`) is read by its value at the call's entry (the print of it before the loop) and by the turns
+before the row's that printed each step's print (`prints.before`), the only turns that can take it down.  A name only
+the call's parameter binds (every source of its GuardFrom the parameter) is read by its value printed, a `{str(N)}`
+hole as the literal it spells where N's annotation names no str (the map's `ParameterFrom.declared`).  A disjunct of
+another name is not read.  Where every other disjunct is false in every call, the carried one held
+("cut-disjuncts-held").  Beside the cut turns, the mover's calls over the window that named the row but came to no turn
+of it are read for their exit as S3 reads them (`_cut_left_calls`): `_left_calls` is handed the marks' lines at hand
+(`held`), so nothing is asked.  MT-ready-stuck: maxNumJobs 250 to 300 at entry (3223, 3235), taken down only at 3493,
+by the 1 to 58 turns before the row's that printed 3328; mergeUnThrottled printed None; the 13:50:45 call left the
+loop by the break at 3529 (memory_exceed).  Not read: the jumbo item (`task_with_jumbo_map[jediTaskID]`), whose
+putting turn's prints the map's JM is to give (`HeldChange.prints`), so the cut is not said held.  The steps' values
+are printed nowhere: how much each turn took is not read.
+Measured (x86): qx86c (tree-QX86E = tree-x86 + this, against qx86b, 72 runs, rc 0): 2 move, both in the last STOP
+line's words.  MT-ready-stuck as above, its asks the same (the rows ask alone: the marks' lines are at hand, so S3's
+exit ask is not made; a tree without held asked one).  NT-ready-stuck (pin s, no hand step in u39): 2 calls in 3 marks
+from 07:36:55 to 08:02:00 came to no turn of the row, each left the loop by the break at 3531 (memory_exceed).  Its
+disjuncts are not read and nothing is said of them: its 64 calls' records are the key's lines, without the entry print
+of maxNumJobs (3225 / 3237); an ask by the call's mark would hold it, and no stage needs it yet.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

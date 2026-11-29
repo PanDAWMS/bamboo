@@ -29192,6 +29192,175 @@ def test_p92b_a_caller_with_no_run_is_asked_by_a_print_holding_its_route_key(tmp
     assert got["read after"] is None and got["not its call"] is None, got
 
 
+_CUT_LOOP = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def take(self, resList, maxNumJobs, mergeUnThrottled=None):
+        self.logger.debug(f"start max_num_jobs={maxNumJobs}")
+        self.logger.debug(f"mergeUnThrottled={str(mergeUnThrottled)}")
+        jumbo = {}
+        for row in resList:
+            jumbo[row] = None
+        for jediTaskID in resList:
+            if (maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == 'P' or mergeUnThrottled:
+                self.logger.debug(f"skipping jediTaskID={jediTaskID}")
+                continue
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+            maxNumJobs -= 1
+        self.logger.debug("returning")
+"""
+
+
+def test_p152_a_cut_s_disjuncts_are_read_in_each_call_up_to_its_cut_record(tmp_path):
+    """P152 (walk w33, u25a MT-ready-stuck 3; the map's TC): of a loop cut's test, each call holding a cut record is
+    read up to it.  The name the loop carries to the cut (maxNumJobs): its value at the call's entry from the print
+    before the loop (250, 300), and the turns before the row's that printed the step's print (1, 3); a name only the
+    parameter binds (mergeUnThrottled): its value printed, a ``str(N)`` hole read as a literal where N's annotation
+    names no str (``bool | None``); a disjunct of another name (the jumbo item): not read.  With it gone, every other
+    disjunct false in each call: the carried one held.  A True printed: that disjunct is not false, nothing held.  A str
+    annotation: the hole is text, not read.  A call with no entry print: nothing said."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_CUT_LOOP)
+    texts = [f"take < a {1 + (n > 3)} > {t}" for n, t in enumerate([
+        "start max_num_jobs=250", "mergeUnThrottled=None", "getting jediTaskID=8", "skipping jediTaskID=7",
+        "start max_num_jobs=300", "mergeUnThrottled=None", "getting jediTaskID=8", "getting jediTaskID=9",
+        "getting jediTaskID=10", "skipping jediTaskID=7"])]
+    (tmp_path / "calls.log").write_text("".join(
+        f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+    line = {t: i for i, t in enumerate(_CUT_LOOP.splitlines(), 1)}
+    start = line['        self.logger.debug(f"start max_num_jobs={maxNumJobs}")']
+    loop = line["        for jediTaskID in resList:"]
+    cut = line["                continue"]
+    got_ = line['            self.logger.debug(f"getting jediTaskID={jediTaskID}")']
+    step = line["            maxNumJobs -= 1"]
+    out = _ok(_run(tmp_path, f"""
+        import dataclasses, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log
+
+        R.ROWS_FROM = "walk"
+        OWN = "pandaserver/s.py::Proxy.take"
+        COND = "(maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == 'P' or mergeUnThrottled"
+        carry = N(name="maxNumJobs", before_prints=[{start}], cuts=[{cut}],
+                  rebinds=[N(line={step}, op="-=", prints=N(before=[{got_}]))])
+        ann = {{"a": "bool | None"}}
+        RR.mapdump.fragment = lambda: N(
+            function_prints=[], loop_targets=[N(owner=OWN, line={loop}, carried=[carry])],
+            parameter_froms=[N(owner=OWN, parameter="mergeUnThrottled", declared=N(annotation=ann["a"]))])
+        cond = {{"c": COND}}
+        RR.guard_froms = lambda owner: [
+            N(name="mergeUnThrottled", test=cond["c"], sources=[N(kind=RR.KEY_PARAMETER, name="mergeUnThrottled",
+                                                                   steps=None)]),
+            N(name="maxNumJobs", test=cond["c"], sources=[N(kind="assigned", name="maxNumJobs", steps=None)])]
+        recs = read_log("calls.log").records
+        log = N(name="calls.log")
+        calls = [(N(records=recs[:4], log=log), 3), (N(records=recs[4:], log=log), 5)]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {{}}, [], "S2"
+        lc = lambda: N(owner=OWN, loop_line={loop}, anchor=N(line_start={cut}), conditions=[cond["c"]])
+        def read():
+            said = r._cut_disjuncts(lc(), calls)
+            return None if said is None else [said.kind, T.text(said)]
+        got = {{"jumbo": read()}}
+        cond["c"] = "(maxNumJobs is not None and maxNumJobs <= 0) or mergeUnThrottled"
+        got["held"] = read()
+        recs[5] = dataclasses.replace(recs[5], message="mergeUnThrottled=True")
+        calls[1] = (N(records=recs[4:], log=log), 5)
+        got["true"] = read()
+        recs[5] = recs[1]
+        calls[1] = (N(records=recs[4:], log=log), 5)
+        ann["a"] = "str | None"
+        got["str"] = read()
+        ann["a"] = "bool | None"
+        calls[1] = (N(records=recs[5:], log=log), 4)
+        got["no entry"] = read()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    carried = (f"(maxNumJobs is not None and maxNumJobs <= 0): maxNumJobs 250 to 300 at the call's entry ({start}), "
+               f"taken down only at {step} in turns before the row's that printed {got_}: 1 to 3 of them (its steps not "
+               "printed)")
+    head = "of its disjuncts, in each of the 2 call(s) holding it, read up to its cut record (the map's carry of maxNumJobs): "
+    assert got["jumbo"] == ["cut-disjuncts", head + carried.replace("(maxNumJobs is not None and maxNumJobs <= 0)",
+                                                                    "maxNumJobs is not None and maxNumJobs <= 0")
+                            + "; jumbo[jediTaskID] == 'P': not read; mergeUnThrottled: false in each (mergeUnThrottled "
+                            "printed None) (P152)"], got
+    assert got["held"] == ["cut-disjuncts-held", head + "maxNumJobs is not None and maxNumJobs <= 0: " + carried.partition(": ")[2]
+                           + "; mergeUnThrottled: false in each (mergeUnThrottled printed None); so the one of maxNumJobs "
+                           "held, every other false (P152)"], got
+    assert got["true"][0] == "cut-disjuncts" and "mergeUnThrottled: mergeUnThrottled printed None, True" in got["true"][1], got
+    assert got["str"][0] == "cut-disjuncts" and "mergeUnThrottled: not read" in got["str"][1], got
+    assert got["no entry"] is None, got
+
+
+def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
+    """P152 (b) (walk w33 (d)): S3's exit reading (``_left_calls``) handed the marks' every line already at hand
+    (*held*, by token) reads each call's exit from them and asks nothing: 'returning 1' after 'start nTasks=1' took the
+    break.  The cut reading (``_cut_left_calls``) hands the mover's runs over the window read by the records the key was
+    on (``found_by``), their whole lines held: a call listing the row with no turn of it left the loop before the row's
+    turn.  A run of another function, or outside the window, is not read; a mover with no such loop: nothing said."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_TAKE_LOOP)
+    texts = ["start nTasks=1", "jediTaskID=8 listed", "jediTaskID=7 listed", "getting jediTaskID=8", "returning 1"]
+    for name, day, token in (("calls.log", "2026-01-01 00", "pick < a 1 >"), ("early.log", "2025-12-31 23", "pick < a 3 >")):
+        (tmp_path / name).write_text("".join(
+            f"{day}:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {token} {t}\n" for n, t in enumerate(texts))
+            + "".join(f"{day}:00:{n:02d},10{n % 10} panda.log.X: DEBUG    silent < a 2 > {t}\n" for n, t in enumerate(texts)))
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import Run, read_log
+
+        R.ROWS_FROM = "walk"
+        recs = [x for x in read_log("calls.log").records if x.token == "pick < a 1 >"]
+        key = [rec for rec in recs if "jediTaskID=7" in rec.message]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop, r.unanswered = [], "outside", [], {}, [], "S2", []
+        r.args = N(key="7", subject="JediTaskSpec.status")
+        def ask(*a, **k):
+            raise AssertionError("asked")
+        r._string_records = ask
+        RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        fn = R.function("pandaserver/s.py", "pick", within=[])
+        loop, turn_rows, _ = RR._take_loop(fn, {"jediTaskID"})
+        mark = N(token="pick < a 1 >", machine="m1", records=key, first=recs[0].stamp, last=recs[-1].stamp)
+        got = r._left_calls(fn, loop, "pick", [mark], turn_rows, [], ["calls.log"], "2026-01-01 00:00:00",
+                            "2026-01-01 00:01:00", held={"pick < a 1 >": list(recs)})
+        out = {"held": [len(got["left"]), got["unit"], T.text(got["how"])]}
+        def run(lg, token):
+            rs = [x for x in lg.records if x.token == token]
+            return Run(log=lg, token=token, records=rs, found_by=[x for x in rs if "jediTaskID=7" in x.message])
+        lg, early = read_log("calls.log"), read_log("early.log")
+        runs = {"calls.log": [run(lg, "pick < a 1 >"), run(lg, "silent < a 2 >"), run(early, "pick < a 3 >")]}
+        q = RR.Passes(owner="pandaserver/s.py::Proxy.pick", logs=["calls.log"], arms=[], key="7",
+                      asking=N(window=("2026-01-01 00:00:00", "2026-01-01 00:01:00")), subject="JediTaskSpec.status")
+        said = r._cut_left_calls(q, runs, "2026-01-01 00:00:00", "2026-01-01 00:01:00")
+        out["cut"] = [said.kind, T.text(said)]
+        q.owner = "pandaserver/s.py::Proxy.silent"
+        out["no loop"] = r._cut_left_calls(q, runs, "2026-01-01 00:00:00", "2026-01-01 00:01:00")
+        print(json.dumps(out))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    brk = next(i for i, line in enumerate(_TAKE_LOOP.splitlines(), 1) if line == "                break")
+    loop = next(i for i, line in enumerate(_TAKE_LOOP.splitlines(), 1) if "for idx, jediTaskID in enumerate" in line)
+    assert got["held"] == [1, "call(s) in 1 mark(s)", f": by the values each call printed, 1 by break at {brk} "
+                           "(i_tasks >= nTasks)"], got
+    assert got["cut"][0] == "cut-calls-left-before-the-row", got
+    assert got["cut"][1].startswith(f"; and 1 call(s) in 1 mark(s) naming the row from 2026-01-01 00:00:00,000 to "
+                                    f"2026-01-01 00:00:04,004 on 1 machine(s) came to no turn of it: each left the loop at "
+                                    f"{loop} before the row's turn, by one of its exits ("), got
+    assert got["cut"][1].endswith(f"): by the values each call printed, 1 by break at {brk} (i_tasks >= nTasks) (P152)"), got
+    assert got["no loop"] is None, got
+
+
 def test_p26_a_mover_with_no_arm_of_its_own_says_the_loop_dropped_the_rows_turns(tmp_path):
     """P26 (the investigator's u3 / u29 MJ-assigned-stuck 1; walk w5's W5-d): datasetManager's main has no arm of its
     own (K14), but ActivatorWithRuleThr.run, defined in it, printed its loop cut's message (the map's LoopCutNode, 966)
