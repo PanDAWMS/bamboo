@@ -1009,6 +1009,10 @@ TEMPLATES: dict[str, str] = {
     # P161 (walk w34 a): the I-2 callers of a mover whose arms writing another value left no history row in the stay
     "callers-history-held": ("its arm(s) writing another value wrote no row in the stay ({history}): a caller branch its "
                              "records do not read ends on that (P161)"),
+    # P166 (u41 Q9 (4)): a mover's branch closed by P1 at the movers' fork
+    "mover-closed-by-history": ("{mover}'s arm(s) {arms:join=, } writing another value wrote no row in the stay: each "
+                                "records the row's history ({calls:join=, }), and the history holds no row from {since} to "
+                                "{moved}{given} (P1); what stopped its branch is not needed ({stop}) (P166)"),
     # walk w34 e (u40 Q9 (c)): a caller branch of the mover that moved the row, beside the one that read the move
     # P155 (walk w34 d): H2's birth arms on the birth row alone
     # P155 (a) with P94: a birth arm writing its clock, the birth row not at the value's time

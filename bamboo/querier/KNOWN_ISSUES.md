@@ -1674,7 +1674,7 @@ caller's way, and a move through another caller before it would show in the hist
 Left at the map: resetDefinedJob's pair row 'can' (HR-a), pin d's activateJob recorder in a try after the commit
 (HR-b), the Setupper plugin arms' and update_jobs's writes through TaskBuffer's proxy calls (HR-c, P162).
 Measured (x87): qa41 (tree-QX87A2 = tree-x87 + this, against qu41 = tree-x87 + c5c64bf, every case on its
-newest rows file, 68 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-late STOP -> END (callers
+newest rows file, 69 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-late STOP -> END (callers
 1 / 2 / 5 not needed beside 4's 'run moved it'); NJ-merging-late stops on updateJobStatus alone (1.1.2 and
 1.2 not needed); NJ-assigned-stuck and NJ-defined-stuck: activateJob's I-2 callers end on P1, NJ-assigned-stuck
 stopping on datasetManager's loop cut alone, NJ-defined-stuck on update_jobs and the plugin arms (P162).
@@ -1695,12 +1695,28 @@ NR-J prodUserName's insertNewJob:3085, which H2's scan walked and H3 ruled out (
 holding the two apart), is at the one row left the judge's kept arm beside 3082's shown one, and is not walked: K38's
 single window is judged as before, and the scan alone walks an arm that may have written (P169, open).
 Measured (x87): qe41 (tree-QX87E = tree-x87 + this, against qa41 = tree-x87 + P161 and walk w34 e, every case on its
-newest rows file, 68 runs, rc 0): 9 move.  NR-J gshare's H2 asks 12 -> 3 (its birth row's), the STOP the same; NR-J
+newest rows file, 69 runs, rc 0): 10 move.  NR-J gshare's H2 asks 12 -> 3 (its birth row's), the STOP the same; NR-J
 prodUserName's END the same arm, its "the other 1 arm(s) left excluded (2)" gone; NR-J VO's END the same, read at its
 birth row.  getTasksToRefine_JEDI:1200 is ruled out at H2 in NT-pending-stuck and NR-T-53639338-modificationTime (it
 was ruled out by K29 at the rows around its clock) and asked at its birth row alone in NR-T-53655760-modificationTime;
 insertNewJob's clock arms (3053, 3074, 3076) are ruled out so in the sub-questions of MJ-assigned-stuck,
 NJ-assigned-stuck, NJ-defined-stuck and NJ-transferring-stuck: one row fewer each, their stops the same.
+*Changed (P166, 2026-11-29, the investigator's u41 Q9 (4), the JEDI side of P161, delegated design):* at a fork over
+the movers -- S1's for a stuck stay, L2's for a late one -- a branch whose mover's arms writing another value left no
+history row in the stay (S1's 'history' reason, P1's reading: every such arm records the row's history, and the
+history holds none from the stay's start to its end) stopped like any other on what its passes' or callers' records do
+not read.  Their question, whether the row moved through that mover, is closed by the history: such a branch's stop
+is now an end on it ("mover-closed-by-history"), its stop said and its asks kept for the asks file.  The fork carries
+S1's (or L2's) mover records (`Fork.movers`), since a hop's records replace the result's; one mover alone with P1
+held is a fork of one, so that its stop is read so too.  A late fork's first branch, the mover that moved it, is
+another question and is not closed so; a mover with no 'history' reason stops as before.  Why the mover did not come
+is not read (the stage's, as P161's callers).
+Measured (x87): qf41 (tree-QX87F2 = tree-x87 + this, but the late fork's guard for a stub Rerun with no result (a real
+run has one), against qe41 = tree-x87 + P155 (a), every case on its newest rows file, 69 runs, rc 0): 7 move, the cases
+the probes named, and 13 branches end so.  NT-scouting-late ends (branch 2, setScoutJobData_JEDI); NT-running-late stops
+on 1 branch of 5, not 2 (3, post_process_tasks); MT-scouting-late on 1 of 4, not 2 (2, setScoutJobData_JEDI);
+MT-scouting-stuck on 4 of 8, not 8 (3, 4, 7, 8); MT-ready-stuck on 1 of 4, not 4 (2, 3, 4); NT-ready-stuck on 1 of 3,
+not 3 (2, 3); NT-pending-stuck on 1 of 2, not 2 (1, reactivatePendingTasks_JEDI).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

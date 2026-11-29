@@ -29541,6 +29541,66 @@ def test_p87_the_call_a_run_came_in_by_is_noted_at_a_lone_row_as_at_one_of_sever
     assert how == ["service"], how
 
 
+def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
+    """P166 (u41 Q9 (4), the JEDI side of P161): at a fork over the movers, a branch of a mover whose arms writing
+    another value left no history row in the stay (S1's 'history' reason, P1) ends on that where it stops, its stop
+    said; another mover's stop stands, and a fork with no mover records is as before.  A late fork's first branch (the
+    mover that moved it, not a Passes) is not closed so."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        held = T.Said("history-shows-no-write", {"arms": [810, 903], "calls": ["t.py:1570"], "landed": "", "since": "s",
+                                                 "end": "as_of", "moved": "m", "given": "", "changed": "", "kept": ""})
+        movers = [{"owner": "p/jg.py::runImpl", "verdict": "ran", "reasons": [{"code": "history", "record": held}]},
+                  {"owner": "p/cf.py::runImpl", "verdict": "ran", "reasons": [{"code": "ran", "record": None}]}]
+
+        def fresh():
+            r = object.__new__(RR.Rerun)
+            r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
+            r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
+
+            def stop(q):
+                raise RR.Stop(T.Said("window-not-asked"), "K55")
+            r.steps = {RR.Passes: stop, RR.Callers: stop}
+            return r
+
+        def passes(owner):
+            return RR.Passes(owner=owner, logs=["a.log"], arms=[], key="7", asking=N(window=("a", "b")))
+
+        def fork(branches, with_movers):
+            r = fresh()
+            q = RR.Fork(branches, [str(i) for i in range(len(branches))], movers=movers if with_movers else [])
+            try:
+                r.fork(q)
+                out = ["end"]
+            except RR.Stop as e:
+                out = ["stop", e.code]
+            return out + [[b["kind"] for b in r.branches], [w.kind for _, w in r.ends],
+                          [T.text(w) for _, w in r.ends]]
+
+        got = {"held": fork([passes("p/jg.py::runImpl"), passes("p/cf.py::runImpl")], True),
+               "alone": fork([passes("p/jg.py::runImpl")], True),
+               "none": fork([passes("p/jg.py::runImpl"), passes("p/cf.py::runImpl")], False),
+               "late": fork([RR.Callers("p/jg.py::runImpl", [], "JediTaskSpec.status", "1", ("a", "b"), "after", []),
+                             passes("p/cf.py::runImpl")], True),
+               "map": sorted(RR._history_held(movers)), "bad": RR._history_held([None, {"owner": "x", "reasons": [{}]}])}
+        print(json.dumps(got))
+    """))
+    got = json.loads(out)
+    text = ("runImpl's arm(s) 810, 903 writing another value wrote no row in the stay: each records the row's history "
+            "(t.py:1570), and the history holds no row from s to m (P1); what stopped its branch is not needed (not "
+            "asked) (P166)")
+    assert got["held"][:4] == ["stop", "K55", ["end", "stop"], ["mover-closed-by-history"]], got
+    assert got["held"][4] == [text], got
+    assert got["alone"] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
+    assert got["none"][:4] == ["stop", "K55", ["stop", "stop"], []], got
+    assert got["late"][:4] == ["stop", "K55", ["stop", "stop"], []], got
+    assert got["map"] == ["p/jg.py::runImpl"] and got["bad"] == {}, got
+
+
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
     """P152 (b) (walk w33 (d)): S3's exit reading (``_left_calls``) handed the marks' every line already at hand
     (*held*, by token) reads each call's exit from them and asks nothing: 'returning 1' after 'start nTasks=1' took the

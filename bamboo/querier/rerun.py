@@ -1343,6 +1343,13 @@ def birth_arm(owner: str, branch, subject: str) -> bool:
     return born(branch, birth_marks(owner, subject)) or made_then_born(owner, branch, subject)
 
 
+def _history_held(entries: list) -> dict:
+    """P166: S1's movers whose arms writing another value left no history row in the stay (their 'history' reason,
+    P1's reading), by owner, to their reading."""
+    return {str(e.get("owner")): r["record"] for e in entries if isinstance(e, dict)
+            for r in (e.get("reasons") or []) if r.get("code") == "history" and r.get("record") is not None}
+
+
 def births_at_birth(rows: list, states: list, births: set[int]) -> tuple[list, int]:
     """P155 (walk w34 d, u40 NR-J gshare 1): H2's rows each writer can write (``AT.row_writers``' ``(state, arms)``),
     with the arms *births* names (by id: P43's :func:`birth_arm`, an arm writing the column as the row is made -- a value
@@ -3513,10 +3520,13 @@ class Passes:
 
 @dataclass
 class Fork:
-    """Questions that each go on alone, from the same point: every mover that ran in the window (S1)."""
+    """Questions that each go on alone, from the same point: every mover that ran in the window (S1).  *movers* (P166):
+    for a fork over the movers, S1's (or L2's) mover records -- the list itself, whose reasons the branches add to as
+    they walk (a mover's 'history', P1's reading), not a copy a hop's records replace."""
 
     branches: list
     labels: list[T.Said | str]
+    movers: list = field(default_factory=list)
 
 
 @dataclass
@@ -6771,6 +6781,30 @@ class Rerun:
                 self.branches.append({"label": label, "kind": "stop", "step": self.hop,
                                       "record": T.Said("stop-line", {"stop": stop.said}), "code": stop.code})
                 stopped.append((n, stop, len(self.branches) - 1))
+        # P166 (u41 Q9 (4), the JEDI side of P161 / P162): a fork over the movers, a branch of one whose arms writing
+        # another value left no history row in the stay (P1, S1's 'history' reason): what its passes or callers did
+        # is not read, but none of them moved the row -- its stop is an end on that, its asks kept
+        held = _history_held(getattr(q, "movers", None) or [])
+        closed: list[tuple[int, Stop, int, Any]] = []
+        if held:
+            # each branch that is a mover's passes (a late fork's first, the mover that moved it, is another question)
+            for n, stop, i in list(stopped):
+                if not isinstance(q.branches[n - 1], Passes):
+                    continue
+                history = held.get(str(getattr(q.branches[n - 1], "owner", "")))
+                if history is not None:
+                    closed.append((n, stop, i, history))
+                    stopped.remove((n, stop, i))
+        for n, stop, i, history in closed:
+            facts = getattr(history, "facts", None) or {}
+            ended = T.Said("mover-closed-by-history", {
+                "n": n, "mover": str(getattr(q.branches[n - 1], "owner", "")).split("::")[-1],
+                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""),
+                "end": facts.get("end", ""), "moved": facts.get("moved", ""), "given": facts.get("given", ""),
+                "stop": stop.said})
+            self.say(f"==== {n}: {T.text(ended)}")
+            self.ends.append((self.hop, ended))
+            self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
         for n, stop, i in stopped:
             if read_move:
                 # the move's route is read in another caller's branch: one run has one caller's way in, and the stay
@@ -11426,9 +11460,10 @@ class Rerun:
         )
         if unsearched:
             self.say(f"movers that may have run where the search did not reach: {unsearched}")
-        if len(ran) == 1:
+        if len(ran) == 1 and ran[0].owner not in _history_held(entries):
             return ran[0]
-        return Fork(ran, [T.Said("mover-label", {"owner": p.owner}) for p in ran])
+        # one mover alone, P1 held for it (P166), is a fork of one: its stop is read as an end on that
+        return Fork(ran, [T.Said("mover-label", {"owner": p.owner}) for p in ran], movers=entries)
 
     def _graph(self):
         """The dump's ``reach_graph`` read once: ``(the reach module, its ReachGraph, its rows)``, or None where the dump
@@ -20774,7 +20809,8 @@ class Rerun:
         ran = list(self._late_ran)
         return Fork([own, *ran], [T.Said("mover-that-moved-it-label", {"owner": q.mover}),
                                   *(T.Said("mover-earlier-takes-label" if p.owner == q.mover else "mover-label",
-                                           {"owner": p.owner}) for p in ran)])
+                                           {"owner": p.owner}) for p in ran)],
+                    movers=(getattr(self, "result", None) or {}).get("movers") or [])
 
     def _why_moved_only_then(self, q: Missed, ordered: list):
         """L2's question of the mover that moved the value on: why only then -- its passes before (judgement 4), its
