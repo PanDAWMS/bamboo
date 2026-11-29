@@ -61,6 +61,7 @@ from bamboo.codemap.panda import (
     handlermarks,
     heldfrom,
     jobfiles,
+    keptsorts,
     messages,
     mustprints,
     objects,
@@ -1100,6 +1101,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The files each function adds to a job it makes, and their types and names there: which maker a job is.
         added = jobfiles.attach(fragment, self._modules, values)
         logger.info("PandaCodeMapPlugin: %d file(s) added to a job its function makes", added)
+        # How the containers a kept object is handed on in were filled from what their function was handed: the sorts.
+        sorted_hops = keptsorts.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d kept hop(s) through a sort of what a function was handed", sorted_hops)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
             "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "

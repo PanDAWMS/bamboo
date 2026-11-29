@@ -5412,6 +5412,50 @@ class KeptWrite(BaseModel):
     _taker: Optional[tuple] = PrivateAttr(default=None)
 
 
+class SortTest(BaseModel):
+    """One ``if`` on a :class:`KeptSort`'s way: the fill (or the call handing the container on) runs only where it
+    holds -- in its body -- or where it does not -- in its ``else``.  ``Setupper.update_jobs`` (pin s) fills
+    ``failed_jobs`` at 164 under ``if job.jobStatus in ["failed", "cancelled"]:`` (163, *holds*), ``waiting_jobs`` at
+    167 under 163 not holding and ``elif job.jobStatus == "waiting":`` (166) holding."""
+
+    at: str = Field(..., description="The ``if``'s ``file:line``.")
+    text: str = Field(default="", description="Its test as written.")
+    column: str = Field(
+        default="",
+        description=(
+            "Where the test compares an attribute of the element the way carries -- the target of the loop the fill or "
+            "the handed display takes it from -- with literals: the attribute (``jobStatus``); empty for any other "
+            "test (``job.notDiscardEvents() and ...``), which *text* alone says."
+        ),
+    )
+    op: str = Field(default="", description="With *column*: ``in``, ``not in``, ``==`` or ``!=``; else empty.")
+    values: list[str] = Field(
+        default_factory=list, description="With *column*: the literals compared with, as written (``'failed'``)."
+    )
+    holds: bool = Field(..., description="True where the way runs in the ``if``'s body, False in its ``else``.")
+
+
+class KeptSort(BaseModel):
+    """How the container a :class:`KeptHop`'s call hands on is filled from what its function was handed: one way of
+    fills, from the loop over the parameter the hop came in by, through each list filled from the one before, to the
+    container the call hands -- with each ``if`` on the way (:class:`SortTest`).  ``Setupper.update_jobs`` (pin s)
+    loops over ``job_list`` and fills four lists by ``job.jobStatus`` and ``job.dispatchDBlock`` (161-175): the call
+    at 224 hands ``failed_jobs``, filled at 164 under 163; the call at 218 hands ``activate_jobs`` -- rebound at 199
+    to ``new_activate_jobs``, filled at 197 from a loop over the ``activate_jobs`` filled at 170 under 163 and 166 not
+    holding and 169 holding, in the ``else`` of 185.  A job whose status is ``'failed'`` at the loop is handed at 224
+    only; the reader applies the value it knows."""
+
+    fills: list[str] = Field(
+        default_factory=list,
+        description="``file:line`` of each fill (``x.append(element)``), the one in the loop over the parameter first.",
+    )
+    into: str = Field(default="", description="The list the first fill fills, as spelled there (``failed_jobs``).")
+    tests: list[SortTest] = Field(
+        default_factory=list,
+        description="The ``if`` s around each fill and around the handing call, in that order, each once.",
+    )
+
+
 class KeptHop(BaseModel):
     """Where an object a function keeps in what it was handed (:data:`KEY_KEPT`) goes next: one caller, reached by the
     calls *via*, holding it after them -- read by the carry from the call, not by how the caller spells it.
@@ -5483,6 +5527,15 @@ class KeptHop(BaseModel):
             f"For a ``{HOP_HANDED}`` hop: the first call of *via* (``file:line``) that the constants the calls before "
             "it hand rule out in its function -- ``TaskBuffer.storeJobs``' per-job insert under ``if not "
             "bulk_job_insert:`` where ``JobGenerator`` hands ``bulk_job_insert=True``; empty where none is."
+        ),
+    )
+    sorts: list[KeptSort] = Field(
+        default_factory=list,
+        description=(
+            "Where a call of *via* hands the object into a function that hands it on in a container it filled from "
+            "what it was handed, how (:class:`KeptSort`, :mod:`bamboo.codemap.panda.keptsorts`): one entry for each "
+            "way of fills the container is traced back by; empty where no call of *via* does, or the container is not "
+            "traced (a fill other than an append of a loop's element, a value not made empty in the function)."
         ),
     )
     #: While the build reads it: ``(file, carry, calls)`` of a caller that hands the object on, where the hops down
