@@ -12711,3 +12711,191 @@ def test_the_item_steps_and_the_names_a_put_s_print_must_hold_are_read_as_spelle
     assert items('commandStatusMap[commandStr]["doing"] != "dummy"', "commandStatusMap") == [["[commandStr]", "['doing']"]]
     assert putprints._names("self.pid") == {"self.pid"}
     assert putprints._names("task_dataset_map[jedi_task_id] + data.items") == {"task_dataset_map", "jedi_task_id", "data.items"}
+
+
+#: KS: TaskBuffer.storeJobs' late bulk path (pin s 352-500, cut to the parts the put reads), the bulk insert's loop
+#: over what it was handed (job_complex_module 3683) and the call keeping unprocessedMap from what it returns
+#: (455 / 473).
+KS_STORE = r'''
+from pkg.proxy import DBProxy
+
+
+class Store(DBProxy):
+    def storeJobs(self, jobs, user, serNum, bulk_job_insert, fileIDPool=[], unprocessedMap=None):
+        params_for_bulk_insert = []
+        for idxJob, job in enumerate(jobs):
+            if not bulk_job_insert:
+                tmp_ret_i = self.insertNewJob(job, user, serNum, fileIDPool=fileIDPool, unprocessedMap=unprocessedMap)
+                if unprocessedMap is not None:
+                    tmp_ret_i, unprocessedMap = tmp_ret_i
+            else:
+                # keep parameters for late bulk execution
+                params_for_bulk_insert.append(
+                    [
+                        [job, user, serNum],
+                        {
+                            "fileIDPool": fileIDPool,
+                            "unprocessedMap": unprocessedMap,
+                        },
+                    ]
+                )
+            serNum += 1
+            try:
+                fileIDPool = fileIDPool[len(job.Files) :]
+            except Exception:
+                fileIDPool = []
+        if bulk_job_insert:
+            self.bulk_insert_new_jobs(params_for_bulk_insert)
+
+    def bulk_insert_new_jobs(self, arg_list):
+        for args, kwargs in arg_list:
+            if args[1] is None:
+                continue
+            job = args[0]  # KS_ARM
+            self.insertNewJob(job, args[1], args[2], **kwargs)
+
+    def insertNewJob(self, job, user, serNum, fileIDPool=None, unprocessedMap=None):
+        return True, unprocessedMap
+
+    def ordered(self, ids, rows):
+        pool = ids
+        for row in rows:
+            pool = pool[1:]
+        out = []
+        for idx, one in enumerate(pool):
+            out.append((one, row))
+        for first, second in out:
+            if first.jobStatus == "ready":
+                first.jobStatus = "running"  # KS_FIRST_ARM
+        self.take_ordered(out)
+
+    def take_ordered(self, pairs):
+        for one, row in pairs:
+            if row.jobStatus == "ready":
+                row.jobStatus = "running"  # KS_ORDER_ARM
+
+    def keyed(self, ids, rows):
+        pool = ids
+        for row in rows:
+            pool = pool[1:]
+        by_id = {}
+        for one in pool:
+            by_id[one] = []
+            by_id[one].append(row)
+        pairs = []
+        for key, values in by_id.items():
+            pairs.append((key, values))
+        self.take_keyed(pairs)
+
+    def take_keyed(self, pairs):
+        for key, values in pairs:
+            for row in values:
+                if row.jobStatus == "ready":
+                    row.jobStatus = "running"  # KS_KEYED_ARM
+'''
+
+
+def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_another_part_leaves_the_container(tmp_path):
+    """KS: storeJobs puts ``[[job, user, serNum], {"fileIDPool": fileIDPool, "unprocessedMap": unprocessedMap}]``
+    into ``params_for_bulk_insert`` (TaskBuffer 476); ``fileIDPool`` is bound again from itself each turn (500) and
+    ``unprocessedMap`` from what insertNewJob returns (473), so the value's reading stops at each -- in the kwargs, at
+    ``[1]['fileIDPool']`` and ``[1]['unprocessedMap']``.  The bulk insert reads ``args[1]``, the user, ``[*][0][1]``:
+    held_elements with those steps leaves the container out; one reaching a stop's place, or none given, keeps it."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        Anchor,
+        Branch,
+        JunctionNode,
+        KeyStop,
+        SourceModule,
+    )
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import PROXY, SPEC
+
+    files = {"pkg/spec.py": SPEC, "pkg/proxy.py": PROXY, "pkg/store.py": KS_STORE}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    junctions = [
+        JunctionNode(
+            name=f"m:ks:{function}",
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            subject="JobSpec.jobStatus",
+            owner=f"pkg/store.py::Store.{function}",
+            anchor=Anchor(package="pkg", file="pkg/store.py", line_start=_kw_at(KS_STORE, marker)),
+            branches=[Branch(outcome="'defined'", line=_kw_at(KS_STORE, marker))],
+        )
+        for function, marker in (
+            ("bulk_insert_new_jobs", "# KS_ARM"),
+            ("take_ordered", "# KS_ORDER_ARM"),
+            ("ordered", "# KS_FIRST_ARM"),
+            ("take_keyed", "# KS_KEYED_ARM"),
+        )
+    ]
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        guards, parameters, *_rest = heldfrom.guard_froms(junctions, [], {m.rel_path: m.tree for m in modules}, calls, record)
+    (arg_list,) = [one for one in parameters if one.owner.endswith("bulk_insert_new_jobs") and one.parameter == "arg_list"]
+    (container,) = [one for one in arg_list.sources if one.made_empty]
+    (put,) = [one for one in container.changes if one.at == f"pkg/store.py:{_kw_at(KS_STORE, 'params_for_bulk_insert.append(')}"]
+    assert sorted((stop.kind, stop.paths) for stop in put.value_stops) == [
+        ("cycle", ["[1]['fileIDPool']"]),
+        ("cycle", ["[1]['unprocessedMap']"]),
+    ]
+    assert heldfrom.held_elements(container, "[*]", ["[0]", "[1]"])[1] is False
+    assert heldfrom.held_elements(container, "[*]", ["[1]", "['fileIDPool']"])[1] is True
+    assert heldfrom.held_elements(container, "[*]", ["[1]", "[*]"])[1] is True
+    assert heldfrom.held_elements(container, "[*]", ["[0]", "[0]", ".PandaID"])[1] is False
+    assert heldfrom.held_elements(container, "[*]", ["[1]", ".keys"])[1] is True
+    assert heldfrom.held_elements(container, "[*]")[1] is True
+    # A stop on the value whole -- no place in it -- is on any read of it.
+    assert heldfrom._stop_reached(KeyStop(kind="cycle", name="fileIDPool"), ["[0]", "[1]"]) is True
+    # A place is where the stop sits in the value read: enumerate(pool)'s stop at [*][1], read by the loop's [*] and
+    # its target's [1], is the element whole, put at [0] of the pair -- as 3536 puts jedi_task_id_list's element.
+    (pairs,) = [one for one in parameters if one.owner.endswith("take_ordered") and one.parameter == "pairs"]
+    (out,) = [one for one in pairs.sources if one.made_empty]
+    (put,) = [one for one in out.changes if one.at == f"pkg/store.py:{_kw_at(KS_STORE, 'out.append(')}"]
+    assert [(stop.kind, stop.name, stop.paths) for stop in put.value_stops] == [("cycle", "pool[1:]", ["[0]"])]
+    assert heldfrom.held_elements(out, "[*]", ["[1]", ".jobStatus"])[1] is False
+    # Read back in the function, out's [*] then [0] take the pair's first whole: the stop stands for it whole.
+    (first,) = [one for one in guards if one.owner.endswith("ordered") and one.name == "first"]
+    assert [(stop.kind, stop.name, stop.paths) for stop in first.stops] == [("cycle", "pool[1:]", [])]
+    # The keys by_id.items() gives sit at [*][0], the values at [*][1]: the key's stop is the pair's [0], and the
+    # value slot holds none of it.
+    (keyed,) = [one for one in parameters if one.owner.endswith("take_keyed") and one.parameter == "pairs"]
+    (pairs_made,) = [one for one in keyed.sources if one.made_empty]
+    (pair,) = [one for one in pairs_made.changes if one.at == f"pkg/store.py:{_kw_at(KS_STORE, 'pairs.append(')}"]
+    assert [(stop.kind, stop.name, stop.paths) for stop in pair.value_stops] == [("cycle", "pool[1:]", ["[0]"])]
+    placed = heldfrom._Way(kind=heldfrom._STOP, stop="cycle", name="x", stop_paths=("[*][1]['k']",))
+
+    def stepped(stop, *steps):
+        ways = [stop]
+        for step in steps:
+            ways = [one for way in ways for one in heldfrom._stop_stepped(way, step)]
+        return [one.stop_paths for one in ways]
+
+    assert stepped(placed, "[0]") == [("[1]['k']",)]
+    assert stepped(placed, "[3]", "[1]") == [("['k']",)]
+    # A place [*] is at any index, and an index place is under [*]: at [*] the stop stays in [1], at [1][x] it
+    # stays in [1] with [x] left, at [*][0] it leaves [*][1]; taken whole or by an attribute it stands for the part.
+    assert stepped(placed._replace(stop_paths=("[*]",)), "[1]") == [()]
+    assert stepped(placed._replace(stop_paths=("[1]['x']",)), "[*]") == [("['x']",)]
+    assert stepped(placed._replace(stop_paths=("[*][0]",)), "[*]", "[1]") == []
+    assert stepped(placed, "[0]", "[0]") == []
+    assert stepped(placed, ".status") == [()]
+    assert stepped(placed._replace(stop_paths=()), "[0]") == [()]
+    # Steps taken one after another cut a stop's place, and so do a put's value's steps past the element.
+    assert heldfrom._then(placed, ("[0]", "[1]"))[0].stop_paths == ("['k']",)
+    held = heldfrom._Way(kind="unknown", name="[]", made_empty="collection", steps=("[*]", "[1]"))
+    put_stop = placed._replace(stop_paths=("[1]['k']",))
+    appended = heldfrom._Change(at="pkg/store.py:1", kind="method", key="*", what="append", via=(), value=(put_stop,))
+    assert [one.stop_paths for one in heldfrom._joined(held._replace(changes=(appended,)))] == [("['k']",)]

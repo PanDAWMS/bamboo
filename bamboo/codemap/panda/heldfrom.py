@@ -48,9 +48,10 @@ from __future__ import annotations
 
 import ast
 import collections
+import itertools
 import re
 import weakref
-from typing import Any, Callable, Iterable, NamedTuple, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional, Sequence
 
 from bamboo.codemap import callfacts, evaluate, pathcond, values
 from bamboo.codemap.astwalk import walk
@@ -245,6 +246,9 @@ class _Way(NamedTuple):
     caught: bool = False
     #: :attr:`HeldSource._read_through`: each object field the way was read through to this end.
     read_through: tuple = ()
+    #: For a stop: where in the value read it sits (:attr:`KeyStop.paths`), given by :func:`_at` as a source's paths
+    #: are; kept apart from *paths*, which every other reading takes for a source's.
+    stop_paths: tuple[str, ...] = ()
 
 
 class _Printed(NamedTuple):
@@ -852,12 +856,17 @@ def _element_of_operation(way: _Way) -> Optional[_Way]:
 
 
 def _then(way: _Way, steps: tuple[str, ...], fall_back: bool = True) -> list[_Way]:
-    """*way* with *steps* taken one after another as :func:`_step` takes each, a stop as it is; where none is left,
-    the part no way reaches (:func:`_unread_part`) -- or nothing, without *fall_back*: a caller reading one value's
-    ways falls back once, where the steps leave none of them, as :func:`_taken` does (:func:`_onto_each`)."""
+    """*way* with *steps* taken one after another as :func:`_step` takes each, a stop as :func:`_stop_stepped` does;
+    where none is left, the part no way reaches (:func:`_unread_part`) -- or nothing, without *fall_back*: a caller
+    reading one value's ways falls back once, where the steps leave none of them, as :func:`_taken` does
+    (:func:`_onto_each`)."""
     ways = [way]
     for step in steps:
-        ways = [taken for one in ways for taken in ([one] if one.kind == _STOP else _step(one, step))]
+        ways = [
+            taken
+            for one in ways
+            for taken in (_stop_stepped(one, step) if one.kind == _STOP else _step(one, step))
+        ]
     return ways if ways or not fall_back else [_unread_part(way, "".join(steps))]
 
 
@@ -869,7 +878,8 @@ def _taken(
     keys: bool = False,
     select: Optional[tuple[str, str]] = None,
 ) -> list[_Way]:
-    """*ways* with *step* taken (:func:`_step`) and joined (:func:`_joined`), a stop as it is.  An element step also
+    """*ways* with *step* taken (:func:`_step`) and joined (:func:`_joined`), a stop as :func:`_stop_stepped` takes
+    it.  An element step also
     takes what the value's puts put that it may take (:attr:`_Way.puts`), each put once however many of the ways
     carry it: ``data = {"job_ids": ids}`` then ``data["code"] = code`` -- ``data["code"]`` is ``code``,
     ``data["job_ids"]`` is ``ids``.  Where the step leaves none of them -- every source sits only at other parts, no
@@ -884,7 +894,9 @@ def _taken(
             for change in one.puts:
                 if _puts_at(change, step):
                     put.setdefault(id(change), (change, one))
-        for stepped in [one] if one.kind == _STOP else _step(one, step, element, unread, keys, select):
+        for stepped in (
+            _stop_stepped(one, step) if one.kind == _STOP else _step(one, step, element, unread, keys, select)
+        ):
             if stepped is unread and unread in found:
                 continue
             # The step is the way's first only where the end had none: there a put's value is the step's part.
@@ -1037,12 +1049,37 @@ def _onto_each(
     return found
 
 
+def _stop_stepped(stop: _Way, step: str) -> list[_Way]:
+    """*stop* read on by *step*, as :func:`_step` cuts a source's paths: its places (:attr:`_Way.stop_paths`) at or
+    under the part the step takes, each with the step taken off, ``[*]`` on either side agreeing with any element
+    step -- ``enumerate(ids)``' stop at ``[*][1]``, a loop's ``[*]`` and its target's ``[1]`` taken, stands for the
+    element whole.  Nothing where every place is elsewhere: the stop is not in the part (``for k, v in m.items()``
+    leaves the keys' stops, at ``[*][0]``, out of ``v``).  A stop with no place, one the step takes whole and one
+    read on by an attribute step stand for the part whole."""
+    if not stop.stop_paths:
+        return [stop]
+    if not step.startswith("["):
+        return [stop._replace(stop_paths=())]
+    under: list[str] = []
+    for path in stop.stop_paths:
+        parts = _PATH_STEP.findall(path)
+        if not parts:
+            return [stop._replace(stop_paths=())]
+        if parts[0] == step or "[*]" in (parts[0], step):
+            if len(parts) == 1:
+                return [stop._replace(stop_paths=())]
+            under.append("".join(parts[1:]))
+    return [stop._replace(stop_paths=tuple(dict.fromkeys(under)))] if under else []
+
+
 def _at(spot: str, ways: list[_Way]) -> list[_Way]:
     """*ways*, of a value a container holds at *spot* (``[0]``, ``['k']``, ``[*]``), as the container's: each source
     at *spot*, below it where it sits at parts of the value -- placed by the reader, so a step taking *spot* takes
-    the source itself (:func:`_step`); a stop as it is."""
+    the source itself (:func:`_step`); a stop at *spot* as its place (:attr:`_Way.stop_paths`)."""
     return [
-        one if one.kind == _STOP else one._replace(paths=tuple(spot + path for path in one.paths) or (spot,))
+        one._replace(stop_paths=tuple(spot + path for path in one.stop_paths) or (spot,))
+        if one.kind == _STOP
+        else one._replace(paths=tuple(spot + path for path in one.paths) or (spot,))
         for one in ways
     ]
 
@@ -1112,7 +1149,7 @@ def _joined(way: _Way, keys: bool = False, select: Optional[tuple[str, str]] = N
     found = [
         stepped
         for value in values
-        for stepped in ([value] if value.kind == _STOP else _then(value, rest, fall_back=False))
+        for stepped in _then(value, rest, fall_back=False)
     ]
     if values and not found and not (
         any(_puts_unread(one) for one in way.changes) or (way.made_empty == callfacts.MAPPING and step == "[*]")
@@ -1259,12 +1296,18 @@ def _constants_only(ways: tuple["_Way", ...]) -> bool:
     )
 
 
-def held_elements(source: HeldSource, step: str) -> tuple[list[HeldSource], bool]:
+def held_elements(source: HeldSource, step: str, rest: Optional[Sequence[str]] = None) -> tuple[list[HeldSource], bool]:
     """:func:`_joined` on a record's way, for a step taken past its end (a FieldFrom's or ParameterFrom's way, read on
     with the steps still to take): where *source* ends at a container made empty and is the container whole, the
     ways of the values its changes put that the element step *step* may take -- each with the calls to its put and
     *source*'s route after its own, carrying what may change an element in the container -- and whether *source*
-    stays a way too (a put not read, a mapping's ``[*]``).  ``([], True)`` for any other source."""
+    stays a way too (a put not read, a mapping's ``[*]``).  ``([], True)`` for any other source.
+
+    *rest*, the read's steps after *step*: a put's stop then keeps *source* only where its place
+    (:attr:`KeyStop.paths`) is one those steps may reach -- TaskBuffer 476's stops at ``[1]['fileIDPool']`` and
+    ``[1]['unprocessedMap']`` are not on a read of ``[0][1]``; the element steps before the first attribute step
+    are compared, ``[*]`` agreeing with any, a place deeper than they go reached; a stop with no place stands for
+    the whole value.  Without *rest* every stop keeps it."""
     if not source.made_empty or source.steps or source.through or not step.startswith("["):
         return [], True
     puts = [one for one in source.changes if _puts_at(one, step)]
@@ -1285,10 +1328,29 @@ def held_elements(source: HeldSource, step: str) -> tuple[list[HeldSource], bool
     stays = (
         not puts
         or any(_puts_unread(one) for one in source.changes)
-        or any(one.value_stops for one in puts)
+        or any(_stop_reached(stop, rest) for one in puts for stop in one.value_stops)
         or (source.made_empty == callfacts.MAPPING and step == "[*]")
     )
     return values, stays
+
+
+def _stop_reached(stop: KeyStop, rest: Optional[Sequence[str]]) -> bool:
+    """Whether a read with the steps *rest* after the element step may reach the place of *stop* in the value: any
+    without *rest* or without a place; else where one of its paths and *rest* agree as far as both go -- ``[*]`` on
+    either side agreeing with any element step."""
+    if rest is None or not stop.paths:
+        return True
+    # The element steps the read takes before any attribute step: a field of a part is read off that part.
+    lead = list(itertools.takewhile(lambda one: one.startswith("["), rest))
+    for path in stop.paths:
+        parts = _PATH_STEP.findall(path)
+        if all(a == b or "[*]" in (a, b) for a, b in zip(parts, lead, strict=False)):
+            return True
+    return False
+
+
+#: One step of a path spelled as :attr:`KeySource.paths`: an element ``[...]``.
+_PATH_STEP = re.compile(r"\[[^\]]*\]")
 
 
 def _empty_literal(expr: ast.expr) -> str:
@@ -5268,8 +5330,8 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
         if one.kind == _STOP:
             at = [*route, one.at] if one.at else route
             stops.setdefault(
-                (one.stop, one.name, one.what, tuple(at)),
-                KeyStop(kind=one.stop, name=one.name, what=one.what, at=at),
+                (one.stop, one.name, one.what, tuple(at), one.stop_paths),
+                KeyStop(kind=one.stop, name=one.name, what=one.what, at=at, paths=list(one.stop_paths)),
             )
             continue
         # A ``-``'s right side is the record's way as its left side is: one source where both reach it; so are the

@@ -9470,6 +9470,16 @@ class KeyStop(BaseModel):
             "value is no row's, so no column is said; a reader comparing it with rows' values reads it here."
         ),
     )
+    paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where in the value read the stop sits, spelled as :attr:`KeySource.paths`, where the value is a display "
+            "read by its parts: TaskBuffer 476's ``params_for_bulk_insert.append([[job, user, ...], {...}])`` (pin "
+            "s) stops at ``[1]['fileIDPool']`` and ``[1]['unprocessedMap']``, so a read of ``[*][0][1]`` (the user) "
+            "reaches neither (:func:`bamboo.codemap.panda.heldfrom.held_elements` with the read's steps).  Empty for "
+            "a stop on the value whole."
+        ),
+    )
 
     def said(self) -> str:
         return KEY_STOPS[self.kind].format(name=self.name, what=self.what, at=", ".join(self.at))
