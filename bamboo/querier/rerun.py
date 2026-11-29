@@ -9261,7 +9261,7 @@ class Rerun:
                 pinned[id(a)] = (ran, around)
         # P40 (b): one keying the row by a column a must print lists among others (the map's MI) is asked by that list
         for a in list(unplaced):
-            listed = self._element_listed(a, subject)
+            listed = self._element_listed(a, subject, value)
             if listed is None:
                 continue
             out, said = listed
@@ -9681,8 +9681,11 @@ class Rerun:
     #: P40 (b): a must print's hole printing a list whose elements fill the statement's ``IN`` list (the map's MI,
     #: ``models.MUST_PART_ELEMENT``; not imported, which a dump before MI lacks)
     MUST_ELEMENT = "element"
+    #: P142's later half: a must print's hole holding the value the arm writes to its column (the map's SV,
+    #: ``MustName.value``; read by getattr, which a dump before SV lacks)
+    MUST_VALUE_WRITTEN = "written"
 
-    def _element_listed(self, a: AT.Arm, subject: str) -> tuple[bool | None, T.Said] | None:
+    def _element_listed(self, a: AT.Arm, subject: str, written: Any = None) -> tuple[bool | None, T.Said] | None:
         """P40 (b) (the investigator's u4 NR-J-gshare 1; walk w18 Part 2 (A); the map's BJ-6 (a) / (b) and MI): an H2
         writer on no history row of the object, whose runs no mark of the object's key names, may print, on every way
         to its write, a list whose elements fill the ``IN`` list its statement keys the row by -- reassignShare's 441
@@ -9701,14 +9704,24 @@ class Rerun:
         lines listing a part of it ('skip locked tasks', 'set tasks ... to gshare=').  Asked whole, the first answer (the
         line on every machine over the life) kept 13 asks of reassignShare's runs' records on NR-J gshare's task hop
         and 11 on the job's own life.  A record holds its file's day, so a line outside the life is passed over (to the
-        second): the task's hop ends at the job's birth, and its 11-15 00:24:25 line is the job's life's."""
+        second): the task's hop ends at the job's birth, and its 11-15 00:24:25 line is the job's life's.
+
+        P142's later half (the investigator's u38 W27; the map's SV, ``MustName.value``): where the same print holds the
+        value the arm writes to *subject* (a hole the map names ``value`` 'written', with no *why*: it holds at the
+        print what the statement reads), a line listing the row's whose hole holds another value than *written*, the
+        value asked of, is a run that did not write it: reassignShare's 441 ``... to gshare={gshare}`` printing
+        'Express Analysis' on the job's life.  Where every line listing the row's is so, the arm did not write the
+        value then (``(True, said)``, its logs searched whole)."""
         cls = subject.partition(".")[0]
-        names = [n for n in getattr(getattr(a, "branch", None), "must_names", None) or []
-                 if n.row == MUST_ROW_WRITTEN and getattr(n, "part", "") == self.MUST_ELEMENT
+        must = list(getattr(getattr(a, "branch", None), "must_names", None) or [])
+        names = [n for n in must if n.row == MUST_ROW_WRITTEN and getattr(n, "part", "") == self.MUST_ELEMENT
                  and str(n.column).partition(".")[0] == cls]
         if not names:
             return None
         n = names[0]
+        shown = [m.expression for m in must if getattr(m, "value", "") == self.MUST_VALUE_WRITTEN
+                 and str(m.column) == subject and m.line == n.line and not getattr(m, "why", "")] \
+            if written is not None and str(written) != "" else []
         value = self._row_values(subject).get(str(n.column))
         if not value:
             return None
@@ -9739,6 +9752,8 @@ class Rerun:
             return None, T.Said("element-listed-asked", {**facts, "n": len(unanswered)})
         token = re.compile(rf"(?<![0-9]){re.escape(value)}(?![0-9])")
         listing: list = []
+        # P142's later half: the lines listing the row's whose hole of the written value holds another one
+        other: list[tuple[str, str]] = []
         lo, hi = str(life.window[0])[:19], str(life.window[1])[:19]
         for log in logs.values():
             for run in runs_for(log, value):
@@ -9751,13 +9766,24 @@ class Rerun:
                         continue
                     got = rows[n.line].capture(run.records[i]) if n.line in rows else {}
                     if token.search(str(got.get(n.expression, ""))):
-                        listing.append(str(run.records[i].stamp))
+                        # the hole's text, its quotes stripped (``which_ran.hole_values``'): an f-string prints a
+                        # str bare, so the text is the value
+                        known = [t for e in shown if (t := str(got.get(e) or "").strip().strip("'\""))]
+                        if known and all(t != str(written) for t in known):
+                            other.append((str(run.records[i].stamp), known[0]))
+                        else:
+                            listing.append(str(run.records[i].stamp))
         if listing:
             listing.sort()
             return False, T.Said("element-listed-runs", {**facts, "n": len(listing), "first": listing[0][:23],
                                                          "last": listing[-1][:23]})
         if any(log.holes for log in logs.values()):
             return None, T.Said("element-listed-not-whole", facts)
+        if other:
+            other.sort()
+            return True, T.Said("element-listed-other-value", {
+                **facts, "n": len(other), "first": other[0][0][:23], "last": other[-1][0][:23],
+                "hole": shown[0], "printed": sorted({p for _, p in other}), "written": str(written)})
         return True, T.Said("element-listed-none", facts)
 
     def _wrote_at(self, subject: str, attr: str, value: str, key: str, readings: list, state: dict | None,

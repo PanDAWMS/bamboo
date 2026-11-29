@@ -29435,6 +29435,87 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
     assert "53651234" not in json.dumps(got), got
 
 
+def test_p142_later_a_listed_line_printing_another_written_value_did_not_write_it(tmp_path):
+    """P142's later half (the investigator's u38 W27; the map's SV, ``MustName.value``): reassignShare's 441 prints,
+    beside the jediTaskIDs it keys the rows by (part element), the share its UPDATE sets (``gshare``, value
+    'written', no why).  A line listing the row's whose ``gshare`` hole holds another value than the one asked of is
+    a run that did not write it; every such line, searched whole: put out.  One printing the value: listed as
+    before.  No value asked of, a name with a why, one on another line, or an empty hole: read as before.  Not
+    searched whole: not put out."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        OWN = "p/em.py::EntityModule.reassignShare"
+        element = N(row=RR.MUST_ROW_WRITTEN, part="element", column="JobSpec.jediTaskID", line=441,
+                    expression="jedi_task_ids")
+        shown = lambda line=441, why="": N(row="", part="message", column="JobSpec.gshare", line=line,
+                                           expression="gshare", value="written", why=why)
+        arm = lambda *names: N(owner=OWN, line=477, branch=N(must_names=[element, *names]))
+        RR.R._prints_of = lambda owner, lines: N(statements=[N(
+            line=441, log_files=["panda-JediDBProxy.log"],
+            rows=[N(capture=r"Start\\ reassigning\\ (.*)\\ to\\ gshare=(.*)",
+                    holes=[N(expression="jedi_task_ids", group=1), N(expression="gshare", group=2)])])])
+        fn = N(rows=[N(line=441, capture=lambda rec, known=None: dict(rec.cap))])
+        RR.R.function = lambda rel, name, lines: fn
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        RR.runs_for = lambda log, key: log.runs
+        RR.of_mover = lambda run, owner: True
+        RR.owners_of = lambda ids: {}
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        r._row_values = lambda subject: {"JobSpec.jediTaskID": "53651234"}
+        r._made_at = lambda cls: "2026-11-14 13:49:42"
+        r._read_at = lambda subject: "2026-11-15 09:56:10"
+        r.files_of = lambda owner, today, lines: today
+        r.logs = N(names=lambda names: list(names))
+        r._keep_unanswered = lambda missed: None
+        said = lambda got: None if got is None else [got[0], T.text(got[1])]
+        rec = lambda stamp, share: N(stamp=stamp, cap={"jedi_task_ids": "[53651234]", "gshare": share})
+        run = lambda *recs: N(records=list(recs), hits={441: [(i, 0, 0) for i in range(len(recs))]})
+        holes = []
+        answer = lambda *shares: ({"panda-JediDBProxy.log": N(holes=list(holes), runs=[
+            run(rec(f"2026-11-14 2{n}:00:00,100", s)) for n, s in enumerate(shares)])}, [])
+        state = {"a": answer("Express Analysis", "'Express Analysis'")}
+        r._logs_at = lambda key, names, asking, owners, lines=False: state["a"]
+        got = {"other": said(r._element_listed(arm(shown()), "JobSpec.gshare", "User Analysis"))}
+        state["a"] = answer("Express Analysis", "User Analysis")
+        got["one same"] = said(r._element_listed(arm(shown()), "JobSpec.gshare", "User Analysis"))
+        state["a"] = answer("Express Analysis")
+        got["no value asked"] = said(r._element_listed(arm(shown()), "JobSpec.gshare"))
+        got["with a why"] = said(r._element_listed(arm(shown(why="unshown")), "JobSpec.gshare", "User Analysis"))
+        got["another line"] = said(r._element_listed(arm(shown(line=501)), "JobSpec.gshare", "User Analysis"))
+        state["a"] = answer("")
+        got["empty hole"] = said(r._element_listed(arm(shown()), "JobSpec.gshare", "User Analysis"))
+        holes.append("m1")
+        state["a"] = answer("Express Analysis")
+        got["not whole"] = said(r._element_listed(arm(shown()), "JobSpec.gshare", "User Analysis"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("its print at 441 lists, on every way to its write, the values of JobSpec.jediTaskID its statement keys "
+            "the row by (the map's must names, part element): ")
+    assert got["other"] == [True, head + "2 line(s) of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed the "
+                                         "row's, from 2026-11-14 20:00:00,100 to 2026-11-14 21:00:00,100, and each "
+                                         "printed in gshare, the value its write sets (the map's must names, value "
+                                         "written), another value than 'User Analysis' ('Express Analysis'), its logs "
+                                         "searched whole, so it did not write that value then (P142)"], got
+    assert got["one same"] == [False, head + "1 line(s) of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed "
+                                             "the row's, from 2026-11-14 21:00:00,100 to 2026-11-14 21:00:00,100; "
+                                             "which of them wrote the row is not read (P40b)"], got
+    for k in ("no value asked", "with a why", "another line", "empty hole"):
+        assert got[k] == [False, head + "1 line(s) of it from 2026-11-14 13:49:42 to 2026-11-15 09:56:10 listed the "
+                                        "row's, from 2026-11-14 20:00:00,100 to 2026-11-14 20:00:00,100; which of them "
+                                        "wrote the row is not read (P40b)"], (k, got)
+    assert got["not whole"] == [None, "its print at 441 lists the values of JobSpec.jediTaskID its statement keys the "
+                                      "row by (the map's must names, part element): no run of it from 2026-11-14 "
+                                      "13:49:42 to 2026-11-15 09:56:10 listed the row's, but its logs were not searched "
+                                      "whole (P40b)"], got
+    assert "53651234" not in json.dumps(got), got
+
+
 def test_p1_the_stay_s_begin_reads_landed_arms_and_objects_only_a_select_hands(tmp_path):
     """P1's rest (u4 NT-exhausted-late 5; walk w19; the map's BJ-7 and BJ-8).  (1) setScoutJobData_JEDI's 'exhausted'
     writes no row: its history pairs, in its callers, land it at prepareTasksToBeFinished_JEDI's 4075 and

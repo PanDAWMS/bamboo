@@ -529,6 +529,12 @@ TEMPLATES: dict[str, str] = {
                             "keys the row by (the map's must names, part element): {n} line(s) of it from {start} to "
                             "{end} listed the row's, from {first} to {last}; which of them wrote the row is not read "
                             "(P40b)"),
+    "element-listed-other-value": ("its print at {line} lists, on every way to its write, the values of {column} its "
+                                   "statement keys the row by (the map's must names, part element): {n} line(s) of it "
+                                   "from {start} to {end} listed the row's, from {first} to {last}, and each printed "
+                                   "in {hole}, the value its write sets (the map's must names, value written), another "
+                                   "value than {written!r} ({printed:rjoin=, }), its logs searched whole, so it did not "
+                                   "write that value then (P142)"),
     "element-listed-not-whole": ("its print at {line} lists the values of {column} its statement keys the row by (the "
                                  "map's must names, part element): no run of it from {start} to {end} listed the "
                                  "row's, but its logs were not searched whole (P40b)"),

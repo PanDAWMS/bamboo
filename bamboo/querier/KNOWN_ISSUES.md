@@ -1514,8 +1514,9 @@ object of the key's class was asked for nothing: HT-pending-late's getTypicalNum
 callee's runs mark the identity of the key's class (`key_marks`), or the print's own line has a hole of it (the map's
 prints of the callee, by line).  Where the class has no identity or the map holds no prints of the callee, it asks as
 before.  S1 and the late absence reading (`_late_absence`) pass the question's class.
-Measured (x79): qx79af (tree-QX79AF, against qx79p61, 72 runs, rc 0): 6 move, none in its last END / STOP line.
-HT-pending-late-53640847 loses the bare-key ask of panda-JediDBProxy.log over 22:27:53-22:58:02 (29 -> 28).
+Measured (x79): qx79af (tree-QX79AF, against qx79p61, 72 runs, rc 0): 5 out.txt move and HT-pending-late-53640847's
+asks, none in its last END / STOP line (counted again by the harness).  HT-pending-late-53640847 loses the bare-key ask
+of panda-JediDBProxy.log over 22:27:53-22:58:02 (asks.jsonl 28 -> 27; 29 -> 28 with its rows ask).
 MT-finishing-late, NT-finishing-late and NT-exhausted-late lose the window line said for getTypicalNumInput_JEDI's
 print at 1045 / 1046.  NT-scouting-late and NJ-merging-late say their window (once per hop, window and machine) for
 isValidMergeJob's print at 1991, whose runs are marked by PandaID, where getUserParameter's 3004 (holes
@@ -1561,6 +1562,19 @@ HT-scouting-late-53640847's 28 are asked of the one cut machine instead of every
 tree measured asked one machine each wherever machines were left, so NR-T-53640847-mergeRamCount's one ask became 9
 (9 of 10 machines left).  The committed rule keeps it one ask of every machine: run alone (tree-QX81B2, v81b),
 mergeRamCount's asks and out.txt are qx81's, and HT-pending-late's asks are qx81b's.  The other asks files are the same.
+*Changed (P142's later half, 2026-11-29, the investigator's u38 W27, NR-J gshare 1, the map's SV = a72bab5, delegated
+design):* P40 (b)'s element reading (`_element_listed`) said of a writer whose print lists the row's key among others
+only that some line listed it ("which of them wrote the row is not read").  Where the same print holds the value the
+arm writes to the asked column (a must name with `value` 'written' and no `why`), a listed line whose hole holds
+another value than the one asked of is a run that did not write it; where every listed line is so, its logs searched
+whole, the arm is put out ("element-listed-other-value").  reassignShare's 441 on NR-J gshare's job life printed
+'Express Analysis', not the job's 'User Analysis'.  The hole's text is compared with its quotes stripped
+(`which_ran.hole_values`' rule): an f-string prints a str bare.  A name on another line of the branch is not read.
+Measured (x86, the map's 7a3f8c9): qx86b (tree-QX86B2 = tree-x86 + this and P149, against qx86, 72 runs, rc 0): 4
+out.txt move, NR-J-7424203630-gshare's by this part (run alone on it, v86g, the same out.txt): reassignShare goes, and
+H2 holds doGenerate:1301, doGenerateBuild:1999 and doGeneratePrePro:2183 able to write each of the job's 8 statuslog
+rows, asking their logs.  Its last STOP moves from H2's K37 (1 of 5 not) to H2's 12 asks (asks 1 -> 13).  Open: the
+generator arms, whose statement keys no row (no KeyFrom), are read as able to write every row.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
