@@ -2473,16 +2473,35 @@ class _Reader:
         """Whether the fill *change* runs whenever *way*'s object is made: the two statements in one block of one
         function, the fill after, and nothing between them that may leave the block -- a ``return``, ``continue``,
         ``break`` or ``raise`` in them.  ``tmpFileSpec = JediFileSpec()`` then ``tmpFileSpec.pack(resF)``, side by
-        side; not a fill under a test of its own."""
+        side; not a fill under a test of its own.
+
+        Where the way went through a copy in the fill's function before the fill (:data:`THROUGH_COPY`, the last such),
+        the copy is the object made: a copy is a new object, the fills after it are its own.  doGenerateBuild (pin s)
+        makes lib_file_spec at 2069 and returns early at 2094 when its insert fails; ``runFileSpec =
+        copy.copy(lib_file_spec)`` at 2131, then ``runFileSpec.type = "input"`` at 2134 -- the store runs whenever
+        the copy is made."""
         file, _sep, number = change.at.rpartition(":")
         tree = self.trees.get(file)
-        # The making's line is its own file's: another file's line says nothing of the change's function.
-        if tree is None or not number.isdigit() or way.line is None or way.end_file != file:
+        if tree is None or not number.isdigit():
             return False
         func = _innermost_function(tree, int(number))
-        if func is None or _innermost_function(tree, way.line) is not func:
+        if func is None:
             return False
-        made, fill = _statement_holding(func, way.line), _statement_holding(func, int(number))
+        copies = [
+            int(at)
+            for one in way.through
+            if one.gives == THROUGH_COPY
+            for where, _sep, at in [one.at.rpartition(":")]
+            if where == file and at.isdigit() and int(at) < int(number) and _innermost_function(tree, int(at)) is func
+        ]
+        if copies:
+            making = max(copies)
+        # The making's line is its own file's: another file's line says nothing of the change's function.
+        elif way.line is None or way.end_file != file or _innermost_function(tree, way.line) is not func:
+            return False
+        else:
+            making = way.line
+        made, fill = _statement_holding(func, making), _statement_holding(func, int(number))
         parent = getattr(fill, "parent", None)
         if made is None or fill is None or getattr(made, "parent", None) is not parent:
             return False

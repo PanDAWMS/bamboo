@@ -7,7 +7,8 @@ from bamboo.codemap.panda.recognizers import progress, sqlwrite
 MAP_ID, VERSION = "m", "v"
 
 #: P58-files: pin s's three makers of JobGenerator cut to the statements on their files' ways -- doGenerateBuild's
-#: lib.tgz output (2056-2077) and its run copy (2131-2134), doGenerate's copy of it into each turn's job (1800-1801),
+#: lib.tgz output (2056-2077), the early return of its failed insert (2092-2094) and its run copy (2131-2134),
+#: doGenerate's copy of it into each turn's job (1800-1801),
 #: doGeneratePrePro's log file -- with JobSpec.addFile (JobSpec 418-423); and a job handed in, and one a callee makes.
 JF_MAKERS = """
 import copy
@@ -34,18 +35,21 @@ class JobSpec:
 
 
 class JobGenerator:
-    def doGenerateBuild(self, libDsName):
+    def doGenerateBuild(self, libDsName, tmpStat):
+        failedRet = None, None
         buildJobSpec = JobSpec()
         lib_file_spec = FileSpec()
         lib_file_spec.lfn = libDsName + ".lib.tgz"
         lib_file_spec.type = "output"
         buildJobSpec.addFile(lib_file_spec)
+        if not tmpStat:
+            return failedRet
         runFileSpec = copy.copy(lib_file_spec)
         runFileSpec.type = "input"
         return buildJobSpec, runFileSpec
 
     def doGenerate(self, chunks, libDsName):
-        _buildJob, buildFileSpec = self.doGenerateBuild(libDsName)
+        _buildJob, buildFileSpec = self.doGenerateBuild(libDsName, chunks)
         jobs = []
         for chunk in chunks:
             jobSpec = JobSpec()
