@@ -12493,7 +12493,9 @@ class Rerun:
                 if missed:
                     self._keep_unanswered(missed)
                     continue
-                mine = [r for r in got if lo_ - CLOCKS_APART <= W.when(r.stamp) <= hi_ + CLOCKS_APART
+                # strictly inside the span: the span already stands CLOCKS_APART off each naming call, so a line at
+                # its edge is the naming call's own cycle (P159 counted the next naming call's start so)
+                mine = [r for r in got if lo_ <= W.when(r.stamp) <= hi_
                         and (vs := mark_values(str(r.token), run.mark)) is not None
                         and all(i < len(vs) and vs[i] == v for i, _, v in held)]
                 reached: Counter = Counter()

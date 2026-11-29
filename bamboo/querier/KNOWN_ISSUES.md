@@ -2014,6 +2014,11 @@ qi95: NT-toabort-late's line quotes 700 'brokerage failed for 1 input datasets w
 generate jobs due to gshare ... > 95% of target and task in class B.'; NT-pending-late and NT-pending-stuck quote
 627 ('start to generate with VO=... queue=... resource_type=...') and 700 ('... no candidates.'); no END or STOP line
 and no ask moves.
+*Changed (P159 (c)'s edge, 2026-11-29, mine, delegated design):* P159 (c) counted the caller's lines within
+CLOCKS_APART outside each span, while the span already stands CLOCKS_APART off the calls that named the row: a
+line at its edge is the cycle of the next naming call, the slip P159 made with that call's own start.  It counts
+lines strictly inside the span now.  Measured: p159f (tree-QX95N = the map's x95 + this) on MT-ready-stuck and
+NT-ready-stuck against qi95: no line moves (their asks are not answered yet).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

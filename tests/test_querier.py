@@ -21201,7 +21201,8 @@ def test_p159_c_a_span_with_no_naming_call_is_read_by_the_caller_s_marks(tmp_pat
         named = [N(token="getTasks <vo=a t1>", found_by=[1], first="2026-01-01 08:25:48,403", last="2026-01-01 08:25:50,000"),
                  N(token="getTasks <vo=a t2>", found_by=[1], first="2026-01-01 12:31:27,177", last="2026-01-01 13:52:05,125")]
         state = {"got": [rec("2026-01-01 08:40:00,000", "h1", "throttled"), rec("2026-01-01 09:10:00,000", "h2", "got 5 input tasks"),
-                         rec("2026-01-01 09:20:00,000", "h3", "got 9 input tasks", queue="8")], "missed": []}
+                         rec("2026-01-01 09:20:00,000", "h3", "got 9 input tasks", queue="8"),
+                         rec("2026-01-01 12:31:27,000", "h4", "got 1 input tasks")], "missed": []}
         r = RR.Rerun.__new__(RR.Rerun)
         r.lines, r.hop, r.unanswered, r.args = [], "S2", [], N(key="7", subject="T.status")
         r._rows_file_value = lambda cls, attr: {"vo": "a", "workQueue_ID": "7", "prodSourceLabel": "m",
