@@ -946,6 +946,34 @@ def constant_on_way(fn: R.Function, printed: list[int], test_line: int,
     return bindings[b], b, min(line for _, line in pairs)
 
 
+def last_before_test(fn: R.Function, place: int, test_line: int, others: list[int]) -> bool | None:
+    """P149 (the investigator's u38 W30, NT-toabort-late 10; the map's PB, ``TurnPrints.leads``): whether the test at
+    *test_line* of *fn* reads what the binding at *place* left, in a turn the binding ran in -- the test cannot run
+    before it in the turn (``flow.runs_after``), and none of *others*, the bindings of another value, can run after
+    it and before the test (``flow.runs_between``) -- the turn the innermost loop holding both, it and every loop
+    around it gone round once -- as :func:`constant_on_way` reads it from the other side.  JobGenerator runImpl's 705
+    ``goForward = False`` and 761's
+    ``if goForward:``: 632's ``goForward = True`` runs only as the turn begins.  None where a line holds no
+    statement of *fn*."""
+    node = getattr(fn, "node", None)
+    if not isinstance(node, ast.AST):
+        return None
+    test, site = R.statement_at(node, test_line), R.statement_at(node, place)
+    sites = [s for o in others if (s := R.statement_at(node, o)) is not None]
+    if test is None or site is None or len(sites) != len(others):
+        return None
+    holding_test = {id(a) for a in pathcond.ancestors(test)}
+    # every loop holding both, each gone round once: a way out of the innermost one's turn leaves the turn (runImpl's
+    # 613 in 607 in 588 -- with 613 alone, 607's next turn reaches 705 again after 761)
+    once = [a for a in pathcond.ancestors(site) if isinstance(a, R.LOOPS) and id(a) in holding_test]
+    try:
+        if flow.runs_after(test, site, [], once=once):
+            return False
+        return not any(flow.runs_between(site, test, o, [], once=once) for o in sites)
+    except ValueError:
+        return None
+
+
 def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.stmt], env: E.Env,
                    several: dict[str, list[Any]] | None = None,
                    truths: dict[str, bool] | None = None) -> dict[str, str]:

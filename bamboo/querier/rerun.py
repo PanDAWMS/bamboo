@@ -189,6 +189,7 @@ from bamboo.querier.which_ran import (
     inside_call,
     judge,
     key_env,
+    last_before_test,
     of_mover,
     once_loops_of,
     passes_of,
@@ -19239,7 +19240,15 @@ class Rerun:
         ``skips`` there that the loop prints unless a turn leaves early), as many as a print every turn makes and the
         place's turn printed before it -- ContentsFeeder's True at 640 (pin d), its turns of 241 each printing 242 and
         690 when 641's break was not taken.  ``(value, why)``; None where two values keep a place not ruled out, the one
-        left has no place shown run, a source is no literal, or a way changes the object in place in the function."""
+        left has no place shown run, a source is no literal, or a way changes the object in place in the function.
+
+        P149 (the investigator's u38 W30, NT-toabort-late 10; the map's PB, ``TurnPrints.leads``): a place ran in the
+        pass's turn too where a print of its turn's ``leads`` -- one every way on from which passes the place before
+        the turn ends -- is in the pass: JobGenerator runImpl's 630 ``readyToSubmitJob = False``, led by 627 / 628 as
+        the turn begins.  And where values keep places not ruled out, a place so shown run whose binding the test reads
+        on (:func:`which_ran.last_before_test`: no place of another value can run after it and before the test, nor the
+        test before it) gives its value, the one value doing so: 705's ``goForward = False``, led by 700's
+        'brokerage failed for ...', read at 761, which 632's True runs before."""
         sources = list(getattr(g, "sources", None) or [])
         at_prints = getattr(g, "at_prints", None) or {}
         if len(sources) < 2 or not at_prints or any(s.kind != "constant" or not SR.holds_its_end(s) for s in sources):
@@ -19320,30 +19329,65 @@ class Rerun:
                     return None
             return f"under {conds}" if conds else "under no test"
 
+        def led(place: str) -> str | None:
+            # P149: a print of the place's turn's leads in the pass -- every way on from it passes the place
+            for t in at_prints.get(place, []):
+                if t.turn == level:
+                    lead = next((b for b in getattr(t, "leads", None) or [] if hits.get(b)), None)
+                    if lead is not None:
+                        return f"{lead} printed, which leads to it"
+            return None
+
         left, ruled = [], []
         for value, where in places.values():
-            off = []
+            off, kept = [], []
             for place in dict.fromkeys(where):
                 turns = [t for t in at_prints.get(place, []) if t.turn == level]
                 why = next((f"{b} not printed" for t in turns for b in t.before if absent(b)), None) or next(
                     (f"{k} printed" for t in turns for k in t.skips if hits.get(k)), None) or every_turn_ended(place)
                 if why is None:
-                    break
-                off.append(f"{place.rpartition(':')[2]} ({why})")
+                    kept.append(place)
+                else:
+                    off.append(f"{place.rpartition(':')[2]} ({why})")
+            if kept:
+                left.append((value, where, kept))
             else:
                 ruled.append((value, off))
-                continue
-            left.append((value, where))
-        if len(left) != 1 or not ruled or not _hashable(left[0][0]):
-            return None
-        value, where = left[0]
-        shown = next(((p, how) for p in dict.fromkeys(where) if (how := ran(p)) is not None), None)
-        if shown is None:
-            return None
         turn = f"turn of the loop at {level}" if level else "call"
         said = "; ".join(f"{v!r} at {', '.join(off)}" for v, off in ruled)
-        return value, (f"{TURN_HELD} in the pass's {turn}, and {value!r} at {shown[0].rpartition(':')[2]} ran, "
-                       f"{shown[1]} (the map's at_prints: {said}; at_conditions)")
+        if len(left) == 1 and ruled and _hashable(left[0][0]):
+            value, where, _ = left[0]
+            # at_conditions first at every place, as before P149; a lead only where none shows one
+            shown = next(((p, how, "at_conditions") for p in dict.fromkeys(where) if (how := ran(p)) is not None),
+                         None) or next(((p, how, "leads") for p in dict.fromkeys(where) if (how := led(p)) is not None),
+                                       None)
+            if shown is None:
+                return None
+            return value, (f"{TURN_HELD} in the pass's {turn}, and {value!r} at {shown[0].rpartition(':')[2]} ran, "
+                           f"{shown[1]} (the map's at_prints: {said}; {shown[2]})")
+        if len(left) < 2 or not all(_hashable(v) for v, _, _ in left):
+            return None
+        # P149: values left with a place each -- the one whose place, shown run, the test reads on
+        found: list[tuple[Any, str, str, list[str]]] = []
+        for value, _, kept in left:
+            others = [p for k, (_, w) in places.items() if k != repr(value) for p in dict.fromkeys(w)]
+            spots = [o.rpartition(":") for o in others]
+            if any(r != rel or not n.isdigit() for r, _, n in spots):
+                return None
+            for p in kept:
+                prel, _, pline = p.rpartition(":")
+                how = ran(p) or led(p)
+                if how is None or prel != rel or not pline.isdigit():
+                    continue
+                if last_before_test(fn, int(pline), int(g.test_line), [int(n) for _, _, n in spots]):
+                    found.append((value, p, how, [n for _, _, n in spots]))
+                    break
+        if len({repr(v) for v, *_ in found}) != 1:
+            return None
+        value, p, how, others_ = found[0]
+        return value, (f"{value!r} at {p.rpartition(':')[2]} ran in the pass's {turn}, {how}, and the test reads it "
+                       f"on: no place of another value ({', '.join(others_)}) runs between them (the map's at_prints, "
+                       f"leads)")
 
     def _constant_printed_way(self, fn: R.Function, run, g, rel: str, lo: int, hi: int) -> tuple[Any, int, int] | None:
         """Bundle F, F-2: where the map's GuardFrom *g* reads its name back to more than one literal, the one the pass
@@ -22327,17 +22371,56 @@ class Rerun:
                 p = begun[-1]
                 env = self.base_env(at=p.first[:19])
                 lo, hi = fn.node.lineno, fn.node.end_lineno or fn.node.lineno
-                settled: dict[str, str] = {}
+                # P149: read at each test holding one of the write's calls, a name's value moving in a turn (goForward
+                # True at 632, False from 705 on); a call on the side of a test its value does not take did not run
+                holding: dict[int, list[tuple[int, bool]]] = {}
+                for c in lines if isinstance(fn.node, ast.AST) else ():
+                    stmt = R.statement_at(fn.node, c)
+                    if stmt is None:
+                        continue
+                    inside = {id(stmt)} | {id(x) for x in pathcond.ancestors(stmt)}
+                    for a in pathcond.ancestors(stmt):
+                        if a is fn.node:
+                            break
+                        if isinstance(a, ast.If):
+                            holding.setdefault(a.lineno, []).append((c, any(id(s) in inside for s in a.body)))
+                # each name's value and why once, with the tests it holds at (761, 792, 822 read 705's alike)
+                settled: dict[tuple[str, str, str], list[int]] = {}
+                off: dict[int, int] = {}
                 for g in guard_froms(owner):
-                    if g.name in settled:
+                    t = int(g.test_line)
+                    if t not in holding:
                         continue
                     got = self._constant_by_turn_prints(fn, p, g, rel, lo, hi, {}, env)
-                    if got is not None:
-                        settled[g.name] = f"{g.name} = {got[0]!r} ({got[1]})"
-                out.append(T.Said("timeline-stood-pass", {
-                    **head, "first": p.first[:23], "last": p.last[:23],
-                    "settled": T.Said("timeline-stood-pass-settles", {"names": list(settled.values())}) if settled
-                    else T.Said("timeline-stood-pass-settles-none")}))
+                    if got is None:
+                        continue
+                    try:
+                        held = E.truth(ast.parse(str(g.test), mode="eval").body, {str(g.name): bool(got[0])}, env)
+                    except (SyntaxError, ValueError):
+                        continue
+                    if not isinstance(held, bool):
+                        continue
+                    at = settled.setdefault((str(g.name), repr(got[0]), str(got[1])), [])
+                    if t not in at:
+                        at.append(t)
+                    for c, in_body in holding[t]:
+                        if in_body is not held:
+                            off.setdefault(c, t)
+                kept = [c for c in lines if c not in off]
+                ruled = [f"{c} (under {off[c]})" for c in sorted(off)]
+                names = [f"{n} = {v} at {', '.join(str(t) for t in sorted(at))} ({why})"
+                         for (n, v, why), at in settled.items()]
+                # every call ruled out would gainsay the write the records show: the calls are not said then
+                if names and off and len(kept) == 1:
+                    settles = T.Said("timeline-stood-pass-call", {"names": names, "off": ruled, "call": kept[0]})
+                elif names and off and kept:
+                    settles = T.Said("timeline-stood-pass-calls", {"names": names, "off": ruled})
+                elif names:
+                    settles = T.Said("timeline-stood-pass-settles", {"names": names})
+                else:
+                    settles = T.Said("timeline-stood-pass-settles-none")
+                out.append(T.Said("timeline-stood-pass", {**head, "first": p.first[:23], "last": p.last[:23],
+                                                          "settled": settles}))
         return out
 
     def _prior_status(self, q: Missed) -> str | None:

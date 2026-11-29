@@ -1575,6 +1575,24 @@ out.txt move, NR-J-7424203630-gshare's by this part (run alone on it, v86g, the 
 H2 holds doGenerate:1301, doGenerateBuild:1999 and doGeneratePrePro:2183 able to write each of the job's 8 statuslog
 rows, asking their logs.  Its last STOP moves from H2's K37 (1 of 5 not) to H2's 12 asks (asks 1 -> 13).  Open: the
 generator arms, whose statement keys no row (no KeyFrom), are read as able to write every row.
+*Changed (P149, 2026-11-29, the investigator's u38 W30, NT-toabort-late 10, the map's PB = 7789a0a, delegated design):*
+P52's turn-prints reading (`_constant_by_turn_prints`) showed a place run only by its at_conditions, all true on the
+pass, so a place under a test read elsewhere (`[at 580]`) was never shown; and it read nothing where two values keep
+places not ruled out.  A place now runs too where a print of its turn's `leads` (every way on from it passes the place
+before the turn ends) is in the pass, at_conditions tried first at every place.  Where values keep places, the one
+whose shown place the test reads on gives its value (`which_ran.last_before_test`: no place of another value can run
+after it and before the test, nor the test before it, the turn's loop and each loop around it gone round once).  P81b's
+stood pass (`_stood_passes`) reads the guards at each test holding one of the write's calls, not once per name, and says
+the calls on the side a settled test does not take did not run; where one call is left, it is the write's.
+NT-toabort-late: goForward False at 761 / 792 / 822 (705, led by 700's 'brokerage failed ...'), readyToSubmitJob False
+at 829 (630 led by 627; 818 off, 801 not printed): the write is 920's lockTask.  Not read: why brokerage failed (the
+broker's own print, the gshare throttle).  constant_on_way (Bundle F) still goes round the innermost loop alone.
+Measured (x86): qx86b (with P142's later half, above): the other 3 moves are this part's.  NT-toabort-late's stood-pass
+line says the above, its last line the same.  NT-pending-late and NT-pending-stuck's JobGenerator branch (S3) shows a
+guard false against each arm (goForward against 810, readyToSubmitJob against 903 / 905 / 907, the same readings), so
+its STOP moves from "a guard the passes made false against every arm" to rule 21's "one guard against the nearest
+arm(s)": two guards, readyToSubmitJob False because 818 did not run, which is not read as goForward's doing.  No hand
+step of the investigator's u39 table reads that branch.  No ask moves but NR-J gshare's.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

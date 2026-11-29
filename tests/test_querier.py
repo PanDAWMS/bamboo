@@ -29248,7 +29248,8 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
     stood as far as its callers go; JobGenerator's runImpl (calling at 920) makes a mark each turn of 613 holding the
     task's key, so its turns are asked on the write's machine from SLACK before to SLACK after.  Unanswered: the ask is
     kept.  Answered: its last turn begun by the write is the pass, said with what its prints settle of its guard names
-    (P52's reading); none begun: said, with whether searched whole.  A caller with no turn mark: nothing said."""
+    (P52's reading) at each test holding one of the write's calls, and a call on the side its test does not take did not
+    run (P149); none begun: said, with whether searched whole.  A caller with no turn mark: nothing said."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -29262,16 +29263,24 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
         r.mode = "m"
         r.args = N(key="5")
         r._subject_writers = lambda subject: [N(owner="p/jtb.py::lockTask_JEDI", branches=[N(line=2755)],
-                                                called_from=["p/jg.py:920"])]
+                                                called_from=["p/jg.py:920", "p/jg.py:925"])]
         r._key_columns = lambda subject, key: {"JediTaskSpec.jediTaskID"}
         RR.R.def_holding = lambda rel, line: N()
         RR.R.owner_of = lambda rel, node: OWN
         turn = {"runs": [N(per_turn_of=613, key=[N(columns=["JediTaskSpec.jediTaskID"])])]}
         RR.R._prints_of = lambda owner, lines: N(runs=turn["runs"], statements=[N(log_files=["panda-JobGenerator.log"])])
-        RR.R.function = lambda rel, name, lines: N(node=N(lineno=580, end_lineno=960))
+        import ast
+        from bamboo.codemap import pathcond
+        src = "\\n" * 579 + "def runImpl(self):\\n    goForward = True\\n" + "\\n" * 337 + (
+            "    if goForward:\\n        self.lockTask_JEDI(5)\\n    pass\\n    pass\\n    pass\\n    pass\\n"
+            "    self.lockTask_JEDI(5)\\n")
+        tree = ast.parse(src)
+        pathcond.attach_parents(tree)
+        RR.R.function = lambda rel, name, lines: N(node=tree.body[0])
         RR.marks_holding = lambda owner, line, holds, value: ("<jediTaskID=" + value + " ",)
         RR.passes_of = lambda fn, run, mode: ([run], "")
-        RR.guard_froms = lambda owner: [N(name="goForward"), N(name="goForward")]
+        RR.guard_froms = lambda owner: [N(name="goForward", test_line=919, test="goForward"),
+                                        N(name="goForward", test_line=919, test="goForward")]
         r._constant_by_turn_prints = lambda fn, p, g, rel, lo, hi, known, env: (False, "632 not run")
         r.base_env = lambda file_row=None, at=None: N()
         r.files_of = lambda owner, today, lines: today
@@ -29300,14 +29309,16 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
-    head = "; the write at 00:36:12.670's pass of JobGeneratorThread.runImpl (calling at [920])"
+    head = "; the write at 00:36:12.670's pass of JobGeneratorThread.runImpl (calling at [920, 925])"
     assert got["asked"] == [head + ": its turns on the row asked on m1 from 2026-11-14 00:26:12 to 2026-11-14 00:46:12 "
                                    "(1 ask(s) kept for a records round) (P81)"], got
     assert got["asks"] == [["5", ["panda-JobGenerator.log"], ["2026-11-14 00:26:12", "2026-11-14 00:46:12"], "m1.example",
                             ["<jediTaskID=5 "]]], got
     assert got["kept"] == [1], got
     assert got["found"] == [head + ", its turn on the row on m1 from 2026-11-14 00:35:59,000 to 2026-11-14 00:36:13,000: "
-                                   "its prints settle goForward = False (632 not run) (P81)"], got
+                                   "its prints settle goForward = False at 919 (632 not run) (P81), so the calls at "
+                                   "920 (under 919) did not run in it, the test holding each taking the other side: "
+                                   "the write's call is 925's (P149)"], got
     assert got["none"] == [head + ": no turn of it on the row begun on m1 from 2026-11-14 00:26:12 to the write (not "
                                   "searched whole) (P81)"], got
     assert got["no turn mark"] == [], got
@@ -29659,6 +29670,71 @@ def test_p106_the_passes_counted_are_those_the_records_hold(tmp_path):
     got = json.loads(out.splitlines()[-1])
     assert got == [" (those its records hold, which end before 2026-11-14 03:38:21 on 2 of the 3 machines, the earliest at "
                    "2026-11-13 18:06:10)", ""], got
+
+
+def test_p149_a_place_led_to_by_a_print_ran_and_the_last_one_before_the_test_holds(tmp_path):
+    """P149 (the investigator's u38 W30, NT-toabort-late 10; the map's PB, ``TurnPrints.leads``): JobGenerator's
+    runImpl, in small.  A place ran in the pass's turn where a print of its turn's ``leads`` is in the pass, beside
+    at_conditions: ``readyToSubmitJob = False`` (4), led by the turn's first print, its True (13) ruled out by 12 not
+    printed.  Where both values keep a place, the one whose place shown run the test reads on -- no place of another
+    value can run after it and before the test, nor the test before it -- holds: ``goForward = False`` (8), led by
+    'broker failed' (7), read at 9; True's place (5) runs before 8 in a turn.  Its lead not printed: nothing read."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.codemap import pathcond
+
+        CF = "p/jg.py"
+        src = (
+            "def runImpl(self):\\n"
+            "    for item in items:\\n"
+            "        log.debug('start turn')\\n"
+            "        readyToSubmitJob = False\\n"
+            "        goForward = True\\n"
+            "        if cond1:\\n"
+            "            log.error('broker failed')\\n"
+            "            goForward = False\\n"
+            "        if goForward:\\n"
+            "            self.lock(1)\\n"
+            "        if goForward:\\n"
+            "            log.debug('setup')\\n"
+            "            readyToSubmitJob = True\\n"
+            "        if readyToSubmitJob:\\n"
+            "            self.lock(2)\\n"
+            "        self.lock(3)\\n")
+        tree = ast.parse(src)
+        pathcond.attach_parents(tree)
+        tp = lambda before, leads: N(turn=2, before=list(before), after=[], exits=[], skips=[], leads=list(leads))
+        go = N(name="goForward", test_line=9,
+               sources=[N(kind="constant", name="True", line=5, at=[f"{CF}:5"], changes=[]),
+                        N(kind="constant", name="False", line=8, at=[f"{CF}:8"], changes=[])],
+               at_prints={f"{CF}:5": [tp([3], [3])], f"{CF}:8": [tp([3], [7])]},
+               at_conditions={f"{CF}:5": ["items  [at 2]"], f"{CF}:8": ["cond1"]})
+        ready = N(name="readyToSubmitJob", test_line=14,
+                  sources=[N(kind="constant", name="False", line=4, at=[f"{CF}:4"], changes=[]),
+                           N(kind="constant", name="True", line=13, at=[f"{CF}:13"], changes=[])],
+                  at_prints={f"{CF}:4": [tp([3], [3])], f"{CF}:13": [tp([3, 12], [12])]},
+                  at_conditions={f"{CF}:4": ["items  [at 2]"], f"{CF}:13": ["goForward"]})
+        fn = N(rel=CF, node=tree.body[0], rows=[N(line=k, absence_counts=lambda mode: True) for k in (3, 7, 12)])
+        RR.R._function_prints = lambda owner: None
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "outside"
+        RR.per_turn_loop = lambda fn, run: 2
+        def read(g, printed):
+            RR.R.seen = lambda fn, run, mode: N(hits={k: [(0, 0, 0)] for k in printed})
+            return r._constant_by_turn_prints(fn, N(), g, CF, 1, 16, {}, RR.E.Env())
+        got = {"last": read(go, [3, 7]), "lead absent": read(go, [3]), "led": read(ready, [3, 7])}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["last"] == [False, "False at 8 ran in the pass's turn of the loop at 2, 7 printed, which leads to it, and "
+                                  "the test reads it on: no place of another value (5) runs between them (the map's "
+                                  "at_prints, leads)"], got
+    assert got["lead absent"] is None, got
+    assert got["led"] == [False, "no place setting another value ran in the pass's turn of the loop at 2, and False at 4 "
+                                 "ran, 3 printed, which leads to it (the map's at_prints: True at 13 (12 not printed); "
+                                 "leads)"], got
 
 
 def test_p52_b_a_place_in_an_inner_loop_ran_in_no_turn_where_each_turn_printed_its_end(tmp_path):

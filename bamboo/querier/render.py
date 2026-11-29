@@ -1256,6 +1256,10 @@ TEMPLATES: dict[str, str] = {
                             "from {first} to {last}: {settled}"),
     "timeline-stood-pass-settles": "its prints settle {names:join=; } (P81)",
     "timeline-stood-pass-settles-none": "its prints settle none of its guard names the map reads back to literals (P81)",
+    "timeline-stood-pass-call": ("its prints settle {names:join=; } (P81), so the calls at {off:join=, } did not run in "
+                                 "it, the test holding each taking the other side: the write's call is {call}'s (P149)"),
+    "timeline-stood-pass-calls": ("its prints settle {names:join=; } (P81), so the calls at {off:join=, } did not run "
+                                  "in it, the test holding each taking the other side (P149)"),
     "timeline-stood-pass-asked": ("; the write at {at}'s pass of {caller} (calling at {lines}): its turns on the row "
                                   "asked on {machine} from {start} to {end} ({n} ask(s) kept for a records round) (P81)"),
     "timeline-stood-pass-none": ("; the write at {at}'s pass of {caller} (calling at {lines}): no turn of it on the row "
