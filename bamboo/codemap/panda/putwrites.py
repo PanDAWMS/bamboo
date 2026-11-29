@@ -47,6 +47,7 @@ from bamboo.codemap.models import (
     MapFragment,
     PutTie,
     PutWrites,
+    WriteArm,
 )
 from bamboo.codemap.panda import flow, heldfrom, rowcounts
 
@@ -95,6 +96,7 @@ def attach(fragment: MapFragment, reader: "_Reader") -> int:
                 one.recorded_at = sorted(
                     {call for arm in arms.get((file, one.line), ()) for call in recorded.get((file, arm), ())}
                 )
+                one.arms = _arms(func, place, sorted(arms.get((file, one.line), ())))
             if earlier:
                 found.append(
                     PutWrites(
@@ -220,6 +222,26 @@ def _earlier(func: ast.AST, place: _Place, writes: list[DbWrite]) -> list[Earlie
                 ties=_ties(func, place, statement),
                 values=_values(place, texts),
                 read=read,
+            )
+        )
+    return found
+
+
+def _arms(func: ast.AST, place: _Place, lines: list[int]) -> list[WriteArm]:
+    """Whether a way from each arm line comes to *place* (:class:`WriteArm`): the flags' walk from the arm, the next
+    turn's start a stop for an arm in the turn, and the tests holding the place it shuts."""
+    found = []
+    start = place.loop.body[0]
+    for line in lines:
+        arm = _statement(func, line)
+        if arm is None:
+            continue
+        stops = [start] if arm is not start and _under(arm, *place.loop.body) else []
+        found.append(
+            WriteArm(
+                line=line,
+                reaches=pathcond.flag_reaches(func, arm, place.node, stops),
+                shut_at=[test.lineno for test in pathcond.flag_shut(func, arm, place.node, stops)],
             )
         )
     return found

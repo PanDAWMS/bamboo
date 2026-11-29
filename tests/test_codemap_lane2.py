@@ -11077,10 +11077,10 @@ def _kw_at(text, snippet, after=1):
     return next(number for number, line in enumerate(text.splitlines(), 1) if number >= after and snippet in line)
 
 
-def _kw_commands(tmp_path, monkeypatch, old="", new=""):
+def _kw_commands(tmp_path, monkeypatch, old="", new="", arms=("# KW_ARM",)):
     """getTasksToExecCommand_JEDI pasted whole from pin s (tests.test_codemap_runs.COMMANDS), *old* read as *new*, its
     arm at 4436 (``newTaskStatus = taskOldStatus``) a junction's, and the key from of 4487's ``UPDATE`` saying it
-    writes that arm, as the build's does."""
+    writes the arms on the lines holding *arms*, as the build's does."""
     from bamboo.codemap.models import KeyFrom
     from tests.test_codemap_runs import COMMANDS
 
@@ -11093,11 +11093,11 @@ def _kw_commands(tmp_path, monkeypatch, old="", new=""):
             statement=run,
             table="JEDI_Tasks",
             term="jediTaskID=:jediTaskID",
-            writes={"JediTaskSpec.status": [_kw_at(commands, "# KW_ARM")]},
+            writes={"JediTaskSpec.status": sorted(_kw_at(commands, one) for one in arms)},
         )
     ]
-    arms = [("commands", "Commands.getTasksToExecCommand_JEDI", "KW_ARM", "JediTaskSpec.status")]
-    return _kw_build(tmp_path, monkeypatch, froms, arms=arms, commands=commands), commands
+    junction = [("commands", "Commands.getTasksToExecCommand_JEDI", "KW_ARM", "JediTaskSpec.status")]
+    return _kw_build(tmp_path, monkeypatch, froms, arms=junction, commands=commands), commands
 
 
 def test_a_put_of_a_turn_s_key_says_the_writes_of_its_row_every_way_of_the_turn_passes_before(tmp_path, monkeypatch):
@@ -11108,9 +11108,10 @@ def test_a_put_of_a_turn_s_key_says_the_writes_of_its_row_every_way_of_the_turn_
     nRow != 1:`` sets ``toSkip = True``, which 4517's ``if not toSkip:`` holding the put is shut by; its ``comment``
     is the ``errorDialog`` 4487 writes; 4514 recorded the change.  The orphans' put at 4615 is under 4614's test of
     4612's count itself."""
-    from bamboo.codemap.models import EarlierWrite, PutTie, PutWrites
+    from bamboo.codemap.models import EarlierWrite, PutTie, PutWrites, WriteArm
 
     fragment, commands = _kw_commands(tmp_path, monkeypatch)
+    handed = _kw_at(commands, 'if commandStr not in ["pause", "resume"] and not sync_action_only:')
     loop = _kw_at(commands, "for jediTaskID, commandStr, comComment in resList:")
     run = _kw_at(commands, "self.cur.execute(sqlTU + comment, varMap)")
     count = _kw_at(commands, "if nRow != 1:", run)
@@ -11136,6 +11137,7 @@ def test_a_put_of_a_turn_s_key_says_the_writes_of_its_row_every_way_of_the_turn_
                     columns=columns,
                     recorded_at=[_kw_at(commands, "# BL_H5")],
                     ties=[PutTie(test=count, side="one", flag=f"toSkip=True@{count + 2}", holding=[holding])],
+                    arms=[WriteArm(line=_kw_at(commands, "# KW_ARM"), reaches=False, shut_at=[handed])],
                     values={"comment": [f"errorDialog <- comComment@{loop}"]},
                     read="flags",
                 ),
@@ -12149,3 +12151,237 @@ def test_what_a_loop_carries_comes_from_before_it_through_its_body(tmp_path):
     }
     assert targets[datasets].carried[0].before == [_kw_at(text, "i_ds_per_task = 0")]
     assert targets[loop].carried[0].before_prints == [_kw_at(text, 'f"max_num_jobs='), _kw_at(text, "set max_num_jobs=")]
+
+
+def test_an_earlier_write_s_arms_say_which_lie_on_a_way_to_the_put(tmp_path, monkeypatch):
+    """KW-2: 4487's UPDATE writes the status 4434 / 4436 / 4440 / 4443 / 4446 / 4469 chose.  4434 / 4436 (retry from
+    exhausted), 4440 (avalanche) and 4443 (resume of a staging task) are each followed by ``sync_action_only = True``,
+    which 4528's ``commandStr not in ["pause", "resume"] and not sync_action_only`` holding the put at 4529 reads: no
+    task 4487 wrote from them is handed on.  4446 and 4469 are on a way to it as far as the flags go (4469's 'dummy'
+    comes only from resume, which 4528 shuts -- a reading of commandStatusMap's values, not of the flags)."""
+    snippets = [
+        'newTaskStatus = "running"',
+        "# KW_ARM",
+        'newTaskStatus = "scouting"',
+        'newTaskStatus = "staged"',
+        'newTaskStatus = commandStatusMap[commandStr]["doing"]',
+        'sqlTU += "SET status=oldStatus,"',
+    ]
+    fragment, commands = _kw_commands(tmp_path, monkeypatch, arms=snippets)
+    handed = _kw_at(commands, 'if commandStr not in ["pause", "resume"] and not sync_action_only:')
+    put = _kw_at(commands, 'retTaskIDs[jediTaskID] = {"command": commandStr, "comment": comComment, "oldStatus": taskStatus}')
+    (record,) = [one for one in fragment.put_writes if one.line == put]
+    assert [(arm.line, arm.reaches, arm.shut_at) for arm in record.earlier[0].arms] == [
+        (_kw_at(commands, snippets[0]), False, [handed]),
+        (_kw_at(commands, snippets[1]), False, [handed]),
+        (_kw_at(commands, snippets[2]), False, [handed]),
+        (_kw_at(commands, snippets[3]), False, [handed]),
+        (_kw_at(commands, snippets[4]), True, []),
+        (_kw_at(commands, snippets[5]), True, []),
+    ]
+
+
+def test_an_arm_a_literal_flag_s_test_shuts_or_one_before_the_loop_reaches_the_call(tmp_path, monkeypatch):
+    """KW-2 on prepareTasksToBeFinished_JEDI (pin d, SCOUT_FINISH): 4076's ``setDeftStatus_JEDI`` call sits under
+    ``if newTaskStatus == "exhausted":`` after 4073's UPDATE, ``newTaskStatus`` bound to literals only: the arm writing
+    'exhausted' reaches it, those writing 'scouted', 'tobroken', 'defined', 'registered' and 'prepared' are shut at
+    the test; the put into ``ret_list`` at 4082 is under none, so each reaches it.  The text's
+    ``modificationTime=CURRENT_DATE`` (3838, before the loop) runs before every turn, and reaches both."""
+    from bamboo.codemap.models import KeyFrom
+    from tests.test_codemap_runs import SCOUT_FINISH
+
+    scout = SCOUT_FINISH + "\n    def setDeftStatus_JEDI(self, jedi_task_id, status):\n        return None\n"
+    loop = _kw_at(scout, "for jediTaskID in jediTaskIDList:")
+    update = _kw_at(scout, "self.cur.execute(sqlTU + comment, varMap)", loop)
+    statuses = ["exhausted", "scouted", "tobroken", "defined", "registered", "prepared"]
+    arms = [_kw_at(scout, f'newTaskStatus = "{one}"', loop) for one in statuses]
+    text = _kw_at(scout, 'sqlTU += "SET status=:status,modificationTime=CURRENT_DATE')
+    froms = [
+        KeyFrom(
+            owner="pkg/scout.py::prepareTasksToBeFinished_JEDI",
+            statement=update,
+            table="JEDI_Tasks",
+            term="jediTaskID=:jediTaskID",
+            writes={"JediTaskSpec.status": arms, "JediTaskSpec.modificationTime": [text]},
+        )
+    ]
+    fragment = _kw_build(tmp_path, monkeypatch, froms, scout=scout)
+    exhausted = _kw_at(scout, 'if newTaskStatus == "exhausted":', update)
+    deft = _kw_at(scout, "self.setDeftStatus_JEDI(jediTaskID, newTaskStatus)", update)
+    put = _kw_at(scout, "ret_list.append(jediTaskID)")
+    found = {one.line: [write for write in one.earlier if write.line == update][0].arms for one in fragment.put_writes if one.loop == loop}
+    assert [(arm.line, arm.reaches, arm.shut_at) for arm in found[deft]] == [
+        (text, True, []),
+        (arms[0], True, []),
+        *[(one, False, [exhausted]) for one in arms[1:]],
+    ]
+    assert [(arm.line, arm.reaches, arm.shut_at) for arm in found[put]] == [(one, True, []) for one in [text, *arms]]
+
+
+#: KW-2: pin s's reactivatePendingTasks_JEDI (task_complex_module 4653-4761) whole, with the history writer and the
+#: callees it calls in the turn.
+KW2_PENDING = r'''
+import datetime
+
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+from pandaserver.config import panda_config
+from pandaserver.taskbuffer.db_proxy_mods.task_utils_module import get_task_utils_module
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec, is_msg_driven
+
+from pkg.proxy import DBProxy
+
+
+class Pending(DBProxy):
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": None})
+
+    def push_task_status_message(self, task_spec, jedi_task_id, status, split_rule=None):
+        return None
+
+    def setDeftStatus_JEDI(self, jediTaskID, taskStatus):
+        return None
+
+    def setSuperStatus_JEDI(self, jediTaskID, superStatus):
+        return None
+
+    def reactivatePendingTasks_JEDI(
+        self,
+        vo: str | None,
+        prodSourceLabel: str | None,
+        timeLimit: int,
+        timeoutLimit: int | None = None,
+        minPriority: int | None = None,
+    ) -> tuple[int | None, set[int] | None]:
+        comment = " /* JediDBProxy.reactivatePendingTasks_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel} limit={timeLimit} min timeout={timeoutLimit}hours minPrio={minPriority}")
+        tmpLog.debug("start")
+        try:
+            timeoutDate = None
+            if timeoutLimit is not None:
+                timeoutDate = naive_utcnow() - datetime.timedelta(hours=timeoutLimit)
+            # sql to get pending tasks
+            varMap: dict[str, Any] = {}
+            varMap[":status"] = "pending"
+            varMap[":timeLimit"] = naive_utcnow() - datetime.timedelta(minutes=timeLimit)
+            sqlTL = "SELECT jediTaskID,frozenTime,errorDialog,parent_tid,splitRule,startTime "
+            sqlTL += "FROM {0}.JEDI_Tasks tabT,{0}.JEDI_AUX_Status_MinTaskID tabA ".format(panda_config.schemaJEDI)
+            sqlTL += "WHERE tabT.status=tabA.status AND tabT.jediTaskID>=tabA.min_jediTaskID "
+            sqlTL += "AND tabT.status=:status AND tabT.modificationTime<:timeLimit AND tabT.oldStatus IS NOT NULL "
+            if vo not in [None, "any"]:
+                varMap[":vo"] = vo
+                sqlTL += "AND vo=:vo "
+            if prodSourceLabel not in [None, "any"]:
+                varMap[":prodSourceLabel"] = prodSourceLabel
+                sqlTL += "AND prodSourceLabel=:prodSourceLabel "
+            if minPriority is not None:
+                varMap[":minPriority"] = minPriority
+                sqlTL += "AND currentPriority>=:minPriority "
+            # sql to update tasks
+            sqlTU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTU += "SET status=oldStatus,oldStatus=NULL "
+            sqlTU += "WHERE jediTaskID=:jediTaskID AND oldStatus IS NOT NULL AND status=:oldStatus "
+            # sql to timeout tasks
+            sqlTO = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+            sqlTO += "SET status=:newStatus,errorDialog=:errorDialog,modificationtime=CURRENT_DATE,stateChangeTime=CURRENT_DATE "
+            sqlTO += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+            # start transaction
+            self.conn.begin()
+            self.cur.execute(sqlTL + comment, varMap)
+            resTL = self.cur.fetchall()
+            # loop over all tasks
+            nRow = 0
+            msg_driven_taskid_set = set()
+            for jediTaskID, frozenTime, errorDialog, parent_tid, splitRule, startTime in resTL:
+                timeoutFlag = False
+                # check parent
+                parentRunning = False
+                if parent_tid not in [None, jediTaskID]:
+                    tmpStat = get_task_utils_module(self).checkParentTask_JEDI(parent_tid, jediTaskID, use_commit=False)
+                    # if parent is running
+                    if tmpStat == "running":
+                        parentRunning = True
+                # if timeout
+                if not parentRunning and timeoutDate is not None and frozenTime is not None and frozenTime < timeoutDate:
+                    timeoutFlag = True
+                    # go to exhausted
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":newStatus"] = "exhausted"
+                    varMap[":oldStatus"] = "pending"
+                    if errorDialog is None:
+                        errorDialog = ""
+                    else:
+                        errorDialog += ". "
+                    errorDialog += f"timeout while in pending since {frozenTime.strftime('%Y/%m/%d %H:%M:%S')}"
+                    varMap[":errorDialog"] = errorDialog[: JediTaskSpec._limitLength["errorDialog"]]
+                    sql = sqlTO
+                else:
+                    varMap = {}
+                    varMap[":jediTaskID"] = jediTaskID
+                    varMap[":oldStatus"] = "pending"
+                    sql = sqlTU
+                self.cur.execute(sql + comment, varMap)
+                tmpRow = self.cur.rowcount
+                if tmpRow > 0:
+                    if timeoutFlag:
+                        tmpLog.info(f"#ATM #KV jediTaskID={jediTaskID} timeout")
+                    else:
+                        tmpLog.info(f"#ATM #KV jediTaskID={jediTaskID} action=reactivate")
+                        if is_msg_driven(splitRule):
+                            # added msg driven tasks
+                            msg_driven_taskid_set.add(jediTaskID)
+                nRow += tmpRow
+                if tmpRow > 0:
+                    self.record_task_status_change(jediTaskID)
+                # update DEFT for timeout
+                if timeoutFlag:
+                    self.push_task_status_message(None, jediTaskID, varMap[":newStatus"], splitRule)
+                    deftStatus = varMap[":newStatus"]
+                    self.setDeftStatus_JEDI(jediTaskID, deftStatus)
+                    self.setSuperStatus_JEDI(jediTaskID, deftStatus)
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            # return
+            tmpLog.debug(f"updated {nRow} rows")
+            return nRow, msg_driven_taskid_set
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmpLog)
+            return None, None
+
+    # insert lib dataset and files
+'''
+
+
+def test_a_flag_set_on_the_arm_s_way_shuts_the_put_or_the_calls_of_the_other_way(tmp_path, monkeypatch):
+    """KW-2 on reactivatePendingTasks_JEDI (pin s): the UPDATE at 4729 writes 'exhausted' and an errorDialog
+    (4715 / 4722, sqlTO 4723) where the task timed out (``timeoutFlag = True``), else sqlTU (4728).  The put into
+    ``msg_driven_taskid_set`` at 4738 sits in ``if timeoutFlag:``'s ``else``: the timeout's arms are shut there and
+    4728 reaches it; the calls 4744 / 4746 / 4747 under ``if timeoutFlag:`` are the other way round."""
+    from bamboo.codemap.models import KeyFrom
+
+    text = KW2_PENDING
+    run = _kw_at(text, "self.cur.execute(sql + comment, varMap)")
+    timeout = [_kw_at(text, 'varMap[":newStatus"] = "exhausted"'), _kw_at(text, 'varMap[":errorDialog"] = errorDialog['), _kw_at(text, "sql = sqlTO")]
+    reactivate = _kw_at(text, "sql = sqlTU", run - 10)
+    froms = [
+        KeyFrom(
+            owner="pkg/pending.py::reactivatePendingTasks_JEDI",
+            statement=run,
+            table="JEDI_Tasks",
+            term="jediTaskID=:jediTaskID",
+            writes={"JediTaskSpec.status": [timeout[0], timeout[2], reactivate], "JediTaskSpec.errorDialog": [timeout[1]]},
+        )
+    ]
+    fragment = _kw_build(tmp_path, monkeypatch, froms, pending=text)
+    put = _kw_at(text, "msg_driven_taskid_set.add(jediTaskID)")
+    first = _kw_at(text, "if timeoutFlag:", run)
+    then = _kw_at(text, "if timeoutFlag:", put)
+    found = {one.line: [(arm.line, arm.reaches, arm.shut_at) for arm in one.earlier[0].arms] for one in fragment.put_writes}
+    assert found[put] == [*[(one, False, [first]) for one in timeout], (reactivate, True, [])]
+    for call in ("self.push_task_status_message(None, jediTaskID", "self.setDeftStatus_JEDI(jediTaskID, deftStatus)", "self.setSuperStatus_JEDI(jediTaskID, deftStatus)"):
+        assert found[_kw_at(text, call)] == [*[(one, True, []) for one in timeout], (reactivate, False, [then])], call

@@ -6764,6 +6764,33 @@ class PutTie(BaseModel):
     )
 
 
+class WriteArm(BaseModel):
+    """One arm an earlier write's statement writes (:attr:`KeyFrom.writes`), and whether it lies on a way to the put
+    (:attr:`EarlierWrite.arms`): getTasksToExecCommand_JEDI's 4434 (``newTaskStatus = "running"``) sets
+    ``sync_action_only = True`` after it, which 4528's ``not sync_action_only`` holding the put at 4529 reads -- a
+    task whose status 4487 wrote from that arm is handed on by no way.
+
+    Read by the function's flags alone (:func:`bamboo.codemap.pathcond.flag_shut`): a test of another value is open.
+    4469's ``SET status=oldStatus`` runs where ``newTaskStatus == 'dummy'``, which commandStatusMap gives resume,
+    avalanche and release; avalanche takes 4440's branch first, release's ``update_task = False`` keeps it from the
+    ``UPDATE``, and 4528 shuts resume -- read by hand, not here: *reaches* says true."""
+
+    line: int = Field(description="The arm's line.")
+    reaches: bool = Field(
+        description=(
+            "Whether a way from the arm comes to the put, the tests the flags decide walking one arm and, for an arm in "
+            "the put's turn, the next turn's start ending the way: an arm before the loop runs before every turn."
+        )
+    )
+    shut_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the tests holding the put that a way from the arm reaches and the flags decide against it "
+            "(4528 for 4434); empty where every way reaches the put, or ends before such a test."
+        ),
+    )
+
+
 class EarlierWrite(BaseModel):
     """A write of a row keyed by a turn's key, before a put of that key (or a call handed it) on every way of the turn
     (:class:`PutWrites`)."""
@@ -6786,6 +6813,13 @@ class EarlierWrite(BaseModel):
         ),
     )
     ties: list[PutTie] = Field(default_factory=list)
+    arms: list[WriteArm] = Field(
+        default_factory=list,
+        description=(
+            "Each arm the statement writes (:attr:`KeyFrom.writes`, every subject), sorted by line (:class:`WriteArm`); "
+            "an arm line holding no statement of the function is left out (none on pins s and d)."
+        ),
+    )
     values: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(

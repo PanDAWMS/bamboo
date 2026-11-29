@@ -3576,6 +3576,26 @@ def flag_reaches(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence
     return id(place) in _flag_walk(func, start, {}, None, stops, (), frozenset())[2]
 
 
+def flag_shut(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence[ast.AST] = ()) -> list[ast.If]:
+    """The ``if``s holding *place* that :func:`flag_reaches`' walk from *start* comes to and goes on from by the other
+    arm alone, the flags deciding it: getTasksToExecCommand_JEDI's 4528 ``commandStr not in ["pause", "resume"] and
+    not sync_action_only`` from 4434, which ``sync_action_only = True`` follows -- the put at 4529 is shut there.
+    Outermost first."""
+    _tests, taken, nodes = _flag_walk(func, start, {}, None, stops, (), frozenset())
+    found = []
+    for test in reversed([up for up in ancestors(place) if isinstance(up, ast.If)]):
+        if id(test) not in nodes:
+            continue
+        inside = test.body if _holds(test.body, place) else test.orelse
+        if inside and id(inside[0]) not in taken.get(id(test), set()):
+            found.append(test)
+    return found
+
+
+def _holds(block: Sequence[ast.AST], node: ast.AST) -> bool:
+    return any(node is one or any(up is one for up in ancestors(node)) for one in block)
+
+
 def _flag_walk(
     func: ast.AST,
     start: ast.stmt,
