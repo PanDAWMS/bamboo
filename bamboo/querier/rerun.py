@@ -5779,6 +5779,26 @@ def _stays_said(states: list[dict], stays: list[int]) -> T.Said:
     return T.Said("stays", {"n": len(stays), "first": one(stays[0]), "last": one(stays[-1]), "longest": one(max(stays, key=lasted))})
 
 
+def _cut_at(rows: dict, moment: str) -> dict:
+    """P174 (the harness's rr18 check): *rows*, a stuck hop's rows file, as of *moment*, the asking run's window's end.
+    A hop's rows are fetched after its asker's -- MT-scouting-stuck's running scout job's on 11-29, a month after the
+    question -- and a stuck question's window runs to its statuslog's as_of, so the hop was asked over the month and its
+    movers' statements read at the fetch, though the job left running at 14:33 on 10-29, after the asker's 13:58:52.
+    The statuslog is cut there: as_of the moment, its later rows dropped, the first of them kept as ``cut_after`` for
+    the readings at the moment (:meth:`Rerun._read_at_as_of`).  As it is where the statuslog ends at the moment or
+    before, or says no as_of."""
+    log = rows.get("statuslog") or {}
+    as_of = log.get("as_of")
+    if not moment or not as_of or _when(str(as_of)) <= _when(moment):
+        return rows
+    states = list(log.get("states") or [])
+    later = [s for s in states if _when(str(s["time"])) > _when(moment)]
+    cut = {**log, "as_of": moment, "states": [s for s in states if _when(str(s["time"])) <= _when(moment)]}
+    if later:
+        cut["cut_after"] = {"time": str(later[0]["time"]), "status": later[0]["status"]}
+    return {**rows, "statuslog": cut}
+
+
 def _iso(text: str | None) -> str | None:
     """A time as result.json writes it: ISO 8601 in UTC with ``Z``, to the precision its source gives (a statuslog row's
     microseconds, a rows file's seconds)."""
@@ -12852,7 +12872,12 @@ class Rerun:
                                           "records": records or None, "rows": "", "hand": "", "read_at": read_at})
         made = list(A.made)
         try:
-            sub = Rerun(sub_args, hop.get("rows") or {}, self.depth + 1)
+            rows = hop.get("rows") or {}
+            if question["kind"] == "stuck":
+                # P174: a stuck hop is asked at this run's moment, its window's end, not at the hop rows' later fetch
+                end = str(((getattr(self, "result", None) or {}).get("window") or {}).get("end") or "")
+                rows = _cut_at(rows, end.rstrip("Z").replace("T", " ", 1)) if end else rows
+            sub = Rerun(sub_args, rows, self.depth + 1)
             try:
                 sub.walk(sub.question_asked())
                 outcome: dict[str, Any] = {"kind": "end", "step": sub.ends[-1][0] if sub.ends else sub.hop,
@@ -21095,6 +21120,13 @@ class Rerun:
             self.say("the movers' statements are not read at as_of: the statuslog says no as_of")
             return []
         at, words, header = self._reading_moment(q.subject, as_of)
+        cut = self.data.get("statuslog", {}).get("cut_after")
+        if cut and at > _when(str(as_of)):
+            # P174: the row's values were read after it left the value: they say nothing of the movers at the moment
+            self.say(f"the movers' statements are not read at {as_of}: the row's values were read at {at}, after it "
+                     f"left {q.observed} ({cut['status']} at {cut['time']}); a hop read on at its question's moment "
+                     f"(P174)")
+            return []
         asked = f"{q.subject}={q.observed}"
         rows = [s for s in self.data.get("statuslog", {}).get("states", []) if s["status"] == q.observed]
         mq = Missed(q.subject, q.observed, "", at, at, [rs for rs in follow.reader_statements if asked in rs.selects], "", None,

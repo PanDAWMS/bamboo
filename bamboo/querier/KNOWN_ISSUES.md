@@ -1810,6 +1810,21 @@ loop clause; 69 runs, rc 0): 5 move, 3 in their STOP lines, read apart.  This ke
 MT-ready-stuck 3 and NT-ready-stuck 3 (their STOP lines name 4 of 8, 2 of 4 and 2 of 3 branches, were 3, 1 and 1); P174
 moves MT-scouting-stuck's read-on; MJ-defined-stuck and NJ-defined-stuck are P173's loop clause, back as qi91.  END 45,
 STOP 24.
+*Changed (P174, 2026-11-29, the harness's rr18 check, MT-scouting-stuck, delegated design):* a hop's rows are fetched
+after its asker's, and P79b read a stuck hop on them whole: its window ran to the hop rows' statuslog as_of, a month
+after the question.  MT-scouting-stuck's running scout job, laid by rr17 on 11-29, was asked over 11-29 01:45 ..
+07:45 (18 of its 24 asks) and its movers' statements were read at that fetch, though the job left running at 14:33
+on 10-29, after the case's window ended at 13:58:52.  A stuck hop is now read at the asking run's window end
+(`_cut_at` in `_read_on`): its statuslog's as_of is that moment and its later rows are dropped, the first of them
+kept as `cut_after`.  Where the row's values were read after it left the value, they say nothing of the movers at
+the moment, and S1 reads no statement there (`_read_at_as_of` says so).  Other readings of the row's values in such
+a hop are not cut: a column the row's file holds is still its value at the fetch.  A late hop, whose window ends at
+its own move, is read as before.
+Measured (x91): qp91 (as P166 (b)'s): MT-scouting-stuck's read-on of its running scout job is read over 2026-10-29
+09:10:07 .. 13:58:52 (it ran to 2026-11-29 07:45:37), says the movers' statements are not read at the moment (the values
+read on 11-29, after holding at 14:33:11), and reads killJob and killUnusedEventServiceConsumers as not run on the cut
+history; its asks 24 -> 20, all on 10-29 (the stay's-start asks fold into the stay's).  No other case's output moves by
+it.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

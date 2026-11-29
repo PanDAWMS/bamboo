@@ -31929,3 +31929,44 @@ def test_p173_b_a_local_printed_out_of_a_loop_is_the_pass_s_whatever_row_the_lin
         print(json.dumps(WR.stable_holes([sn], env, None, local_to="t.py::run")))
         '''))
     assert json.loads(out.splitlines()[-1]) == {"t": "3"}, out
+
+
+def test_p174_a_stuck_hop_is_read_at_its_asker_s_moment(tmp_path):
+    """P174 (the harness's rr18 check, MT-scouting-stuck): a hop's rows are fetched after its asker's, so a stuck hop's
+    statuslog runs past the asker's window: it is cut at the asker's window end (as_of the moment, the later rows
+    dropped, the first kept as ``cut_after``).  Where the row's values were read after it left the value, the movers'
+    statements are not read at the moment.  A statuslog ending at the moment or before, or with no as_of, is as it is."""
+    out = _ok(_run(tmp_path, '''
+        import datetime, json
+        from bamboo.querier import rerun as RR
+
+        rows = {"statuslog": {"as_of": "2026-11-29 07:45:37", "states": [
+            {"status": "starting", "time": "2026-10-29 09:19:00.000000"},
+            {"status": "running", "time": "2026-10-29 09:20:07.120000"},
+            {"status": "holding", "time": "2026-10-29 14:33:11.000000"},
+            {"status": "finished", "time": "2026-10-29 14:45:37.000000"}]}, "job": {"x": 1}}
+        cut = RR._cut_at(rows, "2026-10-29 13:58:52")
+        got = {"as_of": cut["statuslog"]["as_of"], "states": [s["status"] for s in cut["statuslog"]["states"]],
+               "cut_after": cut["statuslog"].get("cut_after"), "job": cut["job"],
+               "orig": rows["statuslog"]["as_of"],
+               "before": RR._cut_at(rows, "2026-12-01 00:00:00") is rows,
+               "no as_of": RR._cut_at({"statuslog": {"states": []}}, "2026-10-29 13:58:52")["statuslog"].get("as_of")}
+
+        r = object.__new__(RR.Rerun)
+        r.lines, r.result = [], {}
+        r.data = {"statuslog": cut["statuslog"]}
+        r._reading_moment = lambda subject, as_of: (datetime.datetime(2026, 11, 29, 7, 45, 36), "w", "header")
+        q = type("Q", (), {"subject": "JobSpec.jobStatus", "observed": "running"})()
+        got["read"] = r._read_at_as_of(q, None, [], {})
+        got["said"] = r.lines
+        print(json.dumps(got))
+        '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["as_of"] == "2026-10-29 13:58:52" and got["states"] == ["starting", "running"], got
+    assert got["cut_after"] == {"time": "2026-10-29 14:33:11.000000", "status": "holding"}, got
+    assert got["job"] == {"x": 1} and got["orig"] == "2026-11-29 07:45:37", got
+    assert got["before"] is True and got["no as_of"] is None, got
+    assert got["read"] == [], got
+    assert got["said"] == ["the movers' statements are not read at 2026-10-29 13:58:52: the row's values were read at "
+                           "2026-11-29 07:45:36, after it left running (holding at 2026-10-29 14:33:11.000000); a hop "
+                           "read on at its question's moment (P174)"], got
