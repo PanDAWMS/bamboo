@@ -570,6 +570,27 @@ def _alternatives(
     return [[("hole", ast.unparse(expr))]]
 
 
+def _rendered_shapes(mapped: list, func: ast.AST, stmt: ast.stmt, own: list[list[Part]]) -> list[list[Part]]:
+    """P172 (P171's print, the map's rows): the shapes to read hole values with, where the message's own (*own*) are
+    hole alone -- a ``template.format(...)`` or ``template % (...)`` call, which :func:`_alternatives` keeps as one hole
+    -- taken from the map's rendering of it: each of the statement's rows (``PrintRow`` / ``SkeletonLine``) spells the
+    message as an f-string (``text``, the map's ``trace._format_pieces`` / printf pieces), its holes the arguments'
+    expressions -- _make_dicts_tasks_datasets_with_unprocessed_inputs' 1945 ``"jediTaskID={0} ... useJumbo={5}
+    ...".format(jedi_task_id, ..., use_jumbo, ...)`` reads ``jediTaskID={jedi_task_id} ... useJumbo={use_jumbo}``.
+    *own* where it has a literal, or no row renders one."""
+    if any(literal_of(s) for s in own):
+        return own
+    shapes: list[list[Part]] = []
+    for m in mapped:
+        try:
+            parsed = ast.parse(str(getattr(m, "text", "") or ""), mode="eval").body
+        except SyntaxError:
+            continue
+        if isinstance(parsed, ast.JoinedStr):
+            shapes += [s for s in _alternatives(parsed, func, stmt, expand=False) if literal_of(s) and s not in shapes]
+    return shapes[:16] or own
+
+
 def _capture_shapes(message: ast.expr, func: ast.AST, stmt: ast.stmt) -> list[list[Part]]:
     """The shapes to read hole values with: the f-string as written, unless it is all hole."""
     direct = _alternatives(message, func, stmt, expand=False)
@@ -1236,7 +1257,7 @@ def _function(rel: str, name: str, arms: tuple[int, ...], within: tuple[int, ...
                 [m.refused for m in mapped if not m.pattern] + short or ([] if mapped else ["the map has no row here"]),
                 any(m.keyed for m in mapped if m.pattern),
                 _alternatives(call.args[0], node, stmt),
-                _capture_shapes(call.args[0], node, stmt),
+                _rendered_shapes(mapped, node, stmt, _capture_shapes(call.args[0], node, stmt)),
                 _prefixes(mapped),
                 files_of.get(stmt.lineno),
                 mapped,

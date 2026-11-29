@@ -861,6 +861,13 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
     ``execute`` says nothing about ``update_outputs``'s -- so it is put only
     for *local_to* (``module::function``), by that function's own rows, for a
     question about that function (rule 17).
+
+    P173: a record of another row's turn says nothing of the row's -- one whose hole the map names the question's key
+    column by holds another value than the key (:func:`other_rows_turn`) puts no row's hole, nor a local where the print
+    sits in a loop (a turn's): prepareTasksToBeFinished_JEDI's 3909 prints ``jediTaskID={jediTaskID}
+    status={taskSpec.status} ...`` once for each task of the pass's list, and only the key's turn tells the row's
+    status.  A local printed out of any loop is the pass's whatever row the line names: setupper's 205 ``PandaID:
+    {tag_job.PandaID} ... took {reg_time.seconds}sec`` names the batch's first job.
     """
     seen_values: dict[str, set[str]] = {}
     where: dict[str, str] = {}
@@ -868,7 +875,9 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
     for sn in R.claim(seens):
         own = class_of(sn.fn)
         for row in sn.fn.rows:
+            in_loop: bool | None = None
             for i, _, _ in sn.hits.get(row.line, ()):
+                other: bool | None = None
                 for expr, value in row.capture(sn.run.records[i]).items():
                     about_row = "<" in env.canonical(expr)
                     of_class = cls is not None and own == cls and expr.startswith("self.")
@@ -878,6 +887,13 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
                     )
                     if not (about_row or of_class or own_local):
                         continue
+                    if own_local and not about_row and in_loop is None:
+                        in_loop = bool(R.loops_over(row.stmt, sn.fn.node))
+                    if about_row or (own_local and in_loop):
+                        if other is None:
+                            other = other_rows_turn(row, sn.run.records[i], env)
+                        if other:
+                            continue
                     seen_values.setdefault(expr, set()).add(value.strip())
                     where.setdefault(expr, f"hole of {sn.fn.shown}:{row.line} at {sn.run.records[i].span}")
                     printers.setdefault(expr, set()).add(sn.fn.owner)
@@ -891,6 +907,30 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
             env.put_hole(expr, next(iter(values)), where[expr], printers[expr])
             put[expr] = next(iter(values))
     return put
+
+
+def other_rows_turn(row: R.Row, record: Any, env: E.Env) -> bool:
+    """P173: whether *record*, a line of the print *row*, is of another row's turn -- a hole the map names the
+    question's key column by (its ``columns`` hold the question's class's key column, ``Env.written`` / ``Env.keys``)
+    holds a value, none of the key's (:func:`_key_values`), as the map's rows read the record back (whole first).  A
+    hole sharing its capture group holds no value of its own (P126) and decides nothing; False where no row reads the
+    record, no such hole is, or no key is read."""
+    keys = _key_values(env)
+    cls = (env.written or "").partition(".")[0]
+    if not keys or not cls or not env.keys:
+        return False
+    columns = {f"{cls}.{k}" for k in env.keys}
+    for m in row.map_rows:
+        for whole in (True, False):
+            read = trace.hole_values(m, record.text, record.token, whole=whole)
+            if read is None:
+                continue
+            shared = Counter(g for g in (getattr(h, "group", None) for h in m.holes) if g is not None)
+            held = [str(v).strip().strip("'\"") for h, v in zip(m.holes, read[0], strict=False)
+                    if v is not None and columns & set(getattr(h, "columns", None) or ())
+                    and shared.get(getattr(h, "group", None), 0) < 2]
+            return bool(held) and not keys & set(held)
+    return False
 
 
 def constant_on_way(fn: R.Function, printed: list[int], test_line: int,

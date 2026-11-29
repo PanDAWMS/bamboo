@@ -29361,6 +29361,118 @@ def test_p152_a_cut_s_disjuncts_are_read_in_each_call_up_to_its_cut_record(tmp_p
     assert got["no entry"] is None, got
 
 
+_JM_LOOP = """
+class Proxy:
+    def __init__(self):
+        self.logger = logger
+
+    def fill(self, resList, log):
+        jumbo = {}
+        for task, use in resList:
+            log.debug("task={0} use={1}".format(task, use))
+            jumbo[task] = use
+        return jumbo
+
+    def take(self, resList, maxNumJobs, mergeUnThrottled=None):
+        self.logger.debug(f"start max_num_jobs={maxNumJobs}")
+        self.logger.debug(f"mergeUnThrottled={str(mergeUnThrottled)}")
+        jumbo = self.fill(resList, self.logger)
+        for jediTaskID in resList:
+            if (maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == 'P' or mergeUnThrottled:
+                self.logger.debug(f"skipping jediTaskID={jediTaskID}")
+                continue
+            self.logger.debug(f"getting jediTaskID={jediTaskID}")
+            maxNumJobs -= 1
+        self.logger.debug("returning")
+"""
+
+
+def test_p171_a_cut_s_item_of_a_filled_mapping_is_read_off_its_put_s_print(tmp_path):
+    """P171 (the map's JM, x88; u25a MT-ready-stuck 1, u41 NT-ready-stuck 1): a cut's disjunct on an item of a mapping
+    the call filled before the loop (``jumbo[jediTaskID]``, its GuardFrom's items ``[['[jediTaskID]']]``, its source an
+    empty ``{}`` that one store fills, printing key and value before it: the map's ``HeldChange.prints``) is read on the
+    value the print gave where its key hole is the row's key, in each call up to its cut record.  None in both calls:
+    false against 'P', so the carried one held.  A right side no record gives (a class constant): the printed value
+    said, the rest not read.  Two values for the row's key in one call, a print of another key alone, a store with no
+    print, or no key: not read."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_JM_LOOP)
+    texts = [f"take < a {1 + (n > 5)} > {t}" for n, t in enumerate([
+        "start max_num_jobs=250", "mergeUnThrottled=None", "task=8 use=None", "task=7 use=None", "getting jediTaskID=8",
+        "skipping jediTaskID=7",
+        "start max_num_jobs=300", "mergeUnThrottled=None", "task=7 use=None", "task=8 use=W", "getting jediTaskID=8",
+        "skipping jediTaskID=7"])]
+    (tmp_path / "calls.log").write_text("".join(
+        f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+    line = {t: i for i, t in enumerate(_JM_LOOP.splitlines(), 1)}
+    start = line['        self.logger.debug(f"start max_num_jobs={maxNumJobs}")']
+    loop = line["        for jediTaskID in resList:"]
+    cut = line["                continue"]
+    got_ = line['            self.logger.debug(f"getting jediTaskID={jediTaskID}")']
+    step = line["            maxNumJobs -= 1"]
+    put = line["            jumbo[task] = use"]
+    said = line['            log.debug("task={0} use={1}".format(task, use))']
+    out = _ok(_run(tmp_path, f"""
+        import dataclasses, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log
+
+        R.ROWS_FROM = "walk"
+        OWN = "pandaserver/s.py::Proxy.take"
+        carry = N(name="maxNumJobs", before_prints=[{start}], cuts=[{cut}],
+                  rebinds=[N(line={step}, op="-=", prints=N(before=[{got_}]))])
+        RR.mapdump.fragment = lambda: N(
+            function_prints=[], loop_targets=[N(owner=OWN, line={loop}, carried=[carry])],
+            parameter_froms=[N(owner=OWN, parameter="mergeUnThrottled", declared=N(annotation="bool | None"))])
+        cond = {{"c": "(maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == 'P' or mergeUnThrottled"}}
+        change = {{"c": N(at="pandaserver/s.py:{put}", kind="store", key="*", key_text="task", value_text="use",
+                          prints=[{said}], via=[])}}
+        RR.guard_froms = lambda owner: [
+            N(name="mergeUnThrottled", test=cond["c"], items=[], sources=[
+                N(kind=RR.KEY_PARAMETER, name="mergeUnThrottled", steps=None)]),
+            N(name="maxNumJobs", test=cond["c"], items=[], sources=[N(kind="assigned", name="maxNumJobs", steps=None)]),
+            N(name="jumbo", test=cond["c"], items=[["[jediTaskID]"]], sources=[
+                N(kind="unknown", name="{{}}", steps=[], via=[], changes=[change["c"]])])]
+        recs = read_log("calls.log").records
+        log = N(name="calls.log")
+        calls = [(N(records=recs[:6], log=log), 5), (N(records=recs[6:], log=log), 5)]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {{}}, [], "S2"
+        lc = lambda: N(owner=OWN, loop_line={loop}, anchor=N(line_start={cut}), conditions=[cond["c"]])
+        def read(key="7"):
+            said = r._cut_disjuncts(lc(), calls, key)
+            return None if said is None else [said.kind, T.text(said)]
+        got = {{"held": read()}}
+        got["no key"] = read("")
+        cond["c"] = "(maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == Spec.enum['pending'] or mergeUnThrottled"
+        got["constant"] = read()
+        cond["c"] = "(maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == 'P' or mergeUnThrottled"
+        got["other key"] = read("9")
+        recs[9] = dataclasses.replace(recs[9], message="task=7 use=P")
+        calls[1] = (N(records=recs[6:], log=log), 5)
+        got["two values"] = read()
+        recs[9] = recs[3]
+        calls[1] = (N(records=recs[6:], log=log), 5)
+        change["c"] = dataclasses.replace(change["c"], prints=[]) if dataclasses.is_dataclass(change["c"]) else N(
+            **{{**vars(change["c"]), "prints": []}})
+        got["no print"] = read()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    item = f"jumbo[jediTaskID] printed None (put at {put}, printed at {said} with the row's key (P171))"
+    assert got["held"][0] == "cut-disjuncts-held", got
+    assert f"jumbo[jediTaskID] == 'P': false in each ({item})" in got["held"][1], got
+    assert got["held"][1].endswith("so the one of maxNumJobs held, every other false (P152)"), got
+    assert got["no key"][0] == "cut-disjuncts" and "jumbo[jediTaskID] == 'P': not read" in got["no key"][1], got
+    assert got["constant"][0] == "cut-disjuncts", got
+    assert f"jumbo[jediTaskID] == Spec.enum['pending']: {item}; the rest not read" in got["constant"][1], got
+    for k in ("other key", "two values", "no print"):
+        assert got[k][0] == "cut-disjuncts" and "jumbo[jediTaskID] == 'P': not read" in got[k][1], (k, got)
+
+
 def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_history(tmp_path):
     """P161 (walk w34 a, u40 Q9 (b): NJ-assigned-stuck 3): I-2 reads a stuck mover's callers after its last pass.  Where
     P1 holds for the mover's arms writing another value over the stay (activateJob's 72, recorded at 136), a caller
@@ -31702,3 +31814,111 @@ def test_p58_an_object_way_is_said_by_its_last_change_of_the_attribute_read(tmp_
         "task_complex_module.py:2131"), got
     assert got["fill only"] == "the object made at task_complex_module.py:2130, its userName as its row filled it at task_complex_module.py:2131", got
     assert got["no step"] == "" and got["other attr"] == "" and got["not object"] == "", got
+
+
+def test_p173_a_record_of_another_row_s_turn_puts_no_hole_of_the_row(tmp_path):
+    """P173 (qk91: P172 gave prepareTasksToBeFinished_JEDI's 3909 a shape): a pass prints 3909 once for each task of
+    its list, ``jediTaskID={jediTaskID} status={taskSpec.status} ...``; a record whose hole the map names the question's
+    key column by (``JediTaskSpec.jediTaskID`` among its columns) holds another value than the key is another row's
+    turn, and puts no hole of the row: the key's turn alone tells its status.  A job's question (its key PandaID, no
+    such hole), a hole sharing its group, or no key read: not another's."""
+    out = _ok(_run(tmp_path, '''
+        import ast, json
+        from types import SimpleNamespace as NS
+        from bamboo.codemap import trace
+        from bamboo.codemap.models import PrintRow, SkeletonHole
+        from bamboo.querier import evaluate as E
+        from bamboo.querier import which_ran as WR
+
+        KEY = ["JediDatasetSpec.jediTaskID", "JediTaskSpec.jediTaskID", "JobSpec.jediTaskID"]
+        COLS = {"jediTaskID": KEY, "taskSpec.status": ["JediTaskSpec.status"]}
+
+        def row_of(source):
+            message = ast.parse(source, mode="eval").body
+            capture, groups = trace.line_capture(message)
+            values = [v for v in message.values if isinstance(v, ast.FormattedValue)]
+            holes = [SkeletonHole(expression=ast.unparse(p.value), group=g, columns=COLS.get(ast.unparse(p.value), []))
+                     for p, g in zip(values, groups)]
+            return PrintRow(text=source, holes=holes, capture=capture)
+
+        row = row_of("f\\"jediTaskID={jediTaskID} status={taskSpec.status} isPostScout={taskSpec.isPostScout()}\\"")
+        joined = row_of("f\\"for jediTaskID={jediTaskID}{(f' since {err}' if err else '')}\\"")
+        task = lambda **k: E.Env(subject="<task>.status", written="JediTaskSpec.status", keys=frozenset({"jediTaskID"}),
+                                 table={"task": {"jediTaskID": E.Value(7, "row")}}, **k)
+        rec = lambda t: NS(text=t, token="", span="00:00")
+        mine, other = rec("jediTaskID=7 status=running isPostScout=False"), rec("jediTaskID=9 status=ready isPostScout=False")
+        holder = NS(map_rows=[row])
+        job = E.Env(subject="<job>.jobStatus", written="JobSpec.jobStatus", keys=frozenset({"PandaID"}),
+                    table={"job": {"PandaID": E.Value(5, "row")}})
+        got = {"mine": WR.other_rows_turn(holder, mine, task()), "other": WR.other_rows_turn(holder, other, task()),
+               "job": WR.other_rows_turn(holder, other, job),
+               "no key": WR.other_rows_turn(holder, other, E.Env(subject="<task>.status", written="JediTaskSpec.status",
+                                                                  keys=frozenset({"jediTaskID"}))),
+               "joined": WR.other_rows_turn(NS(map_rows=[joined]), rec("for jediTaskID=9 since x"), task())}
+
+        # stable_holes over a pass printing the row for three tasks: status from the key's turn alone
+        caps = lambda r: dict(zip(["jediTaskID", "taskSpec.status", "taskSpec.isPostScout()"],
+                                  [w.split("=", 1)[1] for w in r.text.split()]))
+        def put(texts):
+            env = task()
+            env.canonical = lambda e: "<task>." + e.split(".", 1)[1] if e.startswith("taskSpec.") else e
+            fn = NS(owner="t.py::M.prepare", shown="prepare", node=None,
+                    rows=[NS(line=3909, capture=caps, map_rows=[row])])
+            sn = NS(fn=fn, run=NS(records=[rec(t) for t in texts]), hits={3909: [(i, 9, None) for i in range(len(texts))]})
+            WR.R.claim = lambda seens: seens
+            WR.class_of = lambda f: None
+            return WR.stable_holes([sn], env)
+        got["pass"] = put(["jediTaskID=9 status=ready isPostScout=False", "jediTaskID=7 status=running isPostScout=False",
+                           "jediTaskID=8 status=scouting isPostScout=True"])
+        got["no turn of the key"] = put(["jediTaskID=9 status=ready isPostScout=False"])
+        print(json.dumps(got))
+        '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["mine"] is False and got["other"] is True, got
+    assert got["job"] is False and got["no key"] is False and got["joined"] is False, got
+    assert got["pass"] == {"taskSpec.status": "running", "taskSpec.isPostScout()": "False"}, got
+    assert got["no turn of the key"] == {}, got
+
+
+def test_p173_b_a_local_printed_out_of_a_loop_is_the_pass_s_whatever_row_the_line_names(tmp_path):
+    """P173 (b) (qm91: setupper's 205 ``PandaID:{tag_job.PandaID} ... took {reg_time.seconds}sec`` names the batch's
+    first job): a record naming another row's key puts no local of a print in a loop (a turn's), but a local printed
+    out of any loop is the pass's and is put."""
+    out = _ok(_run(tmp_path, '''
+        import ast, json
+        from types import SimpleNamespace as NS
+        from bamboo.codemap import pathcond, trace
+        from bamboo.codemap.models import PrintRow, SkeletonHole
+        from bamboo.querier import evaluate as E
+        from bamboo.querier import which_ran as WR
+
+        src = "def run(ids, job):\\n    t = 3\\n    log(t)\\n    n = 2\\n    for i in ids:\\n        log(n)\\n"
+        tree = ast.parse(src)
+        pathcond.attach_parents(tree)
+        func = tree.body[0]
+        out_stmt, in_stmt = func.body[1], func.body[3].body[0]
+
+        def row_of(source, cols):
+            message = ast.parse(source, mode="eval").body
+            capture, groups = trace.line_capture(message)
+            values = [v for v in message.values if isinstance(v, ast.FormattedValue)]
+            holes = [SkeletonHole(expression=ast.unparse(p.value), group=g, columns=cols.get(ast.unparse(p.value), []))
+                     for p, g in zip(values, groups)]
+            return PrintRow(text=source, holes=holes, capture=capture)
+
+        out_row = row_of("f\\"PandaID:{job.PandaID} took {t}sec\\"", {"job.PandaID": ["JobSpec.PandaID"]})
+        in_row = row_of("f\\"PandaID:{i} n={n}\\"", {"i": ["JobSpec.PandaID"]})
+        rec = lambda t: NS(text=t, token="", span="00:00")
+        env = E.Env(subject="<job>.jobStatus", written="JobSpec.jobStatus", keys=frozenset({"PandaID"}),
+                    table={"job": {"PandaID": E.Value(5, "row")}})
+        caps = {3: lambda r: {"t": r.text.split("took ")[1].rstrip("sec")}, 6: lambda r: {"n": r.text.split("n=")[1]}}
+        fn = NS(owner="t.py::run", shown="run", node=func,
+                rows=[NS(line=3, stmt=out_stmt, capture=caps[3], map_rows=[out_row]),
+                      NS(line=6, stmt=in_stmt, capture=caps[6], map_rows=[in_row])])
+        sn = NS(fn=fn, run=NS(records=[rec("PandaID:9 took 3sec"), rec("PandaID:9 n=2")]),
+                hits={3: [(0, 9, None)], 6: [(1, 9, None)]})
+        WR.R.claim = lambda seens: seens
+        WR.class_of = lambda f: None
+        print(json.dumps(WR.stable_holes([sn], env, None, local_to="t.py::run")))
+        '''))
+    assert json.loads(out.splitlines()[-1]) == {"t": "3"}, out

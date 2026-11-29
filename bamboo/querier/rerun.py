@@ -11989,7 +11989,7 @@ class Rerun:
             facts = {"owner": str(lc.owner).partition("::")[2], "loop": lc.loop_line,
                      "line": getattr(anchor, "line_start", None) or "?", "message": lc.message, "n": len(stamps),
                      "first": stamps[0][:23], "last": stamps[-1][:23], "conditions": list(lc.conditions or [])}
-            disjuncts = self._cut_disjuncts(lc, calls)
+            disjuncts = self._cut_disjuncts(lc, calls, q.key)
             said.append(T.Said("loop-cut-turns-read", {**facts, "read": disjuncts}) if disjuncts is not None
                         else T.Said("loop-cut-turns", facts))
         if not said:
@@ -12045,7 +12045,7 @@ class Rerun:
             "first": min(f for _, f, _ in left)[:23], "last": max(e for _, _, e in left)[:23], "loop": loop.lineno,
             "exits": [words for _, words in exits], "how": cut["how"]})
 
-    def _cut_disjuncts(self, lc, calls: list) -> T.Said | None:
+    def _cut_disjuncts(self, lc, calls: list, key: str = "") -> T.Said | None:
         """P152 (walk w33, u25a MT-ready-stuck 3; the map's TC = 7a3f8c9, ``LoopTarget.carried``): what the calls holding
         a cut's records show of the cut's disjuncts, each call read up to its first cut record (*calls*: ``(run,
         index)``).  A name the loop carries to the cut (the map's ``TurnCarry`` listing the cut): its value at the
@@ -12057,7 +12057,8 @@ class Rerun:
         hold where a turn before the row's could step it; one with another name is not read.  Where every disjunct but
         the carried one is false in every call, the carried one held: getTasksToBeProcessed_JEDI's ``maxNumJobs <= 0``
         at 3327 (pin d), 250 to 300 at entry (3223), mergeUnThrottled None (3224).  None where the cut has no carried
-        name or a call shows none of it."""
+        name or a call shows none of it.  P171: an item of a mapping the call filled before the loop, read off its
+        put's print where the key hole is the row's *key* (:meth:`_put_items`)."""
         fragment = mapdump.fragment()
         owner = str(getattr(lc, "owner", ""))
         anchor_line = getattr(getattr(lc, "anchor", None), "line_start", None)
@@ -12137,10 +12138,84 @@ class Rerun:
                 read.append(f"{shown}: {said}")
                 held = False
                 continue
+            # P171: an item of a mapping the call filled before the loop, read off its put's print
+            items = self._put_items(part, guards, calls, key)
+            if items is not None:
+                said = "; ".join(f"{t} printed {_span(v)} ({where})" for t, (v, where) in items.items())
+                truths = []
+                for i in range(len(calls)):
+                    env = E.Env()
+                    for t, (v, _) in items.items():
+                        env.put(t, v[i], "P171")
+                    truths.append(E.evaluate(part, env))
+                if all(t is not E.UNKNOWN and not t for t in truths):
+                    read.append(f"{shown}: false in each ({said})")
+                    continue
+                read.append(f"{shown}: {said}" + ("; the rest not read" if any(t is E.UNKNOWN for t in truths) else ""))
+                held = False
+                continue
             read.append(f"{shown}: not read")
             held = False
         return T.Said("cut-disjuncts-held" if held else "cut-disjuncts", {"n": len(calls), "read": read,
                                                                           "carried": sorted(carried)})
+
+    def _put_items(self, part: ast.AST, guards: list, calls: list, key: str) -> dict[str, tuple[list, str]] | None:
+        """P171 (the map's JM, x88; u25a MT-ready-stuck 1, u41 NT-ready-stuck 1): each item ``M[k]`` of a cut's disjunct
+        whose mapping the map's GuardFrom reads back, by its *items* (``[['[k]']]``), to an empty ``{}`` that only
+        stores fill (``HeldChange``: key and value as spelled, no call between), each store printing its key and value
+        in its turn before it (the map's ``HeldChange.prints``): getTasksToBeProcessed_JEDI's ``task_with_jumbo_map[
+        jediTaskID]``, put at 1959 (pin s) in _make_dicts_tasks_datasets_with_unprocessed_inputs, printed at 1945.  In
+        each call, up to its cut record, the prints whose key hole is the row's key (*key*, as the cut's turn is the
+        row's) must all say one value: every store of the row's item printed it in its turn before it, so the item held
+        it.  The item's text -> (its value in each call, where read).  None where an item is not so, or a call holds
+        no such print or more than one value."""
+        if not key:
+            return None
+        out: dict[str, tuple[list, str]] = {}
+        for sub in ast.walk(part):
+            if not (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name)
+                    and isinstance(sub.slice, ast.Name)):
+                continue
+            gs = [g for g in guards if str(g.name) == sub.value.id
+                  and [f"[{sub.slice.id}]"] in (getattr(g, "items", None) or [])]
+            if len(gs) != 1 or not gs[0].sources:
+                return None
+            puts: list = []
+            for s in gs[0].sources:
+                changes = list(getattr(s, "changes", None) or [])
+                if (str(s.name) != "{}" or getattr(s, "steps", None) or getattr(s, "via", None) or not changes
+                        or any(str(c.kind) != "store" or str(c.key) != "*" or not c.key_text or not c.value_text
+                               or not c.prints or getattr(c, "via", None) for c in changes)):
+                    return None
+                puts += changes
+            fns = []
+            for c in puts:
+                rel, _, line = str(c.at).rpartition(":")
+                d = R.def_holding(rel, int(line))
+                if d is None:
+                    return None
+                try:
+                    fns.append((c, R.function(rel, d.name, [int(line)])))
+                except (LookupError, ValueError, SyntaxError, OSError):
+                    return None
+            values = []
+            for run, cut in calls:
+                got = []
+                for c, fn in fns:
+                    rows = {r.line: r for r in fn.rows}
+                    hits = R.seen(fn, run, self.mode).hits
+                    for line in c.prints:
+                        for i, _, _ in hits.get(line, []) if line in rows else []:
+                            caught = rows[line].capture(run.records[i]) if i < cut else {}
+                            if c.value_text in caught and str(_hole_value(str(caught.get(c.key_text, "")))) == key:
+                                got.append(_hole_value(str(caught[c.value_text])))
+                if not got or got[0] is E.UNKNOWN or any(v != got[0] for v in got):
+                    return None
+                values.append(got[0])
+            at = ", ".join(sorted({str(c.at).rpartition(":")[2] for c in puts}, key=int))
+            prints = ", ".join(str(p) for p in sorted({p for c in puts for p in c.prints}))
+            out[ast.unparse(sub)] = (values, f"put at {at}, printed at {prints} with the row's key (P171)")
+        return out or None
 
     # ------------------------------------------------------------ Passes: which way each pass went
     def passes(self, q: Passes):

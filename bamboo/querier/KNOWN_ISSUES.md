@@ -1763,6 +1763,40 @@ MT-paused-stuck's END forks its lone mover; NJ-merging-late's END takes P168's w
 whose run-time arms the history closes say "moved no row" (not-ruled-out counts fall: NT-scouting-late 10 -> 6), and
 HT-pending-late's not-before line leaves no arm (4469 was left).  MT-ready-stuck and NT-ready-stuck stay STOP.  STOP
 cases from 25 to 24.
+*Changed (P171, P172 and P173, 2026-11-29, the map's JM (x88), u25a MT-ready-stuck 3 / u41 NT-ready-stuck 3,
+delegated design):* (P171) P152 read a loop cut's disjuncts on a carried name and on a parameter's printed value; one
+on an item of a mapping was "not read": getTasksToBeProcessed_JEDI's `task_with_jumbo_map[jediTaskID] ==
+JediTaskSpec.enum_useJumbo['pending']`, the mapping made empty and filled in
+_make_dicts_tasks_datasets_with_unprocessed_inputs.  The map's JM gives what the item's value is read by: the cut's
+GuardFrom for the mapping, its items `[['[jediTaskID]']]`, its source an empty `{}` filled by one store (1959 on pin
+s, `task_with_jumbo_map[jedi_task_id] = use_jumbo`), whose turn prints its key and value before it
+(`HeldChange.prints`: 1945).  `_put_items` reads, in each call up to its cut record, the prints whose key hole is the
+row's key; where all of them say one value, every store of the row's item printed it before it, and the item held
+it.  The disjunct is evaluated on it: false in each call is read so; a side no record gives is said "the rest not
+read".  An item whose mapping has another source (steps, a call between, a store of another kind or with no print), a
+call with no such print or with two values, or a run with no key is not read, as before.  The right side here is a
+class attribute's literal, which no record of the map holds (the map's CA, asked 12:29): until it lands the jumbo
+disjunct is said with its printed value and not decided.  (P172) 1945 is a `str.format` call, whose message the
+querier's own shapes keep as one hole, so its lines were read by none; a statement whose own shapes are all hole now
+takes them from the map's rows (`rows._rendered_shapes`: each `PrintRow` / `SkeletonLine` spells the message as an
+f-string, `trace._format_pieces`).  (P173) That gave prepareTasksToBeFinished_JEDI's 3909 (`jediTaskID={jediTaskID}
+status={taskSpec.status} useScout=... isPostScout=...`, printed once for each task of a pass's list) a shape, and its
+lines of the pass's other tasks made `taskSpec.status` show several values in `stable_holes`, which then put none: the
+guard `taskSpec.status == 'exhausted'` that had excluded 3964 / 4055 (NT-running-late 5) and six arms (MT-scouting-late
+4) at step 5 went unread (qk91, caught before commit).  A record whose hole the map names the question's key column
+by (its `columns` hold the class's key column) and holds another value than the key is another row's turn
+(`which_ran.other_rows_turn`): it puts no hole about the row, nor a local where the print sits in a loop (a turn's).
+A local printed out of any loop is the pass's whatever row the line names: setupper's 205 `PandaID:{tag_job.PandaID}
+... took {reg_time.seconds}sec` names the batch's first job (a first build dropped it in MJ-defined-stuck and
+NJ-defined-stuck, qm91).  A hole sharing its capture group (P126), a question whose key no such hole names, or no key
+read, decides nothing.
+Measured (x91): qm91 (tree-QX91J4 = tree-x91 + this before P173's loop clause, against qi91 = tree-x91 + edd9301; 69
+runs, rc 0): 6 move, 2 in their STOP lines.  MT-ready-stuck 1 and NT-ready-stuck 1 say the jumbo disjunct's printed None
+(in each of 32 and 64 calls), the rest not read (CA awaited).  NT-running-late 5 and MT-scouting-late 4 keep qi91's STOP
+lines, pass 1's printed values now the key's turn's alone (totFinished, totJobs, useScout, isPostScout; nReadyFiles and
+numMutable, another task's, no longer put).  MJ-defined-stuck and NJ-defined-stuck lost setupper 205's reg_time.seconds,
+which the loop clause puts back: probes p173e-mds / p173e-nds on tree-QX91J6 (the commit's code) equal qi91.  END 45,
+STOP 24, as qi91.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
