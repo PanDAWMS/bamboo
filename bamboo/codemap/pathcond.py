@@ -3536,6 +3536,40 @@ class _FlagGraph:
         return node
 
 
+#: :func:`_looked_up`'s answer where an assignment takes no constant out of a mapping the walk holds.
+_NOT_LOOKED: object = object()
+
+
+def _looked_up(node: ast.AST, held: dict[str, object]) -> object:
+    """The constant an assignment of one name takes out of a mapping the walk's names hold, by keys that are literals
+    or names holding one: getTasksToExecCommand_JEDI's ``newTaskStatus = commandStatusMap[commandStr]["doing"]`` (4446,
+    pin s) is ``"dummy"`` where ``commandStatusMap`` holds JediTaskSpec.commandStatusMap()'s mapping and ``commandStr``
+    ``"resume"``.  :data:`_NOT_LOOKED` where any key is not held, is not in the mapping (the read raises), or the value
+    is no constant."""
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)) or len(targets_of(node)) != 1:
+        return _NOT_LOOKED
+    value = node.value
+    keys: list[ast.expr] = []
+    while isinstance(value, ast.Subscript):
+        keys.append(value.slice)
+        value = value.value
+    if not keys or not isinstance(value, ast.Name):
+        return _NOT_LOOKED
+    found = held.get(value.id)
+    for key in reversed(keys):
+        index: object
+        if isinstance(key, ast.Constant):
+            index = key.value
+        elif isinstance(key, ast.Name) and isinstance(held.get(key.id), (str, int, bool)):
+            index = held[key.id]
+        else:
+            return _NOT_LOOKED
+        if not isinstance(found, dict) or index not in found:
+            return _NOT_LOOKED
+        found = found[index]
+    return found if found is None or isinstance(found, (str, int, float, bool)) else _NOT_LOOKED
+
+
 def _flag_join(one: dict[str, object], other: dict[str, object]) -> dict[str, object]:
     return {name: value if other.get(name, FLAG_UNKNOWN) == value else FLAG_UNKNOWN for name, value in one.items()}
 
@@ -3566,14 +3600,38 @@ def flag_values(
     return _flag_walk(func, start, values, known, stops, tracked, built)[0]
 
 
-def flag_reaches(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence[ast.AST] = ()) -> bool:
+def flag_reaches(
+    func: ast.AST,
+    start: ast.stmt,
+    place: ast.AST,
+    stops: Sequence[ast.AST] = (),
+    values: Optional[dict[str, object]] = None,
+    tracked: Sequence[str] = (),
+) -> bool:
     """Whether :func:`flag_values`' walk from *start* comes to *place*, with *stops* ending the ways through them: a
     test *func*'s flags decide walks its arm alone, a loop may run no turn, and *start* reached again ends a way --
     one turn, *start* a loop body's first statement.  :func:`bamboo.codemap.panda.flow.passes_before` with the tests the
     flags decide shut: getTasksToExecCommand_JEDI's put at 4529 is reached from its turn's start on no way with 4487's
     ``UPDATE`` a stop, as the way around the ``UPDATE`` (``release``) sets ``sync_action_only = True``, and 4528's
-    ``not sync_action_only`` takes the other arm."""
-    return id(place) in _flag_walk(func, start, {}, None, stops, (), frozenset())[2]
+    ``not sync_action_only`` takes the other arm.  *values*: names held from *start* on (a key, a mapping:
+    :func:`_looked_up`); *tracked*: names followed beside the flags."""
+    return id(place) in _flag_walk(func, start, dict(values or {}), None, stops, tracked, frozenset())[2]
+
+
+def flag_arrival(
+    func: ast.AST, start: ast.stmt, place: ast.AST, values: dict[str, object], tracked: Sequence[str] = ()
+) -> Optional[dict[str, object]]:
+    """The names' values every way of :func:`flag_reaches`' walk from *start* comes to *place* with -- a name ways
+    come with different values, or none, :data:`FLAG_UNKNOWN` --; None where no way comes to it.  Release comes to
+    getTasksToExecCommand_JEDI's 4446 (pin s) with ``sync_action_only = True`` from 4418, whatever else it went by."""
+    arrivals: list[dict[str, object]] = []
+    _flag_walk(func, start, dict(values), None, (), tracked, frozenset(), watch=place, arrivals=arrivals)
+    if not arrivals:
+        return None
+    joined = arrivals[0]
+    for one in arrivals[1:]:
+        joined = _flag_join(joined, one)
+    return joined
 
 
 def flag_shut(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence[ast.AST] = ()) -> list[ast.If]:
@@ -3604,9 +3662,12 @@ def _flag_walk(
     stops: Sequence[ast.AST],
     tracked: Sequence[str],
     built: frozenset[int],
+    watch: Optional[ast.AST] = None,
+    arrivals: Optional[list[dict[str, object]]] = None,
 ) -> tuple[dict[int, dict[str, object]], dict[int, set[int]], dict[int, ast.AST]]:
     """:func:`flag_values`' walk: its tests, and the ways it took -- each statement's next ones it went on to (by
-    ``id``; :data:`_FLAG_END`'s for the function's end), and the statements by ``id``."""
+    ``id``; :data:`_FLAG_END`'s for the function's end), and the statements by ``id``.  Each state the walk comes to
+    *watch* with, before *watch* runs, appended to *arrivals*."""
     flags = flags_of(func)
     followed = set(flags) | set(tracked)
     names = set(values) | followed
@@ -3632,11 +3693,14 @@ def _flag_walk(
             and isinstance(node.value, ast.Constant)
             else None
         )
+        looked = _looked_up(node, held) if literal is None else _NOT_LOOKED
         for name in bound:
             if name not in followed:
                 out[name] = FLAG_UNKNOWN
             elif literal is not None:
                 out[name] = literal.value
+            elif looked is not _NOT_LOOKED:
+                out[name] = looked
             else:
                 out[name] = FLAG_BUILT if id(node) in built else FLAG_UNKNOWN
         return out
@@ -3691,6 +3755,8 @@ def _flag_walk(
         work.append((node, held))  # type: ignore[arg-type]
 
     ended = {id(start), *(id(one) for one in stops)}
+    if watch is start and arrivals is not None:
+        arrivals.append(dict(state))
     for target, label in graph.next.get(id(start), []):
         if label is not _FLAG_RAISED:
             taken.setdefault(id(start), set()).add(id(target))
@@ -3698,6 +3764,8 @@ def _flag_walk(
     while work:
         node, held = work.pop()
         nodes[id(node)] = node
+        if node is watch and arrivals is not None:
+            arrivals.append(dict(held))
         if isinstance(node, (ast.If, ast.While)):
             seen = tests.get(id(node.test))
             tests[id(node.test)] = dict(held) if seen is None else _flag_join(seen, held)

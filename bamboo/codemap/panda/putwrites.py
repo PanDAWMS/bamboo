@@ -35,7 +35,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from bamboo.codemap import calls as C
 from bamboo.codemap import pathcond
@@ -96,7 +96,7 @@ def attach(fragment: MapFragment, reader: "_Reader") -> int:
                 one.recorded_at = sorted(
                     {call for arm in arms.get((file, one.line), ()) for call in recorded.get((file, arm), ())}
                 )
-                one.arms = _arms(func, place, sorted(arms.get((file, one.line), ())))
+                one.arms = _arms(func, place, sorted(arms.get((file, one.line), ())), _keyed(func, row, reader, place))
             if earlier:
                 found.append(
                     PutWrites(
@@ -227,24 +227,112 @@ def _earlier(func: ast.AST, place: _Place, writes: list[DbWrite]) -> list[Earlie
     return found
 
 
-def _arms(func: ast.AST, place: _Place, lines: list[int]) -> list[WriteArm]:
+def _arms(func: ast.AST, place: _Place, lines: list[int], keyed: Optional[_Keyed] = None) -> list[WriteArm]:
     """Whether a way from each arm line comes to *place* (:class:`WriteArm`): the flags' walk from the arm, the next
-    turn's start a stop for an arm in the turn, and the tests holding the place it shuts."""
+    turn's start a stop for an arm in the turn, and the tests holding the place it shuts; for an arm of the turn that
+    reaches it, where the turn reads a constant mapping's item by a key (*keyed*), the keys it reaches it by."""
     found = []
     start = place.loop.body[0]
     for line in lines:
         arm = _statement(func, line)
         if arm is None:
             continue
-        stops = [start] if arm is not start and _under(arm, *place.loop.body) else []
-        found.append(
-            WriteArm(
-                line=line,
-                reaches=pathcond.flag_reaches(func, arm, place.node, stops),
-                shut_at=[test.lineno for test in pathcond.flag_shut(func, arm, place.node, stops)],
-            )
+        inside = _under(arm, *place.loop.body)
+        stops = [start] if arm is not start and inside else []
+        reaches = pathcond.flag_reaches(func, arm, place.node, stops)
+        one = WriteArm(
+            line=line,
+            reaches=reaches,
+            shut_at=[test.lineno for test in pathcond.flag_shut(func, arm, place.node, stops)],
         )
+        if keyed is not None and reaches and inside:
+            one.keyed_by = keyed.key
+            one.keys = [key for key in keyed.values if _reached_by(func, start, arm, place, key, keyed)]
+        found.append(one)
     return found
+
+
+class _Keyed(NamedTuple):
+    """A turn reading a constant mapping's item by a key name: ``newTaskStatus = commandStatusMap[commandStr]["doing"]``
+    (getTasksToExecCommand_JEDI 4446, pin s), ``commandStatusMap`` bound once to what
+    JediTaskSpec.commandStatusMap() returns -- a display of constants."""
+
+    key: str
+    mapping: str
+    values: dict
+    names: tuple[str, ...]
+
+
+def _keyed(func: ast.AST, row, reader: "_Reader", place: _Place) -> Optional[_Keyed]:
+    """The key name the turn of *place* reads a constant mapping's item by, with the names it binds so and the
+    mapping (:func:`_mapping`); the first by name where several are; None where none."""
+    found: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for node in C.own_nodes(func):
+        if not (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and _under(node, *place.loop.body)
+        ):
+            continue
+        value: ast.expr = node.value
+        keys: list[ast.expr] = []
+        while isinstance(value, ast.Subscript):
+            keys.append(value.slice)
+            value = value.value
+        if isinstance(value, ast.Name) and keys and isinstance(keys[-1], ast.Name):
+            found[(value.id, keys[-1].id)].add(node.targets[0].id)
+    for (mapping, key), names in sorted(found.items()):
+        values = _mapping(func, row, reader, mapping)
+        if values is not None:
+            return _Keyed(key, mapping, values, tuple(sorted(names)))
+    return None
+
+
+def _mapping(func: ast.AST, row, reader: "_Reader", name: str) -> Optional[dict]:
+    """The mapping *name* holds where *func* binds it once, to a display of constants with text keys or to the call of
+    a corpus function returning only such a display (the reach rows placing the call); None otherwise."""
+    sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+    if len(sites) != 1 or not isinstance(sites[0], ast.Assign):
+        return None
+    value = sites[0].value
+    if isinstance(value, ast.Call) and not value.args and not value.keywords:
+        spelled = ast.unparse(value.func)[:80]
+        callees = {
+            call.to for call in row.calls if call.callee == spelled and value.lineno in (call.lines or [call.line])
+        }
+        held = reader.funcs.get(next(iter(callees))) if len(callees) == 1 else None
+        if held is None:
+            return None
+        returns = [one for one in C.own_nodes(held[1]) if isinstance(one, ast.Return)]
+        if len(returns) != 1 or returns[0].value is None:
+            return None
+        value = returns[0].value
+    if not isinstance(value, ast.Dict):
+        return None
+    try:
+        found = ast.literal_eval(value)
+    except (ValueError, SyntaxError, TypeError):
+        return None
+    return found if isinstance(found, dict) and found and all(isinstance(key, str) for key in found) else None
+
+
+def _reached_by(func: ast.AST, start: ast.stmt, arm: ast.stmt, place: _Place, key: str, keyed: _Keyed) -> bool:
+    """Whether, with the key name holding *key* and the mapping's name the mapping, the flags' walk from the turn's
+    start comes to *arm*, and from *arm* to *place* with what every way came to *arm* with -- the names bound from
+    the mapping's item followed; a name *arm* binds is its own, not what it came with."""
+    values: dict[str, object] = {keyed.key: key, keyed.mapping: keyed.values}
+    arrived = pathcond.flag_arrival(func, start, arm, values, keyed.names)
+    if arrived is None:
+        return False
+    own = {one.id for one in ast.walk(arm) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)}
+    held = {
+        name: value
+        for name, value in arrived.items()
+        if name not in own and value is not pathcond.FLAG_UNKNOWN and value is not pathcond.FLAG_BUILT
+    }
+    stops = [start] if arm is not start else []
+    return pathcond.flag_reaches(func, arm, place.node, stops, {**held, **values}, keyed.names)
 
 
 def _ties(func: ast.AST, place: _Place, statement: ast.stmt) -> list[PutTie]:

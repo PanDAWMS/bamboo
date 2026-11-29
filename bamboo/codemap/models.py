@@ -6781,10 +6781,12 @@ class WriteArm(BaseModel):
     ``sync_action_only = True`` after it, which 4528's ``not sync_action_only`` holding the put at 4529 reads -- a
     task whose status 4487 wrote from that arm is handed on by no way.
 
-    Read by the function's flags alone (:func:`bamboo.codemap.pathcond.flag_shut`): a test of another value is open.
-    4469's ``SET status=oldStatus`` runs where ``newTaskStatus == 'dummy'``, which commandStatusMap gives resume,
-    avalanche and release; avalanche takes 4440's branch first, release's ``update_task = False`` keeps it from the
-    ``UPDATE``, and 4528 shuts resume -- read by hand, not here: *reaches* says true."""
+    *reaches* is read by the function's flags alone (:func:`bamboo.codemap.pathcond.flag_shut`): a test of another
+    value is open.  4469's ``SET status=oldStatus`` runs where ``newTaskStatus == 'dummy'``, which commandStatusMap
+    gives resume, avalanche and release: *reaches* says true.  Where the turn reads a constant mapping's item by a key
+    name (``newTaskStatus = commandStatusMap[commandStr]["doing"]`` at 4446), *keys* reads it once per key: avalanche
+    takes 4440's branch first, release's ``update_task = False`` keeps it from the ``UPDATE``, 4528 shuts resume, and
+    every other command's item is no 'dummy' -- 4469 is reached by none."""
 
     line: int = Field(description="The arm's line.")
     reaches: bool = Field(
@@ -6798,6 +6800,23 @@ class WriteArm(BaseModel):
         description=(
             "The lines of the tests holding the put that a way from the arm reaches and the flags decide against it "
             "(4528 for 4434); empty where every way reaches the put, or ends before such a test."
+        ),
+    )
+    keyed_by: str = Field(
+        default="",
+        description=(
+            "For an arm of the put's turn that *reaches* it, where the turn reads a constant mapping's item by a key "
+            "name (:attr:`keys`): that name, ``commandStr``; empty where the arm is not read per key."
+        ),
+    )
+    keys: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The mapping's keys, in its order, for which a way from the turn's start comes to the arm and from it to "
+            "the put, *keyed_by* holding the key and the names bound from the mapping's item followed "
+            "(:func:`bamboo.codemap.pathcond.flag_reaches` with values): 4446 by kill, finish, retry, incexec, "
+            "reassign and break; 4469 by none.  A key the rows never hold is a key all the same: the mapping's keys "
+            "are the commands any row may name."
         ),
     )
 
