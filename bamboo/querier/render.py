@@ -922,6 +922,23 @@ TEMPLATES: dict[str, str] = {
                              "selection keys on), in {n} span(s): {parts:join=; }"),
     "caller-runs-in-a-span": "from {lo} to {hi}, {n} line(s) on {machines} machine(s), by print: {prints}",
     "caller-runs-in-a-span-none": "from {lo} to {hi}, none",
+    "sender-runs-asked": ("for {caller}'s runs on the row's {columns:join=, } by its mark at {line}, on every machine: it "
+                          "calls {sender} at {calls}, which sends {mover}'s key to {endpoint} (P158)"),
+    "sender-runs-not-recorded": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
+                                 "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } "
+                                 "around its making ({made}), from {lo} to {hi}, on every machine, asked: not in the "
+                                 "records yet (P158)"),
+    "sender-runs-none": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
+                         "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } around "
+                         "its making ({made}), from {lo} to {hi}, on every machine: none (P158)"),
+    "sender-call-ran": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
+                        "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } around its "
+                        "making ({made}), from {lo} to {hi}: {n} on {machines} machine(s), and after its call: {after} -- "
+                        "the call ran; whether the request held the row's key is not read (P158)"),
+    "sender-call-not-shown": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
+                              "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } "
+                              "around its making ({made}), from {lo} to {hi}: {n} on {machines} machine(s), none of a "
+                              "print that comes only after its call; its last: {last} (P158)"),
     "cut-calls-left-before-the-row": ("; and {n} {unit} naming the row from {first} to {last} on {machines} machine(s) "
                                       "came to no turn of it: each left the loop at {loop} before the row's turn, by one "
                                       "of its exits ({exits:join=; }){how} (P152)"),

@@ -2413,6 +2413,47 @@ def _printed_text(run: Any, hits: list) -> str:
 PRINTED_TEXT = 300
 
 
+def _request_call(node: tuple[str, str], call: Any) -> bool:
+    """P158's cut (:data:`map_reach.Cut`): a request sent (``ReachCall.how == 'sent'``: Client.reassign_jobs's 296 to
+    job_api.reassign) is not followed."""
+    return getattr(call, "how", "") == "sent"
+
+
+def _shown_print(line: int, records: list) -> str:
+    """P158: a print line with what its first record printed (cut to :data:`PRINTED_TEXT`) and how many records it
+    has: ``896 'exec 26 jobs with status=True' x1``."""
+    first = str(getattr(records[0], "message", "") or "").strip() if records else ""
+    first = first if len(first) <= PRINTED_TEXT else first[:PRINTED_TEXT] + " ..."
+    return f"{line} {first!r} x{len(records)}"
+
+
+def _after_calls(owner: str, lines: list[int], calls: list[int]) -> set[int]:
+    """P158: the print *lines* of *owner* every way to which, from its entry, passes one of its *calls*
+    (``flow.passes_before``, as :func:`which_ran.called_in` reads a caller's rows): JobGeneratorThread.runImpl's 896
+    'exec {n} jobs with status=' after its 895 reassign_jobs; not 627, which a turn prints before any call.  Empty
+    where the function or a call's statement is not found."""
+    rel, _, qualified = _bare(owner).partition("::")
+    try:
+        fn = R.function(rel, qualified.rpartition(".")[2], within=calls)
+    except (LookupError, ValueError, SyntaxError, OSError):
+        return set()
+    node = getattr(fn, "node", None)
+    if node is None:
+        return set()
+    stmts = [s for c in calls if (s := R.statement_at(node, c)) is not None]
+    if not stmts:
+        return set()
+    out: set[int] = set()
+    for ln in lines:
+        printed = R.statement_at(node, ln)
+        try:
+            if printed is not None and flow.passes_before(printed, stmts):
+                out.add(ln)
+        except ValueError:
+            continue
+    return out
+
+
 def _print_values(row: Any, r: Any, loose: bool = False) -> list[str] | None:
     """A map print row's hole values in the record *r*, its mark and message read again as one line, end to end
     (``trace.hole_values`` whole, the reading every reader of a row's values shares): a logger with no mark has its
@@ -20645,10 +20686,115 @@ class Rerun:
     def _say_judged(self, owner: str, key: str, asking: W.Asking, rest: W.Asking | None, owners: Owners | None,
                     said: list, reasons: list, cls: str = "") -> None:
         """P95 beside a mover's no-run verdict, L2's and S1's alike: each of :meth:`_callers_judged`'s readings said and
-        kept as a reason."""
-        for judged in self._callers_judged(owner, key, [w for w in (asking, rest) if w is not None], owners, cls):
+        kept as a reason.  P158 beside it: :meth:`_senders_judged`'s, where the mover's key comes by a request."""
+        windows = [w for w in (asking, rest) if w is not None]
+        for judged in self._callers_judged(owner, key, windows, owners, cls):
             said.append(judged)
             reasons.append({"code": "P95", "record": judged})
+        for sent in self._senders_judged(owner, key, windows, cls):
+            said.append(sent)
+            reasons.append({"code": "P158", "record": sent})
+
+    #: P158: how many of a sender's caller's last prints are said where none comes after its call
+    SENDER_LAST = 3
+    #: P158: the span around the row's making a sender's caller is asked over (the investigator's u44 walk: 10 min)
+    SENDER_EDGE = datetime.timedelta(minutes=10)
+
+    def _senders_judged(self, owner: str, key: str, windows: list[W.Asking], cls: str) -> list[T.Said]:
+        """P158 (the investigator's u44 walk, NJ-pending-late 6): for the mover *owner* with no run of *key* found in
+        *windows*, where its key comes in by a request -- a function within :attr:`CALLER_MARK_DEPTH` calls above it
+        that the map's reach shows sending one (a call ``how='sent'``) to an endpoint reaching it: resetDefinedJob <-
+        TaskBuffer.reassignJobs <- job_api.reassign, which Client.reassign_jobs sends at 296 -- and by requests alone:
+        of the functions reaching it by no request (:func:`_request_call` cut), the topmost are endpoints requests go
+        to (archiveJob, which the server's daemons call too, is not read so).  Each caller of that
+        sender within :attr:`CALLER_MARK_DEPTH` calls whose run mark holds holes the map ties to columns of *cls* the
+        rows file holds values for (:meth:`_rows_file_value`; JobGeneratorThread.runImpl's ``<jediTaskID={}
+        datasetID={}>``: JobSpec.jediTaskID) is asked in its logs on every machine by its mark's text with those
+        values (:func:`mark_text`, as P159 (c) asks), and its lines whose mark holds them are read by print: a print
+        every way to which passes one of its calls toward the sender (:func:`_after_calls`: 896 'exec {n} jobs with
+        status=' after 895) shows the call ran, said with what it printed; where no such print is there, the last
+        prints the lines hold are said with what they printed (912 'submitted only ...').  Only where the row was made
+        inside the windows (its class's creation column, :meth:`_made_at`), and over :attr:`SENDER_EDGE` either side
+        of its making: such a mark holds the row's values that are not its key (its task), so the one run of it tied
+        to the row is the pass that made it -- a stay begun later (NJ-assigned-stuck's) is not read so, its answer
+        could not say the row was handed.  Whether the request held the row's key is not read: the endpoint's mark
+        ('reassign job_ids={}') ties no column.  An ask no record answers is kept, stopping nothing, and said.  A
+        premise: the run on the row's values at its making is the pass that made it."""
+        record = MR.graph()
+        spans = [win for w in windows if (win := getattr(w, "window", None))]
+        if record is None or not cls or not spans:
+            return []
+        made = self._made_at(cls)
+        if made is None or not min(str(s[0])[:19] for s in spans) <= made <= max(str(s[1])[:19] for s in spans):
+            return []
+        lo = f"{W.when(made) - self.SENDER_EDGE:%Y-%m-%d %H:%M:%S}"
+        hi = f"{W.when(made) + self.SENDER_EDGE:%Y-%m-%d %H:%M:%S}"
+        sends: dict[str, str] = {}
+        for target in MR.owners(owner, record):
+            ups = MR.reaching(target, self.CALLER_MARK_DEPTH)
+            sent = {up: call.to for up in sorted(ups) for call, _ in MR.by_call(up, 1)
+                    if getattr(call, "how", "") == "sent" and (call.to == target or call.to in ups)}
+            # only where the key comes by requests alone: the functions reaching the mover by no request, the topmost
+            # of them (none of its callers among them) every one an endpoint a request goes to -- archiveJob, which
+            # the server's daemons call too, is not read so
+            direct = {f for f in ups if target in MR.reached([f], self.CALLER_MARK_DEPTH, cut=_request_call)}
+            tops = {f for f in direct if not MR.callers(f) & direct}
+            if sent and tops and tops <= set(sent.values()):
+                for up, to in sent.items():
+                    sends.setdefault(up, to)
+        out: list[T.Said] = []
+        mover = _bare(owner).rpartition("::")[2].rpartition(".")[2]
+        for sender, endpoint in sorted(sends.items()):
+            for caller in sorted(MR.reaching(sender, self.CALLER_MARK_DEPTH)):
+                calls = sorted({ln for call, reached in MR.by_call(caller, self.CALLER_MARK_DEPTH)
+                                if call.to == sender or sender in reached for ln in (call.lines or [call.line])})
+                try:
+                    found = R._prints_of(caller) if calls else None
+                except (LookupError, ValueError, SyntaxError):
+                    continue
+                for run in getattr(found, "runs", None) or []:
+                    held = []
+                    for i, k in enumerate(run.key or []):
+                        column = next((c for c in getattr(k, "columns", None) or [] if c.startswith(f"{cls}.")), None)
+                        if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
+                            held.append((i, column, str(value)))
+                    text = mark_text(run.mark, held)
+                    names = self.logs.names(self.files_of(caller, list(getattr(found, "log_files", None) or []), [run.line]))
+                    if not text or not names:
+                        continue
+                    head = {"mover": mover, "endpoint": _bare(endpoint).rpartition("::")[2],
+                            "sender": _bare(sender).rpartition("::")[2], "caller": _bare(caller).rpartition("::")[2],
+                            "calls": calls, "line": run.line, "columns": sorted({c for _, c, _ in held}), "made": made,
+                            "lo": lo, "hi": hi}
+                    asking = W.Asking((lo, hi), None, T.Said("sender-runs-asked", head), strings=(text,))
+                    got, missed = self._records_asked(names, asking, key)
+                    if missed:
+                        self._keep_unanswered(missed)
+                        out.append(T.Said("sender-runs-not-recorded", head))
+                        continue
+                    mine = sorted((r for r in got if lo <= str(r.stamp)[:19] <= hi
+                                   and (vs := mark_values(str(r.token), run.mark)) is not None
+                                   and all(i < len(vs) and vs[i] == v for i, _, v in held)), key=lambda r: str(r.stamp))
+                    if not mine:
+                        out.append(T.Said("sender-runs-none", head))
+                        continue
+                    prints = [(st.line, rw) for st in getattr(found, "statements", None) or []
+                              if run.line in (st.runs or []) for rw in st.rows or []]
+                    by_line: dict[int, list] = {}
+                    for r in mine:
+                        line = next((ln for ln, rw in prints if _print_values(rw, r) is not None), None)
+                        if line is not None:
+                            by_line.setdefault(line, []).append(r)
+                    counted = {**head, "n": len(mine), "machines": len({r.machine for r in mine})}
+                    after = _after_calls(caller, sorted(by_line), calls)
+                    if after:
+                        out.append(T.Said("sender-call-ran", {**counted, "after": ", ".join(
+                            _shown_print(ln, by_line[ln]) for ln in sorted(after))}))
+                    else:
+                        last = sorted(by_line, key=lambda ln: str(by_line[ln][-1].stamp))[-self.SENDER_LAST:]
+                        out.append(T.Said("sender-call-not-shown", {**counted, "last": ", ".join(
+                            _shown_print(ln, by_line[ln]) for ln in last)}))
+        return out
 
     def _caller_judged(self, caller: str, g, calls: list[int], mover: str, key: str, windows: list[W.Asking],
                        owners: Owners | None, cls: str = "") -> T.Said | None:

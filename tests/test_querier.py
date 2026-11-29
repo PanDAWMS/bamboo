@@ -21236,6 +21236,102 @@ def test_p159_c_a_span_with_no_naming_call_is_read_by_the_caller_s_marks(tmp_pat
     assert "from 2026-01-01 08:25:51 to 2026-01-01 12:31:26, none" in got["none"], got
     assert got["short"] is None and got["unanswered"] == [None, 1], got
 
+
+def test_p158_a_a_mover_whose_key_comes_by_a_request_is_read_at_the_sender_s_caller(tmp_path):
+    """P158 (the investigator's u44 walk, NJ-pending-late 6): a mover with no run whose key comes by a request -- a
+    function above it sending one (``how='sent'``) to an endpoint reaching it -- is read at the sender's callers whose
+    run marks hold holes tied to the row's class's columns: their lines under the mark with the row's values over the
+    10 minutes either side of the row's making, every machine, by print.  A print that comes only after the call
+    toward the sender (896 after 895) says the call ran, with what it printed; where none is there, the last prints
+    are said.  Another task's lines are not the row's; an ask no record answers is kept and said; a mover reached by
+    no request, or by a caller with no request between too (a daemon calling it directly), is not read; nor a row
+    made before the windows (the one run tied to it by such a mark is the pass that made it)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        MOVER, TB, EP = "p/m.py::M.resetDefinedJob", "p/tb.py::TB.reassignJobs", "p/api.py::reassign"
+        SENDER, CALLER = "p/c.py::reassign_jobs", "p/g.py::G.runImpl"
+        state = {"sent": True}
+        RR.MR.graph = lambda: object()
+        RR.MR.owners = lambda owner, record: [owner]
+        RR.MR.reaching = lambda o, depth: {TB, EP, SENDER} if o == MOVER else {CALLER} if o == SENDER else set()
+        def by_call(owner, depth=None, cut=None):
+            if owner == SENDER:
+                return [(N(how="sent" if state["sent"] else "call", to=EP, line=296, lines=[296]), {EP: 1, TB: 2})]
+            if owner == CALLER:
+                return [(N(how="call", to="p/x.py::other", line=700, lines=[700]), {}),
+                        (N(how="call", to=SENDER, line=895, lines=[895]), {SENDER: 1, EP: 2})]
+            return []
+        RR.MR.by_call = by_call
+        # by no request: TB reaches the mover, EP reaches it through TB; the sender only by its request
+        state["direct"] = {TB: {MOVER: 1}, EP: {TB: 1, MOVER: 2}}
+        RR.MR.reached = lambda starts, depth=None, cut=None: state["direct"].get(starts[0], {})
+        RR.MR.callers = lambda f: {TB: {EP, "p/w.py::watch"}, EP: {SENDER}, SENDER: {CALLER}}.get(f, set())
+        mark = "<jediTaskID={} datasetID={}>"
+        rows = {627: N(capture="start to generate"), 896: N(capture="exec"), 912: N(capture="submitted only")}
+        RR.R._prints_of = lambda owner, lines=None: N(
+            runs=[N(line=622, mark=mark, key=[N(columns=["J.jediTaskID", "T.jediTaskID"]), N(columns=["D.datasetID"])])],
+            log_files=["g.log"], statements=[N(line=ln, rows=[rw], runs=[622]) for ln, rw in rows.items()])
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith(row.capture) else None
+        RR._after_calls = lambda owner, lines, calls: {896} & set(lines) if calls == [895] else set()
+        def rec(stamp, machine, message, task="53"):
+            return N(stamp=stamp, machine=machine, message=message, token=f"<jediTaskID={task} datasetID=101>")
+        state["got"] = [rec("2026-01-01 07:37:50,000", "h5", "start to generate with 26 jobs"),
+                        rec("2026-01-01 07:37:58,000", "h5", "exec 26 jobs with status=True"),
+                        rec("2026-01-01 07:40:00,000", "h6", "exec 3 jobs with status=True", task="54")]
+        state["missed"] = []
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7001", subject="J.jobStatus")
+        r._rows_file_value = lambda cls, attr: {"jediTaskID": 53}.get(attr) if cls == "J" else None
+        state["made"] = "2026-01-01 07:37:57"
+        r._made_at = lambda cls: state["made"] if cls == "J" else None
+        r.files_of = lambda caller, logs, lines: logs
+        r.logs = N(names=lambda names: names)
+        asked = []
+        def records_asked(names, asking, key):
+            asked.append([names, list(asking.window), list(asking.strings), T.text(asking.why)])
+            return state["got"], state["missed"]
+        r._records_asked = records_asked
+        windows = [N(window=("2026-01-01 07:37:57", "2026-01-01 08:30:00")),
+                   N(window=("2026-01-01 08:30:00", "2026-01-01 09:15:01"))]
+        def read():
+            return [T.text(s) for s in r._senders_judged(MOVER, "7001", windows, "J")]
+        got = {"ran": read(), "asked": asked}
+        state["got"] = [rec("2026-01-01 07:37:58,000", "h5", "start to generate with 26 jobs"),
+                        rec("2026-01-01 07:37:59,000", "h5", "submitted only 20/26")]
+        got["not"] = read()
+        state["got"] = [rec("2026-01-01 07:40:00,000", "h6", "exec 3 jobs with status=True", task="54")]
+        got["none"] = read()
+        state["missed"] = [("ask", "why")]
+        got["missed"] = [read(), len(r.unanswered)]
+        state["missed"] = []
+        RR.MR.reaching = lambda o, depth: ({TB, EP, SENDER, "p/w.py::watch"} if o == MOVER else {CALLER} if o == SENDER
+                                           else set())
+        state["direct"]["p/w.py::watch"] = {TB: 1, MOVER: 2}
+        got["also-direct"] = read()
+        state["sent"] = False
+        got["no-request"] = read()
+        state["sent"], state["made"] = True, "2026-01-01 05:00:00"
+        got["made-before"] = read()
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("its key comes by a request: reassign_jobs sends it to reassign, and runImpl calls that at [895]; "
+            "runImpl's lines under its mark at 622 holding the row's J.jediTaskID around its making (2026-01-01 "
+            "07:37:57), from 2026-01-01 07:27:57 to 2026-01-01 07:47:57")
+    assert got["ran"] == [head + (": 2 on 1 machine(s), and after its call: 896 'exec 26 jobs with status=True' x1 -- "
+                                  "the call ran; whether the request held the row's key is not read (P158)")], got
+    assert got["asked"][0][:3] == [["g.log"], ["2026-01-01 07:27:57", "2026-01-01 07:47:57"], ["<jediTaskID=53 datasetID="]], got
+    assert "which sends resetDefinedJob's key to reassign (P158)" in got["asked"][0][3], got
+    assert got["not"] == [head + (": 2 on 1 machine(s), none of a print that comes only after its call; its last: "
+                                  "627 'start to generate with 26 jobs' x1, 912 'submitted only 20/26' x1 (P158)")], got
+    assert got["none"] == [head + ", on every machine: none (P158)"], got
+    assert got["missed"][0] == [head + ", on every machine, asked: not in the records yet (P158)"] and got["missed"][1] == 1, got
+    assert got["also-direct"] == [] and got["no-request"] == [] and got["made-before"] == [], got
+
 def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_question_goes_on_to_them(tmp_path):
     """H (KNOWN_ISSUES.md K77): a mover's statement selecting the value with a NOT EXISTS term the map structures
     (``rows``) waits on the rows its correlation links; their carriers are the functions nearest the writers of the

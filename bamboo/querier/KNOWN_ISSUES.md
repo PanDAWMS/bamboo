@@ -2019,6 +2019,27 @@ CLOCKS_APART outside each span, while the span already stands CLOCKS_APART off t
 line at its edge is the cycle of the next naming call, the slip P159 made with that call's own start.  It counts
 lines strictly inside the span now.  Measured: p159f (tree-QX95N = the map's x95 + this) on MT-ready-stuck and
 NT-ready-stuck against qi95: no line moves (their asks are not answered yet).
+*Changed (P158, 2026-11-29, the investigator's u44 walk, NJ-pending-late 6, delegated design):* a late or stuck
+mover read as not run (resetDefinedJob, 'did not run') had nothing said of why where its key comes from another
+process: JobGenerator's pass calls Client.reassign_jobs at 895, which sends a request to job_api.reassign, whose
+TaskBuffer.reassignJobs calls resetDefinedJob.  Beside P95 now, where the map's reach shows such a request (a call
+``how='sent'``) within CALLER_MARK_DEPTH calls above the mover and the mover is reached by requests alone (the
+topmost functions reaching it by no request are the endpoints), each caller of the sender whose run mark holds holes
+tied to the row's class's columns (runImpl's ``<jediTaskID={} datasetID={}>``) is asked by that mark with the
+row's values, every machine, 10 minutes either side of the row's making, and its lines are read by print: one that
+comes only after its call toward the sender (``flow.passes_before``: 896 'exec {n} jobs with status=') says the call
+ran, with what it printed; else its last prints are said (912 'submitted only ...').  Only where the row was made
+inside the windows: such a mark holds the row's task, not the row, so the one run tied to the row is the pass that
+made it (a first cut asked over the whole stay and added JobGenerator.log asks of 12-13 hours to NJ-assigned-stuck
+and NJ-defined-stuck's hop, which could not say the row was handed).  Not read: whether the request held the row's
+key -- the endpoint's mark ``reassign job_ids={}`` ties its hole to no column (the walk's second ask).  archiveJob,
+which copyArchive's kill_jobs request reaches but the server's daemons call too, is not read so: a first cut read it
+and asked copyArchive.log for no stage.
+Measured: qj95 (tree-QX95O = the map's x95 + this, before the making window) against qi95: 69 runs, END 45 and
+STOP 24 unchanged; it moved three (the other three moves are P149 (b)'s, qi95 being 6a4903d's).  With the making
+window, re-run on those (p158d; p158h-nds on qj95-nds's rows file): asks 142 -> 144 --
+NJ-pending-late's JobGenerator.log 07:27:56 .. 07:47:56 (the walk's first ask) and NJ-defined-stuck's hop over its
+build job's making (21:50:12 .. 22:10:12; likely no stage, as that hop's other asks); NJ-assigned-stuck's is gone.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
