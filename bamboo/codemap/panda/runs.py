@@ -194,6 +194,7 @@ from bamboo.codemap.models import (
     HISTORY_EITHER,
     HISTORY_ROW_CAN,
     HISTORY_ROW_SAME,
+    PASSTHROUGH_OUTCOME,
     ROWS_ONE,
     ROWS_SOME,
     RUN_KEY_TIME,
@@ -370,6 +371,9 @@ class _Arm(NamedTuple):
     passed: Optional[str] = None
     #: For an SQL arm: the tables of the writes it gives its value to, lowered.
     tables: frozenset[str] = frozenset()
+    #: The literal the arm's branch names (:func:`_branch_literal`) where its statement writes no literal itself:
+    #: getTasksToExecCommand_JEDI's ``newTaskStatus = taskOldStatus``, branches 'running' and 'scouting'.
+    outcome: Optional[str] = None
 
 
 _K = TypeVar("_K")
@@ -1535,6 +1539,8 @@ class _Reader:
             value = site.statement.value if isinstance(site.statement, (ast.Assign, ast.AnnAssign)) else None
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 arm = arm._replace(literal=value.value)
+            elif (literal := _branch_literal(branch.outcome)) is not None:
+                arm = arm._replace(outcome=literal)
             passed = _passed_column(branch.outcome, junction.subject)
             if passed is not None and not arm.objects:
                 arm = arm._replace(passed=passed)
@@ -1805,7 +1811,13 @@ class _Reader:
                         said=said_changed,
                         file=file,
                         changing=_Changing(
-                            point, history_of, arm.passed, arm.tables, arm.keys, HISTORY_KEYS.get(subject.rpartition(".")[0], "")
+                            point,
+                            history_of,
+                            arm.passed,
+                            arm.tables,
+                            arm.keys,
+                            HISTORY_KEYS.get(subject.rpartition(".")[0], ""),
+                            arm.outcome,
                         ),
                     )
                     for one in landed
@@ -4479,6 +4491,8 @@ class _Changing(NamedTuple):
     tables: frozenset[str] = frozenset()
     keys: frozenset[str] = frozenset()
     key: str = ""
+    #: The arm's :attr:`_Arm.outcome`: the literal its branch names, where its statement writes none.
+    outcome: Optional[str] = None
 
 
 def _runs_on_every_way(
@@ -4667,7 +4681,11 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
     such a value, or such a value itself (getTasksToExecCommand_JEDI's ``actualNewStatus = taskOldStatus if
     newTaskStatus == "dummy" else newTaskStatus`` after ``newTaskStatus = "running"``); or, for an SQL arm writing its
     column from another of its row, a name bound before the arm to that other column of the row
-    (:func:`_row_column_held`: the dummy way's ``SET status=oldStatus`` and ``taskOldStatus``)."""
+    (:func:`_row_column_held`: the dummy way's ``SET status=oldStatus`` and ``taskOldStatus``).  Where the arm binds
+    its name to no literal and its branch names one (*changing.outcome*), the ``a if t else b`` whose test compares
+    only that name with strings is decided by that literal (:func:`_outcome_decides`): 4436's ``newTaskStatus =
+    taskOldStatus`` on its branches 'running' and 'scouting', 4446's ``commandStatusMap[commandStr]["doing"]`` on each
+    of its seven, none of them "dummy" -- the dummy way is the SQL arm at 4469."""
     if depth > 3:
         return False
     point = changing.point
@@ -4701,12 +4719,50 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
         held = bound[0].value
         if isinstance(held, ast.IfExp):
             side = _literals_decide(func, point, held.test, site)
+            if not isinstance(side, bool) and changing.outcome is not None and name is not None:
+                named = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+                if not [one for one in reaching_from(point, site, named) if one is not point]:
+                    side = _outcome_decides(held.test, name, changing.outcome)
             if not isinstance(side, bool):
                 return False
             held = held.body if side else held.orelse
         if not isinstance(site, ast.stmt) or not _holds_arm_value(func, changing, site, held, depth + 1):
             return False
     return True
+
+
+def _branch_literal(outcome: str) -> Optional[str]:
+    """The literal a branch's *outcome* names; None for a value computed at run time (``runtime(...)``), one carried
+    from another column (``passthrough(...)``), and no value (``None``, an SQL ``NULL``)."""
+    if outcome.startswith("runtime(") or PASSTHROUGH_OUTCOME.match(outcome) or outcome in ("None", "NULL", "NO_TRANSITION"):
+        return None
+    return outcome
+
+
+def _outcome_decides(test: ast.expr, name: str, outcome: str) -> Optional[bool]:
+    """*test* decided with *name* holding the branch's literal *outcome* (:attr:`_Changing.outcome`), where each name
+    it reads is compared with str constants: ``==`` / ``!=`` one, ``in`` / ``not in`` a display of them -- another
+    name is unknown, and decides the test only where *name*'s comparison settles it.  The outcome is the junction's
+    text of the value, so it is read only against strings -- against ``newTaskStatus == 1`` the text "1" would not
+    say what the value 1 does --, and never for its truth."""
+    reads = [node for node in ast.walk(test) if isinstance(node, ast.Name)]
+    compares = [node for node in ast.walk(test) if isinstance(node, ast.Compare)]
+    if len(reads) != len(compares):
+        return None
+    for node in compares:
+        if len(node.ops) != 1 or not isinstance(node.left, ast.Name):
+            return None
+        right = node.comparators[0]
+        if isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            constants = [right]
+        elif isinstance(node.ops[0], (ast.In, ast.NotIn)) and isinstance(right, (ast.List, ast.Tuple, ast.Set)):
+            constants = list(right.elts)
+        else:
+            return None
+        if not all(isinstance(one, ast.Constant) and isinstance(one.value, str) for one in constants):
+            return None
+    side = pathcond.decided(test, {name: outcome})
+    return side if isinstance(side, bool) else None
 
 
 def _passed_column(outcome: str, subject: str) -> Optional[str]:

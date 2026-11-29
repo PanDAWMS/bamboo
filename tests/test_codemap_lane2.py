@@ -10261,3 +10261,72 @@ def test_an_arm_on_what_a_call_returned_pairs_with_the_history_keyed_by_what_its
     assert _p90_rows(fragment, "A2") == [(_line(P90_FEEDER, "H1"), HISTORY_ROW_SAME, "", "taskSpec")]
     for marker, writer in (("A3", "H3"), ("A4", "H4"), ("A5", "H5"), ("A6", "H6"), ("A7", "H7"), ("A8", "H8")):
         assert _p90_rows(fragment, marker) == [(_line(P90_FEEDER, writer), f"{runs.ROW_ANOTHER}jediTaskID", "", "")]
+
+
+def _p90a(tmp_path, outcomes, test='newTaskStatus == "dummy"', rebound=False):
+    """getTasksToExecCommand_JEDI pasted whole from pin s (tests.test_codemap_runs.COMMANDS), its arms at 4436
+    (``newTaskStatus = taskOldStatus``) and 4446 (``commandStatusMap[commandStr]["doing"]``) marked, each branch's
+    outcome as *outcomes* gives it; *test*, the IfExp's at ``actualNewStatus``; *rebound*, 4436's name kept in
+    ``saved`` and bound again to a value no literal says before the IfExp, which then reads ``saved``."""
+    from tests.test_codemap_runs import COMMANDS, PROXY, SPEC
+    from tests.test_codemap_runs import _build as _runs_build
+
+    old = "newTaskStatus = taskOldStatus\n"
+    at = COMMANDS.index(old)
+    indent = COMMANDS[COMMANDS.rindex("\n", 0, at) + 1 : at]
+    marked = "newTaskStatus = taskOldStatus  # PA_OLD\n"
+    if rebound:
+        marked += f"{indent}saved = newTaskStatus\n{indent}newTaskStatus = self.pick(newTaskStatus)\n"
+    commands = COMMANDS.replace(old, marked, 1).replace(
+        'newTaskStatus = commandStatusMap[commandStr]["doing"]\n',
+        'newTaskStatus = commandStatusMap[commandStr]["doing"]  # PA_MAP\n',
+        1,
+    ).replace(
+        'actualNewStatus = taskOldStatus if newTaskStatus == "dummy" else newTaskStatus',
+        f"actualNewStatus = taskOldStatus if {test} else {'saved' if rebound else 'newTaskStatus'}",
+        1,
+    )
+    arms = [("commands", "Commands.getTasksToExecCommand_JEDI", marker, "JediTaskSpec.status") for marker in outcomes]
+    fragment = _runs_build(tmp_path, arms, spec=SPEC, proxy=PROXY, commands=commands, outcomes=outcomes)
+    return fragment, commands
+
+
+def _p90a_flags(fragment, commands, marker):
+    from tests.test_codemap_runs import _branch, _line
+
+    (pair,) = [one for one in _branch(fragment, marker).history or [] if one.call == _line(commands, "BL_H5")]
+    return pair.taken, pair.taken_if_landed, pair.taken_if_changed
+
+
+def test_an_arm_writing_its_branch_s_literal_by_a_name_is_taken_where_it_changed_the_value(tmp_path):
+    """P90 (A): getTasksToExecCommand_JEDI's 4436 (``newTaskStatus = taskOldStatus``, branches 'running' /
+    'scouting') and 4446 (``commandStatusMap[commandStr]["doing"]``, seven branches) record at 4514 under ``if
+    actualNewStatus != taskStatus:``, ``actualNewStatus = taskOldStatus if newTaskStatus == "dummy" else
+    newTaskStatus``.  No literal of the code decides the IfExp; the branch's own does -- none is "dummy" -- so the
+    record follows wherever the UPDATE landed and changed the value, as for 4434's ``newTaskStatus = "running"``.  A
+    display of strings decides it as well (``in``)."""
+    fragment, commands = _p90a(tmp_path / "equal", {"PA_OLD": "running", "PA_MAP": "aborting"})
+    listed, listed_text = _p90a(tmp_path / "listed", {"PA_MAP": "aborting"}, test='newTaskStatus in ["dummy", "none"]')
+
+    assert _p90a_flags(fragment, commands, "PA_OLD") == (False, False, True)
+    assert _p90a_flags(fragment, commands, "PA_MAP") == (False, False, True)
+    assert _p90a_flags(listed, listed_text, "PA_MAP") == (False, False, True)
+
+
+def test_a_branch_s_literal_decides_no_comparison_with_a_number_nor_a_value_computed_at_run_time(tmp_path):
+    """P90 (A)'s limits.  The outcome is the junction's text of the value, read only against str constants: an IfExp
+    comparing the name with 1 (``numbered``), with a display of numbers (``numbers``) or for its truth (``truth``) is
+    not decided by the text "1" / "0".  A branch whose outcome is ``runtime(...)`` names no literal (``computed``).
+    And where the name is bound again between the arm and the IfExp, the literal is not what the test reads
+    (``rebound``: the IfExp then hands ``saved``, the arm's value, on its else side)."""
+    cases = {
+        "numbered": ({"PA_MAP": "1"}, "newTaskStatus == 1", False),
+        "numbers": ({"PA_MAP": "1"}, "newTaskStatus in [1, 2]", False),
+        "truth": ({"PA_MAP": "0"}, "not newTaskStatus", False),
+        "computed": ({"PA_MAP": 'runtime(commandStatusMap[commandStr]["doing"])'}, 'newTaskStatus == "dummy"', False),
+        "rebound": ({"PA_OLD": "running"}, 'newTaskStatus == "dummy"', True),
+    }
+    for name, (outcomes, test, rebound) in cases.items():
+        fragment, commands = _p90a(tmp_path / name, outcomes, test=test, rebound=rebound)
+        (marker,) = outcomes
+        assert _p90a_flags(fragment, commands, marker) == (False, False, False), name
