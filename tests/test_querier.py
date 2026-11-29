@@ -935,6 +935,40 @@ def test_the_record_door_reads_a_records_path_not_made_yet_as_holding_none(tmp_p
     assert json.loads(out.splitlines()[-1]) == [["records-r1.jsonl"], ["not-yet"]]
 
 
+def test_w34_a_file_read_under_its_live_and_its_rotated_name_is_gathered_once(tmp_path):
+    """u40 W34 (NT-ready-stuck's r1 and r5, 081's panda-JediDBProxy.log): today's panda-x.log, read to when it was
+    asked, is tomorrow's panda-x.log-<date>.gz, its lines at the same offsets.  The key's record read the live name,
+    the mark's a round later the rotated one: the line both hold is one record, under the name first gathered, so the
+    run holds the mark's call once in its file's order.  Another day's file with a line at the same offset is another
+    file."""
+    out = _ok(
+        _run(
+            tmp_path,
+            textwrap.dedent(_RECORDED)
+            + textwrap.dedent("""
+            TOK, W = "2026-09-28/08:31:10.314981", ("2026-09-28 08:21:12", "2026-09-28 08:41:13")
+            LIVE = {**TODAY, "file": "panda-x.log", "covers": ["2026-09-28 06:40:00", "2026-09-28 09:00:00"],
+                    "margin_s": None, "covers_to": "asked"}
+            key_ask, tok_ask = Ask("panda-x.log", ("ds_sub1",), W), Ask("panda-x.log", (TOK,), W, M1)
+            hit = {**line("08:31:12", "registered ds_sub1", TOK), "offset": 200}
+            old = {**line("06:45:00", "registered ds_sub0", "2026-09-28/06:45:00.000001"), "offset": 200}
+            key_rec = record(key_ask, {M1: answered({**LIVE, "records": [hit]})})
+            tok_rec = record(tok_ask, {M1: answered({**TODAY, "records": [
+                {**line("08:31:10", "start", TOK), "offset": 100}, hit, {**line("08:31:14", "end", TOK), "offset": 300}]},
+                {**BEFORE, "records": [old]})})
+            log, asks = ask_of([key_rec, tok_rec], "panda-x.log", "ds_sub1", W)
+            run, = runs_for(log, "ds_sub1")
+            print(json.dumps([asks, [r.span for r in run.records], sorted(r.span for r in log.records)]))
+            """),
+        )
+    )
+    asks, spans, every = json.loads(out)
+    assert asks == [], asks
+    assert spans == ["aipanda093:panda-x.log@100", "aipanda093:panda-x.log@200", "aipanda093:panda-x.log@300"], spans
+    assert every == ["aipanda093:panda-x.log-20260928.gz@200", "aipanda093:panda-x.log@100", "aipanda093:panda-x.log@200",
+                     "aipanda093:panda-x.log@300"], every
+
+
 def test_the_record_door_asks_the_marks_that_do_not_hold_the_key_a_round_later(tmp_path):
     out = _ok(
         _run(

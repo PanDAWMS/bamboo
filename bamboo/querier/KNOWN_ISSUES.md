@@ -1643,6 +1643,21 @@ the map's arms say reach the put (by its flags; by its values it does not: asked
 updateTask_JEDI:1441, whose statement keys the row by a parameter (no read site); asked as KW-3 (b).
 Measured (x87): qx87k (tree-QX87K = tree-x87 + this, against qx87 = tree-x87 + b40d274, 72 runs, rc 0): 1 moves,
 HT-pending-late, in its not-before line alone (what was read, the arm left 4469); its last line and its asks the same.
+*Changed (W34, 2026-11-29, the investigator's u40 W34, NT-ready-stuck):* the record door (`recorded._Gathered`) kept
+each log record once by (machine, the file as a record names it, offset), so one file two records name apart was
+gathered twice: today's `panda-x.log`, read to when it was asked, and the next day's `panda-x.log-<date>.gz`, the
+same file from the same start, its lines at the same offsets (NT-ready-stuck's r1 and r5: 8477 lines of 081's
+panda-JediDBProxy.log, the same text at every offset both hold; files of other days holding the same offset differ).
+A run then held a line twice, or a call's key line under the one name and its other lines under the other, and
+`_left_calls`, ordering a call's lines by their place in their file, put the 08:04:20 call's key line outside it.
+Now a file is gathered under the name first read for it where it is one file with it (`_first_name`: `_one_file` on
+the same log): NT-ready-stuck's cut calls left by the memory break are 3 (07:36:55, 08:01:55, 08:04:20), and the
+cut's disjuncts are read in its calls (maxNumJobs 250 to 300 at entry, mergeUnThrottled None).  Measured (x87):
+w34s / w34q (tree-QX87W = tree-x87 + this on KW, against qx87ks / qx87kq): NT-pending-stuck and
+NT-ready-stuck alone, the 2 of the 72 whose records hold one file under two names (every run's records scanned).
+Both move; their asks the same.  NT-ready-stuck's last STOP line says the above.  NT-pending-stuck: a key line
+held twice goes from reactivatePendingTasks_JEDI's run (its first record now its file's first), and
+timeLimit=20 is read off 082's run beside 086's; its last line the same.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

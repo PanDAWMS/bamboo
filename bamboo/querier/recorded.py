@@ -241,6 +241,22 @@ class _Gathered:
         #: read to the time it was asked (``covers_to`` "asked", or no ``covers_to`` and no margin) has none: asking
         #: again only reads it later
         self.continued_ends: set[tuple[str, datetime.datetime]] = set()
+        #: (machine, file as a record names it, its start) -> the file's name as first gathered
+        self.same: dict[tuple[str, str, datetime.datetime | None], str] = {}
+
+    def _first_name(self, machine: str, path: str, covers: list | None) -> str:
+        """The name *path* was first gathered under on *machine*, where it is one file with it (:func:`_one_file`, on the
+        same log): today's ``panda-x.log`` read to when it was asked is tomorrow's ``panda-x.log-<date>.gz``, its lines
+        at the same offsets (NT-ready-stuck's r1 and r5, 8477 lines of 081's panda-JediDBProxy.log, the investigator's
+        u40 W34) -- so a line two records read under the two names is gathered once.  *path* itself where none is."""
+        start = _t(covers[0]) if covers and covers[0] else None
+        here = (machine, path, start)
+        if here not in self.same:
+            name = Path(path).name
+            self.same[here] = next((first for (m, other, s), first in self.same.items()
+                                    if m == machine and log_name(other) == log_name(path)
+                                    and _one_file((Path(other).name, s), (name, start))), path)
+        return self.same[here]
 
     def add(self, record: dict) -> None:
         # a wider record read for a narrower ask (RecordedLogs._within): its records holding the ask's strings, each
@@ -262,13 +278,14 @@ class _Gathered:
                 self.services[machine] = got["service"]
             for f in got.get("files", []):
                 last = None
+                first = self._first_name(machine, f["file"], f.get("covers"))
                 for r in f.get("records", []):
                     kept = held is None or any(map(held.search, r["lines"]))
                     if not r.get("head"):
                         self.fragments += kept
                         continue
                     if kept:
-                        self.records.setdefault((machine, f["file"], r["offset"]), _record(machine, f["file"], r))
+                        self.records.setdefault((machine, first, r["offset"]), _record(machine, first, r))
                     last = r
                 last = _record(machine, f["file"], last).stamp if last is not None else None
                 if not f.get("covers"):
