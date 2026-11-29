@@ -392,9 +392,9 @@ def test_every_change_of_an_object_between_its_binding_and_a_read_is_said_by_its
 ):
     """Before ``"filled" in params``: a builtin container's methods by the keys they name, a store inside an item,
     what ``fill`` the map is handed to stores, a store through a name a call hands it back as, and through the
-    attribute it is put in, by the attribute's name (``touch``).  A library's function changes nothing it is handed
-    -- what ``copy.deepcopy`` hands back is read as the map, ``json.dumps``'s too, and neither is stored on -- nor
-    does a logger.  The store under the test and what follows it are after the read."""
+    attribute it is put in, by the attribute's name (``touch``).  A library's function changes nothing it is handed,
+    nor does a logger; ``copy.deepcopy`` hands back a map of its own (CP), so the store into ``clone`` is none of
+    ``params``'.  The store under the test and what follows it are after the read."""
     found = _object_changes(tmp_path, "'filled' in params")
 
     def at(text: str) -> str:
@@ -439,7 +439,6 @@ def test_every_change_of_an_object_between_its_binding_and_a_read_is_said_by_its
             'params["filled"] = True',
         ),
         ("store", "'aliased'", "", [], "5", 'alias["aliased"] = 5'),
-        ("store", "'copied'", "", [], "text", 'clone["copied"] = text'),
         (
             "store",
             "'touched'",

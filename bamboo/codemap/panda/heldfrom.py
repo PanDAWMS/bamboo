@@ -1367,6 +1367,31 @@ def _touches_path(change: _Change, first: str) -> bool:
     return change.key == first or (first.startswith("[") and change.key.startswith("["))
 
 
+def _constant_under_inner(touching: list[_Change], field: str) -> Optional[_Change]:
+    """The store of *field* a field end is read through where the changes touching it after that store are inner
+    ones and it stores a constant that is no container -- a text, a number, ``None``, a bool: no change in place
+    reaches such a value, so the field still holds it.  doGenerate 1801 (pin s): ``runFileSpec.type = "input"`` (2134),
+    then what the run copies made at 1800 kept share (inner changes of every field); None where that is not so."""
+    if not touching or touching[-1].kind != CHANGE_INNER:
+        return None
+    for one in reversed(touching):
+        if one.kind == CHANGE_INNER:
+            continue
+        if one.kind != CHANGE_STORE or one.key != f".{field}" or not one.value:
+            return None
+        stored: _Change = one
+        return stored if all(way.kind == KEY_CONSTANT and _immutable_literal(way.name) for way in one.value) else None
+    return None
+
+
+def _immutable_literal(text: str) -> bool:
+    try:
+        value = ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return False
+    return value is None or isinstance(value, (str, bytes, int, float, bool))
+
+
 def _loop_names(target: ast.expr) -> Optional[list[str]]:
     """The names a loop's *target* binds, where it binds names only (unpacked or not); ``None`` else."""
     if isinstance(target, ast.Name):
@@ -2218,7 +2243,7 @@ class _Reader:
         if not touching:
             self.field_ends["untouched since made"].add(mark)
             return [way._replace(untouched=UNTOUCHED_MADE)]
-        last = touching[-1]
+        last = _constant_under_inner(touching, field) or touching[-1]
         through = (way.site_owner, field, tuple(way.steps[1:]))
         if last.kind == CHANGE_ROW:
             named = self._row_field(way)

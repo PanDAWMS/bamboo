@@ -1125,6 +1125,36 @@ class _Reading:
                 and any(holding(one) or _as_part(one, holding) is not None for one in ast.walk(inner))
             ):
                 escaped(inner, f"read in {inner.name}")
+        for name in self._copies(file, func, nodes, holds, held):
+            for statement, change in self.own_changes(file, func, frozenset({name}), None, bound):
+                if change.kind == CHANGE_INNER:
+                    found.append((statement, change))
+                elif change.kind in (CHANGE_METHOD, CHANGE_ESCAPED, CHANGE_UNREAD):
+                    found.append(
+                        (statement, change._replace(kind=CHANGE_INNER, key=EVERY, what=f"through the copy {name}: {change.what}"))
+                    )
+        return found
+
+    def _copies(self, file: str, func: ast.AST, nodes: list[ast.AST], holds, held: set[str]) -> list[str]:
+        """The names *func* binds to a shallow copy of the object -- ``tmpBuildFileSpec = copy.copy(buildFileSpec)``
+        (JobGenerator 1800, pin s), every binding of the name a ``copy.copy`` of a name held (:data:`callfacts.COPIES`).
+        A copy is no alias (:meth:`_aliases`): a store into it, or a row it is filled from, rebinds a field of the copy
+        alone.  It shares its fields' values with the object, so what changes one of them in place changes the
+        object's -- an inner change of the copy; a method run on it, a call it is handed to and a place it is kept,
+        any of them (an inner change of every field).  A deep copy shares nothing: none of its changes is the
+        object's."""
+        found: list[str] = []
+        named = {
+            one.targets[0].id
+            for one in nodes
+            if isinstance(one, ast.Assign)
+            and isinstance(one.targets[0], ast.Name)
+            and _copy_of(self, file, one, holds, held) is not None
+        }
+        for name in sorted(named):
+            sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+            if sites and all(_copy_of(self, file, site, holds, held) == "copy" for site in sites):
+                found.append(name)
         return found
 
     def _aliases(
@@ -1161,6 +1191,12 @@ class _Reading:
                     and len(value.args) > default
                     and any(value.args[default] is one for one in handed)
                 )
+            if (
+                isinstance(value.func, (ast.Name, ast.Attribute))
+                and self.calls.types.library_class(file, value.func) in callfacts.COPIES
+            ):
+                # The copy module's functions make a new object (:meth:`_copies`), not the one handed.
+                return False
             try:
                 placed = self.calls.callees(file, func, value, bound)
             except Exception:  # noqa: BLE001
@@ -1812,6 +1848,27 @@ def _statement(node: ast.AST) -> Optional[ast.stmt]:
     while here is not None and not isinstance(here, ast.stmt):
         here = getattr(here, "parent", None)
     return here
+
+
+def _copy_of(reading: "_Reading", file: str, node: ast.AST, holds, held: set[str]) -> Optional[str]:
+    """``copy`` / ``deepcopy`` where *node* binds one name to that copy-module function's copy of the object (an
+    argument *holds* or a name in *held*); None otherwise."""
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, (ast.Name, ast.Attribute))
+        and len(node.value.args) == 1
+    ):
+        return None
+    library = reading.calls.types.library_class(file, node.value.func)
+    if library not in callfacts.COPIES:
+        return None
+    handed = node.value.args[0]
+    if not (holds(handed) or (isinstance(handed, ast.Name) and handed.id in held)):
+        return None
+    return library[1] if library is not None else None
 
 
 def _flat_targets(
