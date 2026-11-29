@@ -935,7 +935,13 @@ class HistoryPair(BaseModel):
             "name it binds, the name an ``x[...] = name`` arm hands, a name bound after it to an ``a if t else b`` "
             "whose test the arm's literals decide toward such a value (getTasksToExecCommand_JEDI's "
             "``actualNewStatus``), or an attribute chain ending in the attribute the history is of, none bound again "
-            "on the way.  The same as *taken_if_landed* above level 0."
+            "on the way; for an arm binding no name and assigning no chain -- a flushed statement, a kept write's "
+            "recorder (:attr:`KeptWrite.recorders`) --, its object's attribute the history is of, the object not bound "
+            "again nor the chain written on the way (updateJob's ``job.jobStatus`` after its UPDATE at 539, pin s).  "
+            "A name the test reads where its truth is read -- the test itself, an operand of ``and`` / ``or`` / "
+            "``not`` -- is read as its value where it has one plain assignment every way to the test passes, nothing "
+            "its value reads bound or written between: updateJob's ``if status_changed:`` (712) as ``updatedFlag and "
+            "job.jobStatus != last_jobstatus`` (711).  The same as *taken_if_landed* above level 0."
         ),
     )
     taken_tests: list[str] = Field(

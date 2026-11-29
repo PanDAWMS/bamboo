@@ -13598,3 +13598,149 @@ def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(
         (0, at("HRC_FLUSH"), at("HRC_DOWN"), "another", True),
     ]
     assert other.recorders == [] and elsewhere.recorders == []
+
+
+HRE_FLOW = r'''
+from pkg.spec import JobSpec
+
+
+class Proxy:
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def updateJob(self, job: JobSpec):
+        sql_last = "SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        self.cur.execute(sql_last, {":PandaID": job.PandaID})
+        res_last = self.cur.fetchall()
+        last_jobstatus = None
+        for (js,) in res_last:
+            last_jobstatus = js
+            break
+        updatedFlag = False
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID"
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute(sql, varMap)  # HRE_FLUSH
+        n = self.cur.rowcount
+        if n == 0:
+            pass
+        else:
+            updatedFlag = True
+        # HRE_BEFORE
+        status_changed = updatedFlag and job.jobStatus != last_jobstatus
+        # HRE_BETWEEN
+        if status_changed:  # HRE_TEST
+            self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HRE_REC
+
+
+class Buffer:
+    def __init__(self, proxy: Proxy):
+        self.proxy = proxy
+
+    def updateJobs(self, jobs):
+        for job in jobs:
+            self.proxy.updateJob(job)  # HRE_CALL
+
+
+class Plugin:
+    def __init__(self, buffer: Buffer):
+        self.buffer = buffer
+
+    def run(self, job: JobSpec):
+        job.jobStatus = "failed"
+        self.buffer.updateJobs([job])  # HRE_HAND
+'''
+
+
+def _hre_recorder(tmp_path, text, own="job"):
+    """The recorder HRE_FLOW's kept write at updateJobs' flush gets (keptrecorders over runs' pairs), the flushed
+    function's own record naming the object *own*."""
+    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap import reach
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import (
+        KeptHop,
+        KeptWrite,
+        KeyFrom,
+        MapFragment,
+        SourceModule,
+    )
+    from bamboo.codemap.panda import keptrecorders, runs
+    from bamboo.codemap.panda import objects as panda_objects
+    from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from tests.test_codemap_runs import ENTITIES, SPEC, _line
+
+    files = {"pkg/spec.py": SPEC, "pkg/flow.py": text}
+    modules = []
+    for rel, body in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        _source, tree = calls_mod.parsed(path)
+        modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    flow_file = "pkg/flow.py"
+    with sql.across_calls(calls):
+        fragment = MapFragment(
+            map_id=MAP_ID,
+            derived_from=VERSION,
+            entities=[one.model_copy() for one in ENTITIES],
+            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+        )
+        panda_objects.attach(fragment, modules, calls)
+        reader = runs.start(fragment, modules, calls)
+        runs.attach(fragment, modules, calls, reader=reader)
+        write = KeptWrite(statement=_line(text, "HRE_CALL"), object="job")
+        fragment.key_froms = [
+            KeyFrom(
+                owner=f"{flow_file}::run",
+                file=flow_file,
+                term="PandaID=job.PandaID",
+                statement=_line(text, "HRE_HAND"),
+                writes={"JobSpec.jobStatus": [_line(text, "HRE_HAND") - 1]},
+                unread="handed to a call",
+                kept_hops=[KeptHop(way="handed", owner=f"{flow_file}::updateJobs", held=["jobs[*]"], persisted=[write])],
+            ),
+            KeyFrom(
+                owner=f"{flow_file}::updateJobs",
+                file=flow_file,
+                term="PandaID=job.PandaID",
+                statement=_line(text, "HRE_CALL"),
+                object="job",
+                flushed_in=f"{flow_file}::updateJob",
+                flushed_lines=[_line(text, "HRE_FLUSH")],
+            ),
+            KeyFrom(
+                owner=f"{flow_file}::updateJob",
+                file=flow_file,
+                term="PandaID=:PandaID",
+                statement=_line(text, "HRE_FLUSH"),
+                object=own,
+            ),
+        ]
+        keptrecorders.attach(fragment, reader)
+    (found,) = [pair for pair in fragment.key_froms[0].kept_hops[0].persisted[0].recorders if pair.call == _line(text, "HRE_REC")]
+    return found
+
+
+def test_a_flushed_write_s_recorder_under_a_flag_holding_its_change_test_is_taken_where_the_value_changed(tmp_path):
+    """HR-e (P90 ask 1): updateJob (pin s) flushes the job at 539, sets ``updatedFlag = True`` on the side of ``if n ==
+    0:`` that changed a row, and records at 713 under ``if status_changed:`` with ``status_changed = updatedFlag and
+    job.jobStatus != last_jobstatus`` (711).  The kept write's recorder is taken where the value changed: the flag
+    read as its value, ``job.jobStatus`` the flushed object's attribute, the arm's value.  Not where a name the flag
+    reads is bound again before the test, the flag has a second binding, the attribute is written after the flush,
+    or the flushed function's record names another object."""
+    from tests.test_codemap_runs import _line
+
+    found = _hre_recorder(tmp_path / "whole", HRE_FLOW)
+    test = _line(HRE_FLOW, "HRE_TEST")
+    assert (found.row, found.taken_if_changed) == ("same", True)
+    assert f"pkg/flow.py:{test} status_changed is True" in found.taken_tests
+    for name, text, own in (
+        ("between", HRE_FLOW.replace("# HRE_BETWEEN", "updatedFlag = True"), "job"),
+        ("twice", HRE_FLOW.replace("# HRE_BEFORE", "status_changed = False"), "job"),
+        ("written", HRE_FLOW.replace("# HRE_BEFORE", 'job.jobStatus = "closed"'), "job"),
+        ("other", HRE_FLOW, "other"),
+    ):
+        assert _hre_recorder(tmp_path / name, text, own).taken_if_changed is False, name

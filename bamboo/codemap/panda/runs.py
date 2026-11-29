@@ -1905,6 +1905,7 @@ class _Reader:
                             arm.keys,
                             HISTORY_KEYS.get(subject.rpartition(".")[0], ""),
                             arm.outcome,
+                            arm.objects,
                         ),
                     )
                     for one in landed
@@ -4614,6 +4615,10 @@ class _Changing(NamedTuple):
     key: str = ""
     #: The arm's :attr:`_Arm.outcome`: the literal its branch names, where its statement writes none.
     outcome: Optional[str] = None
+    #: The arm's :attr:`_Arm.objects`: where its statement binds no name and assigns no chain -- a flushed statement,
+    #: a kept write's recorder's arm (:mod:`bamboo.codemap.panda.keptrecorders`) --, an object's attribute the history
+    #: is of holds the arm's value (:func:`_holds_arm_value`).
+    objects: frozenset[str] = frozenset()
 
 
 def _runs_on_every_way(
@@ -4725,8 +4730,11 @@ def _change_decides(
     """Whether *test* goes toward its body (*on_body*) or its ``else`` on every way the arm's statement changed the
     value -- its value-change tests (:func:`_change_atoms`) read as holding there, the rest decided by its literals or
     as :func:`_landed_decides` decides it.  updateJobStatus' ``updatedFlag and oldJobStatus is not None and
-    oldJobStatus != jobStatus``; retryTask_JEDI's ``newTaskStatus == "exhausted" or newTaskStatus != taskStatus``."""
-    atoms = _change_atoms(func, test, changing)
+    oldJobStatus != jobStatus``; retryTask_JEDI's ``newTaskStatus == "exhausted" or newTaskStatus != taskStatus``.
+    The test is read in its place (:func:`_test_read`): updateJob's ``if status_changed:`` (712, pin s) is
+    ``updatedFlag and job.jobStatus != last_jobstatus`` (711)."""
+    expr = _test_read(func, test)
+    atoms = _change_atoms(func, test, changing, expr)
     if not atoms:
         return False
 
@@ -4738,21 +4746,71 @@ def _change_decides(
             return self.generic_visit(node)
 
     # Parsed again from its text, as pathcond's chain copies are: the test's nodes carry ``parent`` up the module.
-    read = _Put().visit(ast.parse(ast.unparse(test.test), mode="eval").body)
+    read = _Put().visit(ast.parse(ast.unparse(expr), mode="eval").body)
     side = pathcond.decided(read, {})
     if isinstance(side, bool):
         return side is on_body
     return _landed_decides(func, test, on_body, landed, built, read)
 
 
-def _change_atoms(func: ast.AST, test: ast.If, changing: _Changing) -> dict[str, bool]:
+def _test_read(func: ast.AST, test: ast.If) -> ast.expr:
+    """*test*'s test with each name in a place of its truth -- the test itself, an operand of an ``and`` / ``or`` or a
+    ``not`` -- read as its value where the name holds that value there, to depth 3: its one binding (not nested) a
+    plain assignment before the ``if`` that every way to it passes, and none of the names its value reads -- names, and
+    the roots of attribute chains -- bound again, nor a chain it reads written, between the two (:func:`reaching_from`).
+    A name in a comparison stays a name: what it holds is the comparison's reading (:func:`_holds_arm_value`,
+    :func:`_fetched`).  Parsed again from text; the test itself where no name is so read."""
+
+    def read(expr: ast.expr, depth: int) -> ast.expr:
+        if isinstance(expr, ast.Name):
+            value = _held_value(func, expr.id, test) if depth < 3 else None
+            if value is None:
+                return expr
+            return read(ast.parse(ast.unparse(value), mode="eval").body, depth + 1)
+        if isinstance(expr, ast.BoolOp):
+            expr.values = [read(one, depth) for one in expr.values]
+        elif isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+            expr.operand = read(expr.operand, depth)
+        return expr
+
+    return read(ast.parse(ast.unparse(test.test), mode="eval").body, 0)
+
+
+def _held_value(func: ast.AST, name: str, at: ast.stmt) -> Optional[ast.expr]:
+    """The value *name* holds at *at* where its one binding is a plain assignment every way to *at* passes, with no
+    name or chain its value reads bound or written again between them (:func:`_test_read`); ``None`` otherwise."""
+    bound = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if len(bound) != 1:
+        return None
+    one = bound[0]
+    if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or one.value is None:
+        return None
+    site = one.site
+    if not isinstance(site, ast.stmt) or not _passes(flow.passes_before, at, [site]):
+        return None
+    sites: list[ast.AST] = []
+    for node in walk(one.value):
+        if isinstance(node, ast.Name):
+            sites += [other.site for other in pathcond.bindings(func, node.id) if not other.nested]
+        elif isinstance(node, ast.Attribute) and pathcond.chain_root(node) is not None:
+            sites += pathcond.chain_writes(func, ast.unparse(node))
+    if [other for other in reaching_from(site, at, sites) if other is not site]:
+        return None
+    return one.value
+
+
+def _change_atoms(
+    func: ast.AST, test: ast.If, changing: _Changing, expr: Optional[ast.expr] = None
+) -> dict[str, bool]:
     """The comparisons in *test* holding one way wherever the arm's statement changed the value, each with that way:
     ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_arm_value` reads it at
     *test*, the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
-    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False."""
+    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False.  *expr*, the test as
+    read in its place (:func:`_test_read`)."""
     found: dict[str, bool] = {}
     rows: set[str] = set()
-    compares = [node for node in walk(test.test) if isinstance(node, ast.Compare) and len(node.ops) == 1]
+    checked = test.test if expr is None else expr
+    compares = [node for node in walk(checked) if isinstance(node, ast.Compare) and len(node.ops) == 1]
     for node in compares:
         if not isinstance(node.ops[0], (ast.NotEq, ast.Eq)):
             continue
@@ -4811,6 +4869,18 @@ def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: as
         return False
     point = changing.point
     name, chain = _arm_names(point)
+    if isinstance(value, ast.Attribute) and name is None and chain is None and value.attr in changing.attributes:
+        # A statement binding no name and assigning no chain -- a flushed statement persisting the object --: the
+        # object's attribute holds what it writes where the object is bound again on no way between, nor the chain
+        # written (a kept write's recorder, updateJob's ``job.jobStatus`` after its UPDATE at 539, pin s).
+        root = pathcond.chain_root(value)
+        if root is None or ast.unparse(value.value) not in changing.objects:
+            return False
+        sites = [
+            *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+            *pathcond.chain_writes(func, ast.unparse(value)),
+        ]
+        return not [one for one in reaching_from(point, at, sites) if one is not point]
     if isinstance(value, ast.Attribute) and chain is not None and value.attr in changing.attributes:
         root = pathcond.chain_root(value)
         if ast.unparse(value) != chain or root is None:
