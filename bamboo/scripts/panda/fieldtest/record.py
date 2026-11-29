@@ -47,8 +47,17 @@ a date is the latest mtime among the files it rotated that day in the round's
 lists: a quiet log's mtime is its last write, hours before.  The lists hold
 only the logs asked, so a round asking only of quiet logs takes their own
 mtimes, and a line one writes while its process is being stopped may fall
-past the margin (none of the 169 files measured).  The oldest file's
-start is not known.  The current file is read over its asks' windows alone:
+past the margin (none of the 169 files measured).  The oldest file a list
+holds of a log starts at the mtime of the log's file of the day before, as a
+list an earlier round kept showed it (:func:`kept_mtimes`): a server keeps 31
+of panda-DBProxy.log's day files, so a file a round reads can be the oldest one
+(10-29's on four machines, 2026-11-29).  The file of the day before holds no
+line written after its mtime, and none was written from it to the rotation, so
+every line from it on is in this file or a later one; the start is that file's
+own mtime, not the machine's rotation,
+which a log written all evening can carry hours late (copyArchive's, 21:52 on
+2026-10-29).  With no such list the start is not known.  The current file is
+read over its asks' windows alone:
 from the earliest start to the latest end, each widened by
 :data:`CONTINUE_SLACK`, which the server finds by the records' stamps
 (panda-server 90f7c208; read by its tail, a live DBProxy past about 2 GB timed
@@ -153,7 +162,9 @@ have it ask again strings read whole over their windows once they went on).
 **Again.**  ``--again`` records again, as a new round, the asks of a case
 whose latest record holds a cut file not searched over the ask's window (the
 slack is not asked again): one written without ``searched``, or whose
-``searched`` leaves a second of its ``covers`` there out.  Each new record has
+``searched`` leaves a second of its ``covers`` there out; or a file whose start
+was not known that a kept list now gives (:func:`start_now_known`), read over
+the ask's window.  Each new record has
 ``replaces``, the round whose record of the ask the querier reads it instead
 of.  A record of an earlier round reads the strings it read in part from that
 round's answers, so only what it left is asked.
@@ -590,7 +601,8 @@ def latest_records(directory: Path) -> dict[str, tuple[int, dict]]:
 
 
 def cut_asks(directory: Path) -> list[dict]:
-    """The asks whose latest record holds a cut file not searched over their window: what ``--again`` records."""
+    """The asks whose latest record holds a cut file not searched over their window: one kind ``--again`` records
+    (:func:`again_asks`)."""
     return [
         {"ask": record["ask"]}
         for _, (_, record) in sorted(latest_records(directory).items())
@@ -599,6 +611,35 @@ def cut_asks(directory: Path) -> list[dict]:
             for m in record["machines"].values()
             for f in m.get("files", [])
         )
+    ]
+
+
+def start_now_known(record: dict, kept: Kept) -> bool:
+    """Whether *record* holds an answered file whose start was not known, its covers reaching the ask's window, that
+    *kept* (:func:`kept_mtimes`) now gives a start: the mtime of its log's file of the day before on that machine."""
+    lo = stamp(record["ask"]["window"][0])
+    for machine, m in record["machines"].items():
+        for f in m.get("files") or []:
+            covers = f.get("covers")
+            if f.get("status") != "answered" or not covers or covers[0] is not None:
+                continue
+            d = DATED.match(f.get("file") or "")
+            if not d or not covers[1] or stamp(covers[1]) < lo:
+                continue
+            day = datetime.datetime.strptime(d["date"], "%Y%m%d").date()
+            if day - datetime.timedelta(days=1) in kept.get((machine, d["log"]), {}):
+                return True
+    return False
+
+
+def again_asks(directory: Path, kept: Kept) -> list[dict]:
+    """What ``--again`` records: the asks of :func:`cut_asks`, and those whose latest record holds a file whose start
+    a kept list now gives (:func:`start_now_known`)."""
+    cut = {key_of(a["ask"]) for a in cut_asks(directory)}
+    return [
+        {"ask": record["ask"]}
+        for key, (_, record) in sorted(latest_records(directory).items())
+        if key in cut or start_now_known(record, kept)
     ]
 
 
@@ -695,7 +736,42 @@ def rotations(entries: list[dict]) -> dict[datetime.date, datetime.datetime]:
     return out
 
 
-def chain(machine: str, log: str, m: Machine) -> tuple[list[File], list[str]]:
+Kept = dict[tuple[str, str], dict[datetime.date, datetime.datetime]]
+
+
+def kept_lists(*directories: Path) -> list[Path]:
+    """The list answers earlier rounds kept in *directories*: a case's ``answers-r<n>-<time>``, a shared
+    directory's ``answers-<time>``."""
+    return sorted({p for d in directories for p in d.glob("answers-*/*-list-*.json")})
+
+
+def kept_mtimes(paths: list[Path], logs: set[str]) -> Kept:
+    """By (machine, log) of *logs*, each rotated file's mtime by its date, as the kept lists in *paths* show it; where
+    two lists differ, the later mtime (a start no earlier than either)."""
+    out: Kept = {}
+    for path in paths:
+        response = json.loads(path.read_text()).get("response") or {}
+        if not response.get("success"):
+            continue
+        for machine, a in PC.per_machine(response, True).items():
+            if a.get("status") != "done" or a.get("truncated"):
+                continue
+            for e in a.get("result") or []:
+                d = DATED.match(e["name"])
+                if not d or d["log"] not in logs:
+                    continue
+                day = datetime.datetime.strptime(d["date"], "%Y%m%d").date()
+                days = out.setdefault((machine, d["log"]), {})
+                days[day] = max(days.get(day, datetime.datetime.min), stamp(e["mtime"]))
+    return out
+
+
+def chain(
+    machine: str,
+    log: str,
+    m: Machine,
+    earlier: dict[datetime.date, datetime.datetime] | None = None,
+) -> tuple[list[File], list[str]]:
     """The files of *log* on the machine, oldest first, with what each covers; and what was set aside, and why."""
     rot = rotations(m.entries)
     days: dict[datetime.date, dict[str, dict]] = {}
@@ -741,6 +817,11 @@ def chain(machine: str, log: str, m: Machine) -> tuple[list[File], list[str]]:
             f"{machine}: the rotated files of {log} are not in their dates' order by mtime; read by mtime"
         )
     before = None
+    if dated and earlier and dated[0].date == min(dates):
+        # the oldest listed file starts at the day before's file's own mtime, as a kept list showed it
+        prev = earlier.get(dates[0] - datetime.timedelta(days=1))
+        if prev is not None and prev < dated[0].mtime:
+            before = prev
     for f in dated:
         assert f.date is not None
         f.start = before
@@ -1348,9 +1429,11 @@ def place(
     chains: dict[tuple[str, str], list[File]],
     jobs: dict[tuple[str, str], Job],
     ignored: list[str],
+    kept: Kept | None = None,
 ) -> list[Job]:
     """Give each listed machine of each ask's plan the files that meet its window, and each file a job: the jobs
-    made now.  A log's files are from its list in *sources*, by default the round's (*machines*, *listed_at*)."""
+    made now.  A log's files are from its list in *sources*, by default the round's (*machines*, *listed_at*); the
+    oldest one's start from the mtimes earlier rounds' lists showed (*kept*, :func:`kept_mtimes`)."""
     made: dict[tuple[str, str], Job] = {}
     for entry, plan in zip(asks, plans, strict=True):
         ask = entry["ask"]
@@ -1361,7 +1444,7 @@ def place(
             at = (name, ask["name"])
             m, at_time = sources.setdefault(at, (machines[name], listed_at))
             if at not in chains:
-                chains[at], notes = chain(name, ask["name"], m)
+                chains[at], notes = chain(name, ask["name"], m, (kept or {}).get(at))
                 ignored.extend(notes)
             p["files"] = [f for f in chains[at] if f.meets(lo, hi)]
             for f in p["files"]:
@@ -1611,9 +1694,17 @@ async def record_rounds(
     ignored: list[str] = []
     after_lists: list[dict] = []
     earlier = Earlier.read(*(directory for _, directory in cases))
+    starts = kept_mtimes(
+        kept_lists(
+            *(directory for _, directory in cases), *([shared] if shared else [])
+        ),
+        set(names),
+    )
     grepper = Grepper(parts, answers, earlier, started + max_wait)
     for tries in range(RELIST_TRIES + 1):
-        fresh = place(asks, plans, machines, listed_at, sources, chains, jobs, ignored)
+        fresh = place(
+            asks, plans, machines, listed_at, sources, chains, jobs, ignored, starts
+        )
         await run_jobs(grepper, fresh)
         after, _, after_kept, after_at = await list_machines(parts, names, answers)
         moves: dict[tuple[str, str], str] = {}
@@ -1783,8 +1874,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--again",
         action="store_true",
-        help="record again the asks whose latest record holds a cut file not searched over their window; "
-        "with --cases, a line names a records directory alone",
+        help="record again the asks whose latest record holds a cut file not searched over their window, or a file "
+        "whose start a kept list now gives; with --cases, a line names a records directory alone",
     )
     a = ap.parse_args(argv)
     if a.again:
@@ -1810,9 +1901,15 @@ def main(argv: list[str] | None = None) -> int:
     for pair in pairs:
         if a.again:
             (records,) = pair
-            asks = cut_asks(Path(records))
+            logs = {r["ask"]["name"] for _, r in latest_records(Path(records)).values()}
+            kept = kept_mtimes(
+                kept_lists(Path(records), *([shared] if shared else [])), logs
+            )
+            asks = again_asks(Path(records), kept)
             if not asks:
-                print(f"{records}: no cut file not searched over its window")
+                print(
+                    f"{records}: no cut file not searched over its window, and no file whose start a kept list gives"
+                )
                 continue
         else:
             asks_file, records = pair

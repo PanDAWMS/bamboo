@@ -497,6 +497,82 @@ async def test_the_oldest_file_has_no_start(tmp_path):
     assert f["covers"][0] is None
 
 
+def keep_list(directory, machine: str, *entries: dict) -> None:
+    """A list answer an earlier round kept in *directory*, of *machine*'s *entries*."""
+    d = directory / "answers-r0-20261012T120000"
+    d.mkdir(parents=True, exist_ok=True)
+    body = {
+        "asked_at": "2026-10-12 12:00:00",
+        "log_names": [ADDER],
+        "response": answer({machine: {"result": list(entries)}}),
+    }
+    n = len(list(d.iterdir())) + 1
+    (d / f"{n:04d}-list-server.json").write_text(json.dumps(body))
+
+
+@pytest.mark.parametrize(
+    "kept, start",
+    [
+        (
+            [entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00")],
+            "2026-10-12 07:05:00",
+        ),
+        # not the day before: what lies between is not known
+        ([entry("panda-adder.log-20261011.gz", "2026-10-11 07:05:00")], None),
+        # an mtime past the file's own is no start
+        ([entry("panda-adder.log-20261012.gz", "2026-10-13 09:00:00")], None),
+        # two lists differ: the later
+        (
+            [
+                entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00"),
+                entry("panda-adder.log-20261012.gz", "2026-10-12 07:06:10"),
+            ],
+            "2026-10-12 07:06:10",
+        ),
+    ],
+)
+async def test_the_oldest_file_starts_at_the_mtime_a_kept_list_showed_of_the_day_before(
+    tmp_path, kept, start
+):
+    for e in kept:
+        keep_list(tmp_path, SERVER[0], e)
+    greps = {(SERVER[0], "panda-adder.log-20261013.gz"): [found()]}
+    panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), greps)
+    w = ("2026-10-12 12:00:00", "2026-10-12 12:00:00")
+    _, (r,) = await run(tmp_path, panda, [ask(ADDER, ["7339"], w, SERVER[0])])
+    (f,) = r["machines"][SERVER[0]]["files"]
+    assert f["file"] == "panda-adder.log-20261013.gz"
+    assert f["covers"][0] == start
+
+
+async def test_again_records_an_ask_whose_oldest_file_had_no_start_once_a_kept_list_gives_it(
+    tmp_path,
+):
+    a = ask(ADDER, ["7339"], ("2026-10-12 12:00:00", "2026-10-12 12:00:00"), SERVER[0])
+    greps = {(SERVER[0], "panda-adder.log-20261013.gz"): [found()]}
+    panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), greps)
+    _, (r,) = await run(tmp_path, panda, [a])
+    assert r["machines"][SERVER[0]]["files"][0]["covers"][0] is None
+    none_kept = R.kept_mtimes(R.kept_lists(tmp_path), {ADDER})
+    assert R.again_asks(tmp_path, none_kept) == []
+    keep_list(
+        tmp_path, SERVER[0], entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00")
+    )
+    kept = R.kept_mtimes(R.kept_lists(tmp_path), {ADDER})
+    asks = R.again_asks(tmp_path, kept)
+    assert asks == [{"ask": a["ask"]}]
+    greps_before = [c for c in panda.calls if c[0] != "list"]
+    ((path, (r2,), deferred),) = await R.record_rounds(
+        [(asks, tmp_path)], panda.parts(), datetime.timedelta(seconds=3600), None, True
+    )
+    assert path.name == "records-r2.jsonl" and deferred == []
+    assert r2["round"] == 2 and r2["replaces"] == 1
+    assert r2["machines"][SERVER[0]]["files"][0]["covers"][0] == "2026-10-12 07:05:00"
+    # the file's answer is read from the first round's: no grep is asked again
+    assert [c for c in panda.calls if c[0] != "list"] == greps_before
+    assert R.again_asks(tmp_path, kept) == []
+
+
 async def test_the_machine_an_ask_names_is_not_listed_or_holds_no_such_log(tmp_path):
     panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), {})
     asks = [
