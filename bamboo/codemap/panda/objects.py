@@ -1191,15 +1191,20 @@ class _Values:
             attributes = self.reader.attributes.get(cls)
             if not attributes or "self" not in handed or "row" not in handed:
                 continue
-            ties = self._row_ties(cls, attributes, handed["row"])
+            ties, selects = self._row_ties(cls, attributes, handed["row"])
             for obj in handed["self"]:
                 for attribute, path in sorted(ties):
                     self._bind(line, f"{obj}.{attribute}", path, BIND_ALIAS)
+                    tied = self.bindings.get((line, f"{obj}.{attribute}", path, BIND_ALIAS))
+                    if tied is not None:
+                        # The selects the tie rests on, for a reader to name (:attr:`HistoryPair.row_ties`).
+                        tied._selects = selects
 
     def _row_ties(
         self, cls: str, attributes: dict[str, str], rows: list[str]
-    ) -> set[tuple[str, str]]:
-        """``(attribute, path)`` for each column of *cls* every row *rows* can hold is asked by, ``=`` one bind."""
+    ) -> tuple[set[tuple[str, str]], tuple[int, ...]]:
+        """``(attribute, path)`` for each column of *cls* every row *rows* can hold is asked by, ``=`` one bind; and
+        the lines of the runs returning those rows."""
         executions = sql.executions(self.func)  # type: ignore[arg-type]
         regions = sql.regions(self.func, executions)  # type: ignore[arg-type]
         fetched = {
@@ -1210,20 +1215,22 @@ class _Values:
             and node.func.attr in callfacts.FETCHES
         }
         ties: Optional[set[tuple[str, str]]] = None
+        selects: set[int] = set()
         for path in rows:
             runs = self._runs_holding(path, regions, fetched)
             if runs is None:
-                return set()
+                return set(), ()
             for run in executions:
                 if run.call.lineno not in runs:
                     continue
                 returns = sqltext.returns_rows(run.reading)
                 if returns is None:
-                    return set()
+                    return set(), ()
                 if returns:
                     found = self._tied(cls, attributes, run)
                     ties = found if ties is None else ties & found
-        return ties or set()
+                    selects.add(run.call.lineno)
+        return ties or set(), tuple(sorted(selects))
 
     def _runs_holding(
         self, path: str, regions: dict[int, tuple[int, int]], fetched: set[int]

@@ -13120,3 +13120,177 @@ def test_held_elements_leaves_an_iterated_mapping_out_where_its_changes_reach_no
     own = HeldChange(at="pkg/tasks.py:1", kind="method", key="*", what="setdefault")
     assert heldfrom._key_kept("mapping", "[*]", True, [*taken.changes, foreign]) is True
     assert heldfrom._key_kept("mapping", "[*]", True, [*taken.changes, own]) is False
+
+
+HRA_RESET = r'''
+from typing import Any
+
+from pkg.spec import JobSpec
+
+
+class JobStandaloneModule:
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def resetDefinedJob(self, pandaID: int) -> JobSpec | None:
+        comment = " /* DBProxy.resetDefinedJob */"
+        sql1 = "UPDATE ATLAS_PANDA.jobsActive4 SET "
+        sql1 += "jobStatus=:newJobStatus,"
+        sql1 += "modificationTime=CURRENT_DATE"
+        sql1 += " WHERE PandaID=:PandaID AND jobStatus IN (:oldJobStatus1,:oldJobStatus2,:oldJobStatus3) "
+        sql2 = "SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsActive4 "
+        sql2 += "WHERE PandaID=:PandaID"
+        try:
+            # begin transaction
+            self.conn.begin()
+            # update
+            varMap: dict[str, Any] = {}
+            varMap[":PandaID"] = pandaID
+            varMap[":newJobStatus"] = "defined"  # HRA_ARM
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+            varMap[":oldJobStatus3"] = "pending"
+            self.cur.execute(sql1 + comment, varMap)
+            retU = self.cur.rowcount
+            # not found
+            job = None
+            if retU == 0:
+                pass
+            else:
+                # select
+                varMap = {}
+                varMap[":PandaID"] = pandaID
+                self.cur.execute(sql2 + comment, varMap)  # HRA_SELECT
+                res = self.cur.fetchone()
+                # not found
+                if res is None:
+                    raise RuntimeError("Not found for SELECT")
+                # instantiate Job
+                job = JobSpec()
+                job.pack(res)  # HRA_PACK
+                # HRA_BETWEEN
+            # record status change in the same transaction as the update
+            if job is not None:
+                self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HRA_REC
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            return job
+        except Exception:
+            # roll back
+            self._rollback()
+            return None
+'''
+
+
+HRA_AFTER = r'''
+from pkg.spec import JobSpec
+
+
+class JobStandaloneModule:
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def killConsumer(self, pandaID):
+        comment = " /* DBProxy.killConsumer */"
+        sqlS = "SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+        sqlU = "UPDATE ATLAS_PANDA.jobsActive4 SET modificationTime=:modificationTime WHERE PandaID=:PandaID "
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        self.cur.execute(sqlS + comment, varMap)
+        res = self.cur.fetchall()
+        if len(res) == 0:
+            return
+        dJob = JobSpec()
+        dJob.pack(res[0])  # HRB_PACK
+        dJob.jobStatus = "cancelled"
+        # HRB_BETWEEN
+        self.record_job_status_change(dJob.PandaID, dJob.jobStatus, jobInfo=dJob)  # HRB_REC
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        varMap[":modificationTime"] = "now"  # HRB_ARM
+        self.cur.execute(sqlU + comment, varMap)
+'''
+
+
+def test_a_recorder_keyed_by_an_object_packed_from_a_select_of_the_arms_key_records_the_arms_row(tmp_path):
+    """HR-a (P1): resetDefinedJob (pin s 388) sets the row's jobStatus at 405 by ``WHERE PandaID=:PandaID`` with
+    ``pandaID``, reads the row back by the same bind (421), packs it into ``job`` (428) and records
+    ``job.PandaID`` (452).  ``job`` is also ``None`` (413) where the update took no row, so the alias was "bound
+    otherwise" and the row 'can'; the pack ties ``job.PandaID`` to ``pandaID``, neither bound again before the
+    recorder, so the row is the arm's, with the tie said.  Not where ``job`` or ``pandaID`` is bound again between
+    the pack and the recorder."""
+    from bamboo.codemap.models import HISTORY_ROW_CAN, HISTORY_ROW_SAME
+    from tests.test_codemap_runs import SPEC, _branch, _build, _line
+
+    module = "pkg/reset.py"
+    arms = [("reset", "JobStandaloneModule.resetDefinedJob", "HRA_ARM", "JobSpec.jobStatus")]
+
+    def pair(name, text):
+        fragment = _build(tmp_path / name, arms, spec=SPEC, reset=text)
+        (found,) = [one for one in _branch(fragment, "HRA_ARM").history or [] if one.call == _line(text, "HRA_REC")]
+        return found
+
+    found = pair("whole", HRA_RESET)
+    assert (found.level, found.row, found.same_why, found.object) == (0, HISTORY_ROW_SAME, "", "pandaID")
+    assert [one.model_dump() for one in found.row_ties] == [
+        {
+            "pack": f"{module}:{_line(HRA_RESET, 'HRA_PACK')}",
+            "field": "job.PandaID",
+            "name": "pandaID",
+            "selects": [f"{module}:{_line(HRA_RESET, 'HRA_SELECT')}"],
+        }
+    ]
+    # job bound again after the pack: the recorder's job is another object, whose key no tie holds.
+    found = pair("job", HRA_RESET.replace("# HRA_BETWEEN", "job = self.other_job()"))
+    assert (found.row, found.row_ties) == ("another: job@33.PandaID", [])
+    # job bound again on some ways after the pack: the recorder's job may be another object.
+    text = HRA_RESET.replace("# HRA_BETWEEN", "if retU > 1:\n                    job = self.other_job()")
+    found = pair("some", text)
+    pack = f"{module}::JobStandaloneModule.resetDefinedJob:{_line(text, 'HRA_PACK')}"
+    assert (found.row, found.same_why, found.row_ties) == (
+        HISTORY_ROW_CAN,
+        f"job.PandaID or pandaID bound again after {pack}",
+        [],
+    )
+    # A plain alias with two bindings beside a pack's tie: the one-binding rule, as before.
+    text = HRA_RESET.replace(
+        """            if job is not None:
+                self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HRA_REC""",
+        """            if job is not None:
+                spec = job
+            else:
+                spec = JobSpec()
+            self.record_job_status_change(spec.PandaID, spec.jobStatus, jobInfo=spec)  # HRA_REC""",
+    )
+    found = pair("plain", text)
+    assert (found.row, found.same_why, found.row_ties) == (HISTORY_ROW_CAN, "alias spec.PandaID bound otherwise", [])
+    # pandaID bound again before the recorder: job.PandaID holds the arm's key no more.
+    found = pair("key", HRA_RESET.replace("# HRA_BETWEEN", "pandaID = None"))
+    assert (found.row, found.same_why, found.row_ties) == (HISTORY_ROW_CAN, "pandaID bound again between", [])
+    # killEventServiceConsumers' shape (pin s 788 / 827 / 838): the select and the pack come before the recorder,
+    # the arm's write after it -- the tie holds as well.
+    after = [("after", "JobStandaloneModule.killConsumer", "HRB_ARM", "JobSpec.modificationTime")]
+
+    def later(name, text):
+        fragment = _build(tmp_path / name, after, spec=SPEC, after=text)
+        (found,) = [one for one in _branch(fragment, "HRB_ARM").history or [] if one.call == _line(text, "HRB_REC")]
+        return found
+
+    found = later("after", HRA_AFTER)
+    assert (found.row, found.same_why) == (HISTORY_ROW_SAME, "")
+    assert [(one.field, one.name) for one in found.row_ties] == [("dJob.PandaID", "pandaID")]
+    # pandaID bound again on some ways between the pack and the recorder, outside the arm and the recorder.
+    text = HRA_AFTER.replace("# HRB_BETWEEN", "if not res:\n            pandaID = None")
+    found = later("after_some", text)
+    pack = f"pkg/after.py::JobStandaloneModule.killConsumer:{_line(text, 'HRB_PACK')}"
+    assert (found.row, found.same_why, found.row_ties) == (
+        HISTORY_ROW_CAN,
+        f"dJob.PandaID or pandaID bound again after {pack}",
+        [],
+    )
+    # pandaID bound again between the pack and the recorder: the arm's key is another value, its row not dJob's.
+    found = later("after_key", HRA_AFTER.replace("# HRB_BETWEEN", "pandaID = None"))
+    assert (found.row, found.row_ties) == ("another: dJob.PandaID", [])

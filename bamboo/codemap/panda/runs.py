@@ -204,6 +204,7 @@ from bamboo.codemap.models import (
     HistoryCall,
     HistoryPair,
     HistoryRekey,
+    HistoryRowTie,
     JunctionNode,
     KeyStop,
     MadeString,
@@ -1929,7 +1930,7 @@ class _Reader:
             # value its history is of (updateTask_JEDI's record under ``statusUpdated``), and the tests that takes --
             # of the call, as writes_taken is, whatever attribute the arm writes.
             attributes = frozenset(self.subject_of[write].rpartition(".")[2] for write in writes if write in self.subject_of)
-            row_said, row_why, held, start, steps, reached, same_why = self._row(
+            row_said, row_why, held, start, steps, reached, same_why, row_ties = self._row(
                 level,
                 owner,
                 func,
@@ -1997,6 +1998,7 @@ class _Reader:
                     same_why=same_why,
                     object=held,
                     row_via=[step.said() for step in steps],
+                    row_ties=row_ties,
                     rekeyed=rekeyed,
                     carries=carries,
                     runs=runs,
@@ -2177,9 +2179,9 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step] = None,
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
         """Whether the history row is the arm's row: ``(row, why, object, the path the way starts by, its steps, the
-        writes the object reaches, why a can way is not one the object must take)``."""
+        writes the object reaches, why a can way is not one the object must take, the row ties a same way used)``."""
         direct = [call for call in through if call.to in self.writers]
         if level == 0 and direct and written is not None:
             row, why = self._in_place(func, point, site, line, direct, subject, written)
@@ -2190,12 +2192,12 @@ class _Reader:
                         owner, line, direct[0].to, held, held, {}
                     )
                 }
-                return row, why, ast.unparse(written), ast.unparse(written), [], reached, ""
+                return row, why, ast.unparse(written), ast.unparse(written), [], reached, "", []
             if not row.startswith(ROW_ANOTHER):
-                return row, why, "", "", [], {}, ""
+                return row, why, "", "", [], {}, "", []
             found = self._followed(level, owner, point, line, subject, arm, writes)
             if found[0] != HISTORY_ROW_CAN:
-                return row, why, "", "", [], {}, ""
+                return row, why, "", "", [], {}, "", []
             return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
         found = self._followed(level, owner, point, line, subject, arm, writes)
         if (
@@ -2206,7 +2208,7 @@ class _Reader:
             and found[0] == HISTORY_ROW_CAN
             and self._keyed_in_place(func, site, line, direct, subject, arm)
         ):
-            return (HISTORY_ROW_SAME, "", *found[2:], "")
+            return (HISTORY_ROW_SAME, "", *found[2:], "", [])
         return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
 
     def _must(
@@ -2221,16 +2223,17 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step],
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
         """*found*, :meth:`_followed`'s, read ``same`` where its way is one the object must take
-        (:meth:`_not_same`), else with why not."""
+        (:meth:`_not_same`), else with why not; and the row ties the same way used."""
         if found[0] != HISTORY_ROW_CAN:
-            return (*found, "")
+            return (*found, "", [])
         row, _why, said, start, steps, reached = found
-        why = self._not_same(level, owner, func, point, site, subject, arm, writes, start, steps, reached, step)
+        ties: list[HistoryRowTie] = []
+        why = self._not_same(level, owner, func, point, site, subject, arm, writes, start, steps, reached, step, ties)
         if why:
-            return (*found, why)
-        return HISTORY_ROW_SAME, "", said, start, steps, reached, ""
+            return (*found, why, [])
+        return HISTORY_ROW_SAME, "", said, start, steps, reached, "", ties
 
     def _not_same(
         self,
@@ -2246,6 +2249,7 @@ class _Reader:
         steps: list[_WayStep],
         reached: dict[str, _Reached],
         step: Optional[_Step],
+        ties: list[HistoryRowTie],
     ) -> str:
         """Why the can way :meth:`_followed` found is not one the arm's object must take; empty where it is, the
         history row then the arm's: a write of *writes* is reached -- one it does not reach is another object's
@@ -2255,8 +2259,10 @@ class _Reader:
         way (:meth:`_handed_up`); the caller binds the path the way starts by again on no way between the point and
         the call, in either order (as :meth:`_in_place`), nor writes it where it is an attribute chain; each step
         down hands the parameter itself, bound again on no way from the callee's entry to its next step -- an alias
-        only where it has one binding, or the one element of a list display the callee's loop over the parameter
-        binds (:meth:`_one_element_turn`); an alias stepped back, the held object's key set from a value (archiveJob's
+        only where it has one binding -- or a pack's tie (``job.pack(res)``, the object's key holding the name the
+        select's bind holds, put in *ties*), neither bound again on a way from the pack to the call --, or the one
+        element of a list display the callee's loop over the parameter binds (:meth:`_one_element_turn`); an alias
+        stepped back, the held object's key set from a value (archiveJob's
         ``dJob.PandaID`` from ``downID`` at 1371), where neither is bound again before the call --; and the writer is
         keyed by the held name's key attribute, or by the held
         key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
@@ -2322,10 +2328,29 @@ class _Reader:
             if one.kind == BIND_ALIAS:
                 name = _unversioned(one.path)
                 where = self.funcs.get(one.owner)
-                if where is None or len(_own_binding_sites(where[1], name)) != 1:
+                selects = self._pack_selects(one) if one.owner == owner else ()
+                if where is None or (not selects and len(_own_binding_sites(where[1], name)) != 1):
                     return f"alias {name} bound otherwise"
                 if one.owner == owner and self._changed_between(func, held, firsts, site):
                     return f"{held} bound again between"
+                if selects:
+                    # resetDefinedJob's ``job.pack(res)``: ``job.PandaID`` holds what ``:PandaID`` held, ``pandaID``,
+                    # where neither is bound again on a way from the pack to the call -- the object's bindings before
+                    # the pack (``job = None``) are on no such way.
+                    pack = self._statement(func, one.line)
+                    if pack is None or any(self._changed_between(func, path, [pack], site) for path in (name, held)):
+                        return f"{name} or {held} bound again after {one.owner}:{one.line}"
+                    file = one.owner.partition("::")[0]
+                    ties.append(
+                        HistoryRowTie(
+                            pack=f"{file}:{one.line}",
+                            field=name,
+                            name=held,
+                            selects=[f"{file}:{select}" for select in selects],
+                        )
+                    )
+                    # The object's key is the arm's from the pack on: the steps after it read it from there.
+                    firsts = [pack]
                 held = name
                 continue
             if one.kind == f"{BIND_ALIAS} back" and one.owner == owner:
@@ -2352,6 +2377,16 @@ class _Reader:
                 continue
             return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
         return f"no key at {here}"
+
+    def _pack_selects(self, step: _WayStep) -> tuple[int, ...]:
+        """The lines of the selects whose rows the pack at *step* reads, where *step* is an alias a pack ties
+        (:attr:`PathBinding._selects`); empty for any other alias."""
+        row = self.rows.get(step.owner)
+        for binding in row.bindings if row is not None else []:
+            if binding.line == step.line and binding.how == BIND_ALIAS and binding.name == step.path:
+                if binding._selects:
+                    return binding._selects
+        return ()
 
     def _one_element_turn(self, call: _WayStep, after: Optional[_WayStep], held: str, taken: str) -> str:
         """The name the callee's loop binds the held object to, where *call* hands it as the one element of a list or

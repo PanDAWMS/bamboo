@@ -676,6 +676,20 @@ class HistoryRekey(BaseModel):
     )
 
 
+class HistoryRowTie(BaseModel):
+    """A row tie a pair's row reading used (:attr:`HistoryPair.row_ties`): an object packed from the rows of a select
+    whose ``WHERE`` sets its key's column equal to a bind holding the arm's key, so the object's key holds the arm's
+    key (:meth:`bamboo.codemap.panda.objects._Values.row_keys`).  resetDefinedJob's ``job.pack(res)`` at 428 (pin s),
+    ``res`` fetched from 421's ``SELECT ... WHERE PandaID=:PandaID`` with ``:PandaID`` set to ``pandaID``."""
+
+    pack: str = Field(description="``file:line`` of the pack (``job.pack(res)``).")
+    field: str = Field(description="The object's key the pack sets, as the function spells it: ``job.PandaID``.")
+    name: str = Field(description="The name the select's bind holds, the arm's key: ``pandaID``.")
+    selects: list[str] = Field(
+        default_factory=list, description="``file:line`` of each select run whose rows the pack reads."
+    )
+
+
 class HistoryPair(BaseModel):
     """A call that writes a history row in the same pass of a function as an arm.
 
@@ -805,6 +819,15 @@ class HistoryPair(BaseModel):
             "(kept on the callee's ``self``, or returned), and last "
             "``owner:line key`` -- the history write and the path it is "
             "handed as its key."
+        ),
+    )
+    row_ties: list[HistoryRowTie] = Field(
+        default_factory=list,
+        description=(
+            f"With {HISTORY_ROW_SAME!r} read through an object packed from a select's rows (an alias the object "
+            "has more bindings than: ``job = None`` before ``job = JobSpec()``): each such tie the reading used, "
+            "neither the object nor the name its key holds bound again on any way from the pack to the call.  "
+            "Empty for any other pair."
         ),
     )
     rekeyed: list[HistoryRekey] = Field(
@@ -10819,6 +10842,10 @@ class PathBinding(BaseModel):
             "one outside the corpus."
         ),
     )
+    #: While the build reads it: for an alias a pack ties (``O.K`` from a select's rows,
+    #: :meth:`bamboo.codemap.panda.objects._Values.row_keys`), the lines of the select runs whose rows it reads.
+    #: Not dumped.
+    _selects: tuple[int, ...] = PrivateAttr(default=())
 
 
 class CallBinding(BaseModel):
