@@ -123,7 +123,7 @@ from bamboo.codemap.models import (
     Symptom,
     required_values,
 )
-from bamboo.codemap.panda import flow, heldfrom, sqltext
+from bamboo.codemap.panda import flow, sqltext
 from bamboo.codemap.panda import sql as sql_mod
 from bamboo.codemap.panda.provenance import facade_calls
 from bamboo.codemap.panda.recognizers.sqlwrite import _flag_parameters
@@ -3930,6 +3930,8 @@ class Recorder:
     #: (``HistoryPair.writes_if_changed``: task_complex_module.py 1569 ``statusUpdated``) -- the arm writes a literal
     #: other than *held*
     if_changed: tuple[str, ...] = ()
+    #: P162: the writes persisting the object an arm keeps its value on, whose pairs these are (:func:`_kept_recorders`)
+    persisted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3994,29 +3996,30 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
     changed: dict[tuple, list[str]] = {}
+    by: dict[tuple, list[str]] = {}
     for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]):
         # every write of the arm changes the value: a literal other than the one held
         moves = (held is not None and a.outcome is not None and not a.outcome.startswith(SV.RUN_TIME)
                  and a.outcome not in ("NO_TRANSITION", "None") and a.outcome.strip("'\"") != held)
         # P170: for whether the row moved, a run-time value either is the held one (no move) or changes it
         moves = moves or (moved and held is not None and a.outcome is not None and a.outcome.startswith(SV.RUN_TIME))
-        for p in a.placed:
-            if p.order != HISTORY_AFTER or not p.writes:
+        pairs: list[tuple[Any, str]] = [(p, "") for p in a.placed if p.order == HISTORY_AFTER and p.writes]
+        if taken and not any(_records_the_arm(p, moves, taken) is not None for p, _ in pairs):
+            # P162 (the map's HR-c): an arm keeping its value on an object it was handed, or handing it to a call, has
+            # no pair of its own that records it; the writes persisting the object do, each one the arm's value reaches
+            # having to
+            def records(p: Any, moves: bool = moves) -> bool:
+                return _records_the_arm(p, moves, taken) is not None
+
+            through = _kept_recorders(subject, owner, a, records)
+            if through is None:
                 continue
-            on_every = getattr(p, "taken", False) is True
-            landed_only = not on_every and getattr(p, "taken_if_landed", False) is True
-            # BL T2 (the map's taken_if_changed): the call is made where the arm's statement changed the value (tests on
-            # the value fetched before it, ``taken_tests``) -- the arm's pass, where every write of it changes the value
-            # (*moves*), as writes_taken_if_changed is read
-            changed_only = (moves and not on_every and not landed_only
-                            and getattr(p, "taken_if_changed", False) is True)
-            # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the
-            # pass can write, not the one it wrote: no recorder of the arm's row
-            writes_every = getattr(p, "writes_taken", False) is True
-            if_changed = (moves and not writes_every and getattr(p, "writes_taken_if_changed", False) is True)
-            if taken and not (p.row == HISTORY_ROW_SAME and (on_every or landed_only or changed_only)
-                              and (writes_every or if_changed)):
+            pairs = through
+        for p, persisted in pairs:
+            read = _records_the_arm(p, moves, taken)
+            if read is None:
                 continue
+            landed_only, changed_only, if_changed = read
             methods: dict[str, list[int]] = {}
             for w in p.writes:
                 method, _, at = w.rpartition(":")
@@ -4033,9 +4036,106 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
                 tests += [t for t in [*((getattr(p, "taken_tests", None) or []) if changed_only else []),
                                       *((getattr(p, "writes_if_changed", None) or []) if if_changed else [])]
                           if taken and t not in tests]
+                ways = by.setdefault(key, [])
+                ways += [persisted] if persisted and persisted not in ways else []
     return [Recorder(caller, call, methods, tuple(points), landed[(caller, call, methods)],
-                     tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]))
+                     tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]),
+                     tuple(by.get((caller, call, methods), ())))
             for (caller, call, methods), points in found.items()]
+
+
+def _records_the_arm(p: Any, moves: bool, taken: bool) -> tuple[bool, bool, bool] | None:
+    """For :func:`recorders`: how the history pair *p* records the arm -- ``(landed only, changed only, if changed)``
+    -- or None where, read with *taken*, it does not record the arm's own row on every way it writes (*moves*: every
+    write of the arm changes the value)."""
+    on_every = getattr(p, "taken", False) is True
+    landed_only = not on_every and getattr(p, "taken_if_landed", False) is True
+    # BL T2 (the map's taken_if_changed): the call is made where the arm's statement changed the value (tests on the
+    # value fetched before it, ``taken_tests``) -- the arm's pass, where every write of it changes the value (*moves*),
+    # as writes_taken_if_changed is read
+    changed_only = moves and not on_every and not landed_only and getattr(p, "taken_if_changed", False) is True
+    # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the pass can
+    # write, not the one it wrote: no recorder of the arm's row
+    writes_every = getattr(p, "writes_taken", False) is True
+    if_changed = moves and not writes_every and getattr(p, "writes_taken_if_changed", False) is True
+    if taken and not (p.row == HISTORY_ROW_SAME and (on_every or landed_only or changed_only)
+                      and (writes_every or if_changed)):
+        return None
+    return landed_only, changed_only, if_changed
+
+
+def _kept_recorders(subject: str, owner: str, arm: Any, records: Callable[[Any], bool]) -> list[tuple[Any, str]] | None:
+    """P162 (the investigator's u40 Q9 (b), NJ-defined-stuck's Setupper plugin arms; the map's HR-c, x94): the history
+    pairs that record *owner*'s *arm* where it keeps its value on an object it was handed or hands the object to a call
+    (every KeyFrom of the arm ``KEY_KEPT`` or ``KEY_HANDED``) and no pair of its own records it -- the recorders of each write persisting the object (``KeptHop.persisted``'s
+    ``KeptWrite.recorders``) that the arm's value reaches: a hop the map sorts the object into (``KeptHop.sorts``, as
+    Setupper.update_jobs fills failed_jobs, waiting_jobs, activate_jobs and update_jobs by ``job.jobStatus``) is
+    reached where one of its sorts' tests of the subject's column hold on the arm's literal (setup_source's 557
+    'failed': updateJobs(failed_jobs) at setupper.py 224 alone), each other test or a value known at run time read as
+    holding.  ``(pair, the write it records: "updateJobs:663 by setupper.py:224")`` for each pair; None where a hop is
+    open, no hop persists, or a write the value reaches has no pair *records* takes -- it can persist the value
+    unrecorded."""
+    kfs = [kf for kf in _kfs_of(key_froms(), owner) if not getattr(kf, "term", "")
+           and arm.line in (kf.writes.get(subject) or [])]
+    if not kfs or any(getattr(kf, "unread", "") not in (KEY_KEPT, KEY_HANDED) for kf in kfs):
+        return None
+    hops = [h for kf in kfs for h in getattr(kf, "kept_hops", None) or []]
+    if not hops or any(getattr(h, "open", "") for h in hops):
+        return None
+    column = subject.partition(".")[2]
+    outcome = str(arm.outcome or "")
+    value = (None if not outcome or outcome.startswith(SV.RUN_TIME) or outcome in ("NO_TRANSITION", "None")
+             else outcome.strip("'\""))
+    out: list[tuple[Any, str]] = []
+    for h in hops:
+        sorts = list(getattr(h, "sorts", None) or [])
+        if value is not None and sorts and not any(_sort_takes(s, column, value) for s in sorts):
+            continue
+        call = str((getattr(h, "via", None) or [""])[-1])
+        for w in getattr(h, "persisted", None) or []:
+            if getattr(w, "ruled_out", False) or (value is not None and _under_false(w, column, value)):
+                continue
+            pairs = [p for p in getattr(w, "recorders", None) or [] if records(p)]
+            if not pairs:
+                return None
+            by = f"{Path(call.rpartition(':')[0]).name}:{call.rpartition(':')[2]}"
+            where = f"{str(h.owner).rpartition('::')[2].rpartition('.')[2]}:{w.statement} by {by}"
+            out += [(p, where) for p in pairs]
+    return out or None
+
+
+def _under_false(write: Any, column: str, value: str) -> bool:
+    """For :func:`_kept_recorders`: whether a test the map's ``KeptWrite`` *write* runs under (``under``) is false where
+    its object's *column* holds *value* -- TaskBuffer.updateJobs' 667 (updateJob) under ``not (job.jobStatus in
+    ['finished', 'failed', 'cancelled'])`` for 'failed'."""
+    obj = str(getattr(write, "object", "") or "")
+    if not obj.isidentifier():
+        return False
+    env = E.Env()
+    env.put(f"{obj}.{column}", value, "P162")
+    for test in getattr(write, "under", None) or []:
+        try:
+            got = E.evaluate(ast.parse(E.strip_annotation(str(test)), mode="eval").body, env)
+        except SyntaxError:
+            continue
+        if got is False:
+            return True
+    return False
+
+
+def _sort_takes(sort: Any, column: str, value: str) -> bool:
+    """For :func:`_kept_recorders`: whether the object can be sorted the way of the map's ``KeptSort`` *sort* where its
+    *column* holds *value*: each test of the column holds as the way needs (``SortTest.holds``); any other test may."""
+    for t in getattr(sort, "tests", None) or []:
+        if str(getattr(t, "column", "")) != column or str(getattr(t, "op", "")) not in ("in", "not in", "==", "!="):
+            continue
+        try:
+            values = {str(ast.literal_eval(str(v))) for v in getattr(t, "values", None) or []}
+        except (ValueError, SyntaxError):
+            continue
+        if ((value in values) == (t.op in ("in", "=="))) != bool(t.holds):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -5682,7 +5782,7 @@ def _source_ties(s: Any, rest: tuple[str, ...]) -> list | None:
         return ties or None
     if len(rest) != 1 or not rest[0].startswith("[") or not getattr(s, "made_empty", ""):
         return None
-    values, stays = heldfrom.held_elements(s, rest[0])
+    values, stays = SR.held_elements(s, rest[0], rest[1:])
     if stays or not values:
         return None
     ties = []
@@ -6094,6 +6194,38 @@ def _held_reading(g, rel: str, lo: int, hi: int) -> tuple | None:
         p = s.printed[0]
         prints.add((p.at, p.statement, p.hole, p.expression))
     return ("printed", *prints.pop()) if len(prints) == 1 else None
+
+
+def class_items(g: Any) -> dict[str, tuple[Any, str]] | None:
+    """P152 (the map's CA, x94): the items of a class constant a test reads off the class's name, where the map's
+    ``GuardFrom`` *g* reads the name back to the class's literal -- one container written in the class body (its
+    ``site_owner`` the class) and each value a constant at its key (``paths``), with no stop and no change -- at the
+    test's ``items``: getTasksToBeProcessed_JEDI's ``JediTaskSpec.enum_useJumbo['pending']`` at 3301 (pin s), 'P' at
+    JediTaskSpec.py:247.  The map gives no such GuardFrom where the value could be another (a method, a name bound
+    twice, an attribute stored anywhere in the corpus, a container handed on).  ``{text: (value, where)}``, each item
+    under the text the evaluator looks it up by; None where *g* is not so, or an item has no one constant at its
+    path."""
+    sources = list(getattr(g, "sources", None) or [])
+    items = list(getattr(g, "items", None) or [])
+    held = [s for s in sources if s.kind == "container"]
+    if (not items or getattr(g, "stops", None) or len(held) != 1 or not getattr(held[0], "site_owner", None)
+            or any(s.kind not in ("container", "constant") or getattr(s, "changes", None) or getattr(s, "steps", None)
+                   for s in sources)):
+        return None
+    where = ", ".join(str(a).rpartition("/")[2] for a in getattr(held[0], "at", None) or []) or str(held[0].line)
+    out: dict[str, tuple[Any, str]] = {}
+    for steps in items:
+        path = "".join(str(s) for s in steps)
+        at = [s for s in sources if s.kind == "constant" and [str(p) for p in getattr(s, "paths", None) or []] == [path]]
+        if len(at) != 1 or not SR.holds_its_end(at[0]):
+            return None
+        try:
+            value = ast.literal_eval(str(at[0].name))
+            text = ast.unparse(ast.parse(f"{g.name}{path}", mode="eval").body)
+        except (ValueError, SyntaxError, TypeError):
+            return None
+        out[text] = (value, f"the class's literal at {where} (CA)")
+    return out
 
 
 def _prints_the_value(p: Any) -> bool:
@@ -6853,7 +6985,7 @@ class Rerun:
             facts = getattr(history, "facts", None) or {}
             ended = T.Said("mover-closed-by-history", {
                 "n": n, "mover": str(getattr(q.branches[n - 1], "owner", "")).split("::")[-1],
-                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""),
+                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""), "persisted": facts.get("persisted", ""),
                 "end": facts.get("end", ""), "moved": facts.get("moved", ""), "given": facts.get("given", ""),
                 "stop": stop.said})
             self.say(f"==== {n}: {T.text(ended)}")
@@ -12093,7 +12225,8 @@ class Rerun:
         the carried one is false in every call, the carried one held: getTasksToBeProcessed_JEDI's ``maxNumJobs <= 0``
         at 3327 (pin d), 250 to 300 at entry (3223), mergeUnThrottled None (3224).  None where the cut has no carried
         name or a call shows none of it.  P171: an item of a mapping the call filled before the loop, read off its
-        put's print where the key hole is the row's *key* (:meth:`_put_items`)."""
+        put's print where the key hole is the row's *key* (:meth:`_put_items`); the item of a class constant it is
+        compared with, read off the class's literal (:func:`class_items`, the map's CA)."""
         fragment = mapdump.fragment()
         owner = str(getattr(lc, "owner", ""))
         anchor_line = getattr(getattr(lc, "anchor", None), "line_start", None)
@@ -12176,12 +12309,18 @@ class Rerun:
             # P171: an item of a mapping the call filled before the loop, read off its put's print
             items = self._put_items(part, guards, calls, key)
             if items is not None:
-                said = "; ".join(f"{t} printed {_span(v)} ({where})" for t, (v, where) in items.items())
+                # P152 (CA): an item of a class constant the part reads off the class's name, its value the literal's
+                spelled = {ast.unparse(x) for x in ast.walk(part) if isinstance(x, ast.Subscript)}
+                consts = {t: c for g in guards for t, c in (class_items(g) or {}).items() if t in spelled}
+                said = "; ".join([*(f"{t} printed {_span(v)} ({where})" for t, (v, where) in items.items()),
+                                  *(f"{t} is {v!r} ({where})" for t, (v, where) in sorted(consts.items()))])
                 truths = []
                 for i in range(len(calls)):
                     env = E.Env()
                     for t, (v, _) in items.items():
                         env.put(t, v[i], "P171")
+                    for t, (v, _) in consts.items():
+                        env.put(t, v, "CA")
                     truths.append(E.evaluate(part, env))
                 if all(t is not E.UNKNOWN and not t for t in truths):
                     read.append(f"{shown}: false in each ({said})")
@@ -15590,7 +15729,7 @@ class Rerun:
             facts = getattr(history, "facts", None) or {}
             self.end(T.Said("caller-closed-by-history", {
                 "caller": func, "lines": q.caller.lines, "mover": q.callers.mover.split("::")[-1],
-                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""),
+                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""), "persisted": facts.get("persisted", ""),
                 "moved": facts.get("moved", ""), "given": facts.get("given", "")}))
             return None
 
@@ -21678,9 +21817,11 @@ class Rerun:
         calls = sorted({f"{Path(r.caller.partition('::')[0]).name}:{r.call}" for r in recs})
         given = sorted({g for r in recs for g in r.given})
         if_changed = sorted({t for r in recs for t in r.if_changed})
+        persisted = sorted({w for r in recs for w in r.persisted})
         # P170: an arm read so only as a run-time value's: no row moved, not "no row written"
         return T.Said("history-shows-no-move" if same else "history-shows-no-write", {
             "arms": sorted(lines), "calls": calls, "same": sorted(same),
+            "persisted": T.Said("history-kept-persisted", {"writes": persisted}) if persisted else "",
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
             "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
@@ -23888,7 +24029,7 @@ class Rerun:
                     for e in elements:
                         if not getattr(e, "made_empty", ""):
                             return None
-                        values, stays = heldfrom.held_elements(e, rest[1])
+                        values, stays = SR.held_elements(e, rest[1], rest[2:])
                         if stays or not values:
                             return None
                         for v in values:

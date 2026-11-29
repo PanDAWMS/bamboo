@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import inspect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -149,12 +150,32 @@ def _elements(s: Any, rest: tuple[str, ...]) -> tuple[list[Any], bool] | None:
     if not getattr(s, "made_empty", "") or getattr(s, "steps", None) or getattr(s, "through", None):
         return None
     if not rest:
-        values, stays = heldfrom.held_elements(s, "[*]")
+        values, stays = held_elements(s, "[*]")
         # nothing done to it: the empty start is all it holds
         return values, stays and bool(getattr(s, "changes", None))
     if not rest[0].startswith("["):
         return None
-    return heldfrom.held_elements(s, rest[0])
+    return held_elements(s, rest[0], rest[1:])
+
+
+def held_elements(s: Any, step: str, rest: tuple[str, ...] | None = None) -> tuple[list[Any], bool]:
+    """The map's ``heldfrom.held_elements`` on the source *s* for the element step *step*, told the read's steps after
+    it (*rest*; None for a read of the container whole) and whether *s*'s way took the step by iterating the container
+    (``HeldSource.iterated``).  P153 (the map's KS and UC, x94): a put's stop then keeps *s* only where the read can
+    reach its place -- TaskBuffer 476's stops at ``[1]['fileIDPool']`` / ``[1]['unprocessedMap']`` are not on the
+    bulk insert's ``[*][0][1]`` -- and a mapping's ``[*]`` iterated by ``.items()`` keeps it only where a change reaches
+    past its puts (getTasksToBeProcessed_JEDI's return_map at 3296).  A map before x94 takes the step alone: every
+    stop and every mapping's ``[*]`` keep *s*, as before."""
+    # the map's function as either map spells it: x94's takes the two by keyword, an older one has neither
+    held: Callable[..., tuple[list[Any], bool]] = heldfrom.held_elements
+    if rest is None or not {"rest", "iterated"} <= _parameters(held):
+        return held(s, step)
+    return held(s, step, rest=tuple(rest), iterated=bool(getattr(s, "iterated", False)))
+
+
+@functools.lru_cache(maxsize=8)
+def _parameters(fn: Callable[..., Any]) -> frozenset[str]:
+    return frozenset(inspect.signature(fn).parameters)
 
 
 def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[str, ...], bool]]:

@@ -1825,6 +1825,51 @@ Measured (x91): qp91 (as P166 (b)'s): MT-scouting-stuck's read-on of its running
 read on 11-29, after holding at 14:33:11), and reads killJob and killUnusedEventServiceConsumers as not run on the cut
 history; its asks 24 -> 20, all on 10-29 (the stay's-start asks fold into the stay's).  No other case's output moves by
 it.
+*Changed (P152's right side, 2026-11-29, the map's CA (x94), delegated design):* the jumbo disjunct of
+getTasksToBeProcessed_JEDI's loop cut compares the item P171 reads (`task_with_jumbo_map[jediTaskID]`, printed None)
+with a class constant's item, `JediTaskSpec.enum_useJumbo['pending']`, which was not read ("the rest not read").  The
+map's CA gives a test reading a class constant off the class's name a GuardFrom: one container written in the class
+body (its `site_owner` the class) and a constant at each key (`paths`), read at the test's `items`.  `class_items`
+reads such a GuardFrom's items ('P' at JediTaskSpec.py:247), and `_cut_disjuncts` puts them beside P171's: the
+disjunct is false in each call, and the cut reads the carried maxNumJobs as the one that held.  A GuardFrom with
+another kind of source, a stop, a change, no site_owner or two constants at an item's path is not read.  The 64
+GuardFroms CA adds for a class attribute read whole (one constant) were already read by S-3's one-literal reading.
+Measured (x94): qb94 (tree-QX94E = tree-x94 + this, with P153 and P162) against qa94 (tree-QX94A = tree-x94 +
+6bc1160) on 62 cases, and on rr18's 7 against qc94 (6bc1160 on rr18's records): MT-ready-stuck and NT-ready-stuck read
+the jumbo disjunct false in each of their 32 and 64 calls, so the carried maxNumJobs held; their STOP lines keep
+their branches.
+*Changed (P153, 2026-11-29, the map's KS and UC (x94), delegated design):* the map's held_elements kept a container
+made empty as a way beside its puts' values wherever a put's value held a stop, whatever the read took of it: NR-J
+prodUserName's getTasksToBeProcessed_JEDI return_list (3536), read as `[*][1][*][0].userName`, kept 5 'container'
+stop ways at JediTaskBuffer 272.  KS places each stop in the put's value (`KeyStop.paths`) and takes the read's steps
+after the element step (`rest`); UC takes whether the way iterated the container (`iterated`).  `sources.held_elements`
+hands both where the map's signature takes them, and every reader of element ways goes through it (`_elements`,
+`_source_ties`, the element of an object's field); a map before x94 is called with the step alone.  NR-J
+prodUserName's 5 container stops go.  Its 3 'unknown' stops at return_map (3296) stay: the build kept that way with
+its element step taken (steps ['[*]']), which held_elements does not read, and its puts' values are uncarried (asked
+of the map as UC2).
+Measured (qb94, as P152's right side): NR-J prodUserName loses its 5 container stops (12 ways off the run's route
+left out, was 15) and NR-J VO its 2 at TaskBuffer 510; no other case moves by it.
+*Changed (P162, 2026-11-29, the investigator's u40 Q9 (b), NJ-defined-stuck; the map's HR-c (x94), delegated
+design):* P1 reads a mover's history only for arms the map pairs with a history call after them in their pass.
+Setupper's plugin arms set the job object they were handed (setup_source 557 / 505, setup_jumbo_jobs 1991 / 2048 /
+2076, correct_lfn 1162 / 1242 / 1314, subscribe_dispatch_data_block 1105, each 'failed') and have no pair that
+records them: the job reaches its row only through the writes persisting it, so NJ-defined-stuck's branches stopped
+on their guards.  HR-c gives each persisting write's recorders (`KeptWrite.recorders`) and how Setupper.update_jobs
+sorts the job into the TaskBuffer calls (`KeptHop.sorts`).  `recorders` (with *taken*), for an arm with no pair of
+its own that records it and only kept or handed KeyFroms, reads their hops, none open: a hop none of whose sorts can
+take the arm's literal (each test of the subject's column) is not reached (activate_jobs and waiting_jobs for
+'failed'), nor a write whose `under` test is false on it (updateJobs' 667, updateJob, for 'failed'); every write
+left must record the row as a pair of the arm's own would ('same', taken), else none is read.  The writes are said
+("its value kept on the object it was handed, which only updateJobs:663 by setupper.py:224 ... persist ... (P162)"),
+and P1 and P166 read the history as for any arm.  Not read: a value known at run time or None (setup_destination),
+an arm whose object the map finds no use of (assign_dispatch_data_blocks 379), a value reaching updateJob, whose 713
+is not taken on every way (update_jobs 174, 'assigned').
+Measured (qb94, as P152's right side): 15 cases' L2 lines say such writers did not run (the adder's
+handle_failed_job and parse_job_output_report, Setupper's plugin arms; NJ-pending-late's 'not ruled out' 15 -> 8
+movers).  P166 now closes NJ-defined-stuck's branches 5, 8, 9 and 10 (STOP 7 -> 3 of 10; left: update_jobs 174
+'assigned', assign_dispatch_data_blocks 379, setup_destination) and NJ-transferring-stuck's 4 and 5, the adder's
+(STOP 5 -> 3 of 7; neither branch is a hand stage there, the Finisher's is).  END 45, STOP 24, as before.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

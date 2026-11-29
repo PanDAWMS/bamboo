@@ -23308,6 +23308,39 @@ def test_p153_a_subscript_by_a_key_takes_no_key_of_the_dict(tmp_path):
     assert got["same"] == [False, False, None, None, True], got
 
 
+def test_p153_b_the_map_s_held_elements_is_told_the_read_s_later_steps_and_an_iterated_way(tmp_path):
+    """P153 (the map's KS and UC, x94): an element read of a container made empty hands the map's held_elements the
+    read's steps after the element step (``rest``: TaskBuffer 476's stops at ``[1]['fileIDPool']`` are not on
+    ``[*][0][1]``) and the source's ``iterated`` (getTasksToBeProcessed_JEDI's return_map, read by ``.items()``); a
+    whole read hands neither.  A map whose held_elements takes the step alone (before x94) is called so."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import sources as SR
+
+        calls = []
+        def new(source, step, rest=None, iterated=False):
+            calls.append([step, None if rest is None else list(rest), iterated])
+            return [], False
+        def old(source, step):
+            calls.append([step])
+            return [], True
+        s = N(made_empty="mapping", steps=[], through=[], changes=[N(kind="store")], iterated=True)
+        got = {}
+        for name, fn in (("new", new), ("old", old)):
+            SR.heldfrom.held_elements = fn
+            calls.clear()
+            SR._elements(s, ("[*]", "[0]", "[1]"))
+            SR._elements(s, ())
+            SR._elements(N(**{**vars(s), "iterated": False}), ("[*]",))
+            got[name] = list(calls)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["new"] == [["[*]", ["[0]", "[1]"], True], ["[*]", None, False], ["[*]", [], False]], got
+    assert got["old"] == [["[*]"], ["[*]"], ["[*]"]], got
+
+
 def test_k4a_a_source_placed_in_the_value_is_read_where_the_steps_reach_its_place_and_stops_named_else(tmp_path):
     """K-4a: JediTaskBuffer.updateTask_JEDI's ``oldStatus`` comes in as the default ``None`` from some callers and as
     ``[taskStatus]`` from TaskRefiner.runImpl (a source the map places at ``[0]``).  Its elements (``[*]``) read that
@@ -27309,7 +27342,7 @@ def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_
 
         r = object.__new__(rerun.Rerun)
         r._late_ran, r.args = (), N(key="7")
-        unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "since": "s",
+        unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "persisted": "", "since": "s",
                                                       "end": "the move", "moved": "m", "given": "", "changed": "", "kept": ""})
         r._history_shows_no_write = lambda q, owner, lines, stuck=False: unwritten
         r._keep_unanswered = lambda missed: None
@@ -27818,7 +27851,7 @@ def test_p93_a_caller_handing_only_rows_a_select_could_not_pick_is_not_the_calle
         RR.mapdump.fragment = lambda: N(parameter_froms=pfs(), read_sites=[site])
         RR.key_froms = lambda: [N(owner="p/jsm.py::activateJob", reads=False, writes={"JobSpec.jobStatus": [72]},
                                   sources=[N(kind="parameter", name="job")])]
-        RR.heldfrom.held_elements = lambda s, step: (s.puts, s.stays)
+        RR.SR.heldfrom.held_elements = lambda s, step: (s.puts, s.stays)
         RR.PT.history_of_class = lambda cls: N(subject="JobSpec.jobStatus")
         history = {"why": "no row of its status history before 2026-11-15 10:17:38 holds one (['defined'])"}
         said, ends = [], []
@@ -29473,6 +29506,93 @@ def test_p171_a_cut_s_item_of_a_filled_mapping_is_read_off_its_put_s_print(tmp_p
         assert got[k][0] == "cut-disjuncts" and "jumbo[jediTaskID] == 'P': not read" in got[k][1], (k, got)
 
 
+def test_p152_c_a_class_constant_s_item_is_read_off_the_class_s_literal(tmp_path):
+    """P152 (the map's CA, x94): the cut's jumbo disjunct compares the item P171 reads with a class constant's item
+    (``Spec.enum['pending']``), whose GuardFrom reads the class's literal: one container in the class body (its
+    ``site_owner`` the class), each value a constant at its key.  Read as 'P', so the disjunct is false in each call
+    and the carried one held.  Not read where the container has no site_owner, two constants sit at the item's path,
+    a source changes, or the GuardFrom has a stop: the rest not read, as before."""
+    corpus = _corpus(tmp_path)
+    (corpus / "pandaserver" / "s.py").write_text(_JM_LOOP)
+    texts = [f"take < a {1 + (n > 5)} > {t}" for n, t in enumerate([
+        "start max_num_jobs=250", "mergeUnThrottled=None", "task=8 use=None", "task=7 use=None", "getting jediTaskID=8",
+        "skipping jediTaskID=7",
+        "start max_num_jobs=300", "mergeUnThrottled=None", "task=7 use=None", "task=8 use=W", "getting jediTaskID=8",
+        "skipping jediTaskID=7"])]
+    (tmp_path / "calls.log").write_text("".join(
+        f"2026-01-01 00:00:{n:02d},00{n % 10} panda.log.X: DEBUG    {t}\n" for n, t in enumerate(texts)))
+    line = {t: i for i, t in enumerate(_JM_LOOP.splitlines(), 1)}
+    start = line['        self.logger.debug(f"start max_num_jobs={maxNumJobs}")']
+    loop = line["        for jediTaskID in resList:"]
+    cut = line["                continue"]
+    got_ = line['            self.logger.debug(f"getting jediTaskID={jediTaskID}")']
+    step = line["            maxNumJobs -= 1"]
+    put = line["            jumbo[task] = use"]
+    said = line['            log.debug("task={0} use={1}".format(task, use))']
+    out = _ok(_run(tmp_path, f"""
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+        from bamboo.querier import rows as R
+        from bamboo.querier.records import read_log
+
+        R.ROWS_FROM = "walk"
+        OWN = "pandaserver/s.py::Proxy.take"
+        carry = N(name="maxNumJobs", before_prints=[{start}], cuts=[{cut}],
+                  rebinds=[N(line={step}, op="-=", prints=N(before=[{got_}]))])
+        RR.mapdump.fragment = lambda: N(
+            function_prints=[], loop_targets=[N(owner=OWN, line={loop}, carried=[carry])],
+            parameter_froms=[N(owner=OWN, parameter="mergeUnThrottled", declared=N(annotation="bool | None"))])
+        cond = ("(maxNumJobs is not None and maxNumJobs <= 0) or jumbo[jediTaskID] == Spec.enum['pending'] "
+                "or mergeUnThrottled")
+        change = N(at="pandaserver/s.py:{put}", kind="store", key="*", key_text="task", value_text="use",
+                   prints=[{said}], via=[])
+        at = ["pandaserver/spec.py:12"]
+        def lit(name, path):
+            return N(kind="constant", name=name, paths=[path], at=at, line=12, steps=[], changes=[], through=[])
+        def ca(container=None, extra=(), stops=()):
+            sources = [container or N(kind="container", name="{{'waiting': 'W', 'pending': 'P'}}", at=at, line=12,
+                                      site_owner="pandaserver/spec.py::Spec", steps=[], changes=[]),
+                       lit("'W'", "['waiting']"), lit("'waiting'", "[key]"), lit("'P'", "['pending']"),
+                       lit("'pending'", "[key]"), *extra]
+            return N(name="Spec.enum", test=cond, items=[["['pending']"]], sources=sources, stops=list(stops))
+        base = [
+            N(name="mergeUnThrottled", test=cond, items=[], sources=[
+                N(kind=RR.KEY_PARAMETER, name="mergeUnThrottled", steps=None)]),
+            N(name="maxNumJobs", test=cond, items=[], sources=[N(kind="assigned", name="maxNumJobs", steps=None)]),
+            N(name="jumbo", test=cond, items=[["[jediTaskID]"]], sources=[
+                N(kind="unknown", name="{{}}", steps=[], via=[], changes=[change])])]
+        recs = read_log("calls.log").records
+        log = N(name="calls.log")
+        calls = [(N(records=recs[:6], log=log), 5), (N(records=recs[6:], log=log), 5)]
+        r = object.__new__(RR.Rerun)
+        r.lines, r.mode, r.opened, r.hand, r.hand_used, r.hop = [], "outside", [], {{}}, [], "S2"
+        lc = N(owner=OWN, loop_line={loop}, anchor=N(line_start={cut}), conditions=[cond])
+        got = {{}}
+        for k, g in {{"read": ca(),
+                     "no class": ca(N(kind="container", name="{{}}", at=at, line=12, site_owner=None, steps=[],
+                                      changes=[])),
+                     "two": ca(extra=[lit("'Q'", "['pending']")]),
+                     "changed": ca(extra=[N(kind="constant", name="'X'", paths=["['lack']"], at=at, line=12, steps=[],
+                                            changes=[N(at="pandaserver/t.py:3")], through=[])]),
+                     "stop": ca(stops=[N(at="pandaserver/t.py:4")])}}.items():
+            RR.guard_froms = lambda owner, g=g: [*base, g]
+            s = r._cut_disjuncts(lc, calls, "7")
+            got[k] = [s.kind, T.text(s)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    item = f"jumbo[jediTaskID] printed None (put at {put}, printed at {said} with the row's key (P171))"
+    assert got["read"][0] == "cut-disjuncts-held", got
+    assert (f"jumbo[jediTaskID] == Spec.enum['pending']: false in each ({item}; Spec.enum['pending'] is 'P' "
+            "(the class's literal at spec.py:12 (CA)))") in got["read"][1], got
+    assert got["read"][1].endswith("so the one of maxNumJobs held, every other false (P152)"), got
+    for k in ("no class", "two", "changed", "stop"):
+        assert got[k][0] == "cut-disjuncts", (k, got)
+        assert f"jumbo[jediTaskID] == Spec.enum['pending']: {item}; the rest not read" in got[k][1], (k, got)
+
+
 def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_history(tmp_path):
     """P161 (walk w34 a, u40 Q9 (b): NJ-assigned-stuck 3): I-2 reads a stuck mover's callers after its last pass.  Where
     P1 holds for the mover's arms writing another value over the stay (activateJob's 72, recorded at 136), a caller
@@ -29487,7 +29607,7 @@ def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_histor
         r = object.__new__(RR.Rerun)
         r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
         hist = T.Said("window-not-asked")
-        held = T.Said("history-shows-no-write", {"arms": [72], "calls": ["j.py:136"], "landed": "", "since": "s", "end": "as_of",
+        held = T.Said("history-shows-no-write", {"arms": [72], "calls": ["j.py:136"], "landed": "", "persisted": "", "since": "s", "end": "as_of",
                                                  "moved": "m", "given": "", "changed": "", "kept": ""})
         callers = RR.Callers("p/j.py::activateJob", [], "JobSpec.jobStatus", "1", ("a", "b"), "after", [], history=held)
         bare = RR.Callers("p/j.py::activateJob", [], "JobSpec.jobStatus", "1", ("a", "b"), "after", [])
@@ -29666,7 +29786,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         import bamboo.querier.rerun as RR
         from bamboo.querier import render as T
 
-        held = T.Said("history-shows-no-write", {"arms": [810, 903], "calls": ["t.py:1570"], "landed": "", "since": "s",
+        held = T.Said("history-shows-no-write", {"arms": [810, 903], "calls": ["t.py:1570"], "landed": "", "persisted": "", "since": "s",
                                                  "end": "as_of", "moved": "m", "given": "", "changed": "", "kept": ""})
         movers = [{"owner": "p/jg.py::runImpl", "verdict": "ran", "reasons": [{"code": "history", "record": held}]},
                   {"owner": "p/cf.py::runImpl", "verdict": "ran", "reasons": [{"code": "ran", "record": None}]}]
@@ -29812,6 +29932,80 @@ def test_p170_a_run_time_arm_s_if_changed_recorder_holds_p1_as_no_move(tmp_path)
     assert got["before"] == 0 and got["moved"] == 1 and got["literal"] == 1, got
     assert got["kinds"] == ["history-shows-no-move", "history-shows-no-write"] and got["same"] == [1236], got
     assert got["said"] == ["moved no row", "did not run", "did not run"], got
+
+
+def test_p162_a_kept_arm_is_recorded_by_the_writes_persisting_its_object(tmp_path):
+    """P162 (u40 Q9 (b), NJ-defined-stuck's Setupper plugin arms; the map's HR-c): an arm keeping its value on an object
+    it was handed (setup_source's 557, 'failed') has no pair of its own; the writes persisting the object record it --
+    those its value reaches: a hop sorted by the column (``KeptHop.sorts``: failed_jobs at 224, not activate_jobs) and a
+    write whose ``under`` tests hold on it (updateJobs' 663, not 667's updateJob).  P1 then reads the stay's history as
+    for any arm, the writes said.  Not where a hop is open, a write the value reaches records nothing, or a KeyFrom of
+    the arm is another kind; an arm with a pair of its own that records it is read on that pair, as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def pair(call, row=RR.HISTORY_ROW_SAME, taken=True):
+            return N(order=RR.HISTORY_AFTER, writes=["p/b.py::Base.record_job_status_change:9"], taken=taken,
+                     taken_if_landed=False, taken_if_changed=False, writes_taken=True, writes_taken_if_changed=False,
+                     row=row, caller="p/j.py::J.archiveJob", call=call, point=1, writes_given=[], taken_tests=[],
+                     writes_if_changed=[])
+
+        def test(at, op, values, holds, column="jobStatus"):
+            return N(at=f"p/s.py:{at}", text="", column=column, op=op, values=values, holds=holds)
+
+        failed = [test(163, "in", ["'failed'", "'cancelled'"], True)]
+        activate = [test(163, "in", ["'failed'", "'cancelled'"], False), test(169, "==", ["'NULL'"], True, "dispatchDBlock")]
+        archive = N(statement=663, object="job", ruled_out=False, under=["job.jobStatus in ['finished', 'failed']"],
+                    recorders=[pair(1763, row=""), pair(1850)])
+        update = N(statement=667, object="job", ruled_out=False, under=["not (job.jobStatus in ['finished', 'failed'])"],
+                   recorders=[pair(713, taken=False)])
+        hops = {"sorted": N(open="", owner="p/tb.py::updateJobs", via=["p/s.py:132", "p/s.py:224"], persisted=[archive, update],
+                            sorts=[N(fills=["p/s.py:164"], into="failed_jobs", tests=failed)]),
+                "activate": N(open="", owner="p/tb.py::activateJobs", via=["p/s.py:132", "p/s.py:218"],
+                              persisted=[N(statement=803, object="job", ruled_out=False, under=[], recorders=[])],
+                              sorts=[N(fills=["p/s.py:170"], into="activate_jobs", tests=activate)]),
+                "plugin": N(open="", owner="p/p.py::run", via=["p/p.py:131"], persisted=[], sorts=[])}
+        state = {"unread": RR.KEY_KEPT, "hops": list(hops.values()), "placed": []}
+        RR.mapdump.fragment = lambda: N()
+        RR.AT.arms = lambda frag, subject, ats: [N(line=557, outcome="'failed'", placed=state["placed"])]
+        RR.key_froms = lambda: [N(owner="p/p.py::P.setup_source", statement=505, unread=state["unread"], term="",
+                                  writes={"JobSpec.jobStatus": [505, 557]}, kept_hops=state["hops"])]
+        def read():
+            return [[r.call, list(r.persisted)] for r in RR.recorders("JobSpec.jobStatus", "p/p.py::P.setup_source", 557,
+                                                                       taken=True, held="defined", moved=True)]
+        got = {"kept": read()}
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"as_of": "2026-11-15 10:17:38", "states": [
+            {"status": "defined", "time": "2026-11-14 22:00:15", "time_extended": "2026-11-14 22:00:15.378707"}]}}
+        q = N(subject="JobSpec.jobStatus", observed="defined", since=RR.W.when("2026-11-14 22:00:15.378707"),
+              moved=RR.W.when("2026-11-15 10:17:38"))
+        said = r._history_shows_no_write(q, "p/p.py::P.setup_source", [557], stuck=True)
+        got["said"] = T.text(said)
+        got["not taken"] = [r.call for r in RR.recorders("JobSpec.jobStatus", "p/p.py::P.setup_source", 557)]
+        archive.under = ["job.jobStatus in ['finished']"]  # 'failed' reaches 667, whose updateJob records nothing taken
+        got["unrecorded"] = read()
+        archive.under = ["job.jobStatus in ['finished', 'failed']"]
+        hops["plugin"].open = "a call not followed"
+        got["open"] = read()
+        hops["plugin"].open = ""
+        state["unread"] = RR.KEY_NO_USE
+        got["no use"] = read()
+        state["unread"] = RR.KEY_KEPT
+        state["placed"] = [N(**{**vars(pair(212)), "caller": "p/p.py::P.setup_source"})]
+        got["own pair"] = read()
+        print(json.dumps(got))
+    """))
+    got = json.loads(out)
+    assert got["kept"] == [[1850, ["updateJobs:663 by s.py:224"]]], got
+    assert ("records the row's history after it (j.py:1850) -- its value kept on the object it was handed, which only "
+            "updateJobs:663 by s.py:224 persist, by the sorts the value passes, each recording it (P162)") in got["said"], got
+    assert got["not taken"] == [], got
+    for k in ("unrecorded", "open", "no use"):
+        assert got[k] == [], (k, got)
+    assert got["own pair"] == [[212, []]], got
 
 
 def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_is_closed(tmp_path):

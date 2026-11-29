@@ -999,15 +999,19 @@ TEMPLATES: dict[str, str] = {
     "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
     # P1's value-free way (walk w6's W6-b, w7's q4): an arm whose every pass records a history row, none in the stay
     "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
-                               "{landed}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
+                               "{persisted}{landed}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
                                "it did not write the row in the stay{given} (P1)"),
     # P170: some arm writes a value known at run time, recorded where it changed the value
     "history-shows-no-move": ("every pass of its arm(s) {arms:join=, } that changed the value records the row's history "
-                              "after it ({calls:join=, }){landed}{changed}, and the history{kept} holds no row from the "
+                              "after it ({calls:join=, }){persisted}{landed}{changed}, and the history{kept} holds no row "
+                              "from the "
                               "stay's start ({since}) to {end} ({moved}): it moved no row in the stay{given} -- a pass of "
                               "{same:join=, } writes a value known at run time, the stay's own, which moves nothing, or "
                               "another, which it records (P1, P170)"),
     "history-kept": ", kept from {start} to {end},",
+    # P162 (the map's HR-c): an arm keeping its value on the object it was handed
+    "history-kept-persisted": (" -- its value kept on the object it was handed, which only {writes:join=, } persist, by "
+                               "the sorts the value passes, each recording it (P162)"),
     "history-written-if-changed": (" where the value changed ({tests:join=; }), as a write of another value than the row "
                                    "held changes it (P90)"),
     "history-recorded-where-landed": " where its write changed the row",
@@ -1021,7 +1025,8 @@ TEMPLATES: dict[str, str] = {
                              "records do not read ends on that (P161)"),
     # P166 (u41 Q9 (4)): a mover's branch closed by P1 at the movers' fork
     "mover-closed-by-history": ("{mover}'s arm(s) {arms:join=, } writing another value wrote no row in the stay: each "
-                                "records the row's history ({calls:join=, }), and the history holds no row from {since} to "
+                                "records the row's history ({calls:join=, }){persisted}, and the history holds no row from "
+                                "{since} to "
                                 "{moved}{given} (P1); what stopped its branch is not needed ({stop}) (P166)"),
     # walk w34 e (u40 Q9 (c)): a caller branch of the mover that moved the row, beside the one that read the move
     # P155 (walk w34 d): H2's birth arms on the birth row alone
@@ -1034,7 +1039,8 @@ TEMPLATES: dict[str, str] = {
                                         "with positive evidence, and one run comes in by one caller's way ({stop})"),
     "caller-closed-by-history": ("{caller} (calling at {lines}) is not read on the row, but {mover}'s arm(s) "
                                  "{arms:join=, } writing another value wrote no row in the stay, whatever it handed "
-                                 "{mover}: each records the row's history ({calls:join=, }), and the history holds no "
+                                 "{mover}: each records the row's history ({calls:join=, }){persisted}, and the history "
+                                 "holds no "
                                  "row from {since} to {moved}{given} (P1, P161)"),
     # P95: a caller's test on the way to its call into a mover that did not run, read off the value its callee printed
     "caller-judged": ("{caller} calls {mover} (at {calls:join=, }) only where `{test}` ({test_line}), {name} being what "
