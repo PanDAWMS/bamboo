@@ -1965,6 +1965,34 @@ Measured: qg95 (tree-QX95H4 = the map's x95 + this, before the own-table narrowi
 (tree-QX95H6, with it) on the 9 cases with P58 lines: the two NR-T userName cases ask 2 each (the server and JEDI
 DBProxy logs, every machine); NR-J gshare's 3 lines from the narrowing's first form are gone; no END or STOP line
 moves.  Asks 140 -> 144.
+*Changed (P159 (c), 2026-11-29, the investigator's walk w37r; u42 Q7, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
+design):* P159 counted the mover's calls in a span with no call naming the row by its start print, under the marks of
+the calls that did -- but getTasksToBeProcessed_JEDI's mark holds the call's time (``pid={} {}``, naive_utcnow at the
+call), so no other call shares one, and the one it counted was the next naming call's own start, a second past the
+span's end: the line said a call ran and named no row, which nothing showed.  The span is now read by the mover's
+callers' runs: a caller reaching it within CALLER_MARK_DEPTH calls whose run mark holds holes the map ties to columns
+the mover's selections of the row's class key on (``ReadSite.keys`` of the read sites it reaches that select the
+class's rows by value: @1871's vo, cloud, workQueue_ID, prodSourceLabel, resource_type; not @2118's lockedBy, the
+pid's) -- JobGenerator.start's 264 ``pid={} vo={} cloud={} queue={} ( id={} ) label={} resource_type={}`` -- is
+asked over the span on every machine by its mark's text with the row's values (the longest run of consecutive such
+holes: "( id=7 ) label=... resource_type=MCORE"); its lines holding the row's value in every such hole are counted
+by machines and by the print they are (273 skipping, 293 locked by another, 309 throttled, 399 got N input tasks).
+The row's values are the rows file's (``_rows_file_value``: its cell, else its ``after``), a premise.  An ask no
+record answers is kept, no stop.  NT-scouted-late 3's mover (getTasksToBeFinished_JEDI) has no caller so marked:
+nothing is said there.
+*Changed (P178, 2026-11-29, the investigator's u43, HT-pending-late 3, route (b), delegated design):* of the arms P132b
+leaves as premises (they may write an earlier time), one whose function marks its runs by the row's key
+(updateTask_JEDI:1441, ``< jediTaskID={} >``) is asked by those marks over the stay on every machine of its logs:
+where the records answer, every log searched all the window, and no run holds a line after the stay's start (the
+pass that began it is P132's own reading), it did not write there -- said, and dropped from the premises.  A run
+found, a log not searched whole, or an ask no record answers (kept) leaves it a premise; the data carousel's two mark
+no run by the task's key and stay (the hand's own premise).
+Measured: qh95 (tree-QX95K3 = the map's x95 + this with P160) against qg95 (P160 alone): MT-ready-stuck asks 1 -> 2
+and NT-ready-stuck 1 -> 3 (panda-JobGenerator.log over each span, every machine, "( id=7 ) label=... resource_type=
+MCORE"), the wrong P159 line gone from both; HT-pending-late 23 -> 24 (panda-JediDBProxy.log over the stay, every
+machine, updateTask_JEDI's key marks); nothing else moves; no END or STOP kind moves.  Asks 144 -> 148, END 45,
+STOP 24.  The runs' token / found_by / first are read by getattr since (a stub run in test_p26_a lacked them; real
+runs hold them all).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

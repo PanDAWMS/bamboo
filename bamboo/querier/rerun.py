@@ -4512,6 +4512,49 @@ def caller_key_ways(owner: str, ident: set[str], lines: Iterable[int] = ()) -> t
     return name, SR.param_ways(owner, name)
 
 
+def selection_keys(owner: str, cls: str) -> set[str]:
+    """P159 (c): the columns of *cls* that the selections *owner* runs to choose rows of *cls* key on -- the map's
+    ``ReadSite.keys`` of its own read sites and of those its calls reach (a ``call_readings`` chain starting at a line
+    of it) that select the class's rows by a column's value (``ReadSite.selects``): getTasksToBeProcessed_JEDI's
+    _get_tasks_datasets_with_unprocessed_inputs@1871 (status ready, ...), JediTaskSpec.vo / cloud / gshare /
+    workQueue_ID / prodSourceLabel / resource_type / useJumbo / jediTaskID; not _read_task_with_unprocessed_inputs@2118,
+    which reads the chosen row again by its key, with lockedBy."""
+    rel, _, func = owner.partition("::")
+    try:
+        node = getattr(R.function(rel, func, []), "node", None)
+    except (LookupError, ValueError, SyntaxError, OSError):
+        node = None
+    lo, hi = (getattr(node, "lineno", 0), getattr(node, "end_lineno", 0)) if node is not None else (0, 0)
+    out: set[str] = set()
+    for rs in getattr(mapdump.fragment(), "read_sites", None) or []:
+        starts = [str((getattr(cr, "chain", None) or [""])[0]) for cr in getattr(rs, "call_readings", None) or []]
+        if not any(str(s).startswith(f"{cls}.") for s in getattr(rs, "selects", None) or []):
+            continue
+        if _bare(rs.owner) == _bare(owner) or any(
+                s.rpartition(":")[0] == rel and s.rpartition(":")[2].isdigit() and lo <= int(s.rpartition(":")[2]) <= hi
+                for s in starts):
+            out.update(k for k in (str(k) for k in getattr(rs, "keys", None) or []) if k.startswith(f"{cls}."))
+    return out
+
+
+def mark_text(mark: str, held: list[tuple[int, str, str]]) -> str:
+    """P159 (c): the text of a run *mark* (``pid={} vo={} ... resource_type={}``) over the longest run of consecutive
+    holes *held* fills (``(index, column, value)``), each value in its hole, from the literal before the first to the
+    one after the last: ``( id=17 ) label=managed resource_type=SCORE``; empty where none is held."""
+    parts = mark.split("{}")
+    have = {i: v for i, _, v in held if i + 1 < len(parts)}
+    best: list[int] = []
+    for i in sorted(have):
+        run = [i]
+        while run[-1] + 1 in have:
+            run.append(run[-1] + 1)
+        if len(run) > len(best):
+            best = run
+    if not best:
+        return ""
+    return "".join(parts[i] + have[i] for i in best) .strip() + parts[best[-1] + 1].rstrip()
+
+
 def key_marks(owner: str, line: int, cls: str, key: str) -> tuple[str, ...]:
     """What *owner*'s lines carry where its run's mark holds *cls*'s key *key*: for a run the map records for the
     function (``FunctionPrintsNode``'s ``runs``) whose mark's key holds the class's identity (``_identity_attrs``),
@@ -12351,26 +12394,29 @@ class Rerun:
     CALLS_GAP = datetime.timedelta(minutes=20)
 
     def _calls_before(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:
-        """P159 (u42 Q7, u25a MT-ready-stuck 4): the spans of the window longer than :data:`CALLS_GAP` with no call of
-        the mover naming the row (before the first, between two, after the last: MT-ready-stuck's 08:25 .. 12:31),
-        each read for the mover's calls there: its start print (:func:`start_text`: getTasksToBeProcessed_JEDI's 3224
-        'start label=') asked over the span on every machine, those under a mark of the calls that named the row
-        (the same label and queue) counted.  Some: calls of that mark ran then and named no row of it -- their
-        selection returned no row of it, unless a call left before printing a row it got (a premise, not read).
-        None: no call of that mark ran then.  An ask no record answers is kept and stops nothing, and its span is not
-        said.  None where the mover has no start print, no call names the row, or no span is that long."""
-        started = start_text(q.owner)
-        if started is None:
-            return None
+        """P159 (c) (walk w37r; u42 Q7, u25a MT-ready-stuck 4): the spans of the window longer than :data:`CALLS_GAP`
+        with no call of the mover naming the row (before the first, between two, after the last: MT-ready-stuck's
+        08:25 .. 12:31), each read by its callers' runs there, not its own: the mover's mark holds the call's time
+        (getTasksToBeProcessed_JEDI's ``pid={} {}``, naive_utcnow at the call), so no other call shares a mark of
+        those that named the row (P159's count, which said the next naming call's own start).  A caller reaching the
+        mover within :attr:`CALLER_MARK_DEPTH` calls (:func:`map_reach.reaching`, as P119) whose run mark holds holes
+        the map ties to columns the mover's selections key on (:func:`selection_keys`; JobGenerator.start's 264
+        ``pid={} vo={} cloud={} queue={} ( id={} ) label={} resource_type={}``: vo, cloud, workQueue_ID,
+        prodSourceLabel, resource_type -- not self.pid's lockedBy, nor the queue's printed name) is asked over the
+        span in its logs on every machine by its mark's text with the row's values in those holes
+        (:func:`mark_text`); its lines whose mark holds the row's value in every such hole are its runs that could
+        call the mover for the row, said by machines and by the prints they reached (273 skipping for inactivity,
+        293 locked by another, 309 throttled, 399 got N input tasks, ...).  An ask no record answers is kept and
+        stops nothing, and its span is not said.  None where no caller is so marked, no call names the row, or no
+        span is that long."""
         rel, func = q.owner.split("::", 1)
         callee = func.rpartition(".")[2]
         named = sorted((r for rs in runs.values() for r in rs
-                        if str(r.token).startswith(f"{callee} <") and r.found_by and start <= r.first[:19] <= end),
+                        if str(getattr(r, "token", "")).startswith(f"{callee} <") and getattr(r, "found_by", None)
+                        and start <= str(getattr(r, "first", ""))[:19] <= end),
                        key=lambda r: r.first)
         if not named:
             return None
-        marks = sorted({str(r.token) for r in named})
-        at, rows, text, logs = started
         # the spans with no call naming the row: from the window's start, between calls, to its end
         edges = [(W.when(start), W.when(start))] + [(W.when(r.first), W.when(r.last)) for r in named] + [
             (W.when(end), W.when(end))]
@@ -12380,25 +12426,71 @@ class Rerun:
             if lo_ - reach > self.CALLS_GAP:
                 gaps.append((reach + CLOCKS_APART, lo_ - CLOCKS_APART))
             reach = max(reach, hi_)
-        parts = []
-        for lo_, hi_ in gaps:
-            span = (f"{lo_:%Y-%m-%d %H:%M:%S}", f"{hi_:%Y-%m-%d %H:%M:%S}")
-            asking = W.Asking(span, None, T.Said("calls-before-asked", {"mover": callee, "line": at}), strings=(text,))
-            got, missed = self._records_asked([n for n in logs if n in set(q.logs)] or logs, asking, text)
-            if missed:
-                self._keep_unanswered(missed)
+        cls = str(getattr(q, "subject", "") or getattr(getattr(self, "args", None), "subject", "") or "").partition(".")[0]
+        callers = self._keyed_callers(q.owner, cls) if gaps and cls else []
+        said = []
+        for caller, found, run, held in callers:
+            text = mark_text(run.mark, held)
+            names = self.logs.names(self.files_of(caller, list(getattr(found, "log_files", None) or []), [run.line]))
+            if not text or not names:
                 continue
-            calls = sorted({(W.when(r.stamp), r.machine) for r in got
-                            if str(r.token) in marks and lo_ - CLOCKS_APART <= W.when(r.stamp) <= hi_ + CLOCKS_APART
-                            and any(_print_values(rw, r) is not None for rw in rows)})
-            parts.append(T.Said("calls-in-a-span-ran", {
-                "lo": span[0], "hi": span[1], "n": len(calls), "machines": len({m for _, m in calls}),
-                "first": f"{calls[0][0]:%Y-%m-%d %H:%M:%S}", "last": f"{calls[-1][0]:%Y-%m-%d %H:%M:%S}"})
-                         if calls else T.Said("calls-in-a-span-none", {"lo": span[0], "hi": span[1]}))
-        if not parts:
+            prints = [(st.line, rw) for st in getattr(found, "statements", None) or [] if run.line in (st.runs or [])
+                      for rw in st.rows or []]
+            parts = []
+            for lo_, hi_ in gaps:
+                span = (f"{lo_:%Y-%m-%d %H:%M:%S}", f"{hi_:%Y-%m-%d %H:%M:%S}")
+                asking = W.Asking(span, None, T.Said("caller-marks-in-span-asked", {
+                    "caller": caller.split("::")[-1], "line": run.line, "mover": callee}), strings=(text,))
+                got, missed = self._records_asked(names, asking, q.key)
+                if missed:
+                    self._keep_unanswered(missed)
+                    continue
+                mine = [r for r in got if lo_ - CLOCKS_APART <= W.when(r.stamp) <= hi_ + CLOCKS_APART
+                        and (vs := mark_values(str(r.token), run.mark)) is not None
+                        and all(i < len(vs) and vs[i] == v for i, _, v in held)]
+                reached: Counter = Counter()
+                for r in mine:
+                    line = next((ln for ln, rw in prints if _print_values(rw, r) is not None), None)
+                    if line is not None:
+                        reached[line] += 1
+                parts.append(T.Said("caller-runs-in-a-span", {
+                    "lo": span[0], "hi": span[1], "n": len(mine), "machines": len({r.machine for r in mine}),
+                    "prints": ", ".join(f"{ln} {_lead_text(next(rw for x, rw in prints if x == ln)) or '?'!r} x{n}"
+                                        for ln, n in sorted(reached.items()))})
+                             if mine else T.Said("caller-runs-in-a-span-none", {"lo": span[0], "hi": span[1]}))
+            if parts:
+                said.append(T.Said("caller-runs-in-spans", {
+                    "caller": caller.split("::")[-1], "line": run.line, "columns": sorted({c for _, c, _ in held}),
+                    "n": len(parts), "parts": parts}))
+        if not said:
             return None
-        return T.Said("calls-in-spans", {"mover": callee, "line": at, "marks": len(marks), "n": len(parts),
-                                         "parts": parts})
+        return T.Said("calls-in-spans", {"mover": callee, "said": said})
+
+    def _keyed_callers(self, owner: str, cls: str) -> list[tuple[str, Any, Any, list[tuple[int, str, str]]]]:
+        """P159 (c): the callers reaching *owner* within :attr:`CALLER_MARK_DEPTH` calls whose run marks hold holes the
+        map ties to columns of *cls* that *owner*'s selections of its rows key on (:func:`selection_keys`), each with the row's
+        value there as the rows file read it (:meth:`_rows_file_value`, a premise: the value held in the span):
+        ``[(caller, its prints, the run, [(hole index, column, value)])]``, a hole the row holds no value for left
+        out, a run with none such left out."""
+        keyed = selection_keys(owner, cls)
+        record = MR.graph()
+        if not keyed or record is None:
+            return []
+        out = []
+        for caller in sorted({c for o in MR.owners(owner, record) for c in MR.reaching(o, self.CALLER_MARK_DEPTH)}):
+            try:
+                found = R._prints_of(caller)
+            except (LookupError, ValueError, SyntaxError):
+                continue
+            for run in getattr(found, "runs", None) or []:
+                held = []
+                for i, k in enumerate(run.key or []):
+                    column = next((c for c in getattr(k, "columns", None) or [] if c in keyed), None)
+                    if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
+                        held.append((i, column, value))
+                if held:
+                    out.append((caller, found, run, held))
+        return out
 
     def _cut_left_calls(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:
         """P152 (b) (walk w33 (d), u25a MT-ready-stuck 3): beside a loop's cut turns, the mover's calls over the window
@@ -22309,6 +22401,8 @@ class Rerun:
                     earlier = sorted(o.arm for o in tl.opens if o.lo is None or o.lo < datetime.timedelta(0))
                     clock = len(tl.opens) - len(earlier)
                     unwritten, earlier, partly = self._earlier_unwritten(earlier, subject, q)
+                    unrun, earlier = self._earlier_unrun(earlier, subject, q)
+                    unwritten = [*unwritten, *unrun]
                     value, at_line, machine, _ = tl.start_written
                     said = T.Said("held-for-the-row-not-before", {
                         "earliest": f"{earliest:%Y-%m-%d %H:%M:%S.%f}"[:23], "term": leaf.text,
@@ -22322,6 +22416,50 @@ class Rerun:
                     if best is None or earliest < best[0]:
                         best = (earliest, said)
         return best[1] if best else None
+
+    def _earlier_unrun(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str]]:
+        """P178 (u43's P178, route (b); HT-pending-late 3): of *arms*, the open arms P132b leaves as premises, those whose
+        function marks its runs by the row's key (:func:`key_marks`: updateTask_JEDI's ``< jediTaskID={} >``, every line
+        of a run holding it, K37) asked by those marks over the stay on every machine of its logs: where the records
+        answer, every log searched all the window, and no run of it holds a line after the stay's start (the pass that
+        began the stay is P132's own reading), it did not write the row in the stay.  A run found keeps the arm a
+        premise (which arm the run took is not read); an ask no record answers is kept, no stop, and the arm stays a
+        premise.  An arm marking no run by the key (the data carousel's two) stays one.  ``(what is said of those read
+        so, the rest)``."""
+        key = str(getattr(getattr(self, "args", None), "key", "") or "")
+        if not arms or not key:
+            return [], list(arms)
+        cls = q.subject.partition(".")[0]
+        try:
+            by_name = {SV._name(j.owner, b.line): (j.owner, b.line) for j in self._subject_writers(subject)
+                       for b in j.branches if b.line is not None}
+        except Stop:
+            return [], list(arms)
+        lo, hi = f"{q.since:%Y-%m-%d %H:%M:%S}", f"{q.moved:%Y-%m-%d %H:%M:%S}"
+        said: list[T.Said] = []
+        rest: list[str] = []
+        for name in arms:
+            owner, line = by_name.get(name, ("", 0))
+            marks = key_marks(owner, line, cls, key) if owner else ()
+            prints = R._prints_of(owner, [line]) if marks else None
+            files = jedi_files(owner, sorted({f for st in getattr(prints, "statements", None) or [] for f in st.log_files or []}))
+            names = self.logs.names(files) if marks else []
+            if not names:
+                rest.append(name)
+                continue
+            asking = W.Asking((lo, hi), None, T.Said("earlier-arm-runs-asked", {"arm": name}), strings=marks)
+            runs, missed, holes = self._ask(key, names, asking, {}, quiet=True)
+            if missed:
+                self._keep_unanswered(missed)
+                rest.append(name)
+                continue
+            after = q.since + CLOCKS_APART
+            if holes or any(after < W.when(rec.stamp) <= q.moved for rs in runs.values() for r in rs
+                            if of_mover(r, _bare(owner)) for rec in r.records):
+                rest.append(name)
+                continue
+            said.append(T.Said("earlier-arm-no-run", {"arm": name, "logs": sorted(names), "since": lo, "moved": hi}))
+        return said, rest
 
     def _earlier_unwritten(self, arms: list[str], subject: str, q: Missed) -> tuple[list[T.Said], list[str], list[T.Said]]:
         """P132b (walk w26 (b)): of *arms*, the open arms that may write *subject* earlier than the clock, those read as
@@ -23222,6 +23360,11 @@ class Rerun:
     def _held_once(self, cls: str, attr: str) -> str | None:
         """The rows file's value of *cls*'s *attr*, a column set once as the row is made, from its row or its ``after``
         (:meth:`_created`); None where it lacks it."""
+        return self._rows_file_value(cls, attr)
+
+    def _rows_file_value(self, cls: str, attr: str) -> str | None:
+        """The rows file's value of *cls*'s *attr* for the asked row: its row's cell, else its ``after`` (the columns as
+        the rows file read them, at its time); None where it lacks it or holds an empty value."""
         value = self._row_of(cls).get(attr, {}).get("value")
         if value is None:
             value = self._read()[1].get(attr)

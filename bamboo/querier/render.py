@@ -910,14 +910,13 @@ TEMPLATES: dict[str, str] = {
                             "on: {cuts:join=; }{left} (P26){before}"),
     # P159 (u42 Q7): the mover's calls in the window's spans with none naming the row
     "rows-writer-asked": "for {func}'s runs that wrote the rows of {site}, by its prints naming the row's key (P160)",
-    "calls-before-asked": ("for {mover}'s calls in a span with none naming the row, by its start print at {line}, on "
-                           "every machine (P159)"),
-    "calls-in-spans": ("; in {n} span(s) of the window with no call of it naming the row, its calls under the {marks} "
-                       "mark(s) of those that did, by its start print at {line} on every machine: {parts:join=; } -- a "
-                       "call that ran named no row of it: its selection returned none, unless it left before printing a "
-                       "row it got (not read) (P159)"),
-    "calls-in-a-span-ran": "from {lo} to {hi}, {n} began on {machines} machine(s) ({first} .. {last})",
-    "calls-in-a-span-none": "from {lo} to {hi}, none began",
+    "caller-marks-in-span-asked": ("for {caller}'s runs in a span with no call of {mover} naming the row, by its mark "
+                                   "at {line} holding the row's values, on every machine (P159 (c))"),
+    "calls-in-spans": "; in the span(s) of the window with no call of it naming the row: {said:join=; } (P159 (c))",
+    "caller-runs-in-spans": ("{caller}'s runs under its mark at {line} holding the row's {columns:join=, } (columns its "
+                             "selection keys on), in {n} span(s): {parts:join=; }"),
+    "caller-runs-in-a-span": "from {lo} to {hi}, {n} line(s) on {machines} machine(s), by print: {prints}",
+    "caller-runs-in-a-span-none": "from {lo} to {hi}, none",
     "cut-calls-left-before-the-row": ("; and {n} {unit} naming the row from {first} to {last} on {machines} machine(s) "
                                       "came to no turn of it: each left the loop at {loop} before the row's turn, by one "
                                       "of its exits ({exits:join=; }){how} (P152)"),
@@ -1443,6 +1442,10 @@ TEMPLATES: dict[str, str] = {
     # (rerun.Rerun._earlier_unwritten)
     "not-before-unwritten": "; of the arms that may write an earlier time, {arms:join=; }",
     "earlier-arm-history": "{arms:join=, }: {why}{handed:join=}",
+    # P178: of those left, an arm marking its runs by the row's key, asked over the stay (rerun.Rerun._earlier_unrun)
+    "earlier-arm-runs-asked": "for {arm}'s runs with the row's key in the stay, by its marks, on every machine (P178)",
+    "earlier-arm-no-run": ("{arm}: no run of it with the row's key in the stay after its start ({since} .. {moved}), "
+                           "{logs:join=, } searched all of it on every machine: it did not write the row there (P178)"),
     "earlier-arm-handed": "; {arm} writes with {lines:join=, } on every way its call comes in, as {tests:join=; } (P132b)",
     "earlier-arm-condition-handed": "{test} holds there: {parameter} is handed {ends:join=, }",
     "earlier-arm-unselected": ("{arm}: its key's selections return no row of the object, or the writes persisting what it "

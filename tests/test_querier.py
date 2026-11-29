@@ -21167,12 +21167,14 @@ def test_p157_b_l2_reads_the_caller_s_turns_where_its_statement_handing_the_move
     assert got["out of the loop"] is None and got["other caller"] is None, got
 
 
-def test_p159_a_mover_s_calls_in_a_span_with_none_naming_the_row_are_read_by_its_start_print(tmp_path):
-    """P159 (u42 Q7, MT-ready-stuck 4): a span of the window longer than CALLS_GAP with no call of the mover naming
-    the row (08:25 .. 12:31 between two) is read for its calls there: its start print (getTasksToBeProcessed_JEDI's
-    3224 'start label=', three rows one text) asked over the span on every machine, the calls under the marks of
-    those that named the row counted -- some ran and named no row of it, or none ran.  A call under another mark is
-    not counted; spans shorter than CALLS_GAP are not read; an ask no record answers is kept and its span not said."""
+def test_p159_c_a_span_with_no_naming_call_is_read_by_the_caller_s_marks(tmp_path):
+    """P159 (c) (walk w37r; u42 Q7, MT-ready-stuck 4): a span of the window longer than CALLS_GAP with no call of the
+    mover naming the row (08:25 .. 12:31) is read by its caller's runs, not its own start print (its mark holds the
+    call's time: no other call shares one).  The caller's mark holes the map ties to columns the mover's selection
+    keys on (vo, workQueue_ID, label, resource_type; not pid, tied to lockedBy) are asked with the row's values over
+    the span (the longest run of consecutive such holes: "( id=7 ) label=m resource_type=MCORE"); its lines whose
+    mark holds the row's values are counted by machines and by the print they are (throttled, got N tasks), another
+    queue's not; an ask no record answers is kept and its span not said; a short span is not read."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -21180,32 +21182,43 @@ def test_p159_a_mover_s_calls_in_a_span_with_none_naming_the_row_are_read_by_its
         from bamboo.querier import render as T
 
         OWN = "p/t.py::M.getTasks"
-        eks = [N(owner=OWN, exit="return@3300", before=[3224, 3290]), N(owner=OWN, exit="raise@3516", before=[3224])]
-        RR.mapdump.fragment = lambda: N(exit_keeps=eks)
-        rows = [N(capture="start label=(.*) queue=(.*)", holes=[N(group=1)]) for _ in range(3)]
-        RR.R._prints_of = lambda owner, lines=None: N(statements=[N(line=3224, rows=rows, log_files=["j.log"])])
-        RR._lead_text = lambda row: "start label="
-        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith("start label=") else None
-        MARK = "getTasks <vo=a queue=q>"
-        def rec(stamp, machine, token=MARK, message="start label=x queue=q"):
-            return N(stamp=stamp, machine=machine, token=token, message=message)
-        named = [N(token=MARK, found_by=[1], first="2026-01-01 08:25:48,403", last="2026-01-01 08:25:50,000"),
-                 N(token=MARK, found_by=[1], first="2026-01-01 12:31:27,177", last="2026-01-01 13:52:05,125")]
-        state = {"got": [rec("2026-01-01 08:40:00,000", "h1"), rec("2026-01-01 09:10:00,000", "h2"),
-                         rec("2026-01-01 09:20:00,000", "h3", token="getTasks <vo=a queue=other>")], "missed": []}
+        CALLER = "p/g.py::G.start"
+        RR.MR.graph = lambda: object()
+        RR.MR.owners = lambda owner, record: {owner}
+        RR.MR.reaching = lambda o, depth: {CALLER}
+        RR.selection_keys = lambda owner, cls: {"T.vo", "T.workQueue_ID", "T.prodSourceLabel", "T.resource_type"}
+        mark = "pid={} vo={} queue={} ( id={} ) label={} resource_type={}"
+        key = [N(columns=["T.lockedBy"]), N(columns=["T.vo"]), N(columns=[]), N(columns=["T.workQueue_ID"]),
+               N(columns=["T.prodSourceLabel"]), N(columns=["T.resource_type"])]
+        rows = {309: N(capture="throttled", holes=[]), 399: N(capture="got (.*) input tasks", holes=[N(group=1)])}
+        RR.R._prints_of = lambda owner, lines=None: N(runs=[N(line=264, mark=mark, key=key)], log_files=["g.log"],
+            statements=[N(line=ln, rows=[rw], runs=[264]) for ln, rw in rows.items()])
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith(row.capture.split(" ")[0]) else None
+        RR._lead_text = lambda row: row.capture.split(" ")[0]
+        def rec(stamp, machine, message, queue="7"):
+            return N(stamp=stamp, machine=machine, message=message,
+                     token=f"pid=h-1-gen vo=a queue=MC_D ( id={queue} ) label=m resource_type=MCORE")
+        named = [N(token="getTasks <vo=a t1>", found_by=[1], first="2026-01-01 08:25:48,403", last="2026-01-01 08:25:50,000"),
+                 N(token="getTasks <vo=a t2>", found_by=[1], first="2026-01-01 12:31:27,177", last="2026-01-01 13:52:05,125")]
+        state = {"got": [rec("2026-01-01 08:40:00,000", "h1", "throttled"), rec("2026-01-01 09:10:00,000", "h2", "got 5 input tasks"),
+                         rec("2026-01-01 09:20:00,000", "h3", "got 9 input tasks", queue="8")], "missed": []}
         r = RR.Rerun.__new__(RR.Rerun)
-        r.lines, r.hop, r.unanswered, r.args = [], "S2", [], N(key="7")
+        r.lines, r.hop, r.unanswered, r.args = [], "S2", [], N(key="7", subject="T.status")
+        r._rows_file_value = lambda cls, attr: {"vo": "a", "workQueue_ID": "7", "prodSourceLabel": "m",
+                                                "resource_type": "MCORE", "lockedBy": "h-9-gen"}.get(attr)
+        r.files_of = lambda caller, logs, lines: logs
+        r.logs = N(names=lambda names: names)
         asked = []
         def records_asked(names, asking, key):
             asked.append([names, list(asking.window), list(asking.strings)])
             return state["got"], state["missed"]
         r._records_asked = records_asked
-        q = N(owner=OWN, logs=["j.log"])
+        q = N(owner=OWN, logs=["j.log"], subject="T.status", key="7")
         def read(runs):
             said = r._calls_before(q, {"j.log": runs}, "2026-01-01 08:15:50", "2026-01-01 13:58:26")
             return None if said is None else T.text(said)
         got = {"ran": read(named), "asked": asked}
-        state["got"] = [rec("2026-01-01 09:20:00,000", "h3", token="getTasks <vo=a queue=other>")]
+        state["got"] = [rec("2026-01-01 09:20:00,000", "h3", "throttled", queue="8")]
         got["none"] = read(named)
         got["short"] = read([N(**{**vars(named[0]), "last": "2026-01-01 12:20:00,000"}), named[1]])
         state["missed"] = [("ask", "why")]
@@ -21213,13 +21226,13 @@ def test_p159_a_mover_s_calls_in_a_span_with_none_naming_the_row_are_read_by_its
         print(json.dumps(got))
     """))
     got = json.loads(out.splitlines()[-1])
-    assert got["ran"] == ("; in 1 span(s) of the window with no call of it naming the row, its calls under the 1 mark(s) "
-                          "of those that did, by its start print at 3224 on every machine: from 2026-01-01 08:25:51 to "
-                          "2026-01-01 12:31:26, 2 began on 2 machine(s) (2026-01-01 08:40:00 .. 2026-01-01 09:10:00) -- a "
-                          "call that ran named no row of it: its selection returned none, unless it left before printing "
-                          "a row it got (not read) (P159)"), got
-    assert got["asked"][0] == [["j.log"], ["2026-01-01 08:25:51", "2026-01-01 12:31:26"], ["start label="]], got
-    assert "from 2026-01-01 08:25:51 to 2026-01-01 12:31:26, none began" in got["none"], got
+    assert got["ran"] == ("; in the span(s) of the window with no call of it naming the row: G.start's runs under its mark "
+                          "at 264 holding the row's T.prodSourceLabel, T.resource_type, T.vo, T.workQueue_ID (columns its "
+                          "selection keys on), in 1 span(s): from 2026-01-01 08:25:51 to 2026-01-01 12:31:26, 2 line(s) on 2 "
+                          "machine(s), by print: 309 'throttled' x1, 399 'got' x1 (P159 (c))"), got
+    assert got["asked"][0] == [["g.log"], ["2026-01-01 08:25:51", "2026-01-01 12:31:26"],
+                               ["( id=7 ) label=m resource_type=MCORE"]], got
+    assert "from 2026-01-01 08:25:51 to 2026-01-01 12:31:26, none" in got["none"], got
     assert got["short"] is None and got["unanswered"] == [None, 1], got
 
 def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_question_goes_on_to_them(tmp_path):
@@ -32538,3 +32551,49 @@ def test_p160_a_a_value_from_rows_is_read_at_their_writer_s_mark(tmp_path):
     assert any("holds 'A' for JediTaskSpec.userName in its mark: the row's value (P160)" in w for w in got["same"]["words"]), got
     assert any("holds 'B'" in w and "another than the row's 'A'" in w for w in got["other"]["words"]), got
     assert got["missed"]["kept"] == 1 and any("not in the records yet (P160)" in w for w in got["missed"]["words"]), got
+
+
+def test_p178_a_a_premise_arm_marking_its_runs_by_the_key_is_asked_over_the_stay(tmp_path):
+    """P178 (u43's P178, route (b); HT-pending-late 3): of the arms P132b leaves as premises (may write an earlier
+    time), one whose function marks its runs by the row's key (updateTask_JEDI:1441) is asked by those marks over the
+    stay on every machine: no run after the stay's start (the start pass's own lines aside), every log searched -- it
+    did not write there, said and dropped; a run in the stay, a log not searched all of it, or an ask no record
+    answers (kept) leave it a premise; an arm marking no run by the key (the data carousel's) stays one."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        UT, DC = "p/u.py::updateTask_JEDI", "p/s.py::updateInputFilesStaged_JEDI"
+        RR.key_marks = lambda owner, line, cls, key: ("updateTask_JEDI < jediTaskID=7 >",) if owner == UT else ()
+        RR.R._prints_of = lambda owner, lines=None: N(statements=[N(log_files=["j.log"])])
+        RR.jedi_files = lambda owner, files: files
+        RR.of_mover = lambda run, owner: True
+        state = {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7")
+        r._subject_writers = lambda subject: [N(owner=UT, branches=[N(line=1441)]), N(owner=DC, branches=[N(line=5710)])]
+        r.logs = N(names=lambda names: names)
+        r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: state["answer"]
+        when = lambda s: datetime.datetime.fromisoformat(s)
+        q = N(subject="T.status", since=when("2026-01-01 22:37:53.964"), moved=when("2026-01-01 22:58:02"))
+        arms = [RR.SV._name(UT, 1441), RR.SV._name(DC, 5710)]
+        run = lambda *stamps: N(records=[N(stamp=s) for s in stamps])
+        def read(answer):
+            state["answer"] = answer
+            said, rest = r._earlier_unrun(arms, "T.modificationTime", q)
+            return [[T.text(s) for s in said], rest]
+        got = {"start-only": read(({"j.log": [run("2026-01-01 22:37:53,970")]}, [], {})),
+               "ran": read(({"j.log": [run("2026-01-01 22:45:00,000")]}, [], {})),
+               "holes": read(({}, [], {"j.log": ["a gap"]})),
+               "missed": read(({}, [("ask", "why")], {})), "kept": len(r.unanswered), "arms": arms}
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    ut, dc = got["arms"]
+    assert got["start-only"] == [[f"{ut}: no run of it with the row's key in the stay after its start (2026-01-01 22:37:53 "
+                                  f".. 2026-01-01 22:58:02), j.log searched all of it on every machine: it did not write "
+                                  f"the row there (P178)"], [dc]], got
+    assert got["ran"] == [[], [ut, dc]] and got["holes"] == [[], [ut, dc]], got
+    assert got["missed"] == [[], [ut, dc]] and got["kept"] == 1, got
