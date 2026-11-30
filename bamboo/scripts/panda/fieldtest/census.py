@@ -28,6 +28,8 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from bamboo.codemap import store
+
 #: the history PanDA keeps, per subject: base_module.py recordStatusChange writes jobs_StatusLog (jobStatus),
 #: record_task_status_change writes TASKS_STATUSLOG (status) -- the two bamboo.querier.parts names too
 HISTORIES = {
@@ -267,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     a = ap.parse_args(argv)
     path = Path(a.dump)
-    d = json.loads(path.read_text())
+    d = store.resolve_puts(json.loads(path.read_text()))
     out = {"dump": str(path), "dump_sha256": sha256(path)} | census(d)
     if a.tables:
         out["whitelist"] = whitelist(d, a.tables, a.exclude)

@@ -70,6 +70,15 @@ class _Unknown:
 #: What a value or a test is where what is known does not say.
 UNKNOWN: Any = _Unknown()
 
+
+class _NotRead:
+    def __repr__(self) -> str:
+        return "NOT_READ"
+
+
+#: What :meth:`Env.value` gives for an expression it leaves to :func:`ev`.
+NOT_READ: Any = _NotRead()
+
 #: The comparisons a test is decided by.
 _COMPARE: dict[type, Callable[[Any, Any], Any]] = {
     ast.Eq: lambda a, b: a == b,
@@ -146,6 +155,13 @@ class Env:
             and self.canonical(inner[1]) not in self.values
         ):
             self.put(inner[1], value, f"{source}, printed as str()")
+
+    def value(self, node: ast.AST) -> Any:
+        """What the reader reads *node* as itself, before :func:`ev` does, or :data:`NOT_READ` to leave it to
+        :func:`ev`.  This reader reads none: a run's values are looked up by their text.  A reader running a definition
+        of the corpus (:mod:`bamboo.codemap.panda.rundef`) reads its names, operators and calls as Python runs them,
+        and leaves ``and`` / ``or`` / ``not`` and the comparisons to the three values here."""
+        return NOT_READ
 
     def lookup(self, text: str) -> Any:
         key = self.canonical(text)
@@ -288,7 +304,11 @@ def _arithmetic(node: Union[ast.BinOp, ast.UnaryOp], env: Env) -> Any:
 
 
 def ev(node: ast.AST, env: Env) -> Any:
-    """What *node* holds by what *env* knows, or :data:`UNKNOWN`."""
+    """What *node* holds by what *env* knows, or :data:`UNKNOWN` -- as the reader reads it first, where it does
+    (:meth:`Env.value`)."""
+    own = env.value(node)
+    if own is not NOT_READ:
+        return own
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.UnaryOp) and not isinstance(node.op, ast.Not):

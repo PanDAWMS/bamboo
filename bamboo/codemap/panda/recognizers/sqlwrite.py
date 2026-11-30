@@ -62,29 +62,38 @@ from typing import (
     Iterator,
     NamedTuple,
     Optional,
+    Sequence,
     TypeGuard,
     cast,
 )
 
+from pydantic import BaseModel
+
 from bamboo.codemap import callfacts, objects, pathcond, values
 from bamboo.codemap.astwalk import derived, walk
 from bamboo.codemap.calls import (
+    HANDS_PART,
     UNSET,
     Calls,
     CallSite,
     Placed,
     Recorded,
+    Route,
     Target,
     Types,
     bare_name,
     def_name,
+    def_named,
     keyed_setattr,
     own_nodes,
     receiver_parameter,
     spells,
+    tested_parameters,
 )
 from bamboo.codemap.models import (
     CALL_READING_ROUTE,
+    CHANGE_METHOD,
+    CHANGE_STORE,
     FALL_BODY,
     FALL_ELSE,
     HOP_HANDED,
@@ -133,6 +142,9 @@ from bamboo.codemap.models import (
     SET_BIND,
     SET_EXPRESSION,
     SET_OBJECT,
+    TAKES_ALL,
+    TAKES_CHANGED,
+    TAKES_EITHER,
     WRITE_OBJECT,
     AddedTerm,
     Anchor,
@@ -150,6 +162,7 @@ from bamboo.codemap.models import (
     HandedParameter,
     HandOn,
     HandOnPrint,
+    HeldChange,
     HeldSource,
     JoinPair,
     JunctionNode,
@@ -161,14 +174,17 @@ from bamboo.codemap.models import (
     OpenCrossing,
     OrderHole,
     ParameterFrom,
+    PreconditionBind,
     PrintedBy,
     ReachNode,
     ReadingStop,
     ReadSiteNode,
+    RouteRuledOut,
     RowFall,
     RowKeySource,
     RowLoop,
     RowsTerm,
+    RowsWhere,
     SetFrom,
     SourceModule,
     SubjectNode,
@@ -449,10 +465,10 @@ def statement_stops(
     """
     owner = f"{rel_path}::{def_name(func)}"
     found: list[ReadingStop] = []
-    seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]]]] = set()
+    seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
     skipped: list[sql.Skip] = []
     for run in sql.executions(func, skipped):
-        key = (run.variable, run.sql, run.varmap, run.window)
+        key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
         if key in seen:
             continue
         seen.add(key)
@@ -518,6 +534,7 @@ def _key_froms(
                 keyed=mapping,
                 unread=KEY_NO_MAP,
                 each_element=bind.endswith(sqltext.IN_LIST_SUFFIX),
+                deferred=run.deferred,
             )
             record._binds = (func, rel_path, [])
             key_froms.append(record)
@@ -854,6 +871,15 @@ def _maps_of(found: list[tuple[ast.expr, ast.Call]]) -> list[ast.Call]:
     return [made for _obj, made in found]
 
 
+def _takes(mades: list[ast.Call]) -> str:
+    """:attr:`KeyFrom.takes` of a write run with *mades*' maps, as :func:`_reaching` reads each
+    (:func:`_changed_only`); both kinds among them, either.  Empty where there is none."""
+    kinds = {TAKES_CHANGED if _changed_only(made) else TAKES_ALL for made in mades}
+    if len(kinds) > 1:
+        return TAKES_EITHER
+    return next(iter(kinds), "")
+
+
 def _insert_from(
     keyed: dict[tuple[str, int, str, str], KeyFrom],
     key_froms: list[KeyFrom],
@@ -876,12 +902,19 @@ def _insert_from(
     record = keyed.get(name)
     if record is None:
         record = keyed[name] = KeyFrom(
-            owner=owner, file=rel_path, statement=run.call.lineno, table=table, term=term, object=obj
+            owner=owner,
+            file=rel_path,
+            statement=run.call.lineno,
+            table=table,
+            term=term,
+            object=obj,
+            deferred=run.deferred,
         )
         record._binds = (func, rel_path, [])
         record._insert = insert
         if obj:
             record._object = (obj, obj_class, mades or [], frozenset())
+            record.takes = _takes(mades or [])
         key_froms.append(record)
     else:
         cast(_Insert, record._insert).binds.extend(insert.binds)
@@ -1155,6 +1188,7 @@ def _set_from(
     text: str,
     new_row: Optional[bool],
     read: Callable[[], list[sql.Bind]],
+    only_changed: bool = False,
 ) -> None:
     owner = f"{rel_path}::{def_name(func)}"
     name = (owner, run.call.lineno, table, column.lower(), text)
@@ -1168,7 +1202,9 @@ def _set_from(
             value=value,
             text=text,
             new_row=new_row,
+            only_changed=only_changed,
         )
+        record._call = run.call
         set_froms.append(record)
     record._reads.append((rel_path, func, read))
 
@@ -1230,6 +1266,9 @@ def _object_set_froms(
     if obj_class is None:
         return
     mades = _maps_of(found)
+    # Every map the run is handed holds only the attributes changed on the object: a column is written only where
+    # its attribute is one of them.
+    changed = all(_changed_only(made) for _obj, made in found)
     shown = ast.unparse(obj)
     texts = {column.lower() for column in spelled}
     tables = [table] if table else sorted(attributor.tables_of(obj_class))
@@ -1250,7 +1289,18 @@ def _object_set_froms(
 
         for one in tables:
             _set_from(
-                wrote, set_froms, func, rel_path, run, one, attribute, SET_OBJECT, f"{shown}.{attribute}", new_row, read
+                wrote,
+                set_froms,
+                func,
+                rel_path,
+                run,
+                one,
+                attribute,
+                SET_OBJECT,
+                f"{shown}.{attribute}",
+                new_row,
+                read,
+                only_changed=changed,
             )
 
 
@@ -1364,6 +1414,7 @@ def _mark_object(
             continue
         record.object = spelled_obj
         record._object = (spelled_obj, obj_class, _maps_of(found), frozenset())
+        record.takes = _takes(_maps_of(found))
         attribute = attributes.get(bind.lstrip(":").lower())
         if not cast(tuple, record._binds)[2] and attribute is not None:
             field = ast.copy_location(ast.Attribute(value=obj, attr=attribute, ctx=ast.Load()), obj)
@@ -1461,12 +1512,12 @@ def extract(
             # A method that runs one statement from two places yields the same
             # run twice.  Counting both would inflate the coverage denominator
             # with duplicates and make the slice look worse than it reads.
-            seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]]]] = set()
+            seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
             owner = f"{module.rel_path}::{def_name(func)}"
             skipped: list[sql.Skip] = []
             writing: Optional[_Writing] = None
             for run in sql.executions(func, skipped):
-                key = (run.variable, run.sql, run.varmap, run.window)
+                key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -1503,13 +1554,40 @@ def extract(
                     # (a lock's ``(locked_by IS NULL OR lock_time < :t)``) is
                     # filed under both.
                     terms = sorted(set(statement.preconditions.values()))
+                    # The tests naming no row on columns it does not write, settled as the preconditions are; one
+                    # whose bind stays keeps it, as a precondition does, with no stop: it is no race to settle.  A key
+                    # term whose bind the function fills with values of its own names no row either -- updateJobStatus
+                    # 283's sqlIF, ``jobStatus=:jobStatus`` <- 'waiting' --: a filter too, settled; one filled from a
+                    # row, a parameter or a call stays a key alone, and so does one on a column of the table's
+                    # identity (:func:`sqltext.table_identity`: siteData's ``hours=:hours`` <- 3 picks a row).
+                    filters = sorted(
+                        {
+                            sql.settled_precondition(term, func, run.varmap, run.window, guard_settle, at=run)[0]
+                            for term in statement.filters.values()
+                        }
+                        | {
+                            settled
+                            for column, bind in statement.keys.items()
+                            if bind.startswith(":")
+                            and column not in statement.columns
+                            and column.lower() not in sqltext.table_identity(statement.table.rpartition(".")[2])
+                            for settled, done in [
+                                sql.settled_precondition(
+                                    f"{column}={bind}", func, run.varmap, run.window, guard_settle, at=run
+                                )
+                            ]
+                            if done
+                        }
+                    )
                     preconditions = []
+                    precondition_binds: list[PreconditionBind] = []
                     for term in terms:
                         settled, done = sql.settled_precondition(
                             term, func, run.varmap, run.window, guard_settle, at=run
                         )
                         preconditions.append(settled)
                         if not done and ":" in term:
+                            precondition_binds.extend(_parameter_binds(func, run, settled, module.rel_path))
                             # ``reads`` left empty whatever else the text
                             # holds: this is the write's own guard, and a
                             # subquery beside it is not what failed to settle.
@@ -1615,8 +1693,10 @@ def extract(
                             # any of them failing leaves the row untouched, so
                             # they bound this write as much as its own does.
                             row_precondition=preconditions,
+                            precondition_binds=precondition_binds,
                             whens=whens,
                             row_precondition_spelled=terms,
+                            row_filter=filters,
                             call=run.call,
                             column=column,
                             carriers=carriers,
@@ -1663,6 +1743,13 @@ def extract(
                                     wrote, set_froms, func, _owner, run, made_of, statement.table, statement.columns,
                                     module.rel_path, attributor, False,
                                 )
+                # A DELETE names the rows it removes as a write names its row (sqltext.deleted): its key records,
+                # though it writes no column -- no junction, no print of a write.
+                if key_froms is not None:
+                    for statement in sqltext.deleted(run.reading):
+                        spec_class = attributor.class_for_table(statement.table)
+                        for one, lines in _each_call(attributor, func, run, statement, spec_class, settle, {}):
+                            _key_froms(keyed, key_froms, func, one, statement, module.rel_path, lines)
             # The executions nothing was read out of, last: they have no run
             # to hang on, and saying them is what tells "read in full" from
             # "never read".
@@ -1822,14 +1909,18 @@ def _outcomes(
     ``:errDiag`` and could belong to any statement in the method.
     """
     if supplied.kind == "bind":
-        if run.varmap is None:
+        # A map written into the call names no varmap: its entries are the binds (``sendCommandTaskPanda``'s
+        # ``execute(sql, {":comm_cmd": comStr, ...})``), as every other reader of a run's binds reads them.
+        inline = sql.inline_binds(run.call, supplied.text) if run.varmap is None else []
+        if run.varmap is None and not inline:
             why.append(NO_VARMAP)
             return []
-        scan = sql.scan_binds(func, run.varmap, supplied.text, run.window, at=run)
-        # A later bind of the key the run still holds replaces this one where it runs.
-        replaced = sql.bind_replacements(func, run, supplied.text, scan.binds)
+        scan = sql.scan_binds(func, run.varmap, supplied.text, run.window, at=run) if run.varmap is not None else None
+        # A later bind of the key the run still holds replaces this one where it runs; a map written into the call
+        # is made where it runs.
+        replaced = sql.bind_replacements(func, run, supplied.text, scan.binds) if scan is not None else {}
         found: list[_Outcome] = []
-        for bind in scan.binds:
+        for bind in scan.binds if scan is not None else inline:
             value, site = bind.value, bind.site
             later = entries(replaced.get(id(site), ()), arm_condition(site))
             settled = settle(value, func)
@@ -1902,7 +1993,9 @@ def _outcomes(
                     *values.written(value, func),
                 )
             )
-        if not found:
+        if not found and scan is None:
+            why.append(NOTHING_BINDS_IT)
+        elif not found and scan is not None:
             # Which of the several reasons, from the walk that failed rather
             # than from a second walk asking why -- see ``sql.BindScan``.
             if _runs_many(run):
@@ -1993,6 +2086,42 @@ def _statement_at(
     return None
 
 
+def _parameter_binds(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution, term: str, rel_path: str
+) -> list[PreconditionBind]:
+    """For each bind *term* keeps, the parameter of *func* filling it (:class:`PreconditionBind`): every value *run*
+    binds the key with is that one parameter, never bound again in *func* on the way to the statement --
+    ``varMap[":currentStatus"] = current_status`` in ``throttleTask_JEDI``.  A key filled otherwise has none."""
+    parameters = {one.arg for one in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]}
+    statement = next((one for one in pathcond.ancestors(run.call) if isinstance(one, ast.stmt)), None)
+    found: list[PreconditionBind] = []
+    for key in sqltext.bind_keys(term):
+        values = (
+            sql.bound_values(func, run.varmap, key, run.window, at=run)
+            if run.varmap is not None
+            else sql.inline_binds(run.call, key)
+        )
+        names = {bind.value.id for bind in values if isinstance(bind.value, ast.Name)}
+        if not values or len(names) != 1 or not all(isinstance(bind.value, ast.Name) for bind in values):
+            continue
+        (name,) = names
+        if name not in parameters or statement is None:
+            continue
+        if any(not one.nested and pathcond.leads_to(one.site, statement) for one in pathcond.bindings(func, name)):
+            continue
+        found.append(PreconditionBind(term=term, bind=key, owner=f"{rel_path}::{def_name(func)}", parameter=name))
+    return found
+
+
+def _binds_kept(binds: list[PreconditionBind], terms: list[str]) -> list[PreconditionBind]:
+    """*binds* of the terms in *terms*, each once, in order."""
+    kept: dict[tuple[str, str, str, str], PreconditionBind] = {}
+    for one in binds:
+        if one.term in terms:
+            kept.setdefault((one.term, one.bind, one.owner, one.parameter), one)
+    return sorted(kept.values(), key=lambda one: (one.term, one.bind, one.owner, one.parameter))
+
+
 def _record(
     junctions: dict[str, JunctionNode],
     *,
@@ -2006,8 +2135,10 @@ def _record(
     row_precondition: list[str],
     setters: dict[str, progress._Setter],
     beside=None,
+    precondition_binds: Optional[list[PreconditionBind]] = None,
     whens: Optional[list[Optional[list[str]]]] = None,
     row_precondition_spelled: Optional[list[str]] = None,
+    row_filter: Optional[list[str]] = None,
     call: Optional[ast.AST] = None,
     column: str = "",
     carriers: Optional[dict[int, tuple[Branch, list[_Carrier]]]] = None,
@@ -2016,7 +2147,9 @@ def _record(
 
     *beside*, where given, settles the row precondition for one branch from
     the binds that can run with the statement deciding its value -- see
-    :func:`sql.settled_precondition`.
+    :func:`sql.settled_precondition`.  *row_filter* is the statement's tests
+    naming no row on columns it does not write (:attr:`Branch.row_filter`),
+    settled once for the statement.
 
     A branch another statement already made keeps only the terms this one
     gives it too: the write lands under every statement that writes the value,
@@ -2078,7 +2211,7 @@ def _record(
         tests = path_condition(node)
         # The early exits above the write, as arm_condition adds them, less what the value's own tests say.
         condition = tests + [one for one in exits_above(node) if one not in tests and one not in extra] + extra
-        guards = beside(node) if beside is not None else row_precondition
+        guards = beside(decided_at) if beside is not None else row_precondition
         # The tests the branch's own condition already makes are not what tells
         # one statement from another.
         spelled = sorted(row_precondition_spelled or [])
@@ -2098,6 +2231,10 @@ def _record(
             if held.handed != handed:
                 held.handed = None  # and two parameters, or one and another value, are neither's
             held.row_precondition = [term for term in held.row_precondition if term in guards]
+            held.row_precondition_binds = _binds_kept(
+                [*held.row_precondition_binds, *(precondition_binds or [])], held.row_precondition
+            )
+            held.row_filter = [term for term in held.row_filter if term in (row_filter or [])]
             if decided_at.lineno != held.line and decided_at.lineno not in held.other_lines:
                 held.other_lines = sorted([*held.other_lines, decided_at.lineno])
             if carriers is not None:
@@ -2113,6 +2250,8 @@ def _record(
             outcome=outcome,
             path_condition=condition,
             row_precondition=guards,
+            row_precondition_binds=_binds_kept(precondition_binds or [], guards),
+            row_filter=list(row_filter or []),
             order=len(junction.branches),
             tier=tier,
             tags=tags,
@@ -2393,6 +2532,9 @@ class ReadStatement(NamedTuple):
     #: Filled once the function's other runs are known, so it arrives by
     #: ``_replace`` rather than at construction.
     region: Optional[tuple[int, int]] = None
+    #: ``(first, last)`` -- the stretch after an ``if`` where this run's rows land too (:func:`sql.tails`); with
+    #: ``region``.
+    tail: Optional[tuple[int, int]] = None
     #: ``"continue@390"`` / ``"no-rows:return@263"`` -- where a row this
     #: statement asked for stops being followed.  Read inside ``region``, so
     #: it arrives by ``_replace`` too.  A tuple, because a NamedTuple's
@@ -2548,6 +2690,24 @@ def _statement_of(node: ast.AST) -> ast.AST:
     if isinstance(node, ast.stmt):
         return node
     return next((one for one in ancestors(node) if isinstance(one, ast.stmt)), node)
+
+
+#: What a result holds where nothing came back: ``fetchone()``'s ``None``, ``fetchall()``'s ``[]``, ``rowcount``'s 0.
+_NOTHING_BACK: tuple[object, ...] = (None, [], 0)
+
+
+def _no_rows_branch(test: ast.If, names: set[str]) -> list[ast.stmt]:
+    """The statements of *test*'s branch that runs where the result its *names* hold came back empty: the body where
+    the test holds with nothing back (``if res is None``), the ``else`` where it fails (``if res is not None and
+    ...``), the body where the result's emptiness decides nothing -- as read before.  Empty is ``fetchone()``'s
+    ``None``, ``fetchall()``'s ``[]`` or ``rowcount``'s 0, the one the test decides on (``res[0]`` of ``[]`` decides
+    nothing)."""
+    held = [pathcond.decided(test.test, dict.fromkeys(names, value)) for value in _NOTHING_BACK]
+    if any(one is True for one in held):
+        return list(test.body)
+    if any(one is False for one in held):
+        return list(test.orelse)
+    return list(test.body)
 
 
 def _guards_between(node: ast.AST, below: ast.AST) -> list[tuple[str, str, int, Optional[ast.expr]]]:
@@ -3078,7 +3238,11 @@ def _printed_by(func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution
     holding a ``/* ... */`` comment -- then text, then the executed map as
     its last piece, and nothing between the print and the ``execute``
     rebinds or changes either.  A print of another statement or another
-    map is not this statement's, however alike it reads.
+    map is not this statement's, however alike it reads; nor is one no way
+    runs with the ``execute`` on one turn of each loop holding both
+    (:func:`flow.together`): ``insertNewJob``'s 3560, under ``if
+    no_late_bulk_exec:``, prints the run at 3561 and not the same statement
+    stored at 3563 under the ``elif``.
     """
     if not run.call.args or not run.varmap:
         return []
@@ -3123,6 +3287,8 @@ def _printed_by(func: ast.FunctionDef | ast.AsyncFunctionDef, run: sql.Execution
                     break
                 lead = str(value) + lead
             printed = cast(ast.stmt, _statement_of(node))
+            if not flow.together(printed, execute, once=flow.turn_loops(printed, execute)):
+                break
             low, high = sorted((printed.lineno, execute.lineno))
             names = {one.id for _kind, value in executed for one in walk(cast(ast.AST, value)) if isinstance(one, ast.Name)}
             if _changed_between(func, names | {run.varmap}, low, high):
@@ -3207,7 +3373,12 @@ class _CallReading:
         self.consults |= other.consults
 
 
-def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str]) -> bool:
+#: A bind's write the reading settles to no value (``'trn_' + varMap[':type1']``): a value not known, handed through
+#: no call, so on every route.
+_UNSETTLED = values.Handed("", unknown=True)
+
+
+def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str], missed: bool = False) -> bool:
     """Whether a value handed through the calls *via* reaches the statement along the route *chain*.
 
     *into* is every call into the statement's function.  A value handed
@@ -3215,13 +3386,19 @@ def _on_route(via: tuple[str, ...], chain: tuple[str, ...], into: frozenset[str]
     calls never leave it -- is on every route; one handed through one of them
     is on the routes starting there, as far as both go: ``copyArchive``'s
     status list at line 774 is that call's, not the one at 727.
+
+    A *missed* mark (:attr:`values.Handed.missed`) stands for calls into the
+    function *via* ends in that are placed nowhere: a route naming a placed
+    call past *via* is not one of them.  ``TaskBuffer.getConfigValue`` has
+    such calls, and its caller at ``AtlasAnalJobBroker`` hands
+    ``'analy_eval'`` on a route that does not go through them.
     """
     at = next((index for index, call in enumerate(via) if call in into), None)
     if at is None:
-        return True
+        return not (missed and not via)
     rest = via[at:]
     shared = min(len(rest), len(chain))
-    return rest[:shared] == chain[:shared]
+    return rest[:shared] == chain[:shared] and not (missed and len(chain) > len(rest))
 
 
 def _route_handed(target: Target, sites: tuple, calls: Calls) -> dict[str, "values.Stated"]:
@@ -3602,6 +3779,11 @@ def _copies(loop: ast.AST) -> set[str]:
     return found
 
 
+def _in_stretch(at: int, first: int, last: int, tail: Optional[tuple[int, int]]) -> bool:
+    """Whether line *at* is in a run's stretch (*first* to *last*) or its tail (:func:`sql.tails`)."""
+    return first <= at <= last or (tail is not None and tail[0] <= at <= tail[1])
+
+
 def _rows_written(
     func: ast.FunctionDef | ast.AsyncFunctionDef, line: int, last: int
 ) -> list[ast.Assign | ast.AnnAssign | ast.For | ast.AsyncFor]:
@@ -3614,7 +3796,9 @@ def _rows_written(
     over the cursor that ran the statement (``for (pandaID,) in self.cur:``,
     the receiver of the call line's ``execute``), whose target takes each row.
     Reading only the call would leave most of the corpus with no rows to test
-    an exit against -- see :func:`sql.regions`.
+    an exit against -- see :func:`sql.regions`.  Past the stretch, the run's
+    tail too (:func:`sql.tails`): the fetch after an ``if`` whose other arm
+    runs another statement takes this run's rows as well.
 
     A fetch was read only as the whole value, and only where the call line
     bound nothing: ``has_merging`` and ``nRow`` held no rows, so ``if not
@@ -3630,8 +3814,10 @@ def _rows_written(
         and node.func.attr in callfacts.CURSOR_RUNS
     }
     found: list[ast.Assign | ast.AnnAssign | ast.For | ast.AsyncFor] = []
+    tail = sql.tail_of(func, line)
     for node in walk(func):
-        if not line <= getattr(node, "lineno", 0) <= last:
+        at = getattr(node, "lineno", 0)
+        if not (line <= at <= last or (tail is not None and tail[0] <= at <= tail[1])):
             continue
         if isinstance(node, (ast.For, ast.AsyncFor)):
             if ast.dump(node.iter) in cursors:
@@ -3653,6 +3839,98 @@ def _fetches(node: ast.AST) -> bool:
 def _route_constants(calls: Calls, target: Target, sites: tuple[CallSite, ...], tested: set[str]) -> dict[str, object]:
     """The constants the route *sites* (the call into *target* first) hands *target*'s parameters *tested*."""
     return {name: value for name in sorted(tested) if (value := calls.route_constant(name, target, sites)) is not UNSET}
+
+
+#: The most readings a route is read in, one per combination of the values stamped on the parameters it tests
+#: (:func:`_combinations`); a route with more is read without them.
+STAMPED_READINGS = 16
+
+
+def _route_stamped(
+    calls: Calls,
+    target: Target,
+    sites: tuple[CallSite, ...],
+    tested: set[str],
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]],
+) -> dict[str, list[str]]:
+    """For each of *target*'s parameters *tested* that the route *sites* hands an attribute *attributes* reads the
+    values of, those values (:attr:`CallReading.stamped`): followed out through each forwarder handing the parameter
+    on unchanged, as :meth:`Calls.route_constant` follows a constant.  ``releaseThrottledTasks_JEDI``'s
+    ``prodSourceLabel``, handed on by ``JediTaskBuffer`` from ``AtlasProdWatchDog``'s ``self.prodSourceLabel``:
+    ``["managed", "test"]``.  Empty where nothing is, or the combinations would exceed :data:`STAMPED_READINGS`."""
+    if attributes is None:
+        return {}
+    found: dict[str, list[str]] = {}
+    for name in sorted(tested):
+        held = _stamped_on_route(calls, name, target, sites, attributes)
+        if held:
+            found[name] = held
+    count = 1
+    for held in found.values():
+        count *= len(held)
+    return found if count <= STAMPED_READINGS else {}
+
+
+def _stamped_on_route(
+    calls: Calls,
+    name: str,
+    target: Target,
+    sites: tuple[CallSite, ...],
+    attributes: Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]],
+) -> Optional[list[str]]:
+    site = sites[0]
+    if name not in calls.filled(site, target):
+        return None
+    handed = calls.handed(site, target).get(name)
+    if isinstance(handed, ast.Attribute):
+        return attributes(site.file, site.func, handed)
+    arguments = getattr(site.func, "args", None)
+    own = {one.arg for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)} if arguments else set()
+    if not (isinstance(handed, ast.Name) and handed.id in own and len(sites) > 1):
+        return None
+    owned = calls.types.method_class(site.file, site.func)
+    outer = Target(site.file, site.func, owned[1] if owned else None)
+    if calls.bound_again(handed.id, outer, sites[1:]):
+        return None
+    return _stamped_on_route(calls, handed.id, outer, sites[1:], attributes)
+
+
+def _combinations(stamped: dict[str, list[str]]) -> list[dict[str, str]]:
+    """Every choice of one value per parameter of *stamped*, in order."""
+    found: list[dict[str, str]] = [{}]
+    for name, held in sorted(stamped.items()):
+        found = [{**one, name: value} for one in found for value in held]
+    return found
+
+
+def _joined_readings(readings: list[dict[int, CallReading]]) -> dict[int, CallReading]:
+    """One reading per line of the statements *readings* read, each read once per stamped value: a line no reading
+    runs is not run; otherwise what the readings that run it say, joined -- the tables, selects, excludes and
+    consults of any of them, what each of them refuses, the subjects each restricts to the values any of them
+    asks, and the condition trees all of them require."""
+    joined: dict[int, CallReading] = {}
+    for line in sorted({line for reading in readings for line in reading}):
+        running = [reading[line] for reading in readings if line in reading]
+        first = running[0]
+        restricted: Optional[dict[str, set[str]]] = None
+        for one in running:
+            asked: dict[str, set[str]] = {}
+            for pair in one.restricts:
+                subject, _sep, value = pair.partition("=")
+                asked.setdefault(subject, set()).add(value)
+            restricted = asked if restricted is None else _restricted_both(restricted, asked)
+        joined[line] = first.model_copy(
+            update={
+                "tables": sorted({table for one in running for table in one.tables}),
+                "selects": sorted({pair for one in running for pair in one.selects}),
+                "excludes": sorted({pair for one in running for pair in one.excludes}),
+                "consults": sorted({pair for one in running for pair in one.consults}),
+                "refuses": sorted(set.intersection(*(set(one.refuses) for one in running))),
+                "restricts": sorted(f"{subject}={value}" for subject, value in _restricted_pairs(restricted or {})),
+                "condition_trees": [tree for tree in first.condition_trees if all(tree in one.condition_trees for one in running)],
+            }
+        )
+    return joined
 
 
 def _flag_parameters(func: ast.AST) -> set[str]:
@@ -3679,27 +3957,30 @@ def routes_ruling_out(
 ) -> list[list[list[str]]]:
     """For each arm of *func*, given as the lines it writes on, the routes into *func* whose constants rule out every
     one of those lines (:func:`pathcond.ruled_out_by`), each spelled as :attr:`CallReading.chain` spells a route --
-    read as a read site's routes are (:attr:`CallReading.not_run`).  ``getTaskWithID_JEDI``'s ``lockedBy=:newLockedBy``
-    under ``if lockTask:`` runs on no route handing ``lockTask`` the default ``False``.  A route not listed may run
-    the arm: one whose constants decide nothing, and one the routes do not reach (:meth:`Calls.routes`' stops)."""
+    read as a read site's routes are (:attr:`CallReading.not_run`), on through a part of a caller's parameter
+    (:meth:`Calls.routes`' *parts*), and with them each route ruled out at one of its calls, which never enters *func*
+    (:func:`_route_ruled_out`).  ``getTaskWithID_JEDI``'s ``lockedBy=:newLockedBy`` under ``if lockTask:`` runs on no
+    route handing ``lockTask`` the default ``False``.  A route not listed may run the arm: one whose constants decide
+    nothing, and one the routes do not reach (:meth:`Calls.routes`' stops)."""
     found: list[list[list[str]]] = [[] for _ in arms]
-    tested = _flag_parameters(func)
-    if not tested or not arms:
+    if not arms:
         return found
+    tested = _flag_parameters(func)
     statements: dict[int, list[ast.stmt]] = {}
     for node in walk(func):
         if isinstance(node, ast.stmt) and enclosing_function(node) is func:
             statements.setdefault(node.lineno, []).append(node)
     owned = calls.types.method_class(file, func)
     target = Target(file, func, owned[1] if owned else None)
-    routes, _stops = calls.routes(target)
+    routes, _stops = calls.routes(target, parts=True)
     for route in routes:
-        constants = _route_constants(calls, target, route.sites, tested)
-        if not constants:
+        shut = _route_ruled_out(calls, route) >= 0
+        constants = _route_constants(calls, target, route.sites, tested) if tested and not shut else {}
+        if not constants and not shut:
             continue
         for at, lines in enumerate(arms):
             written = [statement for line in lines for statement in statements.get(line, ())]
-            if written and all(pathcond.ruled_out_by(statement, func, constants) for statement in written):
+            if written and (shut or all(pathcond.ruled_out_by(statement, func, constants) for statement in written)):
                 found[at].append(list(route.chain))
     return found
 
@@ -3732,6 +4013,7 @@ def read_side(
     modules: list[SourceModule],
     attributor: SpecAttributor,
     calls: Optional[Calls] = None,
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]] = None,
 ) -> ReadSide:
     """Return what the corpus's statements ask for: which values, and whose rows.
 
@@ -3785,7 +4067,9 @@ def read_side(
     not among the values reported as written-but-unselected for this subject,
     so nothing is hidden by it.
     """
-    handed = values.handed(values.resolver(sql._CALLS), calls)
+    # *attributes*: what an object's attribute holds by the way the object is made -- a factory's plugin's stamped
+    # vo and label (:func:`~bamboo.codemap.panda.recognizers.factories.stamped_reader`).
+    handed = values.handed(values.resolver(sql._CALLS), calls, attributes)
     # Every caller of a parameter is read now, however many: how long that
     # takes, and the function with the most routes, go to the build's report.
     watch: dict[str, object] = {"settle_seconds": 0.0, "most_routes": ("", 0)}
@@ -3898,18 +4182,26 @@ def read_side(
     # them again for each of a function's routes is the cost of reading
     # routes at all.  The run is kept beside its values so that its ``id``
     # is not another run's while this read lasts.
-    settled: dict[tuple[int, str, str], tuple[object, list[tuple[str, ast.stmt, tuple[str, ...], bool]]]] = {}
+    settled: dict[tuple[int, str, str], tuple[object, list[tuple[ast.stmt, values.Handed]]]] = {}
 
     def bound_sites(func, run, key: str, file: str) -> list[tuple[str, ast.stmt]]:
         """The values *key* is filled with for *run*, each with the statement putting it there -- on the route being read, if one is.
 
         Read as every run any call makes, none where a call's value is not
         known (:attr:`values.Handed.unknown`): the rest are not every value
-        the bind is filled with.  On a route, what the route's calls handed.
+        the bind is filled with.  On a route, what the route's calls handed,
+        and none the same way where one of them is not known:
+        ``prepareTasksToBeFinished_JEDI`` fills ``:prodSourceLabel`` with the
+        label handed or else ``'managed'``, and a route handing a label read
+        at run time is no route restricting the rows to ``'managed'``.  A write
+        the reading settles to no value is one not known the same way, on
+        every route: ``getOutputFiles_JEDI`` binds ``:type1`` to ``'output'``
+        and then, under its flags, to ``'trn_' + varMap[':type1']`` and the
+        like, and its rows are not ``output`` ones alone.
         """
         held = settled.get((id(run), key, file))
         if held is None or held[0] is not run:
-            found: list[tuple[str, ast.stmt, tuple[str, ...], bool]] = []
+            found: list[tuple[ast.stmt, values.Handed]] = []
             binds = sql.bound_values(func, run.varmap or "", key, run.window, across=True, at=run)
             if not run.varmap:
                 binds = binds + sql.inline_binds(run.call, key)
@@ -3921,20 +4213,17 @@ def read_side(
                 at_file = file
                 if where is not func and calls is not None:
                     at_file = calls.types.file_of(where) or file
-                found.extend(
-                    (one.value, bind.site, one.via, one.unknown) for one in settle(bind.value, where, at_file)
-                )
+                found.extend((bind.site, one) for one in settle(bind.value, where, at_file) or [_UNSETTLED])
             held = settled[(id(run), key, file)] = (run, found)
         chain = routing["chain"]
         if chain is None:
-            if any(unknown for _value, _site, _via, unknown in held[1]):
+            if any(one.unknown for _site, one in held[1]):
                 return []
-            return [(value, site) for value, site, _via, _unknown in held[1]]
-        return [
-            (value, site)
-            for value, site, via, unknown in held[1]
-            if not unknown and _on_route(via, chain, routing["into"])
-        ]
+            return [(one.value, site) for site, one in held[1]]
+        on_route = [(site, one) for site, one in held[1] if _on_route(one.via, chain, routing["into"], one.missed)]
+        if any(one.unknown for _site, one in on_route):
+            return []
+        return [(one.value, site) for site, one in on_route]
 
     def tree_of(func, run, file: str, twin: "sqltext.Twin") -> ConditionNode:
         """*twin* with each value its terms compare with read off *run*: :attr:`ReadSiteNode.condition_trees`."""
@@ -4169,39 +4458,77 @@ def read_side(
             return
         owned = calls.types.method_class(file, func)
         target = Target(file, func, owned[1] if owned else None)
-        found, stops = calls.routes(target)
+        found, stops = calls.routes(target, parts=True)
         if len(found) > watch["most_routes"][1]:  # type: ignore[index]
             watch["most_routes"] = (owner, len(found))
         into = frozenset(f"{site.file}:{site.call.lineno}" for site in calls.callers(target))
         tested = _flag_parameters(func)
         own = route_reading(func, file)
         records: dict[int, list[CallReading]] = {line: [] for line in lines}
-        for route in found:
+        hops = _part_hops(calls, target, found)
+        # Per line, whether each route is out by what lies on the function's side of its first part hop.
+        near: dict[int, list[bool]] = {line: [] for line in lines}
+        for route, hop in zip(found, hops, strict=True):
             constants = _route_constants(calls, target, route.sites, tested)
+            stamped = _route_stamped(calls, target, route.sites, tested - constants.keys(), attributes)
+            named = {name: repr(value) for name, value in constants.items()}
+            opened = [f"{site.file}:{site.call.lineno} -- {why}" for site in route.sites if (why := calls.opened(site))]
+            shut = _route_ruled_out(calls, route)
+            if shut >= 0:
+                # The route never enters the function: no statement of it runs there, nothing to read.
+                for line in lines:
+                    records[line].append(
+                        CallReading(
+                            chain=list(route.chain),
+                            constants=named,
+                            stamped=stamped,
+                            not_run=True,
+                            open=opened,
+                            ruled_out_at=_call_at(route.sites[shut]),
+                        )
+                    )
+                    near[line].append(shut < hop)
+                continue
             routing.update(chain=route.chain, into=into, func=func, handed=_route_handed(target, route.sites, calls))
             try:
-                if constants:
+                if stamped:
+                    # One reading per stamped value, each a constant the way a call's is, joined: the value is
+                    # one of them on each run.
+                    readings = []
+                    for combination in _combinations(stamped):
+                        with sql.at_call(func, {**constants, **combination}):
+                            readings.append(route_reading(func, file))
+                    here = _joined_readings(readings)
+                elif constants:
                     with sql.at_call(func, constants):
                         here = route_reading(func, file)
                 else:
                     here = route_reading(func, file)
             finally:
                 routing.update(chain=None, into=frozenset(), func=None, handed=None)
-            named = {name: repr(value) for name, value in constants.items()}
-            opened = [f"{site.file}:{site.call.lineno} -- {why}" for site in route.sites if (why := calls.opened(site))]
             for line in lines:
+                near[line].append(line not in here)
                 if line not in here:
-                    records[line].append(CallReading(chain=list(route.chain), constants=named, not_run=True, open=opened))
+                    records[line].append(
+                        CallReading(chain=list(route.chain), constants=named, stamped=stamped, not_run=True, open=opened)
+                    )
                     continue
-                read = here[line].model_copy(update={"chain": list(route.chain), "constants": named, "open": opened})
+                read = here[line].model_copy(
+                    update={"chain": list(route.chain), "constants": named, "stamped": stamped, "open": opened}
+                )
                 if _reads_alike(read, own.get(line)):
                     as_statement.append(((owner, line), tuple(route.chain), read))
-                    read = CallReading(chain=list(route.chain), constants=named, as_statement=True, open=opened)
+                    read = CallReading(
+                        chain=list(route.chain), constants=named, stamped=stamped, as_statement=True, open=opened
+                    )
                 records[line].append(read)
+        whole = calls.routes(target)[1]
+        beyond: dict[tuple[str, ...], list[str]] = {}
         for line in lines:
             kept = statements[(owner, line)]
+            counted = _stops_counted(calls, found, hops, near[line], whole, beyond)
             statements[(owner, line)] = kept._replace(
-                call_readings=tuple(records[line]), callers_complete=not stops, callers_stop=tuple(stops)
+                call_readings=tuple(records[line]), callers_complete=not counted, callers_stop=tuple(stops)
             )
 
     def route_reading(func, file: str) -> dict[int, CallReading]:
@@ -4460,6 +4787,10 @@ def read_side(
                 values_of = values(run, key, along)
                 unsaid = unsaid or not values_of
                 found.extend(((field, f"{subject}={value}"), (key,), ()) for value in values_of)
+                if not term.excluding and not values_of:
+                    # A key the read picks its rows by where no constant fills the bind; a field only where none does
+                    # on any way (ReadSiteNode.keys, *fields* below).
+                    found.append((("keys", subject), (key,), ()))
             if term.excluding and unsaid:
                 found.append(((field, f"{subject}={{}}"), term.binds, (term.column,)))
             return found
@@ -4531,11 +4862,14 @@ def read_side(
         if not readable:
             return (), ()
         every = set.intersection(*readable)
+        some = set().union(*readable)
         fields = (
             [("selects", f"{subject}={value}") for subject, value in kept.selects]
             + [("excludes", f"{subject}={value}") for subject, value in kept.excludes]
             + list(spelled)
             + [("order_by", order) for order in kept.order_by]
+            # The keys a build's terms hold; a bind map's (_read_keyed) no build's terms say, so they are not here.
+            + [("keys", subject) for subject in sorted(kept.keys) if ("keys", subject) in some]
         )
         missing = sorted(set(fields) - every)
         places: dict[tuple[str, str], dict[tuple, TermPlace]] = {key: {} for key in missing}
@@ -4653,7 +4987,7 @@ def read_side(
         for line, region in sql.regions(func, executions).items():
             kept = statements.get((owner, line))
             if kept is not None:
-                statements[(owner, line)] = kept._replace(region=region)
+                statements[(owner, line)] = kept._replace(region=region, tail=sql.tail_of(func, line))
 
     def place_exits(func: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> None:
         """Give each statement the ways a row it asked for stops being followed.
@@ -4708,24 +5042,29 @@ def read_side(
                 if isinstance(node, ast.ExceptHandler) and not _leaves(node):
                     continue
                 found.add(f"{_EXIT_NAMES[type(node)]}@{node.lineno}")
+            # Past the region, the run's tail too (:func:`sql.tails`): the rows of a select in one arm of an ``if``
+            # are fetched and tested after it as the other arm's are.
+            tail = sql.tail_of(func, line)
             for node in walk(func):
-                if not isinstance(node, ast.If) or not line < node.lineno <= last:
+                if not isinstance(node, ast.If) or not _in_stretch(node.lineno, line + 1, last, tail):
                     continue
                 tested = {n.id for n in walk(node.test) if isinstance(n, ast.Name)}
                 if not tested & names:
                     continue
-                # The guarded branch only.  A test on the result splits the
-                # code in two, and the ``else`` is the branch where the rows
-                # *did* come back -- ``if resF is None or len(resF) == 0:``
-                # logs "no files" and its ``else`` works through them, ending
-                # in a ``break`` that means the opposite of this field.
-                for inner in node.body:
+                # The branch the test takes when nothing came back.  A test on
+                # the result splits the code in two -- ``if resF is None or
+                # len(resF) == 0:`` logs "no files" and its ``else`` works
+                # through them, ending in a ``break`` that means the opposite
+                # of this field -- and which half is the empty one is the
+                # test's to say: ``if resUMS is not None and resUMS[0] ==
+                # "merging": ... break`` breaks on a row (updateUnmergedJobs).
+                for inner in _no_rows_branch(node, tested & names):
                     if not isinstance(inner, (ast.Return, ast.Continue, ast.Break, ast.Raise)):
                         continue
                     # And inside the region, like every other exit: the guard
                     # can be in this statement's stretch while what it guards
                     # runs on into the next one's.
-                    if not line <= inner.lineno <= last:
+                    if not _in_stretch(inner.lineno, line, last, tail):
                         continue
                     found.add(f"no-rows:{_EXIT_NAMES[type(inner)]}@{inner.lineno}")
             statements[(owner, line)] = kept._replace(
@@ -4984,6 +5323,7 @@ def read_site_nodes(
                 order_holes=list(at.order_holes),
                 unresolved=list(at.unresolved),
                 region=list(at.region) if at.region else [],
+                tail=list(at.tail) if at.tail else [],
                 exits=list(at.exits),
                 rows_handled=list(at.rows_handled) if at.rows_handled else [],
                 result=at.result,
@@ -5290,6 +5630,120 @@ def _loop_iterables(func: ast.AST, dicts: frozenset[str]) -> dict[tuple[int, str
                 if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                     found[(id(node), loop.target.id)] = loop.iter
     return found
+
+
+def _element_places(expression: Optional[ast.AST], dicts: frozenset[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Where each element of *expression*'s value sits, as ``(name, steps)``: the elements of the containers it is
+    made of -- an access path's own (``self.jobs`` gives ``self`` at ``.jobs[*]``), a slice's or a builtin copy's of
+    its value (``self.jobs[i:j]``, ``list(xs)``, ``sorted(xs)``; ``filter(f, xs)``'s kept ones), each operand's of a
+    ``+`` (setupper's ``self.jobs + [None]``), either side's of an ``a if t else b`` or an ``or`` -- and a display's
+    entries themselves (``[job]`` gives ``job``).  A dict's elements are its keys, so none is said; nor where the
+    value is made anew (``copy.deepcopy(xs)``, a comprehension, any other call)."""
+    if expression is None or _is_dict(expression, dicts):
+        return []
+    found = _access_path(expression)
+    if found is not None:
+        return [(found[0], found[1] + (_ALL,))]
+    if isinstance(expression, ast.Subscript) and isinstance(expression.slice, ast.Slice):
+        return _element_places(expression.value, dicts)
+    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+        return _element_places(expression.left, dicts) + _element_places(expression.right, dicts)
+    if isinstance(expression, ast.IfExp):
+        return _element_places(expression.body, dicts) + _element_places(expression.orelse, dicts)
+    if isinstance(expression, ast.BoolOp):
+        return [place for value in expression.values for place in _element_places(value, dicts)]
+    if isinstance(expression, (ast.List, ast.Tuple, ast.Set)):
+        places: list[tuple[str, tuple[str, ...]]] = []
+        for entry in expression.elts:
+            if isinstance(entry, ast.Starred):
+                places += _element_places(entry.value, dicts)
+            elif (path := _access_path(entry)) is not None:
+                places.append(path)
+        return places
+    if isinstance(expression, ast.Call):
+        function = callfacts.builtin_function_at(expression)
+        gives = function.gives if function is not None else None
+        args = expression.args
+        if gives == callfacts.COPY and args and not isinstance(args[0], ast.Starred):
+            return _element_places(args[0], dicts)
+        if gives == callfacts.KEPT and len(args) >= 2 and not isinstance(args[1], ast.Starred):
+            return _element_places(args[1], dicts)
+    return []
+
+
+def _element_shaped(expression: Optional[ast.AST], dicts: frozenset[str]) -> bool:
+    """Whether every element of *expression*'s value is one :func:`_element_places` says where it sits, or the value
+    has none (``[]``)."""
+    if expression is None or _is_dict(expression, dicts):
+        return False
+    if _access_path(expression) is not None:
+        return True
+    if isinstance(expression, ast.Subscript) and isinstance(expression.slice, ast.Slice):
+        return _element_shaped(expression.value, dicts)
+    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+        return _element_shaped(expression.left, dicts) and _element_shaped(expression.right, dicts)
+    if isinstance(expression, ast.IfExp):
+        return _element_shaped(expression.body, dicts) and _element_shaped(expression.orelse, dicts)
+    if isinstance(expression, ast.BoolOp):
+        return all(_element_shaped(value, dicts) for value in expression.values)
+    if isinstance(expression, (ast.List, ast.Tuple, ast.Set)):
+        return all(
+            _element_shaped(entry.value, dicts) if isinstance(entry, ast.Starred) else _access_path(entry) is not None
+            or (isinstance(entry, ast.Constant) and entry.value is None)
+            for entry in expression.elts
+        )
+    if isinstance(expression, ast.Call):
+        function = callfacts.builtin_function_at(expression)
+        gives = function.gives if function is not None else None
+        args = expression.args
+        if gives == callfacts.COPY and args and not isinstance(args[0], ast.Starred):
+            return _element_shaped(args[0], dicts)
+        if gives == callfacts.KEPT and len(args) >= 2 and not isinstance(args[1], ast.Starred):
+            return _element_shaped(args[1], dicts)
+    return False
+
+
+def _element_aliases(func: ast.AST, dicts: frozenset[str]) -> dict[str, list[ast.expr]]:
+    """``{name: values}``: the names *func* binds only by plain assignments (``x = v``, ``x: T = v``) of values whose
+    elements :func:`_element_places` places, each binding's value -- setup_destination's ``jobs_list = self.jobs``
+    and ``jobs_list = self.jobs[start_idx : start_idx + n_jobs_in_loop]``.  A parameter, a loop's target, an unpack,
+    a ``with`` / ``except`` / walrus name, an augmented or deleted name is none: its elements may be others."""
+    values: dict[str, list[ast.expr]] = {}
+    other: set[str] = set()
+    arguments = getattr(func, "args", None)
+    if arguments is not None:
+        for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg):
+            if one is not None:
+                other.add(one.arg)
+    for node in own_nodes(func):
+        if isinstance(node, ast.Assign) and all(isinstance(target, ast.Name) for target in node.targets):
+            for target in node.targets:
+                values.setdefault(cast(ast.Name, target).id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            values.setdefault(node.target.id, []).append(node.value)
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.AsyncFor, ast.Delete)):
+            targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]
+            other |= {
+                name.id
+                for target in targets
+                for name in walk(target)
+                if isinstance(name, ast.Name) and isinstance(name.ctx, (ast.Store, ast.Del))
+            }
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            other |= {name.id for name in walk(node.optional_vars) if isinstance(name, ast.Name)}
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other.add(node.name)
+        elif isinstance(node, ast.NamedExpr):
+            other.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            other |= {(alias.asname or alias.name).split(".")[0] for alias in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not func:
+            other.add(node.name)
+    return {
+        name: made
+        for name, made in values.items()
+        if name not in other and all(_element_shaped(value, dicts) for value in made)
+    }
 
 
 def _dict_names(func: ast.AST) -> frozenset[str]:
@@ -5732,22 +6186,34 @@ class _PathCarry:
         name: str,
         steps: tuple[str, ...],
         node: ast.AST,
-        source: ast.AST,
-        take: Callable[[_Paths], _Paths],
+        source: Optional[ast.AST],
+        take: Optional[Callable[[_Paths], _Paths]],
         seen: set[str],
+        element: bool = False,
     ) -> None:
         """A field written on an element a loop took is written in the loop's iterable too -- the element is the
         container's: ``for f in job.Files: f.status = v`` puts what ``v`` holds at ``.Files[*].status`` of ``job``,
         and on up where ``job`` is a loop's element as well.  Only for a name loops alone bind
-        (:func:`attribution.loop_only_names`), of an iterable not known as a dict that is a name or an access
-        path of one."""
-        found = _access_path(self._iterables.get((id(node), name)))
-        if found is None or found[0] in seen:
+        (:func:`attribution.loop_only_names`), of an iterable not known as a dict, where :func:`_element_places`
+        says where its elements sit: setupper's ``for job in self.jobs + [None]:`` puts at ``.jobs[*]`` of ``self``.
+        So too, on the way up from a loop's element (*element*), for an element of a name bound only to such values
+        (:func:`_element_aliases`): ``jobs_list[*]``, ``jobs_list = self.jobs[i:j]``, is ``self.jobs[*]``.  A write
+        made on such a name itself (``taskData["nEvents"] = n`` after ``taskData = tasksWithJumbo[jediTaskID]``) is
+        not carried: the name is read as a container of others' elements, not as the object it may be."""
+        iterable = self._iterables.get((id(node), name))
+        if iterable is not None:
+            places, rest = _element_places(iterable, self.dicts), steps
+        elif element and steps[:1] == (_ALL,) and name in self._aliases:
+            places = [place for value in self._aliases[name] for place in _element_places(value, self.dicts)]
+            rest = steps[1:]
+        else:
             return
-        base, inner = found
-        steps = inner + (_ALL,) + steps
-        self._add(_Write(base, node, steps, source, take, True))
-        self._into_container(base, steps, node, source, take, seen | {base})
+        for base, place in dict.fromkeys(places):
+            if base in seen:
+                continue
+            held = place + rest
+            self._add(_Write(base, node, held, source, take, True))
+            self._into_container(base, held, node, source, take, seen | {base}, True)
 
     def _augmented_kinds(self, node: ast.AugAssign) -> set[Optional[str]]:
         """What the two sides of ``x += v`` are (:func:`_operand`)."""
@@ -5781,6 +6247,7 @@ class _PathCarry:
             for name in walk(node.target)
         }
         self._iterables = _loop_iterables(func, self.dicts)
+        self._aliases = _element_aliases(func, self.dicts)
         self._keyed = {
             id(node): held
             for node in own_nodes(func)
@@ -5796,9 +6263,14 @@ class _PathCarry:
                 and not (self.unread_kept and isinstance(node.op, ast.Add) and self._augmented_kinds(node) == {None})
             ):
                 # ``total += row[2]``, ``x /= 2``, ``msg += f"..."``: a value computed from the old holds none of the
-                # rows (U1) -- a name's replaces it, a field of an object is written with nothing.
+                # rows (U1) -- a name's replaces it, a field of an object is written with nothing.  A field of a
+                # loop's element is its container's as an assignment's is (``correct_lfn``'s ``tmp_job.nInputDataFiles
+                # += 1`` for each ``tmp_job in self.jobs``): without it, a ``+=`` the reading starts from reaches no
+                # parameter, and nothing later reads the field to carry it there.
                 for write in self._target_writes(node.target, node):
                     self._add(write)
+                    if write.steps:
+                        self._into_container(write.name, write.steps, node, None, None, {write.name})
             elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
@@ -6252,6 +6724,8 @@ class _Reading:
     def __init__(self, calls: Calls, owners: set[str], record: "ReachGraph", unread_kept: bool = False):
         self.calls, self.owners, self.record = calls, owners, record
         self.unread_kept = unread_kept
+        #: ``{owner: "<version> <route>"}`` of the API endpoints: what one returns goes into the request's answer.
+        self.replying: dict[str, str] = {}
         #: ``{id(function): ids of its returns}`` no run on the way asked takes (:func:`returned_under`): left out of
         #: what a call of it gives back.
         self.ruled: dict[int, frozenset[int]] = {}
@@ -7310,6 +7784,12 @@ def _starts_alike(chain: list[str], way: tuple[str, ...]) -> bool:
     return tuple(chain[:length]) == way[:length]
 
 
+def _call_within(at: str, file: str, start: int, end: int) -> bool:
+    """Whether *at* (``file:line``) is a call in *file* between lines *start* and *end*."""
+    where, _sep, line = at.rpartition(":")
+    return where == file and line.isdigit() and start <= int(line) <= end
+
+
 class _Filled:
     """Which of a function's statements' rows, parameters and fields of ``self`` a value it binds was filled from, as the
     carry reads it (:class:`KeySource`).
@@ -7384,6 +7864,7 @@ class _Filled:
         )
         self._carries: dict[str, Optional[_PathCarry]] = {}
         self._items: dict[str, tuple[tuple[sqltext.SelectItem, ...], ...]] = {}
+        self._route_lists: Optional[list[tuple[tuple[str, ...], dict[str, tuple]]]] = None
 
     def _carry(self, name: str, seeds: dict[str, _Paths]) -> _PathCarry:
         carry = self._carries.get(name)
@@ -7528,6 +8009,50 @@ class _Filled:
             self._items[site.name] = _select_lists(self.func, site)
         return self._items[site.name]
 
+    def route_items(self, site: ReadSiteNode, went: Iterable[str]) -> tuple[tuple[sqltext.SelectItem, ...], ...]:
+        """*site*'s select lists over the runs of the routes into its function a way of its rows came back by: *went*,
+        the calls the way went through in order (:attr:`HeldSource.route`), the first ones inside the function, the
+        next its route (:attr:`CallReading.chain`).  The union of the lists of every route whose chain and *went*
+        agree as far as both go, each read under its constants as :class:`CallReading` reads the route --
+        lockJobsForReassign's rows back at copyArchive 785, ``useJEDI`` and ``getEventService`` true, have the lists
+        holding ``computingSite``, of jobsActive4 and of jobsDefined4.  A route's reading forks less than every run's
+        and may spell a list every run's joins away.  Every run's lists (:meth:`items`) where no route agrees, or one
+        that does leaves no run."""
+        every = self.items(site)
+        start, end = self.func.lineno, self.func.end_lineno or self.func.lineno
+        rest = list(went)
+        while rest and _call_within(rest[0], self.file, start, end):
+            rest.pop(0)
+        if not rest:
+            return every
+        found: list[tuple[sqltext.SelectItem, ...]] = []
+        for chain, lists in self._routes():
+            if list(chain[: len(rest)]) != rest[: len(chain)]:
+                continue
+            held = lists.get(site.name, ())
+            if not held:
+                return every
+            found += [one for one in held if one not in found]
+        return tuple(found) or every
+
+    def _routes(self) -> list[tuple[tuple[str, ...], dict[str, tuple]]]:
+        """Each route into the function (:meth:`Calls.routes`) -- its chain -- with its statements' select lists, by
+        site, read under the constants it hands (:func:`_route_constants`, as :func:`place_routes` reads them)."""
+        if self._route_lists is None:
+            self._route_lists = []
+            calls = self.reading.calls
+            if calls is not None:
+                owned = calls.types.method_class(self.file, self.func)
+                target = Target(self.file, self.func, owned[1] if owned else None)
+                found, _stops = calls.routes(target)
+                tested = _flag_parameters(self.func)
+                for route in found:
+                    constants = _route_constants(calls, target, route.sites, tested)
+                    with sql.at_call(self.func, constants):
+                        lists = {site.name: _select_lists(self.func, site) for site in self.sites}
+                    self._route_lists.append((tuple(route.chain), lists))
+        return self._route_lists
+
     def _item(self, site: ReadSiteNode, item: int) -> _PathCarry:
         key = f"item {item} {site.name}"
         if key not in self._carries:
@@ -7547,6 +8072,36 @@ class _Filled:
         if not column or self.attributor is None:
             return ""
         return _spec_attr(self.attributor, *cast("tuple[str, str]", column.split(".", 1)), self.class_of)
+
+    def rows_where(self, put: ast.stmt, rows: str) -> list[RowsWhere]:
+        """Each test deciding whether *put* runs that compares a column of a read site's rows with constants: where
+        *put* runs on the test holding, each conjunct of an ``and`` it is; where on its failing, the test alone
+        (:class:`RowsWhere`).  The column as :meth:`column` reads the compared value at the ``if``."""
+        found: list[RowsWhere] = []
+        for guard in pathcond.guards(put, self.func):
+            parts = _conjuncts(guard.test) if guard.runs_on else [guard.test]
+            for part in parts:
+                compared = _compared_constants(part)
+                if compared is None:
+                    continue
+                value, values, negated = compared
+                for site in self.sites:
+                    if site.anchor.line_start >= put.lineno:
+                        continue
+                    column, attr, _why = self.column(site, value, guard.at)
+                    if column:
+                        found.append(
+                            RowsWhere(
+                                rows=rows,
+                                site=site.name,
+                                column=column,
+                                attr=attr,
+                                values=values,
+                                negated=negated != (not guard.runs_on),
+                                line=guard.at.lineno,
+                            )
+                        )
+        return found
 
     def never_at(self, site: ReadSiteNode, places: list[ast.AST]) -> list[str]:
         """The values *site* selects (its *selects*) for which no node of *places* runs: a test on the way to each
@@ -8155,6 +8710,60 @@ def _drawn_reads(func: ast.FunctionDef | ast.AsyncFunctionDef, value: ast.expr, 
     return found
 
 
+def _conjuncts(test: ast.expr) -> list[ast.expr]:
+    """*test*'s parts that each hold wherever it holds: the operands of a top-level ``and``, nested; else itself."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return [part for one in test.values for part in _conjuncts(one)]
+    return [test]
+
+
+def _compared_constants(test: ast.expr) -> Optional[tuple[ast.expr, list[str], bool]]:
+    """``(value, constants, negated)`` where *test* compares *value* with constants: ``x == 'merging'``, ``'a' == x``,
+    ``x in ('a', 'b')``; *negated* for ``!=`` and ``not in``.  ``None`` for any other test."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return None
+    operation, left, right = test.ops[0], test.left, test.comparators[0]
+    if isinstance(operation, (ast.Eq, ast.NotEq)):
+        if isinstance(right, ast.Constant) and not isinstance(left, ast.Constant):
+            return left, [str(right.value)], isinstance(operation, ast.NotEq)
+        if isinstance(left, ast.Constant) and not isinstance(right, ast.Constant):
+            return right, [str(left.value)], isinstance(operation, ast.NotEq)
+        return None
+    if isinstance(operation, (ast.In, ast.NotIn)) and isinstance(right, (ast.Tuple, ast.List, ast.Set)):
+        if right.elts and all(isinstance(one, ast.Constant) for one in right.elts):
+            return left, [str(one.value) for one in right.elts], isinstance(operation, ast.NotIn)  # type: ignore[attr-defined]
+    return None
+
+
+def _attach_where(
+    froms: list[KeyFrom], sites: dict[str, ReadSiteNode], of: Callable[[ast.FunctionDef | ast.AsyncFunctionDef, str], "_Filled"]
+) -> None:
+    """Give each KeyFrom whose ``rows`` sources come through hand-ons (:attr:`KeySource.through_hand_ons`) the tests on
+    the way to those hand-ons comparing a row's column with constants (:attr:`KeyFrom.only_where`)."""
+    puts: dict[int, dict[int, ast.stmt]] = {}
+    for key_from in froms:
+        where: dict[tuple, RowsWhere] = {}
+        for source in key_from.sources:
+            if not source.through_hand_ons or source._drawn_from is None or source.name not in sites:
+                continue
+            func, _value, _at = source._drawn_from
+            by_line = puts.get(id(func))
+            if by_line is None:
+                by_line = puts[id(func)] = {
+                    statement.lineno: statement
+                    for statement, _value, _key, _into in _puts_into(func)
+                    if enclosing_function(statement) is func
+                }
+            reader = of(func, key_from.file)
+            for line in source.through_hand_ons:
+                put = by_line.get(line)
+                if put is None:
+                    continue
+                for one in reader.rows_where(put, source.name):
+                    where[(one.rows, one.site, one.column, tuple(one.values), one.negated, one.line)] = one
+        key_from.only_where = [where[key] for key in sorted(where)]
+
+
 def _attach_through(froms: list[KeyFrom], sites: dict[str, ReadSiteNode]) -> None:
     """Give each ``rows`` source of a key filled in its statement's own function the hand-ons of that statement the
     key's value is drawn through (:attr:`KeySource.through_hand_ons`): a put into a name the value is drawn from
@@ -8715,6 +9324,7 @@ def attach_key_sources(
     modules: Iterable[SourceModule] = (),
     attributor: Optional[SpecAttributor] = None,
     landings: Optional[dict[str, list[_Landing]]] = None,
+    replying: Optional[dict[str, str]] = None,
 ) -> int:
     """Say where each write's row keys were filled from: :attr:`KeyFrom.sources`, and which parameter or field of
     ``self`` handed each guarded write its keys (:attr:`RowKeySource.handed_by`) -- with *modules*, a read
@@ -8729,6 +9339,8 @@ def attach_key_sources(
     and which subjects a write persisting an object writes (:attr:`KeyFrom.writes`, the function's assignments on it);
     last, with *modules* and *attributor* (the one the attribute slice reads assignments with), a KeyFrom for each
     object of *modules* whose assigned fields no write persists, added to *key_froms* (:func:`_unpersisted`).
+    *replying* (``{owner: "<version> <route>"}`` of the API endpoints) ends a hop of an object an endpoint returns at
+    the request's answer (:attr:`KeptHop.replied`), where no function of the corpus calls it.
 
     After the reach record, because the carry reads a call by where it lands and by what the record reads as the
     database, and over the values the write's reader kept (``KeyFrom._binds``, ``RowKeySource._filled``), by one
@@ -8741,6 +9353,7 @@ def attach_key_sources(
     if calls is None or record is None:
         return 0
     reading = _Reading(calls, {junction.owner for junction in junctions}, record)
+    reading.replying = dict(replying or {})
     modules = list(modules)
     sites_of: dict[str, list[ReadSiteNode]] = {}
     for site in read_sites:
@@ -8803,6 +9416,8 @@ def attach_key_sources(
         _attach_falls(sites, froms, junctions, {module.rel_path: module.tree for module in modules}, of)
         # Which of those hand-ons a key drawn from the rows comes through.
         _attach_through(froms, sites)
+        # And the tests on the way to those hand-ons that read a row's column: the rows handed on only where they hold.
+        _attach_where(froms, sites, of)
     _same_rows(froms, sites)
     if landings:
         _attach_reaches(froms, sites, _Reading(calls, {junction.owner for junction in junctions}, record, True))
@@ -8836,6 +9451,7 @@ def handed_births(
     junctions: Iterable[JunctionNode],
     write_froms: Iterable[WriteFrom],
     parameter_froms: Iterable[ParameterFrom],
+    modules: Iterable[SourceModule] = (),
 ) -> None:
     """Mark new each ``INSERT`` whose mark is :data:`NEW_ROW_HANDED` -- its key carried from a field of an object of
     the table's class handed in -- where the field was given a value on that object before the statement on every
@@ -8860,6 +9476,7 @@ def handed_births(
         if one.role == WRITE_OBJECT:
             stores.setdefault((one.owner, one.subject), []).append(one)
     parameters = {(one.owner, one.line, one.parameter): one for one in parameter_froms}
+    trees = {module.rel_path: module.tree for module in modules if module.tree is not None}
     statements: dict[tuple[str, int, str], list[KeyFrom]] = {}
     for key_from in key_froms:
         if key_from.new_row is None and key_from.new_row_by == NEW_ROW_HANDED:
@@ -8867,7 +9484,7 @@ def handed_births(
     for together in statements.values():
         found: list[tuple[str, str]] = []
         for key_from in together:
-            given = _field_given(key_from, stores, parameters, outcomes)
+            given = _field_given(key_from, stores, parameters, outcomes, trees)
             if given is None:
                 break
             found += given
@@ -8882,6 +9499,7 @@ def _field_given(
     stores: dict[tuple[str, str], list[WriteFrom]],
     parameters: dict[tuple[str, int, str], ParameterFrom],
     outcomes: dict[tuple[str, str, int], str],
+    trees: Optional[dict[str, ast.AST]] = None,
 ) -> Optional[list[tuple[str, str]]]:
     """``(file:line, outcome)`` of each assignment giving the key's field on the object handed in its value, for each
     of *key_from*'s binds (see :func:`handed_births`); ``None`` where a bind is no field of a parameter, or a way
@@ -8924,7 +9542,7 @@ def _field_given(
                 if isinstance(one, ast.stmt)
             ]
         if entry:
-            handed = _callers_given(source, stores, parameters, outcomes)
+            handed = _callers_given(source, stores, parameters, outcomes, trees)
             if handed is None:
                 return None
             found += handed
@@ -8942,35 +9560,310 @@ def _same_way(one: HeldSource, other: HeldSource) -> bool:
     )
 
 
+#: How many hand-ons :func:`_callers_given` follows -- a caller handing on, by its own parameter, the object it was
+#: handed -- before a way is left unsaid.
+_HAND_ON_HOPS = 3
+
+
 def _callers_given(
     source: KeySource,
     stores: dict[tuple[str, str], list[WriteFrom]],
     parameters: dict[tuple[str, int, str], ParameterFrom],
     outcomes: dict[tuple[str, str, int], str],
+    trees: Optional[dict[str, ast.AST]] = None,
 ) -> Optional[list[tuple[str, str]]]:
     """``(file:line, outcome)`` of each assignment of *source*'s field, in each caller its parameter's
     :class:`ParameterFrom` reaches, on the object that caller hands, before its call; ``None`` where a way has
-    none."""
+    none.  A caller assigning none that hands on what it was handed -- a way ending at its own parameter, a part of
+    it (``bulk_insert_new_jobs``' ``arg_list [*][0][0]``) -- is read on where that part was put (:func:`_put_given`),
+    up to :data:`_HAND_ON_HOPS` hand-ons."""
+    assert source.attr is not None
     parameter = parameters.get((source.site_owner, source.site_line or 0, source.name))
+    return _given_by(parameter, source.attr, stores, parameters, outcomes, trees or {}, 0) or None
+
+
+def _given_by(
+    parameter: Optional[ParameterFrom],
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+) -> Optional[list[tuple[str, str]]]:
+    """The assignments of *attr* each way of *parameter* gives; ``None`` where one gives none.  Of a spread's two
+    ways of one parameter through one call (``calls.spread_items``: ``args[0] if len(args) > 0 else kwargs["job"]``)
+    the mapping's is read at each put where the sequence's holds nothing (:func:`_put_given`)."""
     if parameter is None or not parameter.sources:
         return None
+    ways = [way for way in parameter.sources if way.kind != KEY_CONSTANT]
     found: list[tuple[str, str]] = []
-    for way in parameter.sources:
-        if way.kind == KEY_CONSTANT:
+    for way in ways:
+        if any(_spread_pair(other, way) for other in ways):
+            continue  # a mapping's item read beside the sequence's (below)
+        other = next((one for one in ways if _spread_pair(way, one)), None)
+        given = _given_on(way, attr, stores, parameters, outcomes, trees, hops, other)
+        if given is None:
+            return None
+        found += given
+    return found
+
+
+def _spread_pair(way: HeldSource, other: HeldSource) -> bool:
+    """Whether *other* is the ``**K`` item beside *way*, the ``*X`` item, of one parameter through one call: both
+    parts of the same parameter handed on, through the same call, *way*'s last step an index and *other*'s a name."""
+    return (
+        other is not way
+        and way.kind == other.kind == KEY_PARAMETER
+        and (way.site_owner, way.site_line, way.name) == (other.site_owner, other.site_line, other.name)
+        and way.route[:1] == other.route[:1]
+        and bool(way.steps)
+        and bool(other.steps)
+        and way.steps[-1][1:-1].isdigit()
+        and other.steps[-1].startswith("['")
+    )
+
+
+def _given_on(
+    way: HeldSource,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+    other: Optional[HeldSource] = None,
+) -> Optional[list[tuple[str, str]]]:
+    """The assignments of *attr* on the object *way* ends at, in its function before the call the way leaves it by --
+    or, where none and the way ends at a part of that function's own parameter, where that part was put in the
+    callers it is handed on from (:func:`_put_given`, *other* the spread's other item); ``None`` where none."""
+    file = way.site_owner.partition("::")[0]
+    call = next((int(at.rpartition(":")[2]) for at in way.route if at.rpartition(":")[0] == file), None)
+    if not way.site_owner or call is None:
+        return None
+    there = [
+        one
+        for one in stores.get((way.site_owner, attr), ())
+        if one.line < call and any(_same_way(held, way) for held in one.sources)
+    ]
+    if there:
+        return [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there]
+    if way.kind != KEY_PARAMETER or not way.steps or hops >= _HAND_ON_HOPS:
+        return None
+    return _put_given(way, attr, stores, parameters, outcomes, trees, hops + 1, other)
+
+
+def _put_given(
+    way: HeldSource,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    parameters: dict[tuple[str, int, str], ParameterFrom],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+    hops: int,
+    other: Optional[HeldSource] = None,
+) -> Optional[list[tuple[str, str]]]:
+    """*way*, a part (its *steps*) of what a function was handed and hands on, read in each way of the parameter's
+    :class:`ParameterFrom`: each put placing a value there (:func:`_put_objects`), the name it puts there given the
+    field on every way to the put (:func:`_assigned_at_put`) -- or, where it puts a part of what its own function
+    was handed and every way of its value was read (no stop), read on so.  *other*, a ``**K``'s item of the same
+    parameter, is read at each put whose display holds nothing at *way*'s steps: the parameter is the mapping's
+    there.  A way changed on its way to the call by a change not of an attribute -- a put, an item's store, a merge
+    (``kwargs.update(new_kwargs)``) -- may hold another object there, and a put holding nothing at either is no way
+    of the object; a way not read, or so changed where it is read, leaves *way* unsaid: ``None``."""
+    parameter = parameters.get((way.site_owner, way.site_line or 0, way.name))
+    if parameter is None or not parameter.sources or _parts_changed(way):
+        return None
+    found: list[tuple[str, str]] = []
+    for held in parameter.sources:
+        if held.kind == KEY_CONSTANT:
             continue
-        file = way.site_owner.partition("::")[0]
-        call = next((int(at.rpartition(":")[2]) for at in way.route if at.rpartition(":")[0] == file), None)
-        if not way.site_owner or call is None:
+        objects = _put_objects(held, way.steps, other.steps if other is not None else None, trees)
+        if objects is None:
             return None
-        there = [
-            one
-            for one in stores.get((way.site_owner, source.attr), ())
-            if one.line < call and any(_same_way(held, way) for held in one.sources)
-        ]
-        if not there:
-            return None
-        found += [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there]
+        for put, steps, placed, ways in objects:
+            if other is not None and steps == other.steps and _parts_changed(other):
+                return None
+            given = None
+            if isinstance(placed, ast.Name):
+                given = _assigned_at_put(put, placed.id, attr, stores, outcomes, trees)
+            if given is None and not put.value_stops and hops < _HAND_ON_HOPS:
+                handed = [
+                    _put_given(value, attr, stores, parameters, outcomes, trees, hops + 1)
+                    if value.kind == KEY_PARAMETER and value.steps
+                    else None
+                    for value in ways
+                ]
+                if handed and all(one is not None for one in handed):
+                    given = [found_one for one in handed for found_one in cast(list, one)]
+            if given is None:
+                return None
+            found += given
     return found or None
+
+
+def _parts_changed(way: HeldSource) -> bool:
+    """Whether *way* carries a change not of an attribute: one that may put another value at a part it steps through."""
+    return any(not change.key.startswith(".") for change in way.changes)
+
+
+def _put_objects(
+    held: HeldSource, steps: list[str], other: Optional[list[str]], trees: dict[str, ast.AST]
+) -> Optional[list[tuple[HeldChange, list[str], ast.expr, list[HeldSource]]]]:
+    """``[(put, steps, expression, ways)]``: each put of *held* -- a container made empty, whole -- at the first of
+    *steps* placing a value at the rest of them (:func:`_put_place`: ``[0][0]``, the ``job`` of the display
+    ``storeJobs`` appends), or where its display holds nothing there at the rest of *other*'s, with the steps it is
+    placed by, the expression placed and the ways of the value read there.  A put whose display holds nothing at
+    either is no way of the object and left out; ``None`` where that is not read -- no such container, one kept
+    beside its puts, a put whose place is not known."""
+    from bamboo.codemap.panda.heldfrom import _puts_at
+
+    if not steps or not held.made_empty or held.steps or held.through or (other is not None and other[:1] != steps[:1]):
+        return None
+    puts = [one for one in held.changes if _puts_at(one, steps[0])]
+    if not puts:
+        return None
+    found: list[tuple[HeldChange, list[str], ast.expr, list[HeldSource]]] = []
+    for put in puts:
+        for placing in (steps, other):
+            if placing is None:
+                continue
+            placed = _put_place(put, placing[1:], trees)
+            if placed is None:
+                return None
+            if placed is _NOT_HELD:
+                continue
+            rest = "".join(placing[1:])
+            landed = [value for value in put.value if (rest in value.paths if rest else not value.paths)]
+            ways = [one.model_copy(update={"paths": []}) for one in landed]
+            found.append((put, placing, cast(ast.expr, placed), ways))
+            break
+    return found
+
+
+#: What :func:`_put_place` answers where the put's display holds nothing at the steps.
+_NOT_HELD = "not held"
+
+
+def _put_place(put: HeldChange, steps: list[str], trees: dict[str, ast.AST]) -> object:
+    """The expression *put* puts at *steps* of its value (:func:`_put_value`), read through list, tuple and dict
+    displays: ``job`` at ``[0][0]`` of ``[[job, user], {...}]``.  :data:`_NOT_HELD` where a display holds nothing
+    there -- ``[]``'s ``[0]``, a dict display without the key --; ``None`` where that is not known: the value not
+    read, a part no display, a display with a ``*`` or ``**`` in it."""
+    node = _put_value(put, trees)
+    if node is None:
+        return None
+    for step in steps:
+        index = re.fullmatch(r"\[(\d+)\]", step)
+        key = re.fullmatch(r"\['([^'\\]*)'\]", step)
+        if index and isinstance(node, (ast.List, ast.Tuple)):
+            if any(isinstance(one, ast.Starred) for one in node.elts):
+                return None
+            if len(node.elts) <= int(index.group(1)):
+                return _NOT_HELD
+            node = node.elts[int(index.group(1))]
+        elif key and isinstance(node, ast.Dict):
+            if not all(isinstance(name, ast.Constant) for name in node.keys):
+                return None
+            values = [
+                value
+                for name, value in zip(node.keys, node.values, strict=True)
+                if cast(ast.Constant, name).value == key.group(1)
+            ]
+            if not values:
+                return _NOT_HELD
+            node = values[-1]
+        else:
+            return None
+    return node
+
+
+def _put_value(put: HeldChange, trees: dict[str, ast.AST]) -> Optional[ast.expr]:
+    """The value *put* -- an ``append`` or an item's store, made in the function of the container's way -- puts, as
+    its file spells it at its line (:attr:`HeldChange.value_text` is cut: TB 476's display is longer); ``None`` where
+    it is no such put, or its line holds none or several."""
+    file, _sep, line = put.at.rpartition(":")
+    tree = trees.get(file)
+    if put.via or tree is None or not line.isdigit():
+        return None
+    found: list[ast.expr] = []
+    if put.kind == CHANGE_METHOD and put.what == "append":
+        found = [
+            node.args[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and node.lineno == int(line)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "append"
+            and len(node.args) == 1
+            and not node.keywords
+        ]
+    elif put.kind == CHANGE_STORE:
+        found = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and node.lineno == int(line)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Subscript)
+        ]
+    return found[0] if len(found) == 1 else None
+
+
+def _assigned_at_put(
+    put: HeldChange,
+    name: str,
+    attr: str,
+    stores: dict[tuple[str, str], list[WriteFrom]],
+    outcomes: dict[tuple[str, str, int], str],
+    trees: dict[str, ast.AST],
+) -> Optional[list[tuple[str, str]]]:
+    """``(file:line, outcome)`` of the assignments of *attr* on *name*, the name *put* puts (:func:`_put_place`), in
+    the put's function, that reach the put, where every way from a binding of the name to the put passes one: the
+    object put is the one given the field in that turn (``storeJobs``' ``job.PandaID = new_panda_ids[idxJob]`` at 358
+    before the append at 476-478; 525's, after it, not), whatever else of the put's value is not read.  A turn
+    reaching the put round an assignment -- a ``continue``, a branch -- puts a job with none: ``None``."""
+    file, _sep, line = put.at.rpartition(":")
+    tree = trees.get(file)
+    if tree is None or not line.isdigit():
+        return None
+    funcs = [
+        node for node, _cls in functions_with_owner(tree) if node.lineno <= int(line) <= (node.end_lineno or node.lineno)
+    ]
+    if not funcs:
+        return None
+    func = min(funcs, key=lambda node: (node.end_lineno or node.lineno) - node.lineno)
+    statements = [node for node in own_nodes(func) if isinstance(node, ast.stmt) and not isinstance(node, _COMPOUND)]
+    put_statement = next((node for node in statements if node.lineno <= int(line) <= (node.end_lineno or node.lineno)), None)
+    lines = {node.lineno for node in statements}
+    there = [
+        one
+        for (owner, subject), ones in stores.items()
+        if subject == attr and owner.partition("::")[0] == file
+        for one in ones
+        if one.expression == name and one.line in lines
+    ]
+    assignments = [node for node in statements if node.lineno in {one.line for one in there}]
+    if put_statement is None or not assignments:
+        return None
+    binders = [
+        node
+        for node in own_nodes(func)
+        if isinstance(node, ast.stmt)
+        and (
+            any(isinstance(target, ast.Name) and target.id == name for target in targets_of(node))
+            or (
+                isinstance(node, (ast.For, ast.AsyncFor))
+                and name in {bound for bound, _slot, _unpacked in names_bound_by(node.target)}
+            )
+        )
+    ]
+    starts = [func.args, *binders]  # type: ignore[attr-defined]
+    reached = reaching(put_statement, [*starts, *assignments])
+    if any(one is start for one in reached for start in starts):
+        return None
+    given = {one.lineno for one in reached if isinstance(one, ast.stmt)}
+    return [(f"{file}:{one.line}", outcomes.get((one.owner, one.subject, one.line), "")) for one in there if one.line in given]
 
 
 def unset_births(
@@ -9155,38 +10048,230 @@ def parameter_ends(key_froms: Iterable[KeyFrom]) -> list[tuple[str, ast.AST, str
     return list(found.values())
 
 
+def needed_parameters(
+    read_sites: Iterable[ReadSiteNode], junctions: Iterable[JunctionNode], trees: dict[str, ast.AST]
+) -> list[tuple[str, ast.AST, str]]:
+    """``(file, function, parameter)`` for each parameter a read site's or a junction's value waits for
+    (:attr:`ConditionValue.needs`) and each a branch's kept bind is filled with (:class:`PreconditionBind`), each
+    once, and each value's :attr:`~ConditionValue.need_owners` filled: the owner of the function its need names.  A
+    need names the function bare -- ``lockJobOutputReport.time_limit`` -- and TaskBuffer's wrapper of that name is
+    another function; the one meant is the function the value was read in, or one enclosing it: a read site's or a
+    junction's own, and for a call reading the functions of its route, the outermost first, whose parameter the route
+    leaves unfixed (:class:`CallReading`).  Read with the guards' ways (:func:`heldfrom.guard_froms`' *parameters*),
+    so each ParameterFrom says what the callers hand: ``unlockJobOutputReport``'s ``lock_offset``, adder_gen's
+    ``self.lock_offset``.  A need whose function or parameter is not found is left without an owner."""
+    found: dict[tuple[str, int, str], tuple[str, ast.AST, str]] = {}
+
+    def own(record_owner: str) -> list[tuple[str, ast.AST]]:
+        file, _, name = record_owner.partition("::")
+        tree = trees.get(file)
+        func = def_named(tree, name) if tree is not None and name else None
+        return [(file, func)] if func is not None else []
+
+    def read(holders: list[tuple[str, ast.AST]], held: object) -> None:
+        for one in _needing(held):
+            if isinstance(one, PreconditionBind):
+                placed = _needed_function(own(one.owner), one.owner.partition("::")[2], one.parameter, named=False)
+                if placed is not None:
+                    file, func = placed
+                    found.setdefault((f"{file}::{def_name(func)}", func.lineno, one.parameter), (file, func, one.parameter))
+                continue
+            for need in one.needs:
+                name, _, parameter = need.rpartition(".")
+                placed = _needed_function(holders, name, parameter)
+                if placed is None:
+                    continue
+                file, func = placed
+                spelled = f"{file}::{def_name(func)}"
+                one.need_owners[need] = spelled
+                found.setdefault((spelled, func.lineno, parameter), (file, func, parameter))
+
+    for site in read_sites:
+        holders = own(site.owner)
+        read(holders, [getattr(site, name) for name in type(site).model_fields if name != "call_readings"])
+        for route in site.call_readings:
+            outward: list[tuple[str, ast.AST]] = []
+            for call in reversed(route.chain):
+                file, _, line = call.rpartition(":")
+                tree = trees.get(file)
+                func = _holding(tree, int(line)) if tree is not None and line.isdigit() else None
+                if func is not None:
+                    outward.append((file, func))
+            read([*outward, *holders], route)
+    for junction in junctions:
+        read(own(junction.owner), junction.branches)
+    return list(found.values())
+
+
+def _needing(held: object) -> Iterator["ConditionValue | PreconditionBind"]:
+    """Every :class:`ConditionValue` with needs and every :class:`PreconditionBind` in *held*, a record's fields."""
+    if isinstance(held, ConditionValue) and held.needs:
+        yield held
+    if isinstance(held, PreconditionBind):
+        yield held
+        return
+    if isinstance(held, BaseModel):
+        for name in type(held).model_fields:
+            yield from _needing(getattr(held, name))
+    elif isinstance(held, (list, tuple)):
+        for one in held:
+            yield from _needing(one)
+    elif isinstance(held, dict):
+        for one in held.values():
+            yield from _needing(one)
+
+
+def _needed_function(
+    holders: list[tuple[str, ast.AST]], name: str, parameter: str, named: bool = True
+) -> Optional[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """The first of *holders*, or a function enclosing it, named *name* (with *named*; else the holder itself) that
+    has a parameter *parameter*."""
+    for file, func in holders:
+        for one in (func, *pathcond.ancestors(func)):
+            if not isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if named and one.name != name:
+                continue
+            arguments = one.args
+            if parameter in {
+                held.arg
+                for held in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg)
+                if held is not None
+            }:
+                return file, one
+            if not named:
+                break
+    return None
+
+
+def _holding(tree: ast.AST, line: int) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The innermost function of *tree* whose lines hold *line*."""
+    found: Optional[ast.FunctionDef | ast.AsyncFunctionDef] = None
+    for node in walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            if found is None or node.lineno >= found.lineno:
+                found = node
+    return found
+
+
 def attach_routes(key_froms: Iterable[KeyFrom], calls: Optional[Calls]) -> None:
-    """Fill each KeyFrom's :attr:`~KeyFrom.routes`, :attr:`~KeyFrom.routes_open` and :attr:`~KeyFrom.out_on`: the
-    routes of calls into its function, whether a call by the function's name is placed nowhere, and the routes on
-    which no place its write runs from runs -- each ruled out by the constants the route hands the function's flag
-    parameters, as a read site's route says its statement is not run (``CallReading.not_run``, :func:`sql.at_call`).
-    Without *calls*, nothing is filled."""
+    """Fill each KeyFrom's :attr:`~KeyFrom.routes`, :attr:`~KeyFrom.routes_open`, :attr:`~KeyFrom.out_on` and
+    :attr:`~KeyFrom.ruled_out_on`: the routes of calls into its function (on through a part of a caller's parameter,
+    :meth:`Calls.routes`' *parts*), whether a call by the function's name is placed nowhere, the routes on which no
+    place its write runs from runs -- each ruled out by the constants the route hands the function's flag parameters,
+    as a read site's route says its statement is not run (``CallReading.not_run``, :func:`sql.at_call`), or a route
+    never entering the function --, and those that never do (:func:`_route_ruled_out`).  Without *calls*, nothing is
+    filled."""
     if calls is None:
         return
-    held: dict[int, tuple[ast.AST, list[tuple[list[str], dict[str, object]]], bool]] = {}
+    held: dict[int, _Routed] = {}
     for record in key_froms:
         if record._runs is None:
             continue
         func, places = record._runs
         found = held.get(id(func))
-        if found is None or found[0] is not func:
+        if found is None or found.func is not func:
             owned = calls.types.method_class(record.file, func)
             target = Target(record.file, func, owned[1] if owned else None)
-            routes, stops = calls.routes(target)
+            routes, _stops = calls.routes(target, parts=True)
             tested = _flag_parameters(func)
-            found = held[id(func)] = (
+            found = held[id(func)] = _Routed(
                 func,
-                [(list(route.chain), _route_constants(calls, target, route.sites, tested)) for route in routes],
-                bool(stops),
+                routes,
+                [_route_constants(calls, target, route.sites, tested) for route in routes],
+                [_route_ruled_out(calls, route) for route in routes],
+                _part_hops(calls, target, routes),
+                calls.routes(target)[1],
+                {},
             )
-        _func, constants_by_route, opened = found
-        record.routes = len(constants_by_route)
-        record.routes_open = opened
-        record.out_on = [
-            chain
-            for chain, constants in constants_by_route
-            if constants and places and all(pathcond.ruled_out_by(place, func, constants) for place in places)
+        by_constants = [
+            bool(constants and places and all(pathcond.ruled_out_by(place, func, constants) for place in places))
+            for constants in found.constants
         ]
+        record.routes = len(found.routes)
+        record.routes_open = bool(
+            _stops_counted(
+                calls,
+                found.routes,
+                found.hops,
+                [ruled or 0 <= shut < hop for ruled, shut, hop in zip(by_constants, found.shut, found.hops, strict=True)],
+                found.whole,
+                found.beyond,
+            )
+        )
+        record.out_on = [
+            list(route.chain) for route, ruled, shut in zip(found.routes, by_constants, found.shut, strict=True)
+            if ruled or shut >= 0
+        ]
+        record.ruled_out_on = [
+            RouteRuledOut(chain=list(route.chain), at=_call_at(route.sites[shut]))
+            for route, shut in zip(found.routes, found.shut, strict=True)
+            if shut >= 0
+        ]
+
+
+class _Routed(NamedTuple):
+    """:func:`attach_routes`' reading of one function's routes, for every KeyFrom of it: the routes (with *parts*),
+    each one's constants, the index of the call it is ruled out at (-1 where none) and of its first part hop (-1 where
+    none) (:func:`_route_ruled_out`, :func:`_part_hops`), the stops of the routes without parts, and the stops beyond
+    each part hop as :func:`_stops_counted` reads them."""
+
+    func: ast.AST
+    routes: list[Route]
+    constants: list[dict[str, object]]
+    shut: list[int]
+    hops: list[int]
+    whole: list[str]
+    beyond: dict[tuple[str, ...], list[str]]
+
+
+def _part_hops(calls: Calls, target: Target, routes: Sequence[Route]) -> list[int]:
+    """For each of *routes* into *target*, the index of its first call handing its callee only a part of one of its own
+    function's parameters (:data:`~bamboo.codemap.calls.HANDS_PART`), the route going on past it; -1 where every call
+    it goes on past hands one whole."""
+    found = []
+    for route in routes:
+        into, hop = target, -1
+        for index, site in enumerate(route.sites[:-1]):
+            if calls.hands_on(site, into, parts=True) == HANDS_PART:
+                hop = index
+                break
+            owned = calls.types.method_class(site.file, site.func)
+            into = Target(site.file, site.func, owned[1] if owned else None)
+        found.append(hop)
+    return found
+
+
+def _stops_counted(
+    calls: Calls,
+    routes: Sequence[Route],
+    hops: Sequence[int],
+    near: Sequence[bool],
+    whole: Sequence[str],
+    beyond: dict[tuple[str, ...], list[str]],
+) -> list[str]:
+    """The stops of *routes* (:meth:`Calls.routes` with *parts*) that may hide a way the function runs on: those of its
+    routes without parts, *whole*, the target's own and its whole forwarders'; and those beyond a part hop (*hops*)
+    where a route through that call may run -- one not out by what lies on the function's side of the hop (*near*: its
+    constants, a call before the hop ruled out).  Constants never cross a part (:meth:`Calls.route_constant`), so where
+    every route through the hop is out on this side, so is every route a caller not placed beyond it would make.
+    *beyond* holds each hop's stops, read once (keyed by the chain up to the hop)."""
+    stops = list(whole)
+    every: dict[tuple[str, ...], tuple[CallSite, int, bool]] = {}
+    for route, hop, out in zip(routes, hops, near, strict=True):
+        if hop < 0:
+            continue
+        key = tuple(route.chain[: hop + 1])
+        site, _hop, all_out = every.get(key, (route.sites[hop], hop, True))
+        every[key] = (site, hop, all_out and out)
+    for key, (site, hop, all_out) in every.items():
+        if all_out:
+            continue
+        if key not in beyond:
+            owned = calls.types.method_class(site.file, site.func)
+            beyond[key] = calls.routes(Target(site.file, site.func, owned[1] if owned else None), hop + 1, parts=True)[1]
+        stops.extend(one for one in beyond[key] if one not in stops)
+    return stops
 
 
 def _object_writes(key_froms: list[KeyFrom], junctions: list[JunctionNode]) -> None:
@@ -9472,7 +10557,9 @@ def _kept_hops(
         if not site.in_module and not (site.file == file and site.func is func)
     ]
     if not sites:
-        done[key] = [KeptHop(open=KEPT_NO_CALL)]
+        # An endpoint returning the object hands it to the request's answer: the hop ends there.
+        route = reading.replying.get(f"{file}::{def_name(func)}", "") if returned else ""
+        done[key] = [KeptHop(replied=route) if route else KeptHop(open=KEPT_NO_CALL)]
         return done[key]
     if depth <= 0:
         done[key] = [KeptHop(open=KEPT_TOO_DEEP)]
@@ -9576,7 +10663,13 @@ def _persisting(
                 if ast.unparse(one) == spelled
             ]
             if any(path[:1] in fields for one in objects for path in carry.held(one, taker)):
-                persisted[(writer.statement, writer.object)] = KeptWrite(statement=writer.statement, object=writer.object)
+                if (writer.statement, writer.object) not in persisted:
+                    statement = _statement_of(taker)
+                    kept = KeptWrite(
+                        statement=writer.statement, object=writer.object, under=pathcond.arm_condition(statement)
+                    )
+                    kept._taker = (statement, func)
+                    persisted[(writer.statement, writer.object)] = kept
                 taken.add(id(taker))
     return [persisted[one] for one in sorted(persisted)], taken
 
@@ -9608,25 +10701,52 @@ def _down_hops(
     the function the object is in, what *carry* says it holds there, the calls handing it on (:func:`_handed_on`)
     reached by the calls *via* --, breadth first: each function a call lands in, given what the call hands it
     (:meth:`_Reading.given`), read once for the record, by the fewest calls; then the calls it hands it on to, up to
-    :data:`KEPT_DEPTH` calls down.  A function that neither persists the object nor hands it on is no hop (the
-    calling hop's *handed_to* names it).  *into* keeps each function's reading for a given across records."""
+    :data:`KEPT_DEPTH` calls down.  Each call handing it is a hop of its own, though another call landing in the same
+    function with the same given was read first: ``storeJobs`` starts its ``Setupper`` by ``thr.start()`` at 540 or
+    by ``Setupper(...).start()`` at 544, each a hop into ``run``, read once.  A function that neither persists the
+    object nor hands it on is no hop (the calling hop's *handed_to* names it).  *into* keeps each function's reading
+    for a given across records."""
     hops: list[KeptHop] = []
     seen: set[tuple] = set()
-    queue = deque((via, file, carry, calls, KEPT_DEPTH) for via, file, carry, calls in starts)
+    calls_seen: set[tuple] = set()
+    Queued = tuple[list[str], str, _PathCarry, list[tuple[ast.Call, Placed]], int, tuple[CallSite, ...], Optional[Target], str]
+    queue: deque[Queued] = deque(
+        (via, file, carry, calls, KEPT_DEPTH, (), None, "") for via, file, carry, calls in starts
+    )
     while queue:
-        via, file, carry, calls, depth = queue.popleft()
+        via, file, carry, calls, depth, route, entered, closed = queue.popleft()
         for call, placed in calls:
             at = [*via, f"{file}:{call.lineno}"]
+            site = CallSite(file, carry.func, call)
+            shut = closed or (
+                f"{file}:{call.lineno}" if entered is not None and _ruled_out_on(reading, call, entered, route) else ""
+            )
+            down = (*route, site)
             for target in placed.targets:
                 given = reading.given(carry, call, placed, target, False)
-                key = (target.file, getattr(target.func, "lineno", 0), frozenset(given.items()))
-                if key in seen:
+                constants = _hop_constants(reading, target, down)
+                # Read again where the constants the route hands its tests differ, or where the route is shut: a
+                # hop's ruled_out_at and its writes' ruled_out are the route's, not the function's.
+                key = (
+                    target.file,
+                    getattr(target.func, "lineno", 0),
+                    frozenset(given.items()),
+                    frozenset((name, repr(value)) for name, value in constants.items()),
+                    bool(shut),
+                )
+                if (id(call), key) in calls_seen:
                     continue
+                calls_seen.add((id(call), key))
+                first = key not in seen
                 seen.add(key)
                 if not given or depth <= 0:
                     hops.append(
                         KeptHop(
-                            way=HOP_HANDED, via=at, owner=target.owner, open=KEPT_TOO_DEEP if given else KEPT_NOT_A_NAME
+                            way=HOP_HANDED,
+                            via=at,
+                            owner=target.owner,
+                            open=KEPT_TOO_DEEP if given else KEPT_NOT_A_NAME,
+                            ruled_out_at=shut,
                         )
                     )
                     continue
@@ -9656,13 +10776,83 @@ def _down_hops(
                             via=at,
                             owner=target.owner,
                             held=held,
-                            persisted=persisted,
+                            persisted=[_ruled_write(one, constants) for one in persisted],
                             handed_to=sorted({one.owner for _call, landed in onward for one in landed.targets}),
+                            ruled_out_at=shut,
                         )
                     )
-                if onward:
-                    queue.append((at, target.file, inner, onward, depth - 1))
+                if onward and first:
+                    queue.append((at, target.file, inner, onward, depth - 1, down, target, shut))
     return hops
+
+
+def _hop_constants(reading: _Reading, target: Target, down: tuple[CallSite, ...]) -> dict[str, object]:
+    """The constants the calls *down* (the call into *target* last) hand *target*'s parameters its tests read and it
+    never binds again (:func:`_route_constants`, outward through forwarders)."""
+    return _route_constants(reading.calls, target, tuple(reversed(down)), set(_function_tested(target.func)))
+
+
+def _function_tested(func: ast.AST) -> list[str]:
+    """The parameters any ``if`` or ``while`` test of *func*'s own reads that *func* never binds again."""
+    held = getattr(func, "_kept_tested", None)
+    if held is None:
+        held = sorted(
+            {
+                name
+                for node in own_nodes(func)
+                if isinstance(node, (ast.If, ast.While))
+                for name in tested_parameters(node.body[0], func)
+            }
+        )
+        try:
+            func._kept_tested = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return held
+
+
+def _route_ruled_out(calls: Calls, route: Route) -> int:
+    """The index in *route* (the call into its function first) of its first call its own function never makes on the
+    constants the calls after it hand -- an ``if`` holding it, an ``if`` before it that leaves
+    (:func:`pathcond.ruled_out_by`), each function's parameters read as a route's are (:func:`_route_constants`):
+    TaskBuffer.storeJobs' 455 under ``if not bulk_job_insert:`` on JobGenerator 845's route, which hands ``True``.  The
+    route never runs.  -1 where none is."""
+    for index, site in enumerate(route.sites[:-1]):
+        func = site.func
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        tested = set(_function_tested(func))
+        if not tested:
+            continue
+        owned = calls.types.method_class(site.file, func)
+        constants = _route_constants(calls, Target(site.file, func, owned[1] if owned else None), route.sites[index + 1 :], tested)
+        if constants and pathcond.ruled_out_by(_statement_of(site.call), func, constants):
+            return index
+    return -1
+
+
+def _call_at(site: CallSite) -> str:
+    """``file:line`` of the call *site*, as a route's chain spells it."""
+    return f"{site.file}:{site.call.lineno}"
+
+
+def _ruled_out_on(reading: _Reading, call: ast.Call, entered: Target, route: tuple[CallSite, ...]) -> bool:
+    """Whether the constants the calls *route* (the call into *entered* last) hand rule *call* out in *entered*."""
+    constants = _hop_constants(reading, entered, route)
+    return bool(constants) and pathcond.ruled_out_by(_statement_of(call), entered.func, constants)
+
+
+def _ruled_write(kept: KeptWrite, constants: dict[str, object]) -> KeptWrite:
+    """*kept* as a hop reached with *constants* reads it: ruled out where they decide a test against its call."""
+    taker = kept._taker
+    if not constants or taker is None:
+        return kept
+    statement, func = taker
+    if not pathcond.ruled_out_by(statement, func, constants):
+        return kept
+    copied = kept.model_copy(update={"ruled_out": True})
+    copied._taker = taker
+    return copied
 
 
 #: The order a statement's why is told in where several of its key columns are new.
@@ -9851,8 +11041,9 @@ def selection_gates(
 
 
 #: A table reference that is nothing but holes -- ``{}`` or ``{0}``.  What is
-#: left when a name the source supplies at run time could not be resolved.
-_UNREAD_TABLE = re.compile(r"(?:\{\d*\})+")
+#: left when a name the source supplies at run time could not be resolved
+#: (:data:`sqltext.UNREAD_TABLE`, which the tables' fold reads too).
+_UNREAD_TABLE = sqltext.UNREAD_TABLE
 
 
 def _rows_touched(statement: str) -> list[tuple[str, str]]:

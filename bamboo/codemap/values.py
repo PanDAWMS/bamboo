@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import TYPE_CHECKING, NamedTuple, Optional, Union, cast
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union, cast
 
 from bamboo.codemap import callfacts, pathcond
 from bamboo.codemap.astwalk import walk
@@ -975,6 +975,11 @@ class Handed(NamedTuple):
     #: through a call that handed a value reads it; a statement's own fields,
     #: every run any call makes, do not (:func:`known`).
     unknown: bool = False
+    #: The mark is the last of those: calls by the name of the function
+    #: *via* ends in that are placed nowhere.  It stands for no call of *via*'s
+    #: but for calls beside them, so a route naming a placed call into that
+    #: function does not go through it, and one ending there does.
+    missed: bool = False
 
 
 def known(found: list[Handed]) -> list[Handed]:
@@ -986,7 +991,11 @@ def _any_value(found: list[Handed]) -> bool:
     return any(not one.unknown for one in found)
 
 
-def handed(resolve, calls: Optional["Calls"]):
+def handed(
+    resolve,
+    calls: Optional["Calls"],
+    attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]] = None,
+):
     """Widen *resolve* to the values a name is handed, in the function and by its callers.
 
     *resolve* settles what one expression states -- a constant, a declared
@@ -1008,7 +1017,12 @@ def handed(resolve, calls: Optional["Calls"]):
       ``d.keys()`` reads them, or what the iterable settles to -- kept where
       each ``if`` comparing that name with values the function itself states
       holds: ``[c for c in commandStatusMap if c not in
-      JediTaskSpec.internal_commands()]``, TaskCommando's external commands.
+      JediTaskSpec.internal_commands()]``, TaskCommando's external commands;
+    * an attribute of the object a method runs on, where *attributes* says
+      what it holds by the way the object is made -- ``(file, func,
+      attribute) -> values``, ``None`` where it does not say: a factory's
+      plugin holds the vo and label it was stamped with
+      (:func:`~bamboo.codemap.panda.recognizers.factories.stamped_reader`).
 
     Returns ``(expression, func, file) -> [Handed, ...]``.  Without *calls*
     only the function's own writes are read.
@@ -1061,6 +1075,29 @@ def handed(resolve, calls: Optional["Calls"]):
         if held is None or held[0] is not func:
             held = indexed[id(func)] = (func, written_by(func))
         return held[1].get(name, [])
+
+    def reaching_bindings(func: ast.AST, expression: ast.Name) -> Optional[list[ast.expr]]:
+        """Where a name's writes in *func* include one that cannot be read here, what the writes reaching
+        *expression* write, where each is a plain ``=`` of the name: ``prepareTasksToBeFinished_JEDI``'s
+        ``taskstatus = "scouting"`` just above ``varMap[":taskstatus"] = taskstatus``, though a loop earlier takes
+        ``taskstatus`` from the rows.  ``None`` where *expression* is not read in *func* (no parent links) or one
+        reaching write is no such ``=`` -- inside a loop rebinding it from the rows, that loop's target."""
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or getattr(expression, "parent", None) is None:
+            return None
+        if pathcond.enclosing_function(expression) is not func:
+            return None
+        try:
+            sites = pathcond.held_at(func, expression.id, expression).sites
+        except ValueError:
+            return None
+        found: list[ast.expr] = []
+        for site in sites:
+            targets = site.targets if isinstance(site, ast.Assign) else [site.target] if isinstance(site, ast.AnnAssign) else []
+            value = getattr(site, "value", None)
+            if len(targets) != 1 or not isinstance(targets[0], ast.Name) or targets[0].id != expression.id or value is None:
+                return None
+            found.append(value)
+        return found or None
 
     def written_by(func: ast.AST) -> dict[str, Optional[list[ast.expr]]]:
         found: dict[str, Optional[list[ast.expr]]] = {}
@@ -1147,6 +1184,9 @@ def handed(resolve, calls: Optional["Calls"]):
             return comprehended(expression, func, file, depth, seen)
         if isinstance(expression, ast.Call):
             return returned(expression, func, file, depth, seen)
+        if isinstance(expression, ast.Attribute) and attributes is not None:
+            made = attributes(file, func, expression)
+            return [Handed(value) for value in made] if made else []
         if not isinstance(expression, ast.Name):
             return []
         key = (file, getattr(func, "lineno", 0), expression.id)
@@ -1154,6 +1194,8 @@ def handed(resolve, calls: Optional["Calls"]):
             return []
         seen = seen | {key}
         written = bindings(func, expression.id)
+        if written is None:
+            written = reaching_bindings(func, expression)
         if written is None:
             return []
         found = []
@@ -1173,7 +1215,7 @@ def handed(resolve, calls: Optional["Calls"]):
             return []
         passed_over = [] if written else never_reaching(expression, func, target)
         if calls.missed(target):
-            found.append(Handed("", (), unknown=True))
+            found.append(Handed("", (), unknown=True, missed=True))
         for site in sites:
             passed = calls.handed(site, target).get(expression.id)
             held = settle(passed, site.func, site.file, depth + 1, seen) if passed is not None else []
@@ -1183,7 +1225,7 @@ def handed(resolve, calls: Optional["Calls"]):
             for one in held:
                 via = (at, *one.via)
                 if not any(via[: len(route)] == route for route in passed_over):
-                    found.append(Handed(one.value, via, one.unknown))
+                    found.append(Handed(one.value, via, one.unknown, one.missed))
         return found
 
     def never_reaching(expression: ast.Name, func: ast.AST, target: "Target") -> list[tuple[str, ...]]:

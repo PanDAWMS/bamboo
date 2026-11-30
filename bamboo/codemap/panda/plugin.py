@@ -27,6 +27,7 @@ from bamboo.codemap import callfacts, pathcond, reach, reading, trace
 from bamboo.codemap import calls as calls_mod
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.base import CodeMapPlugin
+from bamboo.codemap.excluded import Excluder
 from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.gitsource import describe as _git_describe
 from bamboo.codemap.models import (
@@ -38,6 +39,8 @@ from bamboo.codemap.models import (
     FunctionPrintsNode,
     JunctionNode,
     MapFragment,
+    PluginChoice,
+    PluginFactory,
     ReachNode,
     SetFrom,
     SourceModule,
@@ -48,21 +51,36 @@ from bamboo.codemap.models import (
 from bamboo.codemap.objects import across_records
 from bamboo.codemap.panda import (
     aftermade,
+    callreturns,
     endpoints,
     entered,
     exitkeeps,
+    fieldsgiven,
     flow,
+    handedguards,
     handlermarks,
     heldfrom,
+    jobfiles,
+    keptrecorders,
+    keptsorts,
     messages,
     mustprints,
     objects,
     offrow,
+    orderdraw,
     promotion,
+    putprints,
+    putwrites,
+    readback,
+    rowgates,
     runnable,
     runs,
+    spreads,
     sql,
     sqltext,
+    timing,
+    transactions,
+    turncarry,
     wakers,
 )
 from bamboo.codemap.panda.attribution import (
@@ -507,7 +525,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # and whose rows it selects at all.  The rows become their own nodes, because a pair of class and attribute
         # can only describe a column.  Before the SQL slice, which reads none of it: the objects' records below are
         # read on its tables, and the SQL slice reads them.
-        side = sqlwrite.read_side(self._modules, attributor, self._calls)
+        # Which plugin each factory hands out for a vo and a label, as the instance's record configures them --
+        # empty without one.  Read before the read side: a plugin's method binds the vo and label the factory
+        # stamped on it (``self.prodSourceLabel``), and the read side reads them as the rows' values.
+        plugin_factories: list[PluginFactory] = []
+        plugin_choices: list[PluginChoice] = []
+        stamped = None
+        if self._calls is not None:
+            plugin_factories, plugin_choices = factories.plugin_factories(self._calls)
+            stamped = factories.stamped_reader(self._calls, plugin_choices)
+        side = sqlwrite.read_side(self._modules, attributor, self._calls, stamped)
         # The read side's denominator.  Without it a query form the slice
         # does not recognise can go missing without a single number moving.
         read_cov, self._unexplained_reads = sqlwrite.read_coverage(self._modules)
@@ -538,6 +565,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     {module.rel_path: module.blob_sha for module in self._modules},
                 )
             )
+            # A request the corpus's client sends runs the server's handler of its route (BA-3): copyArchive's main
+            # calls Client.kill_jobs, which posts to job/kill, and job_api.kill kills the jobs.
+            client_sends = reach.add_sent(
+                fragment.reach_graph,
+                endpoints.sent_ways(self._calls, {module.rel_path: module.tree for module in self._modules}),
+            )
+            logger.info("PandaCodeMapPlugin: %d send(s) of the corpus's client into a route's handler", client_sends)
             # Where each function puts the objects it names and which of their
             # columns it assigns: what bamboo.codemap.objects.follow answers
             # from, and what a history pair's row below is read with.  On the
@@ -792,11 +826,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             modules=self._modules,
             attributor=audited,
             landings=landings,
+            # An object an API endpoint returns goes into the request's answer: its hop ends there.
+            replying={owner: f"{version} {route}" for version, route, owner in endpoints.routes(self._modules)},
         )
         # The routes of calls on which each write never runs, its records all made (the objects' last).
         sqlwrite.attach_routes(fragment.key_froms, self._calls)
         # The parameters the key records' sources end at, each pointed at its ParameterFrom: read with the guards'.
         key_parameters = sqlwrite.parameter_ends(fragment.key_froms)
+        # And each parameter a read site's or a junction's value waits for, or a kept bind of a branch is filled
+        # with, each value saying whose it is: what the callers hand ``lockJobOutputReport``'s ``time_limit``.
+        key_parameters += sqlwrite.needed_parameters(
+            fragment.read_sites, fragment.junctions, {module.rel_path: module.tree for module in self._modules}
+        )
         lap("key sources")
         # Where each function holding an arm is entered from, the tests each way in sits under, and why those may not
         # be every way: a reader rules an arm out by them, reading their names with the GuardFroms below.
@@ -810,6 +851,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             endpoints.handlers(self._modules),
         )
         lap("ways in")
+        # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
+        # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
+        # rows, one transaction from 4694 to 4749).
+        fragment.transactions = transactions.read(
+            self._modules, reach._Names(self._calls.types).of if self._calls is not None else None
+        )
+        lap("transactions")
         # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
         # places calls, ending at the read sites' rows as theirs do -- and the tests of the ways in too.
         # And what the object each arm writes, and the value each passthrough arm hands on, hold: a reader binds a
@@ -839,6 +887,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             reader=values,
             entered=fragment.entered_froms,
             parameters=key_parameters,
+            key_froms=fragment.key_froms,
             fields=runnable.condition_fields(
                 fragment.junctions,
                 {module.rel_path: module.tree for module in self._modules},
@@ -851,8 +900,22 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.
         sqlwrite.handed_births(
-            fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms
+            fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms, self._modules
         )
+        # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
+        fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)
+        logger.info("PandaCodeMapPlugin: %d function(s) give an object fields from one other object", len(fragment.fields_given))
+        # An arm whose write runs only where an earlier statement changed its object's row: the row held that
+        # statement's terms (activateJob's INSERT after its DELETE of the 'assigned' or 'defined' row) -- read after the
+        # write records, which say which statement's rows filled an object.
+        gated_arms = rowgates.attach(fragment.junctions, self._modules, audited, fragment.write_froms)
+        logger.info(
+            "PandaCodeMapPlugin: %d branch(es) told the row an earlier statement's count gates them on", gated_arms
+        )
+        # And the guards a callee puts on the row of the object it is handed, carried through forwarders to the arms
+        # whose assignment reaches the call (setupper's arms through TaskBuffer.updateJobs to archiveJob / updateJob).
+        handed_arms = handedguards.attach(fragment.junctions, self._modules, audited)
+        logger.info("PandaCodeMapPlugin: %d branch(es) told the row a callee of their object guards", handed_arms)
         # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
         # set: an arm a reader asking who wrote that value finds.
         sqlwrite.unset_births(
@@ -865,7 +928,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         )
         # Each branch's comparisons of an object's attribute with constants, the object placed in its class, now that
         # every recognizer has made its branches: read by the progress slice's own attributor.
-        atoms = progress.attach_condition_atoms(fragment.junctions, self._modules, audited, declarations)
+        atoms = progress.attach_condition_atoms(
+            fragment.junctions, self._modules, audited, declarations, fragment.guard_froms
+        )
         logger.info("PandaCodeMapPlugin: %d branch(es) compare an attribute with constants", atoms)
         # What the function prints under a test of the row count of a run each write lands at: whether it landed.
         sqlwrite.attach_count_prints(
@@ -908,6 +973,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.guard_froms,
             fragment.parameter_froms,
             entered=fragment.entered_froms,
+            # The class each argument of a condition's call is placed in, as the arms' objects are.
+            attributor=audited,
         )
         lap("runnables")
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all
@@ -925,6 +992,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._declaring,
             self._references,
         )
+        # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
+        # can be in, and which they never are (a write's value ruled out on its way, up through its callers).
+        excluder = Excluder(self._calls, values.changed_values if values is not None else None) if self._calls is not None else None
+        tables.attach_column_values(fragment.tables, fragment.set_froms, attributor, excluder)
+        for site, outer in sorted((excluder.open_routes if excluder is not None else {}).items()):
+            logger.info("PandaCodeMapPlugin: a table's own text at %s, routes left open: %s", site, ", ".join(sorted(outer)))
         lap("tables")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a
@@ -940,9 +1013,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # their logger again in JEDI's processes.
         if self._calls is not None:
             fragment.log_file_services = logfile.file_services(self._modules, self._calls.types, self._declared_files)
-            # Which plugin each factory hands out for a vo and a label, and which processes the master starts, as
-            # the instance's record configures them -- empty without one.
-            fragment.plugin_factories, fragment.plugin_choices = factories.plugin_factories(self._calls)
+            # The factories' plugins (read before the read side), and which processes the master starts, as the
+            # instance's record configures them -- empty without one.
+            fragment.plugin_factories, fragment.plugin_choices = plugin_factories, plugin_choices
             fragment.process_items = factories.process_items(self._calls, self._modules)
 
         lap("dispatch and log files")
@@ -971,14 +1044,28 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # code cannot print.
         fragment.function_prints.extend(self._function_prints())
         fragment.print_calls = _print_calls(self._modules)
+        # Where a method sets attributes of self by a computed name -- a spec's __init__, pack, __setstate__: the
+        # writers of every column at once that the junctions' named assigns do not hold.
+        fragment.spread_sets = spreads.spread_sets(self._modules)
         # Which of those prints every way through a row loop's hand-on passes: what a run's lines name each row
         # a statement handed on by.
         sqlwrite.attach_hand_on_prints(fragment.read_sites, fragment.function_prints, self._modules)
         # And which print, after a row loop, every element of a list the loop puts each row into.
         sqlwrite.attach_list_prints(fragment.read_sites, fragment.function_prints, self._modules)
+        # And which print a reader takes each statement's run time from: before it on every way, nothing between
+        # that can wait.
+        timed = timing.attach(fragment.read_sites, self._modules)
+        logger.info("PandaCodeMapPlugin: %d read site(s) have a print timing their run", timed)
         # Which of those prints every path to an arm passes, and which of their
         # holes hold a column of the row the arm writes: what tells the run that
         # wrote a value from the runs that only printed the same lines.
+        # Where each function's runs start, read before the must prints: a print's mark is read where its run's logger
+        # is made.
+        run_reader = (
+            runs.start(fragment, self._modules, self._calls, values.binding_rows if values is not None else None)
+            if self._calls is not None
+            else None
+        )
         self._must_prints = mustprints.attach(
             fragment.junctions,
             fragment.function_prints,
@@ -987,19 +1074,51 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.key_froms,
             fragment.tables,
             self._calls,
+            fragment.field_froms,
+            fragment.write_froms,
         )
         logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
+        # And for each place a guard's constant is set, the prints that tell whether it ran in a turn.
+        placed = mustprints.attach_at_prints(fragment.guard_froms, fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d guard place(s) have the prints of their turns", placed)
+        # And for each loop holding prints, which a turn prints at most once, every turn, or unless it leaves early.
+        looped = mustprints.attach_loop_prints(fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
+        # And for each print, the tests whose branches hold it: which way each went on a pass that printed it.
+        tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
+        logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
         lap("prints")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
-        kept = exitkeeps.attach(fragment, self._modules, record)
+        kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
+        # The random draws deciding the order of each container a function builds.
+        drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
+        logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)
+        # The names a loop's own turns carry that its cuts read: what the turns before a cut one left.
+        carried = turncarry.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d name(s) a loop's turns carry to a cut", carried)
+        # The values the call of each function a test reads hands back: which of its returns a run's test took.
+        returned_to = callreturns.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d function(s) a test calls, with their returns", returned_to)
+        # The files each function adds to a job it makes, and their types and names there: which maker a job is.
+        added = jobfiles.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d file(s) added to a job its function makes", added)
+        # How the containers a kept object is handed on in were filled from what their function was handed: the sorts.
+        sorted_hops = keptsorts.attach(fragment, self._modules, values)
+        logger.info("PandaCodeMapPlugin: %d kept hop(s) through a sort of what a function was handed", sorted_hops)
         logger.info(
             "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
-            "of a loop around their own; %d print(s) in a loop",
+            "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "
+            "falls off, %d of a loop's turn; %d loop(s); %d change point(s)",
             len(fragment.exit_keeps),
             kept,
             sum(1 for one in fragment.exit_keeps if one.calls),
             sum(1 for one in fragment.exit_keeps if len(one.turns) > (one.exit.startswith(("continue", "break")))),
             len(fragment.print_loops),
+            sum(1 for one in fragment.exit_keeps if one.before),
+            len(fragment.fall_offs),
+            sum(1 for one in fragment.fall_offs if one.loop),
+            len(fragment.loop_targets),
+            len(fragment.change_points),
         )
         lap("exits")
         if self._calls is not None:
@@ -1012,6 +1131,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 self._modules,
                 self._calls,
                 values.binding_rows if values is not None else None,
+                reader=run_reader,
             )
             logger.info(
                 "PandaCodeMapPlugin: %d function(s) start a run, %d history call(s), %d branch(es) with a history pair, "
@@ -1022,10 +1142,72 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 columned,
                 rewritten,
             )
+            # The puts of a turn's key into what a function hands back, and the calls handed it, after writes of the
+            # key's rows on every way of the turn: what a caller handed the key reads of the row.
+            if run_reader is not None:
+                put = putwrites.attach(fragment, run_reader)
+                logger.info("PandaCodeMapPlugin: %d put(s) and call(s) of a turn's key after a write of its rows", put)
+                # The history rows a kept object's flush records after it persists the object.
+                recorded_after = keptrecorders.attach(fragment, run_reader)
+                logger.info("PandaCodeMapPlugin: %d kept write(s) at a flush with a recorder after it", recorded_after)
+            # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
+            keyed, parameters_added, fields_added = heldfrom.run_key_ways(
+                fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls
+            )
+            logger.info(
+                "PandaCodeMapPlugin: %d run key(s) read to their ways, %d ParameterFrom(s) and %d FieldFrom(s) added",
+                keyed,
+                parameters_added,
+                fields_added,
+            )
+            # Each print hole, read to its ways at the print, and whose row each is: the run's own or
+            # another's (insertFilesForDataset_JEDI's masterStatus, the master's row).
+            holed = heldfrom.hole_ways(fragment, values, {module.rel_path: module.tree for module in self._modules})
+            logger.info(
+                "PandaCodeMapPlugin: holes read to their ways, their rows: %s",
+                ", ".join(f"{row} {count}" for row, count in holed.most_common()),
+            )
+            # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
+            # route's statement's.
+            routed = heldfrom.route_runs(
+                fragment, {module.rel_path: module.tree for module in self._modules}, self._calls
+            )
+            logger.info(
+                "PandaCodeMapPlugin: route keys and run keys of the same expression: %s",
+                ", ".join(f"{why} {count}" for why, count in routed.most_common()),
+            )
+            # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
+            # keys: a turn's lines in another log.
+            turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)
+            logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
+            if values is not None:
+                # What the reader made of the object ends a field was read on so far, each end once: a limit said.
+                logger.info(
+                    "PandaCodeMapPlugin: object field ends read so far by the last change touching the field: %s",
+                    ", ".join(f"{kind} {len(ends)}" for kind, ends in sorted(values.field_ends.items())),
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: a callee's self and a carried parameter read so far, by their changes from "
+                    "the entry: %s",
+                    ", ".join(f"{kind} {len(reads)}" for kind, reads in sorted(values.entry_changes.items())),
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: a call's returns by a constant status, at a read after the call, read so "
+                    "far: %s",
+                    ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.status_ruled.items())),
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: a name's constant ways its own tests rule out where it is read, read so far: %s",
+                    ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.own_ruled.items())),
+                )
             # The arms whose object no row is written from, read on the same records: what a reader of a row's
             # value skips.
             off = offrow.attach(fragment, self._modules, self._calls)
             logger.info("PandaCodeMapPlugin: %d branch(es) write their object to no row", off)
+            # And the SQL arms writing back the column their row held when the pass read it: locked with nothing
+            # between, another arm a reader of the row's value skips.
+            backs = readback.attach(fragment, self._modules, self._calls, values, record)
+            logger.info("PandaCodeMapPlugin: %d branch(es) write back what their row held", backs)
             # And whether each other arm can leave a value other than the row's on a row made before it: what a
             # reader comparing a row's value with an arm's counts.
             made = aftermade.attach(fragment, self._modules, self._calls, record)
@@ -1046,6 +1228,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # joined from the junctions and the key sources once the arms off their row are marked.
         woken = wakers.attach(fragment, self._calls, self._defaults)
         logger.info("PandaCodeMapPlugin: %d read site(s) with a waker", woken)
+        # The prints of each put's turn saying its key or its value, on every record holding the put.
+        printed = putprints.attach(fragment, self._modules)
+        logger.info("PandaCodeMapPlugin: %d put(s) with a print of their turn", printed)
         lap("objects and runs")
         logger.info(
             "PandaCodeMapPlugin: %d enumeration(s), %d boundary/boundaries, "

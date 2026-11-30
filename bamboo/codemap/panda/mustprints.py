@@ -66,29 +66,43 @@ from pydantic import BaseModel, Field
 from bamboo.codemap import pathcond
 from bamboo.codemap.astwalk import of_kinds, walk
 from bamboo.codemap.callfacts import LOG_METHODS
-from bamboo.codemap.calls import spells
+from bamboo.codemap.calls import CallSite, Target, def_named, spells
 from bamboo.codemap.models import (
     EXIT_LINE,
+    KEY_CONSTANT,
+    KEY_PARAMETER,
+    KEY_ROWS,
     LOG_FILES_FOLLOWED,
     MUST_PART_BIND,
+    MUST_PART_ELEMENT,
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
+    MUST_VALUE_WRITTEN,
+    WRITE_OBJECT,
     AfterPrint,
     Branch,
+    FieldFrom,
     FunctionPrintsNode,
+    GuardFrom,
     JunctionNode,
     KeyFrom,
+    LoopPrints,
     MadeBefore,
     MapEntry,
     MustName,
     PrintRow,
+    PrintSkip,
+    RowKeyTie,
+    RunStart,
     SourceModule,
     TableRecord,
     TakenBack,
+    TurnPrints,
+    WriteFrom,
 )
 from bamboo.codemap.panda import changes, flow, mapentries, order
 from bamboo.codemap.panda.recognizers import progress
-from bamboo.codemap.reaching import reaching, reaching_end
+from bamboo.codemap.reaching import reaching, reaching_each, reaching_end
 
 if TYPE_CHECKING:
     from bamboo.codemap.calls import Calls
@@ -114,6 +128,10 @@ WHY_REBOUND = (
 WHY_KEY_UNSHOWN = (
     "the hole reads the written row's key, but this reading cannot show it holds the value the write counts:"
     " the key or the name holding it can be bound again, or changed by a call, between them"
+)
+WHY_VALUE_UNSHOWN = (
+    "the hole reads the value the arm writes, but this reading cannot show it holds what the arm's statement reads:"
+    " the value or the name holding it can be bound again, or changed by a call, between them"
 )
 NAMES_NOT_ATTRIBUTE = (
     "names: the arm does not write the subject as an attribute of an object"
@@ -148,6 +166,13 @@ class _Key(NamedTuple):
     #: An SQL arm's key bind, ``:jediTaskID``, and the name of the bind map every fill fills it in: ``varMap``.
     bind: str = ""
     map: str = ""
+    #: What the arm's function handed a call to pick the rows the object is filled from, and the statement of the
+    #: call, where it holds the key's value (:class:`RowKeyTie`): ``self.pandaID`` at ``Watcher.run``'s 51.
+    tied: Optional[tuple[str, Optional[ast.stmt]]] = None
+    #: The expression is a list whose elements fill an ``IN`` list of the statement, taken at *at* (:func:`_listed`).
+    element: bool = False
+    #: A key the statement hands back (:func:`_handed_back_keys`): bound after the write, so read after it only.
+    after: bool = False
 
 
 def attach(
@@ -158,6 +183,8 @@ def attach(
     key_froms: Sequence[KeyFrom] = (),
     tables: Sequence[TableRecord] = (),
     calls: Optional["Calls"] = None,
+    field_froms: Sequence[FieldFrom] = (),
+    write_froms: Sequence[WriteFrom] = (),
 ) -> int:
     """Read every branch's must prints and names into it.  Returns how many branches have a must print.
 
@@ -167,7 +194,13 @@ def attach(
     held in a hole of the logger's mark, or by a name bound to it, and an SQL
     arm's (:func:`_key_names`).  With *calls*, a call between a print and the
     arm changes a value only where :func:`changes.may_change` says it may;
-    without, every call on the object or handed it may.
+    without, every call on the object or handed it may.  With *field_froms*, the
+    hole of an object's mark made in ``__init__`` is read as the field its
+    parameter is kept in (:func:`_runs_made`).  With *write_froms*, an arm's
+    object filled from rows a call picked by a value of the arm's function has
+    its key held by that value where the call runs (:attr:`WriteFrom.row_keys`,
+    :func:`_bound_from`).  A print whose logger is handed in reads its mark where the caller made it, through the
+    call handing the logger and the hole's object (:func:`_handed_made`).
     """
     global _ACROSS
     files = {
@@ -182,10 +215,11 @@ def attach(
         kept.clear()
     try:
         return _attach(
-            junctions, function_prints, modules, declarations, key_froms, tables
+            junctions, function_prints, modules, declarations, key_froms, tables, field_froms, write_froms
         )
     finally:
         _ACROSS = None
+        _RUNS.clear()
         _ASSIGNMENTS.clear()
         _SINGLES.clear()
         for kept in _KEPT:
@@ -199,8 +233,17 @@ def _attach(
     declarations: dict[str, set[str]],
     key_froms: Sequence[KeyFrom],
     tables: Sequence[TableRecord],
+    field_froms: Sequence[FieldFrom] = (),
+    write_froms: Sequence[WriteFrom] = (),
 ) -> int:
     trees = {module.rel_path: module.tree for module in modules}
+    ties: dict[tuple[str, int, str], dict[str, RowKeyTie]] = {}
+    for write in write_froms:
+        # A tie to an element of what the function handed names a set the row is one of, not the row.
+        whole_ties = {one.column: one for one in write.row_keys if not one.element}
+        if write.role == WRITE_OBJECT and whole_ties:
+            ties[(write.owner, write.line, write.expression)] = whole_ties
+    field_ties = _field_ties(field_froms)
     initial = progress.spec_initial_values(modules)
     printed: dict[str, list[int]] = {}
     holes: dict[tuple[str, int], list[str]] = {}
@@ -217,25 +260,42 @@ def _attach(
             marks[(node.owner, statement.line)] = [
                 hole.expression for row in statement.rows for hole in row.prefix_holes
             ]
-            # A row whose message, or whose logger's mark, this reading has no text of.
+            # A row whose message, or whose logger's mark, this reading has no text of; a time stamp is no mark of
+            # the run's (:attr:`PrintRow.prefix_stamp`).
             unread[(node.owner, statement.line)] = any(
-                row.refused or (not row.prefix and row.prefix_hole)
+                row.refused or (not row.prefix and row.prefix_hole and not row.prefix_stamp)
                 for row in statement.rows
             )
+    _RUNS.update(_runs_made(function_prints, trees, marks, field_froms))
+    _RUNS.update(_handed_made(function_prints, trees, marks))
     identity: dict[str, set[str]] = {}
     for table in tables:
         if table.rows_of:
             identity.setdefault(table.rows_of, set()).update(
                 attr.partition(".")[2] for attr in table.identity_attrs
             )
-    writing: dict[tuple[str, int], list[KeyFrom]] = {}
+    writing: dict[tuple[str, int, str], list[KeyFrom]] = {}
+    # The statements writing each arm's row, an object's insert among them: where a key handed back is read
+    # (:func:`_handed_back_keys`).
+    saving: dict[tuple[str, int, str], list[KeyFrom]] = {}
     for record in key_froms:
+        if not record.reads:
+            for subject_saved, lines_saved in record.writes.items():
+                for line_saved in lines_saved:
+                    saving.setdefault((record.owner, line_saved, subject_saved), []).append(record)
         # A statement's own terms: not a read's, nor an object's flush through a method, whose terms are the method's.
         if record.reads or record.object:
             continue
-        for lines_written in record.writes.values():
+        # By the subject too: an arm's line may fill statements writing other subjects (reassignShare 477 fills the
+        # tasks UPDATE and the jobs UPDATE), whose terms name other rows and whose runs are not its write.
+        for subject_written, lines_written in record.writes.items():
             for line_written in lines_written:
-                writing.setdefault((record.owner, line_written), []).append(record)
+                writing.setdefault((record.owner, line_written, subject_written), []).append(record)
+    # A read's own terms, by its statement: an IN list filled from a read's rows takes the read's list (:func:`_listed`).
+    reads_at: dict[tuple[str, int], list[KeyFrom]] = {}
+    for record in key_froms:
+        if record.reads and not record.object:
+            reads_at.setdefault((record.owner, record.statement), []).append(record)
     located: list[tuple[JunctionNode, Branch, list[_Site]]] = []
     by_function: dict[int, tuple[ast.AST, str, dict[int, ast.stmt]]] = {}
     for junction in junctions:
@@ -295,7 +355,7 @@ def _attach(
                     *(
                         _on_the_way(
                             site,
-                            writing.get((junction.owner, site.line), ()),
+                            writing.get((junction.owner, site.line, junction.subject), ()),
                             statements[id(site.func)],
                         )
                         if sql
@@ -348,9 +408,15 @@ def _attach(
         for one in branch.count_prints:
             counted.setdefault(one.line, one.rows)
         whole = True
+        # A branch whose statement names its row by no bind but hands its key back (RETURNING ... INTO): no must
+        # names, its after prints read by the key handed back.
+        keyless = False
         for site in reached:
             written = _written_object(site.statement, junction.subject)
             run_by: Sequence[KeyFrom] = ()
+            back = _handed_back_keys(
+                site, saving.get((junction.owner, site.line, junction.subject), ()), junction.subject, declarations
+            )
             if written is not None:
                 names = _names(
                     site,
@@ -361,18 +427,47 @@ def _attach(
                     junction.subject,
                     declarations,
                 )
-                keys = _attribute_keys(site, written, junction.subject, identity)
+                keys = _attribute_keys(
+                    site,
+                    written,
+                    junction.subject,
+                    identity,
+                    ties.get((junction.owner, site.line, ast.unparse(written)), {}),
+                    field_ties,
+                    pathcond.class_of(trees[site.owner.partition("::")[0]], site.func)
+                    if site.owner.partition("::")[0] in trees
+                    else None,
+                )
             else:
                 names = []
-                terms = writing.get((junction.owner, site.line))
+                terms = writing.get((junction.owner, site.line, junction.subject))
                 if not terms:
                     branch.must_hole = NAMES_NOT_ATTRIBUTE
                     break
-                keys = _statement_keys(site, terms, junction.subject, declarations)
-                if not keys:
+                keys = _statement_keys(site, terms, junction.subject, declarations, reads_at)
+                if not keys and not back:
                     branch.must_hole = NAMES_NO_KEY
                     break
                 run_by = terms
+                if not keys:
+                    keyless = True
+                    afters.append(
+                        _after_prints(
+                            site,
+                            written,
+                            [],
+                            run_by,
+                            statements[id(site.func)],
+                            holes,
+                            marks,
+                            maps_read,
+                            junction.subject,
+                            declarations,
+                            counted,
+                            back,
+                        )
+                    )
+                    continue
             names += _key_names(
                 site,
                 keys,
@@ -383,12 +478,14 @@ def _attach(
                 marks,
                 maps_read,
             )
+            names += _value_names(site, junction.subject, branch.outcome, lines, statements[id(site.func)], holes)
             each.append(names)
             afters.append(
                 _after_prints(
                     site,
                     written,
-                    keys,
+                    # An IN list's key is not read after the write: what the list holds there is not followed.
+                    [key for key in keys if not key.element],
                     run_by,
                     statements[id(site.func)],
                     holes,
@@ -397,6 +494,7 @@ def _attach(
                     junction.subject,
                     declarations,
                     counted,
+                    back,
                 )
             )
             whole = whole and _read_whole(
@@ -411,8 +509,11 @@ def _attach(
                 maps_read,
             )
         else:
-            branch.must_names = _agreed(each)
-            branch.must_names_whole = whole
+            if keyless:
+                branch.must_hole = NAMES_NO_KEY
+            else:
+                branch.must_names = _agreed(each)
+                branch.must_names_whole = whole
             branch.after_prints = _after_agreed(afters)
     return found
 
@@ -429,12 +530,15 @@ def _after_prints(
     subject: str,
     declarations: dict[str, set[str]],
     counted: dict[int, str],
+    back: Sequence[_Key] = (),
 ) -> dict[int, AfterPrint]:
     """The prints after one write of a branch, by line (:attr:`Branch.after_prints`): those a way on from the write
     reaches in one turn of each loop holding both (:func:`flow.turn_loops`) -- for an SQL arm, from a run of its
     statement the arm reaches so -- that the arm's own way does not rule out (:func:`flow.ruled_out_after`); each
     with its names read from the write to it, whether the object is bound again between, and whether every way on
-    from the write passes it (:func:`flow.passes_after`)."""
+    from the write passes it (:func:`flow.passes_after`).  The keys the statement hands back (*back*,
+    :func:`_handed_back_keys`) name the holes holding them from where they are bound; a hole one of them holds is
+    not also said unshown by the arm's own key of that column."""
     starts = [site.statement] if written is not None else _runs_after(site, terms)
     found: dict[int, AfterPrint] = {}
     for line, printed in statements.items():
@@ -449,6 +553,11 @@ def _after_prints(
             else []
         )
         names += _key_names(site, keys, written is not None, [line], statements, holes, marks, maps_read, after=True)
+        if back:
+            backed = _key_names(site, list(back), False, [line], statements, holes, marks, maps_read, after=True)
+            held = {(one.line, one.expression, one.column) for one in backed if one.row}
+            names = [one for one in names if not (one.why and (one.line, one.expression, one.column) in held)]
+            names += [one for one in backed if one not in names]
         # The object written, or for an SQL arm what holds each key's value: the name, or the attribute's owner.
         objects = (
             [written]
@@ -689,8 +798,12 @@ def _read_whole(
         printed = statements.get(line)
         if printed is None or unread.get(where, True):
             return False
-        if marks.get(where) and _logger_made(site.func, printed) is None:
-            return False
+        if marks.get(where):
+            made = _makers(site, line, printed)
+            if made is None or any(
+                one.kept is not None and any(hole not in one.kept for hole in marks[where]) for one in made
+            ):
+                return False
         for expression in holes.get(where, ()):
             name = _printed_map(expression)
             if (
@@ -823,22 +936,23 @@ def _sites(
 
 
 def _agreed(each: list[list[MustName]]) -> list[MustName]:
-    """The names every write of a branch has, said to hold the row only where every one says so."""
+    """The names every write of a branch has, said to hold the row -- or the value written -- only where every one
+    says so."""
     first, rest = each[0], each[1:]
     agreed: list[MustName] = []
     for name in first:
-        key = (name.line, name.expression, name.column, name.part)
+        key = (name.line, name.expression, name.column, name.part, name.value)
         others = [
             [
                 held
                 for held in names
-                if (held.line, held.expression, held.column, held.part) == key
+                if (held.line, held.expression, held.column, held.part, held.value) == key
             ]
             for names in rest
         ]
         if not all(others):
             continue
-        if name.row and all(held[0].row for held in others):
+        if _held(name) and all(_held(held[0]) for held in others):
             agreed.append(name)
         else:
             agreed.append(
@@ -902,22 +1016,285 @@ def _attribute_of(expression: str, written: str) -> Optional[str]:
 
 
 def _attribute_keys(
-    site: _Site, written: ast.expr, subject: str, identity: dict[str, set[str]]
+    site: _Site,
+    written: ast.expr,
+    subject: str,
+    identity: dict[str, set[str]],
+    ties: Optional[dict[str, RowKeyTie]] = None,
+    field_ties: Optional[dict[tuple[str, str], dict[str, str]]] = None,
+    owner_class: Optional[ast.ClassDef] = None,
 ) -> list[_Key]:
-    """The written object's identity attributes, as the arm spells the object: ``job.PandaID``."""
+    """The written object's identity attributes, as the arm spells the object: ``job.PandaID``; each with what the
+    arm's function handed to pick the object's row by it, where the records say (*ties*, :class:`RowKeyTie`) -- or,
+    for a field of ``self`` (``self.job``), the field of ``self`` every binding of it picked the row by, bound once
+    in ``__init__`` (*field_ties*, :func:`_field_ties`), where no method of the class (*owner_class*) stores the
+    attribute of the field: a tie with no statement, held wherever the object is."""
     cls = subject.rpartition(".")[0]
     spelled = ast.unparse(written)
-    return [
-        _Key(
-            f"{cls}.{attribute}",
-            ast.parse(f"{spelled}.{attribute}", mode="eval").body,
-            site.statement,
+    held_field = (
+        written.attr
+        if isinstance(written, ast.Attribute) and isinstance(written.value, ast.Name) and written.value.id == "self"
+        else None
+    )
+    by_field = (
+        (field_ties or {}).get((site.owner.rpartition(".")[0], held_field), {}) if held_field is not None else {}
+    )
+    keys: list[_Key] = []
+    for attribute in sorted(identity.get(cls, ())):
+        column = f"{cls}.{attribute}"
+        tie = (ties or {}).get(column)
+        statement = _tie_statement(site, tie) if tie is not None else None
+        tied: Optional[tuple[str, Optional[ast.stmt]]] = (
+            (tie.expression, statement) if tie is not None and statement is not None else None
         )
-        for attribute in sorted(identity.get(cls, ()))
-    ]
+        if tied is None and column in by_field and not _stores_field_attribute(owner_class, held_field or "", attribute):
+            tied = (by_field[column], None)
+        keys.append(
+            _Key(
+                column,
+                ast.parse(f"{spelled}.{attribute}", mode="eval").body,
+                site.statement,
+                tied=tied,
+            )
+        )
+    return keys
+
+
+def _tie_statement(site: _Site, tie: RowKeyTie) -> Optional[ast.stmt]:
+    """The statement of *site*'s function holding the call *tie* is at (``file:line``)."""
+    _, _, line = tie.at.rpartition(":")
+    return _statement_at(site.func, int(line)) if line.isdigit() else None
 
 
 _TERM = re.compile(r"^\s*(\w+)\s*=\s*(:\w+)\s*$")
+#: An ``IN`` list the corpus's helper spells as one placeholder: ``jeditaskid IN (:jtid__in)``.
+_IN_TERM = re.compile(r"^\s*(\w+)\s+IN\s*\(\s*(:\w+)\s*\)\s*$", re.IGNORECASE)
+
+
+#: ``RETURNING <column> INTO :<bind>`` of a statement's text.
+_RETURNING_INTO = re.compile(r"\bRETURNING\s+(\w+)\s+INTO\s+:(\w+)", re.IGNORECASE)
+#: The builtins a value passes through unchanged as a key: a number or its text.
+_KEY_CONVERSIONS = frozenset({"int", "str"})
+#: :func:`_executions`' answers while :func:`attach` runs, by the function's id, each with its function.
+_EXECUTIONS: dict[int, tuple[ast.AST, list]] = {}
+
+
+def _executions(func: ast.AST) -> list:
+    """:func:`sql.executions` of *func*, read once while :func:`attach` runs."""
+    from bamboo.codemap.panda import sql
+
+    if id(func) not in _EXECUTIONS:
+        try:
+            runs = sql.executions(func)  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 -- a function whose statements will not read hands nothing back here
+            runs = []
+        _EXECUTIONS[id(func)] = (func, runs)
+    return _EXECUTIONS[id(func)][1]
+
+
+def _handed_back_keys(
+    site: _Site, records: Sequence[KeyFrom], subject: str, declarations: dict[str, set[str]]
+) -> list[_Key]:
+    """The keys of the written row a statement hands back, read after it: for each statement writing the arm's row
+    (*records*) whose text says ``RETURNING <column> INTO :<bind>`` -- the column one of the subject's class, or of
+    its table where the subject is a table's -- the name or attribute chain the function binds, by one plain
+    assignment after the run, to what the cursor gives back for the bind (``<cur>.getvalue(<map>[":<bind>"])``, the
+    run's bind map), and each one bound so to that one in turn, each through calls that pass a value on unchanged
+    (:func:`_passes_on`).  insertTaskParamsPanda's ``val = self.getvalue_corrector(self.cur.getvalue(varMap[
+    ":jediTaskID"]))`` and ``jediTaskID = int(val)`` after 3906's ``RETURNING TASKID INTO :jediTaskID``;
+    makeFakeCoJumbo's ``jobSpec.PandaID = int(val)`` after 4610's ``RETURNING PandaID INTO :newPandaID``.  Each is
+    a key bound where it is assigned (:attr:`_Key.after`)."""
+    cls = subject.rpartition(".")[0]
+    columns = {column.lower(): column for column in declarations.get(cls, ())}
+    keys: list[_Key] = []
+    for record in records:
+        ran = _statement_at(site.func, record.statement)
+        if ran is None:
+            continue
+        for run in _executions(site.func):
+            if _statement_of(run.call) is not ran or len(run.call.args) < 2:
+                continue
+            returned = _RETURNING_INTO.search(run.sql or "")
+            bind_map = run.call.args[1]
+            if returned is None or not isinstance(bind_map, ast.Name):
+                continue
+            column = columns.get(returned.group(1).lower())
+            if column is None and not columns and record.table.rpartition(".")[2].lower() == cls.lower():
+                # A table's subject: the column as the statement's record spells its term (``taskid RETURNING``),
+                # else as the subject spells it where it is the one handed back.
+                attribute = subject.rpartition(".")[2]
+                termed = record.term.split()[0] if record.term else ""
+                column = (
+                    termed
+                    if termed.lower() == returned.group(1).lower()
+                    else attribute
+                    if attribute.lower() == returned.group(1).lower()
+                    else returned.group(1)
+                )
+            if column is None:
+                continue
+            bind = ":" + returned.group(2).lower()
+            chain = _read_back(site.func, ran, bind_map.id, bind)
+            keys.extend(
+                _Key(f"{cls}.{column}", target, assigned, after=True)
+                for target, assigned in chain
+                if all(ast.unparse(target) != ast.unparse(one.expression) or one.at is not assigned for one in keys)
+            )
+    return keys
+
+
+def _read_back(func: ast.AST, ran: ast.stmt, bind_map: str, bind: str) -> list[tuple[ast.expr, ast.stmt]]:
+    """``(target, assignment)`` for the binding after *ran* of the value the cursor gives back for *bind* of
+    *bind_map*, and each one bound to a target of the chain in turn (:func:`_handed_back_keys`)."""
+    found: list[tuple[ast.expr, ast.stmt]] = []
+    held: set[str] = set()
+    assignments = [
+        one
+        for one in _assignments(func)
+        if isinstance(one, ast.Assign)
+        and len(one.targets) == 1
+        and isinstance(one.targets[0], (ast.Name, ast.Attribute))
+        and reaching(one, [ran], entered=[ran], once=flow.turn_loops(ran, one))
+    ]
+    for one in sorted(assignments, key=lambda node: (node.lineno, node.col_offset)):
+        value = _passes_on(one.value, func)
+        if held:
+            # A name of the chain, every binding of it reaching here one of the chain's: ``val`` bound again to
+            # another bind's value (makeFakeCoJumbo's 4631) leaves the chain.
+            reached = (
+                pathcond.held_at(func, value.id, one).sites
+                if isinstance(value, ast.Name) and isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else ()
+            )
+            taken = (
+                isinstance(value, ast.Name)
+                and value.id in held
+                and bool(reached)
+                and all(any(site is assigned for _target, assigned in found) for site in reached)
+            )
+        else:
+            taken = (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Attribute)
+                and value.func.attr == "getvalue"
+                and len(value.args) == 1
+                and isinstance(value.args[0], ast.Subscript)
+                and isinstance(value.args[0].value, ast.Name)
+                and value.args[0].value.id == bind_map
+                and isinstance(value.args[0].slice, ast.Constant)
+                and str(value.args[0].slice.value).lower() == bind
+            )
+        if not taken:
+            continue
+        target = one.targets[0]
+        found.append((target, one))
+        if isinstance(target, ast.Name):
+            held.add(target.id)
+    return found
+
+
+def _handed_back_read(read: ast.expr, key: _Key, func: ast.AST) -> ast.expr:
+    """A hole read against a handed-back key (:attr:`_Key.after`): through the builtins passing a value on unchanged
+    (``int(val)`` is ``val``), and read as the key where it spells what the key is bound to, or that value through
+    the calls passing it on (:func:`_passes_on`): ``int(self.getvalue_corrector(self.cur.getvalue(var_map[
+    ":jediTaskID"])))``, insert_step_task's ``jedi_task_id``.  The hole's node is parsed from its text and lives only
+    here, so no call of it is asked of the corpus's calls, which keep their answers by the node's id: only the
+    binding's own nodes, in the function's tree, are."""
+    while (
+        isinstance(read, ast.Call)
+        and isinstance(read.func, ast.Name)
+        and read.func.id in _KEY_CONVERSIONS
+        and len(read.args) == 1
+        and not read.keywords
+        and not isinstance(read.args[0], ast.Starred)
+        and _hands_on(read, func)
+    ):
+        read = read.args[0]
+    spelled = ast.unparse(read)
+    value = getattr(key.at, "value", None)
+    while isinstance(value, ast.expr):
+        if ast.unparse(value) == spelled:
+            return key.expression
+        inner = _passes_on_once(value, func)
+        if inner is value:
+            break
+        value = inner
+    return read
+
+
+def _passes_on_once(value: ast.expr, func: ast.AST) -> ast.expr:
+    """*value*'s one argument where *value* is a call passing it on unchanged (:func:`_passes_on`); else *value*."""
+    if (
+        isinstance(value, ast.Call)
+        and len(value.args) == 1
+        and not value.keywords
+        and not isinstance(value.args[0], ast.Starred)
+        and _hands_on(value, func)
+    ):
+        return value.args[0]
+    return value
+
+
+def _passes_on(value: ast.expr, func: ast.AST) -> ast.expr:
+    """*value* with the calls that hand their one argument on unchanged taken off: the builtins ``int`` / ``str``
+    (:data:`_KEY_CONVERSIONS`), and a method the corpus places whose every ``return`` hands back its parameter or an
+    item of it -- ``getvalue_corrector``'s ``value[0]`` or ``value`` (only with the corpus's calls)."""
+    while (
+        isinstance(value, ast.Call)
+        and len(value.args) == 1
+        and not value.keywords
+        and not isinstance(value.args[0], ast.Starred)
+        and _hands_on(value, func)
+    ):
+        value = value.args[0]
+    return value
+
+
+def _hands_on(call: ast.Call, func: ast.AST) -> bool:
+    """Whether *call* (one argument) gives back what it is handed, or an item of it (:func:`_passes_on`)."""
+    from bamboo.codemap.calls import is_builtin_at
+
+    if isinstance(call.func, ast.Name) and call.func.id in _KEY_CONVERSIONS:
+        # Asked at the function: a hole's call is parsed from its text, with no parents to read scopes off.
+        body = getattr(func, "body", None)
+        return is_builtin_at(body[0] if body else func, call.func.id)
+    if _ACROSS is None:
+        return False
+    calls, files = _ACROSS
+    file = files.get(id(func))
+    if file is None:
+        return False
+    try:
+        placed = calls.callees(file, func, call)
+    except Exception:  # noqa: BLE001 -- a hole hands nothing on
+        return False
+    targets = list(placed.targets)
+    return bool(targets) and all(_returns_its_parameter(target.func) for target in targets)
+
+
+def _returns_its_parameter(func: ast.AST) -> bool:
+    """Whether every ``return`` of *func* hands back its one parameter (past ``self``) or an item of it, and one does."""
+    arguments = getattr(func, "args", None)
+    if arguments is None or arguments.vararg or arguments.kwarg or arguments.kwonlyargs:
+        return False
+    names = [one.arg for one in (*arguments.posonlyargs, *arguments.args)]
+    if names[:1] in (["self"], ["cls"]):
+        names = names[1:]
+    if len(names) != 1:
+        return False
+    returns = [node for node in walk(func) if isinstance(node, ast.Return)]
+    return bool(returns) and all(
+        node.value is not None
+        and (
+            (isinstance(node.value, ast.Name) and node.value.id == names[0])
+            or (
+                isinstance(node.value, ast.Subscript)
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == names[0]
+            )
+        )
+        for node in returns
+    )
 
 
 def _statement_keys(
@@ -925,6 +1302,7 @@ def _statement_keys(
     held: list[KeyFrom],
     subject: str,
     declarations: dict[str, set[str]],
+    reads: Optional[dict[tuple[str, int], list[KeyFrom]]] = None,
 ) -> list[_Key]:
     """The terms naming the rows of the statement an SQL arm fills a bind of, each with the value its bind is
     filled with: ``taskID=:jediTaskID`` and ``varMap[":jediTaskID"] = taskSpec.jediTaskID``.
@@ -932,20 +1310,35 @@ def _statement_keys(
     A term is one where every place the bind is filled (:attr:`KeySource.line`) fills it with the same expression
     -- a store into the bind map or its literal's entry -- and its column is one of the subject's class, or of its
     table where the subject is a table's (``async_results.status``).  Its value counts where the statement runs.
+
+    An ``IN`` list's term (:attr:`KeyFrom.each_element`) is the list whose elements fill it, where they are taken
+    (:func:`_listed`; *reads*: the read terms of the statements of the corpus, by owner and statement): the written
+    row's column is one of them (:attr:`_Key.element`).
     """
     cls = subject.rpartition(".")[0]
     columns = {column.lower(): column for column in declarations.get(cls, ())}
     keys: list[_Key] = []
     for record in held:
         term = _TERM.match(record.term)
-        column = columns.get(term.group(1).lower()) if term else None
+        listed = (
+            _IN_TERM.match(record.term)
+            if term is None and record.each_element
+            else None
+        )
+        matched = term or listed
+        column = columns.get(matched.group(1).lower()) if matched else None
         if (
-            term
+            matched
             and not columns
             and record.table.rpartition(".")[2].lower() == cls.lower()
         ):
-            column = term.group(1)
+            column = matched.group(1)
         ran = _statement_at(site.func, record.statement)
+        if listed is not None and column is not None and ran is not None:
+            elements = _listed(site, record, reads or {})
+            if elements is not None:
+                keys.append(_Key(f"{cls}.{column}", elements[0], elements[1], element=True))
+            continue
         if term is None or column is None or ran is None or not record.sources:
             continue
         filled: list[ast.stmt] = []
@@ -979,6 +1372,94 @@ def _statement_keys(
                     )
                 )
     return keys
+
+
+def _listed(
+    site: _Site,
+    record: KeyFrom,
+    reads: dict[tuple[str, int], list[KeyFrom]],
+    seen: frozenset[int] = frozenset(),
+) -> Optional[tuple[ast.Name, ast.stmt]]:
+    """The list whose elements fill *record*'s ``IN`` list, and the statement of *site*'s function they are taken
+    at, read from the term's one source by its kind and lines -- not its paths, which part of the list each element
+    is having been read by the term's reader:
+
+    - a parameter: its name, taken where the source fills the bind (``ackCommands``' ``command_ids``);
+    - rows handed on into a list (:attr:`KeySource.through_hand_ons`): the list the hand-on appends to
+      (``command_ids.append(entry[0])``), taken where the source fills the bind;
+    - the rows of a read of the same function whose own ``IN`` list is on the source's column: that read's list,
+      read the same way -- ``reassignShare``'s UPDATE ``jeditaskid IN`` is filled from the rows of its SELECT
+      ``jediTaskID IN``, whose list is the parameter ``jedi_task_ids``, taken at 462 (under ``for shard in
+      create_shards(jedi_task_ids, 100)``).
+
+    None for anything else, and for a read met again on the way (*seen*: the statements read so far)."""
+    if len(record.sources) != 1 or record.statement in seen:
+        return None
+    (source,) = record.sources
+    take = _statement_at(site.func, source.line) if source.line is not None else None
+    if take is None:
+        return None
+    if source.kind == KEY_PARAMETER:
+        return (ast.Name(id=source.name, ctx=ast.Load()), take) if source.name.isidentifier() else None
+    if source.kind != KEY_ROWS:
+        return None
+    if source.through_hand_ons:
+        lists = {
+            _appended_to(_statement_at(site.func, line)) for line in source.through_hand_ons
+        }
+        only = lists.pop() if len(lists) == 1 else ""
+        return (ast.Name(id=only, ctx=ast.Load()), take) if only else None
+    # The read is the same function's by the records' own spelling of it (``file::reassignShare``), which a site's
+    # nested name (``file::EntityModule.reassignShare``) need not be.
+    if source.site_owner != record.owner or source.site_line is None:
+        return None
+    found: dict[tuple[str, int], tuple[ast.Name, ast.stmt]] = {}
+    for one in reads.get((record.owner, source.site_line), ()):
+        if not one.each_element or _in_column(one) != source.column.lower():
+            continue
+        inner = _listed(site, one, reads, seen | {record.statement})
+        if inner is None:
+            return None
+        found[(inner[0].id, id(inner[1]))] = inner
+    return found.popitem()[1] if len(found) == 1 else None
+
+
+def _in_column(record: KeyFrom) -> str:
+    """``table.column`` of *record*'s ``IN`` list, in lower case as :attr:`KeySource.column` spells a column; empty
+    for another term."""
+    listed = _IN_TERM.match(record.term)
+    if listed is None:
+        return ""
+    return f"{record.table.rpartition('.')[2]}.{listed.group(1)}".lower()
+
+
+def _appended_to(statement: Optional[ast.stmt]) -> str:
+    """The name of the list *statement* appends to: ``command_ids`` of ``command_ids.append(entry[0])``."""
+    if (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute)
+        and statement.value.func.attr == "append"
+        and isinstance(statement.value.func.value, ast.Name)
+    ):
+        return statement.value.func.value.id
+    return ""
+
+
+def _list_holds(site: _Site, key: _Key, printed: ast.stmt) -> bool:
+    """Whether the list an ``IN`` list's key names (:attr:`_Key.element`), printed at *printed*, is the list whose
+    elements are taken where the key counts: on every path from the print to there the name is not bound again
+    (:func:`_holds`), nor the list changed in place (:func:`changes.object_changes`: ``create_shards(jedi_task_ids,
+    100)`` reads its input and changes nothing).  Not shown without the corpus's calls."""
+    if _ACROSS is None or not isinstance(key.expression, ast.Name):
+        return False
+    calls, files = _ACROSS
+    file = files.get(id(site.func))
+    return (
+        file is not None
+        and _holds(site.func, key.at, printed, key.expression)
+        and not changes.object_changes(calls, file, site.func, key.expression.id, printed, key.at)
+    )
 
 
 def _map_filled(statement: ast.stmt) -> str:
@@ -1053,10 +1534,25 @@ def _key_names(
         printed = statements.get(line)
         if printed is None:
             continue
-        made = _logger_made(site.func, printed)
+        made = _makers(site, line, printed)
         for key in keys:
             spelled = ast.unparse(key.expression)
             for expression in dict.fromkeys(holes.get((site.owner, line), ())):
+                if key.element:
+                    # A list filling an IN list: the hole printing it whole, where it is the list taken.
+                    if expression == spelled:
+                        held = _list_holds(site, key, printed)
+                        names.append(
+                            MustName(
+                                line=line,
+                                expression=expression,
+                                column=key.column,
+                                row=MUST_ROW_WRITTEN if held else "",
+                                why="" if held else WHY_KEY_UNSHOWN,
+                                part=MUST_PART_ELEMENT,
+                            )
+                        )
+                    continue
                 if by_attribute and expression == spelled:
                     continue
                 if key.map and _printed_map(expression) == key.map:
@@ -1111,13 +1607,12 @@ def _key_names(
                             why=WHY_KEY_UNSHOWN,
                         )
                     )
-            if made is None:
+            if made is None or key.element or key.after:
                 continue
-            statement, call = made
             for expression in dict.fromkeys(marks.get((site.owner, line), ())):
-                if not any(ast.unparse(node) == expression for node in walk(call)):
+                if not all(any(ast.unparse(node) == expression for node in walk(one.call)) for one in made):
                     continue
-                if _holds_key(site.func, key, statement, expression):
+                if all(_mark_holds_key(site, key, printed, one, expression) for one in made):
                     names.append(
                         MustName(
                             line=line,
@@ -1127,7 +1622,7 @@ def _key_names(
                             part=MUST_PART_MARK,
                         )
                     )
-                elif _spells_key(site.func, key, expression):
+                elif any(_mark_may_hold_key(site, key, one, expression) for one in made):
                     names.append(
                         MustName(
                             line=line,
@@ -1205,11 +1700,14 @@ def _holds_key_after(func: ast.AST, key: _Key, at: ast.stmt, expression: str) ->
     a name bound to it once, that binding the only one reaching *at* and taking what the key holds at the write --
     before the write, the key unchanged from it to the write, after, from the write to it; what the key is bound
     to once, as :func:`_bound_from` reads it either way round.  And every fill of an SQL arm's bind holding it
-    unchanged to the run."""
+    unchanged to the run.  A key the statement hands back (:attr:`_Key.after`) is read through the calls that
+    pass a value on unchanged (:func:`_passes_on`): the hole ``int(val)`` reads ``val``."""
     try:
         read = ast.parse(expression, mode="eval").body
     except SyntaxError:
         return False
+    if key.after:
+        read = _handed_back_read(read, key, func)
     spelled = ast.unparse(key.expression)
     if ast.unparse(read) == spelled:
         held = _holds_after(func, key.at, at, key.expression)
@@ -1264,15 +1762,91 @@ def _map_holds_key_after(func: ast.AST, key: _Key, printed: ast.stmt) -> bool:
     return not flow.changed_between(key.at, printed, sites)
 
 
+def _held(name: MustName) -> bool:
+    """Whether *name* is said to hold what it names: the written row's column, or the value written."""
+    return not name.why if name.value else bool(name.row)
+
+
+def _arm_value(statement: ast.stmt, outcome: str) -> Optional[ast.expr]:
+    """What *statement*, an arm, writes where its outcome is a run-time value read there: the right side of
+    ``job.jobStatus = jobStatus`` or of ``varMap[":status"] = status``, or the entry of a bind map's literal
+    ``var_map = {":gshare": gshare}`` -- the one the outcome spells (``runtime(gshare)``)."""
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target, value = statement.targets[0], statement.value
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        target, value = statement.target, statement.value
+    else:
+        return None
+    if isinstance(target, (ast.Attribute, ast.Subscript)):
+        candidates = [value]
+    elif isinstance(target, ast.Name) and isinstance(value, ast.Dict):
+        candidates = [
+            one
+            for entry, one in zip(value.keys, value.values, strict=True)
+            if isinstance(entry, ast.Constant) and isinstance(entry.value, str)
+        ]
+    else:
+        return None
+    found = [one for one in candidates if outcome == f"runtime({ast.unparse(one)})"]
+    return found[0] if len(found) == 1 else None
+
+
+def _value_names(
+    site: _Site,
+    subject: str,
+    outcome: str,
+    lines: list[int],
+    statements: dict[int, Optional[ast.stmt]],
+    holes: dict[tuple[str, int], list[str]],
+) -> list[MustName]:
+    """The holes of the must prints holding the value the arm writes to *subject* (:attr:`MustName.value`): a hole
+    of the message reading what the arm's statement reads for its run-time outcome (:func:`_arm_value`) -- spelled
+    so, or a name bound to it -- said known where it holds that value there (:func:`_holds_key`, the value read
+    as a key is), else with why (:data:`WHY_VALUE_UNSHOWN`).  ``reassignShare``'s ``to gshare={gshare}`` at 441
+    before ``var_map = {":gshare": gshare}``.  A hole that is a literal -- a row of the print read with a value the
+    name is bound to, ``masterStatus={None}`` -- holds that literal, not the run's value."""
+    value = _arm_value(site.statement, outcome)
+    if value is None:
+        return []
+    key = _Key(subject, value, site.statement)
+    names: list[MustName] = []
+    for line in lines:
+        printed = statements.get(line)
+        if printed is None:
+            continue
+        for expression in dict.fromkeys(holes.get((site.owner, line), ())):
+            if _literal(expression):
+                continue
+            if _holds_key(site.func, key, printed, expression):
+                names.append(MustName(line=line, expression=expression, column=subject, value=MUST_VALUE_WRITTEN))
+            elif _spells_key(site.func, key, expression):
+                names.append(
+                    MustName(
+                        line=line, expression=expression, column=subject, why=WHY_VALUE_UNSHOWN, value=MUST_VALUE_WRITTEN
+                    )
+                )
+    return names
+
+
+def _literal(expression: str) -> bool:
+    """Whether a hole's *expression* is a literal: ``None``, ``'running'``."""
+    try:
+        return isinstance(ast.parse(expression, mode="eval").body, ast.Constant)
+    except SyntaxError:
+        return False
+
+
 def _spells_key(func: ast.AST, key: _Key, expression: str) -> bool:
     """Whether a hole *expression* reads *key*'s expression: spelled so, a name bound to it somewhere in *func*
     (``tmp_id = job.PandaID``), or what the key, a name or an attribute chain, is bound to (``pandaID = job.PandaID``
     filling ``:pandaID``, the hole ``job.PandaID``; ``tmpTaskSpec.jediTaskID = jediTaskID``, the hole
-    ``jediTaskID``)."""
+    ``jediTaskID``).  A handed-back key's hole is read as :func:`_holds_key_after` reads it."""
     try:
         read = ast.parse(expression, mode="eval").body
     except SyntaxError:
         return False
+    if key.after:
+        read = _handed_back_read(read, key, func)
     spelled = ast.unparse(key.expression)
     if ast.unparse(read) == spelled:
         return True
@@ -1326,6 +1900,432 @@ def _single_bindings(func: ast.AST, target: str, spelled: str) -> list[ast.Assig
     return list(_SINGLES[id(func)][1].get((target, spelled), ()))
 
 
+class _Made(NamedTuple):
+    """Where the logger a print writes through is made, for its mark's holes: the statement and the call.  For an
+    object's run (:attr:`RunStart.object`) they are ``__init__``'s, and *kept* says, of each hole, the field of the
+    object its parameter is kept in, as the print's function reads it: ``Watcher.__init__``'s
+    ``self.logger = LogWrapper(_logger, str(pandaID))`` after ``self.pandaID = pandaID``, ``str(pandaID)`` ->
+    ``self.pandaID``; and *columns* the columns the run's key reads each hole to be (:attr:`RunKey.columns`)."""
+
+    statement: ast.stmt
+    call: ast.Call
+    kept: Optional[dict[str, str]] = None
+    columns: Optional[dict[str, list[str]]] = None
+    #: A handed run's (:func:`_handed_made`): its holes are read in the print's function as of its entry, so each
+    #: read must hold from the entry to the print.
+    entry: bool = False
+
+
+#: Each print's makers read off its runs (:attr:`PrintStatement.runs`), or its handed runs where it has none
+#: (:func:`_handed_made`), while :func:`attach` runs, by owner and line; ``None`` where a run is not read.  A print
+#: with neither -- a module's logger -- is read by :func:`_logger_made`.
+_RUNS: dict[tuple[str, int], Optional[list[_Made]]] = {}
+
+
+def _makers(site: _Site, line: int, printed: ast.stmt) -> Optional[list[_Made]]:
+    """Where the logger the print at *line* writes through is made, on each run it can be in: its runs
+    (:func:`_runs_made`), else a local bound once by a call (:func:`_logger_made`); ``None`` where one is not read."""
+    if (site.owner, line) in _RUNS:
+        return _RUNS[(site.owner, line)]
+    made = _logger_made(site.func, printed)
+    return [_Made(*made)] if made is not None else None
+
+
+def _mark_read(made: _Made, expression: str) -> str:
+    """What the print's function reads the mark's hole *expression* as: the hole itself where the logger is made in
+    the function, the field its parameter is kept in for an object's run ("" where none is)."""
+    return expression if made.kept is None else made.kept.get(expression, "")
+
+
+def _mark_may_hold_key(site: _Site, key: _Key, made: _Made, expression: str) -> bool:
+    """Whether the mark's hole *expression* may hold the written row's key, not shown to: it spells the key or a name
+    bound to it (:func:`_spells_key`), or, for an object's run, the run's key reads it to be the key's column --
+    ``Watcher``'s ``str(pandaID)``, a ``JobSpec.PandaID`` its callers hand, while the row ``run`` writes is the one
+    ``peekJobs`` returns."""
+    if _spells_key(site.func, key, _mark_read(made, expression)):
+        return True
+    return made.kept is not None and key.column in (made.columns or {}).get(expression, [])
+
+
+def _mark_holds_key(site: _Site, key: _Key, printed: ast.stmt, made: _Made, expression: str) -> bool:
+    """Whether the mark's hole *expression* holds the written row's key: read where the logger is made, or, for an
+    object's run, as the field its parameter is kept in, read at the print."""
+    if made.kept is None:
+        return _holds_key(site.func, key, made.statement, expression)
+    read = made.kept.get(expression)
+    if read is None:
+        return False
+    if made.entry and not _holds(site.func, printed, site.func.args, ast.parse(read, mode="eval").body):  # type: ignore[attr-defined]
+        return False
+    return _holds_key(site.func, key, printed, read)
+
+
+def _runs_made(
+    function_prints: list[FunctionPrintsNode],
+    trees: dict[str, ast.AST],
+    marks: dict[tuple[str, int], list[str]],
+    field_froms: Sequence[FieldFrom],
+) -> dict[tuple[str, int], Optional[list[_Made]]]:
+    """Each print with runs (:attr:`PrintStatement.runs`): where the logger of each run is made (:attr:`RunStart.line`,
+    in :attr:`RunStart.at`) -- the run a local bound twice is in, ``JobGeneratorThread.runImpl``'s ``tmpLog`` at 602 or
+    at 622, which a single binding cannot say -- and, for an object's run, the field each hole's parameter is kept in:
+    a field of the class one assignment binds, in that ``__init__``, from the parameter (its :class:`FieldFrom`).
+    ``None`` where a run's statement is not found."""
+    kept_in: dict[tuple[str, str, str], list[str]] = {}
+    for field in field_froms:
+        if len(field.bindings) != 1:
+            continue
+        (binding,) = field.bindings
+        if binding.how != "assign" or len(binding.sources) != 1:
+            continue
+        (source,) = binding.sources
+        if source.kind == KEY_PARAMETER and not source.steps:
+            kept_in.setdefault((field.owner, source.name, binding.at), []).append(field.field)
+    found: dict[tuple[str, int], Optional[list[_Made]]] = {}
+    for node in function_prints:
+        starts = {run.line: run for run in node.runs}
+        for statement in node.statements:
+            if not statement.runs:
+                continue
+            made: Optional[list[_Made]] = []
+            for line in statement.runs:
+                run = starts.get(line)
+                one = (
+                    _run_made(run, trees, marks.get((node.owner, statement.line), []), kept_in)
+                    if run is not None
+                    else None
+                )
+                if one is None or made is None:
+                    made = None
+                    break
+                made.append(one)
+            found[(node.owner, statement.line)] = made
+    return found
+
+
+def _handed_made(
+    function_prints: list[FunctionPrintsNode],
+    trees: dict[str, ast.AST],
+    marks: dict[tuple[str, int], list[str]],
+) -> dict[tuple[str, int], Optional[list[_Made]]]:
+    """Each print with handed runs and none of its own (:attr:`PrintStatement.handed_runs`, a logger handed in): where
+    each run's logger is made, in its caller, and the expression of the print's function each hole of its mark is
+    read as there (*kept*, as of the function's entry, :attr:`_Made.entry`) -- by every chain of calls carrying the
+    logger from the run's function into the print's, each handing the hole's root name as one parameter, the hole
+    held from the logger's making to the first call and in each function after from its entry to its call.  ``PostProcessorThread.post_process_tasks`` makes ``tmp_log`` with ``task_spec.jediTaskID`` at 143 and calls
+    ``impl.doPostProcess(task_spec, tmp_log)``: in ``doPostProcess`` the hole is ``taskSpec.jediTaskID``.  ``None``
+    where a run is not read; a hole not read so is left out of *kept*.  Only with the corpus's calls."""
+    found: dict[tuple[str, int], Optional[list[_Made]]] = {}
+    if _ACROSS is None:
+        return found
+    calls, _files = _ACROSS
+    starts = {(node.owner, run.line): run for node in function_prints for run in node.runs}
+    for node in function_prints:
+        for statement in node.statements:
+            if statement.runs or not statement.handed_runs:
+                continue
+            made: Optional[list[_Made]] = []
+            for ref in statement.handed_runs:
+                run = starts.get((ref.owner, ref.line))
+                one = (
+                    _handed_run_made(
+                        run, node.owner, statement.line, trees, marks.get((node.owner, statement.line), []), calls
+                    )
+                    if run is not None and not run.object
+                    else None
+                )
+                if one is None or made is None:
+                    made = None
+                    break
+                made.append(one)
+            found[(node.owner, statement.line)] = made
+    return found
+
+
+#: How many functions a handed logger may pass on, as a parameter, between the run's function and the print's.
+_HANDED_DEPTH = 3
+
+
+def _handed_run_made(
+    run: RunStart, owner: str, line: int, trees: dict[str, ast.AST], holes: list[str], calls: "Calls"
+) -> Optional[_Made]:
+    """:func:`_handed_made` for one run and the print at *line* of the function *owner*: the chains of calls carrying
+    the run's logger from its function into the print's (:func:`_logger_chains`), each hole mapped along every chain
+    to one expression (:func:`_along`).  ``None`` where no chain carries it."""
+    maker = _run_made(run, trees, holes, {})
+    caller = _def_of(run.at, trees)
+    func = _def_of(owner, trees)
+    if maker is None or caller is None or func is None:
+        return None
+    printed = _statement_at(func, line)
+    chains = _logger_chains(caller, run.logger, func, _logger_parameter(func, printed), calls, _HANDED_DEPTH)
+    if not chains:
+        return None
+    kept: dict[str, str] = {}
+    for hole in holes:
+        try:
+            read = ast.parse(hole, mode="eval").body
+        except SyntaxError:
+            continue
+        if not isinstance(read, (ast.Name, ast.Attribute)):
+            continue
+        mapped = {_along(read, chain, func, maker.statement, calls) for chain in chains}
+        if len(mapped) == 1 and None not in mapped:
+            kept[hole] = mapped.pop()  # type: ignore[assignment]
+    columns = {one.expression: list(one.columns) for one in run.key}
+    return _Made(maker.statement, maker.call, kept, columns, entry=True)
+
+
+def _logger_parameter(func: ast.AST, printed: Optional[ast.stmt]) -> Optional[str]:
+    """The parameter of *func* the print *printed* writes through (``tmpLog`` of ``tmpLog.debug(...)``), if it is
+    one."""
+    call = getattr(printed, "value", None)
+    receiver = getattr(getattr(call, "func", None), "value", None)
+    if isinstance(receiver, ast.Name) and receiver.id in _parameter_names_of(func):
+        return receiver.id
+    return None
+
+
+def _parameter_names_of(func: ast.AST) -> set[str]:
+    arguments = func.args  # type: ignore[attr-defined]
+    return {one.arg for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+
+
+def _target_of(func: ast.AST, calls: "Calls") -> Optional[Target]:
+    """*func* as a call target, its class where it is a method."""
+    file = _ACROSS[1].get(id(func)) if _ACROSS is not None else None
+    if file is None:
+        return None
+    owned = calls.types.method_class(file, func)
+    return Target(file, func, owned[1] if owned else None)
+
+
+def _logger_chains(
+    caller: ast.AST, made: str, func: ast.AST, logger: Optional[str], calls: "Calls", depth: int
+) -> list[list[CallSite]]:
+    """Each chain of calls carrying the logger *caller* binds to *made* into *func*, whose parameter *logger* it is,
+    first call first: a call from *caller* handing *made* itself; or a call from another function handing its own
+    parameter on, itself reached by such a chain -- ``post_process_tasks`` hands ``tmp_log`` to ``doPostProcess``,
+    which hands its ``tmpLog`` to ``doBasicPostProcess``.  Where *logger* is not a parameter, each call from
+    *caller* is a chain."""
+    target = _target_of(func, calls)
+    if target is None:
+        return []
+    found: list[list[CallSite]] = []
+    for site in calls.callers(target):
+        given = calls.handed(site, target).get(logger) if logger is not None else None
+        if site.func is caller:
+            if logger is None or (isinstance(given, ast.Name) and given.id == made):
+                found.append([site])
+            continue
+        if logger is None or depth == 0 or not isinstance(given, ast.Name):
+            continue
+        if given.id not in _parameter_names_of(site.func):
+            continue
+        found += [chain + [site] for chain in _logger_chains(caller, made, site.func, given.id, calls, depth - 1)]
+    return found
+
+
+def _along(
+    read: ast.expr, chain: list[CallSite], func: ast.AST, made: ast.stmt, calls: "Calls"
+) -> Optional[str]:
+    """*read*, a hole of a mark in the chain's first function, as the expression of *func* it is handed as: at each
+    call its root name handed as one parameter of the callee, the rest of the chain the same; held in the first
+    function from the logger's making (*made*) to its call and in each function after from its entry to its call.
+    ``None`` where it is not."""
+    expression = ast.parse(ast.unparse(read), mode="eval").body
+    for index, site in enumerate(chain):
+        callee = chain[index + 1].func if index + 1 < len(chain) else func
+        target = _target_of(callee, calls)
+        statement = _statement_of(site.call)
+        root = expression
+        while isinstance(root, (ast.Attribute, ast.Subscript)):
+            root = root.value
+        if target is None or statement is None or not isinstance(root, ast.Name):
+            return None
+        since = made if index == 0 else site.func.args  # type: ignore[attr-defined]
+        if not _holds(site.func, statement, since, expression):
+            return None
+        handed = calls.handed(site, target)
+        parameters = [name for name, given in handed.items() if isinstance(given, ast.Name) and given.id == root.id]
+        if len(parameters) != 1:
+            return None
+        root.id = parameters[0]
+    return ast.unparse(expression)
+
+
+def _def_of(owner: str, trees: dict[str, ast.AST]) -> Optional[ast.AST]:
+    """The function *owner* (``file::name``) names in the build's trees."""
+    file, _, name = owner.partition("::")
+    tree = trees.get(file)
+    return def_named(tree, name) if tree is not None else None
+
+
+def _run_made(
+    run: RunStart, trees: dict[str, ast.AST], holes: list[str], kept_in: dict[tuple[str, str, str], list[str]]
+) -> Optional[_Made]:
+    """Where *run*'s logger is made, and for an object's run the field each of *holes* is kept in."""
+    file, _, name = run.at.partition("::")
+    tree = trees.get(file)
+    if tree is None:
+        return None
+    func = def_named(tree, name)
+    if func is None:
+        return None
+    statement = next(
+        (
+            node
+            for node in walk(func)
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.lineno == run.line and isinstance(node.value, ast.Call)
+        ),
+        None,
+    )
+    if statement is None or not isinstance(statement.value, ast.Call):
+        return None
+    if not run.object:
+        return _Made(statement, statement.value)
+    cls = pathcond.class_of(tree, func)
+    parameters = {one.arg for one in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)}
+    kept: dict[str, str] = {}
+    for hole in holes:
+        parameter = _parameter_held(hole, parameters)
+        field = _field_held(hole)
+        if cls is not None and parameter is None and field is not None:
+            # A field the mark reads itself (``str(self.job_id)``), kept from a parameter before the logger is made.
+            if any(
+                owner == f"{file}::{cls.name}"
+                and field in held
+                and _within(func, file, at)
+                and int(at.rpartition(":")[2]) < statement.lineno
+                for (owner, _name, at), held in kept_in.items()
+            ):
+                kept[hole] = f"self.{field}"
+            continue
+        if cls is None or parameter is None:
+            continue
+        fields = [
+            field
+            for (owner, name_, at), held in kept_in.items()
+            if owner == f"{file}::{cls.name}" and name_ == parameter and _within(func, file, at)
+            for field in held
+        ]
+        if fields:
+            kept[hole] = f"self.{sorted(fields)[0]}"
+    return _Made(statement, statement.value, kept, {one.expression: list(one.columns) for one in run.key})
+
+
+def _parameter_held(hole: str, parameters: set[str]) -> Optional[str]:
+    """The parameter a mark's hole holds as it is or as a text of it: ``pandaID``, ``str(pandaID)``."""
+    try:
+        read = ast.parse(hole, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(read, ast.Call) and isinstance(read.func, ast.Name) and read.func.id in ("str", "int"):
+        if len(read.args) == 1 and not read.keywords:
+            read = read.args[0]
+    return read.id if isinstance(read, ast.Name) and read.id in parameters else None
+
+
+def _field_held(hole: str) -> Optional[str]:
+    """The field of ``self`` a mark's hole reads as it is or as a text of it: ``job_id`` of ``str(self.job_id)``."""
+    try:
+        read = ast.parse(hole, mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(read, ast.Call) and isinstance(read.func, ast.Name) and read.func.id in ("str", "int"):
+        if len(read.args) == 1 and not read.keywords:
+            read = read.args[0]
+    if isinstance(read, ast.Attribute) and isinstance(read.value, ast.Name) and read.value.id == "self":
+        return read.attr
+    return None
+
+
+def _field_ties(field_froms: Sequence[FieldFrom]) -> dict[tuple[str, str], dict[str, str]]:
+    """``{(class, field): {column: expression}}``: a field every binding of which (but one storing ``None``) holds a
+    row picked by the same field of ``self`` (:attr:`FieldBinding.row_keys`), that field bound once, in ``__init__``,
+    from a parameter -- one value over the object's life after it.  ``AdderGen.job``'s three bindings tie
+    ``JobSpec.PandaID`` to ``self.job_id``, bound at ``__init__`` 69 from ``job_id``.  A field with a store the records
+    do not read (a stop) has none."""
+    constant = {
+        (field.owner, field.field)
+        for field in field_froms
+        if not field.stops
+        and len(field.bindings) == 1
+        and field.bindings[0].how == "assign"
+        and field.bindings[0].owner.endswith("__init__")
+        and len(field.bindings[0].sources) == 1
+        and field.bindings[0].sources[0].kind == KEY_PARAMETER
+        and not field.bindings[0].sources[0].steps
+    }
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for field in field_froms:
+        if field.stops:
+            continue
+        common: Optional[dict[str, str]] = None
+        for binding in field.bindings:
+            if not binding.stops and all(one.kind == KEY_CONSTANT and one.name == "None" for one in binding.sources):
+                continue
+            ties = {one.column: one.expression for one in binding.row_keys if not one.element}
+            common = ties if common is None else {c: e for c, e in common.items() if ties.get(c) == e}
+            if not common:
+                break
+        kept = {
+            column: expression
+            for column, expression in (common or {}).items()
+            if expression.startswith("self.") and (field.owner, expression[len("self.") :]) in constant
+        }
+        if kept:
+            found[(field.owner, field.field)] = kept
+    return found
+
+
+def _stores_field_attribute(cls: Optional[ast.ClassDef], field: str, attribute: str) -> bool:
+    """Whether a method of *cls* stores *attribute* of ``self.field`` (``self.job.PandaID = ...``, ``+=``, or
+    ``setattr(self.job, "PandaID", ...)``); where *cls* is not read, it may.  A store through another name for the
+    object is not seen, as :func:`_unbound_since` does not."""
+    if cls is None:
+        return True
+
+    def ours(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == field
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+        )
+
+    for node in walk(cls):
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and node.args
+            and ours(node.args[0])
+            and not (len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value != attribute)
+        ):
+            return True
+        for target in targets:
+            for part in walk(target):
+                if isinstance(part, ast.Attribute) and part.attr == attribute and ours(part.value):
+                    return True
+    return False
+
+
+def _within(func: ast.AST, file: str, at: str) -> bool:
+    """Whether the place *at* (``file:line``) is in *func*."""
+    where, _, line = at.rpartition(":")
+    return (
+        where == file
+        and line.isdigit()
+        and getattr(func, "lineno", 0) <= int(line) <= (getattr(func, "end_lineno", None) or 0)
+    )
+
+
 def _logger_made(
     func: ast.AST, printed: ast.stmt
 ) -> Optional[tuple[ast.stmt, ast.Call]]:
@@ -1356,13 +2356,20 @@ def _holds_key(func: ast.AST, key: _Key, at: ast.stmt, expression: str) -> bool:
     does every statement filling an SQL arm's bind with it: the key itself, a name bound to it once
     (:func:`_bound_to`), or what the key, a name or an attribute chain, is bound to once (:func:`_bound_from`).
     Read once for each such question while :func:`attach` runs: of the key, only its expression's spelling, where
-    it counts and its fills are read."""
+    it counts, its fills and its tie are read."""
     asked = (
-        id(func), ast.unparse(key.expression), id(key.at), tuple(id(one) for one in key.filled), id(at), expression
+        id(func),
+        ast.unparse(key.expression),
+        id(key.at),
+        tuple(id(one) for one in key.filled),
+        id(at),
+        expression,
+        (key.tied[0], id(key.tied[1]) if key.tied[1] is not None else None) if key.tied is not None else None,
     )
     kept = _HOLDS_KEY.get(asked)
     if kept is None:
-        kept = _HOLDS_KEY[asked] = ((func, key.at, *key.filled, at), _read_holds_key(func, key, at, expression))
+        nodes = (func, key.at, *key.filled, at, *((key.tied[1],) if key.tied is not None and key.tied[1] is not None else ()))
+        kept = _HOLDS_KEY[asked] = (nodes, _read_holds_key(func, key, at, expression))
     return kept[1]
 
 
@@ -1434,8 +2441,17 @@ def _bound_from(func: ast.AST, key: _Key, at: ast.stmt, read: ast.expr) -> bool:
     jediTaskID`` under ``< jediTaskID={jediTaskID} >`` -- that binding the only one reaching the write (for a chain,
     the chain unchanged from it to the write), and *read* holding the same at the binding and at *at*: from whichever
     of the two runs first to the other, nothing binds it.  Both ways would ask the impossible of a loop that binds
-    *read* and holds the binding and the mark, as ``TaskCommando.runImpl``'s ``for jediTaskID, ... in taskList``."""
-    made = _single_bindings(func, ast.unparse(key.expression), ast.unparse(read))
+    *read* and holds the binding and the mark, as ``TaskCommando.runImpl``'s ``for jediTaskID, ... in taskList``.
+
+    Where no statement binds the two, the key's tie is that binding (:attr:`_Key.tied`): the call the arm's function
+    handed *read* to pick the object's row at -- ``Watcher.run``'s ``job`` is the row ``peekJobs([self.pandaID])``
+    returns at 51, and its mark ``self.pandaID`` holds the job's ``PandaID`` where nothing binds either between."""
+    made: list[ast.stmt] = list(_single_bindings(func, ast.unparse(key.expression), ast.unparse(read)))
+    if not made and key.tied is not None and key.tied[0] == ast.unparse(read):
+        if key.tied[1] is None:
+            # A field's tie: the field read is bound once in __init__ and the key's attribute never stored.
+            return True
+        made = [key.tied[1]]
     if len(made) != 1:
         return False
     (bound,) = made
@@ -1799,4 +2815,233 @@ def _printing(
 
 #: The answers :func:`attach` keeps while it runs (:data:`_CHANGES`, :data:`_OBJECT_SITES`, :data:`_HOLDS_KEY`),
 #: emptied as it starts and ends: :func:`_changes_of` reads the corpus's calls only inside it.
-_KEPT: tuple[dict, ...] = (_CHANGES, _OBJECT_SITES, _HOLDS_KEY)
+_KEPT: tuple[dict, ...] = (_CHANGES, _OBJECT_SITES, _HOLDS_KEY, _EXECUTIONS)
+
+
+# -- the prints that tell whether a guard's constant was set in a turn ----------------------------------------- #
+
+
+def attach_at_prints(
+    guard_froms: Sequence[GuardFrom], function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]
+) -> int:
+    """Fill each GuardFrom's :attr:`~GuardFrom.at_prints`: for each place of its *at_conditions* -- where a constant
+    of its name is set --, per turn read (:func:`_levels`), the prints of the function on every way to the place
+    from the turn's start, on every way on from it to the turn's end, the exits ending the turn that a way on from it
+    reaches, and the prints that cannot print in a turn it ran in.  One reading per place and name, shared by the
+    guards reading it.  Returns how many places have one."""
+    trees = {module.rel_path: module.tree for module in modules}
+    # By file and line: an owner spells a method with its class (``ContentsFeederThread.feed_contents_to_tasks``).
+    printed: dict[str, set[int]] = {}
+    for node in function_prints:
+        printed.setdefault(node.owner.partition("::")[0], set()).update(statement.line for statement in node.statements)
+    read: dict[tuple[str, str], list[TurnPrints]] = {}
+    found = 0
+    for guard in guard_froms:
+        for at in guard.at_conditions:
+            key = (at, guard.name)
+            if key not in read:
+                read[key] = _at_prints(at, guard.name, trees, printed)
+            if read[key]:
+                guard.at_prints[at] = list(read[key])
+                found += 1
+    return found
+
+
+def _at_prints(at: str, name: str, trees: dict[str, ast.AST], printed: dict[str, set[int]]) -> list[TurnPrints]:
+    file, _sep, number = at.rpartition(":")
+    tree = trees.get(file)
+    if tree is None or not number.isdigit():
+        return []
+    func = _function_at(tree, int(number))
+    place = _statement_at(func, int(number)) if func is not None else None
+    if func is None or place is None:
+        return []
+    prints: dict[int, ast.stmt] = {}
+    for line in sorted(printed.get(file, ())):
+        if func.lineno <= line <= (func.end_lineno or func.lineno) and _function_at(tree, line) is func:  # type: ignore[attr-defined]
+            statement = _statement_at(func, line)
+            if statement is not None and statement is not place:
+                prints[line] = statement
+    return [_turn_prints(func, place, turn, prints) for turn in _levels(func, place, name)]
+
+
+def _levels(func: ast.AST, place: ast.stmt, name: str) -> list[Optional[ast.AST]]:
+    """The turns a place is read in: the innermost loop around it, and the innermost loop whose turn binds *name*
+    anew on every way to the place -- ``taskBroken = False`` at the top of each task's turn, not the other ``True``
+    of the dataset loop the place is in -- else the call (None); each once."""
+    loops = flow.loops_around(place)
+    anew = next((loop for loop in loops if _binds_anew(func, loop, name, place)), None)
+    levels: list[Optional[ast.AST]] = [*loops[:1]]
+    if anew is None or anew is not levels[0]:
+        levels.append(anew)
+    return levels
+
+
+def _binds_anew(func: ast.AST, loop: ast.AST, name: str, place: ast.stmt) -> bool:
+    """Whether every way from the start of a turn of *loop* to *place* passes a statement binding *name*, *place*
+    left out."""
+    binding = [
+        statement
+        for statement in _statements_binding(loop, name)
+        if statement is not place and not flow._under(place, statement)
+    ]
+    once = [loop, *flow.loops_around(loop)]
+    return bool(binding) and bool(reaching(place, [loop], entered=[loop], once=once)) and not reaching(
+        place, [loop], binding, entered=[loop], once=once
+    )
+
+
+def _statements_binding(loop: ast.AST, name: str) -> list[ast.stmt]:
+    """The simple statements of *loop*'s body, in its function, that bind *name*."""
+    found: list[ast.stmt] = []
+    for statement in loop.body:  # type: ignore[attr-defined]
+        for node in [statement, *flow._own(statement)]:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and any(
+                isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Store)
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                for one in ast.walk(target)
+            ):
+                found.append(node)
+    return found
+
+
+def _turn_prints(func: ast.AST, place: ast.stmt, turn: Optional[ast.AST], prints: dict[int, ast.stmt]) -> TurnPrints:
+    """One turn's :class:`TurnPrints` of *place*: of *turn* (a loop, gone round once with every loop around it, the
+    loops inside it as often as they may), or of the call (None)."""
+    if turn is None:
+        start: list[ast.AST] = [func.args]  # type: ignore[attr-defined]
+        entered: list[ast.AST] = []
+        once: list[ast.AST] = []
+        inside = dict(prints)
+        jumps: list[ast.stmt] = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    else:
+        start = [turn]
+        entered = [turn]
+        once = [turn, *flow.loops_around(turn)]
+        inside = {line: one for line, one in prints.items() if flow._under(one, turn) and one is not turn}
+        jumps = [
+            node
+            for statement in turn.body  # type: ignore[attr-defined]
+            for node in [statement, *flow._own(statement)]
+            if isinstance(node, (ast.Return, ast.Raise))
+            or (isinstance(node, (ast.Break, ast.Continue)) and flow.loops_around(node)[:1] == [turn])
+        ]
+    lines = list(inside)
+    statements = list(inside.values())
+    if not reaching(place, start, entered=entered, once=once):
+        return TurnPrints(turn=getattr(turn, "lineno", 0))
+    before = [
+        line for line, one in inside.items() if not reaching(place, start, [one], entered=entered, once=once)
+    ]
+    on = reaching_each([*statements, *jumps], [place], entered=[place], once=once)
+    reached = {line for line, ways in zip(lines, on[: len(statements)], strict=True) if ways}
+    exits = sorted({jump.lineno for jump, ways in zip(jumps, on[len(statements) :], strict=True) if ways})
+    ends = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    # A run that set the place entered the handlers around it -- ContentsFeeder's 308 is in an ``except`` -- or, where
+    # only a raise into one comes to it, those a way from which comes to it (getLatestDBRelease's bindings after a
+    # ``try`` whose body goes on to the next turn), and raised into no other (:func:`flow.passes_after`'s reading).
+    entered_handlers = flow.entered_at(place)
+    # The turn's own end (round its loop, or out and in again) is an end too.
+    after = [
+        line
+        for line, one in inside.items()
+        if line in reached
+        and not any(reaching_each(ends, [place], [one], entered=[place], once=once, raised=entered_handlers))
+        and not (turn is not None and flow.turn_ends_short(place, one, turn, raised=entered_handlers))
+        and not reaching_end(func, [place], [one], entered=[place], once=once, raised=entered_handlers)
+    ]
+    started = reaching_each(statements, start, entered=entered, once=once)
+    skips = [
+        line
+        for (line, one), ways in zip(inside.items(), started, strict=True)
+        if ways and line not in reached and not reaching(place, [one], once=once)
+    ]
+    # A print every way on from which passes the place says the place ran: a run that printed it entered the handlers
+    # it is in, and raised into no other (flow.passes_after's reading, as for *after*).  Two filters only spare reads:
+    # a way back round a loop ends its turn there, so only a print above the place can lead to it; and from a print of
+    # *skips* no way comes to the place.
+    leads = [
+        line
+        for (line, one), ways in zip(inside.items(), started, strict=True)
+        if ways and line < place.lineno and line not in skips and flow.passes_after(one, place)
+    ]
+    return TurnPrints(
+        turn=getattr(turn, "lineno", 0), before=before, after=after, leads=leads, exits=exits, skips=skips
+    )
+
+
+def attach_loop_prints(function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]) -> int:
+    """Fill each FunctionPrintsNode's :attr:`~FunctionPrintsNode.loops`: for each loop of the function whose turn holds
+    prints of its own at the turn's level, the ones a turn prints at most once, every turn, or unless it leaves early,
+    and the jumps skipping each (:class:`LoopPrints`).  Returns how many loops have one."""
+    trees = {module.rel_path: module.tree for module in modules}
+    found = 0
+    for node in function_prints:
+        tree = trees.get(node.owner.partition("::")[0])
+        lines = sorted({statement.line for statement in node.statements})
+        func = _function_at(tree, lines[0]) if tree is not None and lines else None
+        if tree is None or func is None:
+            continue
+        turns: dict[int, tuple[ast.AST, list[tuple[int, ast.stmt]]]] = {}
+        for line in lines:
+            statement = _statement_at(func, line) if _function_at(tree, line) is func else None
+            loops = flow.loops_around(statement) if statement is not None else []
+            if statement is not None and loops:
+                turns.setdefault(id(loops[0]), (loops[0], []))[1].append((line, statement))
+        node.loops = sorted(
+            (_loop_prints(func, turn, printed) for turn, printed in turns.values()), key=lambda one: one.line
+        )
+        found += len(node.loops)
+    return found
+
+
+def _loop_prints(func: ast.AST, turn: ast.AST, printed: list[tuple[int, ast.stmt]]) -> LoopPrints:
+    """*turn*'s :class:`LoopPrints` of its prints *printed* (line, statement), each at the turn's own level."""
+    once = [turn, *flow.loops_around(turn)]
+    jumps = [
+        node
+        for statement in turn.body  # type: ignore[attr-defined]
+        for node in [statement, *flow._own(statement)]
+        if isinstance(node, (ast.Return, ast.Raise))
+        or (isinstance(node, (ast.Break, ast.Continue)) and flow.loops_around(node)[:1] == [turn])
+    ]
+    ends = [node for node in flow._own(func) if isinstance(node, (ast.Return, ast.Raise))]
+    record = LoopPrints(line=getattr(turn, "lineno", 0))
+    for line, statement in printed:
+        record.once.append(line)
+        if not any(reaching_each(ends, [turn], [statement], entered=[turn], once=once)) and not reaching_end(
+            func, [turn], [statement], entered=[turn], once=once
+        ):
+            record.every.append(line)
+            continue
+        if _runs_where_the_body_ends(statement, turn):
+            record.unless_early.append(line)
+        skipping = reaching_each(jumps, [turn], [statement], entered=[turn], once=once)
+        record.skipped_by.append(
+            PrintSkip(line=line, jumps=sorted({jump.lineno for jump, ways in zip(jumps, skipping, strict=True) if ways}))
+        )
+    return record
+
+
+#: The ``try`` statements of the running Python: ``try ... except*`` is its own node from 3.11.
+_TRIES: tuple[type, ...] = (ast.Try, *((ast.TryStar,) if hasattr(ast, "TryStar") else ()))
+
+
+def _runs_where_the_body_ends(statement: ast.stmt, turn: ast.AST) -> bool:
+    """Whether every way off the end of *turn*'s body ran *statement*: each block from it up to the body runs whole
+    where it ends normally -- the body itself, a ``with``'s, a ``finally``, a ``try``'s with no handler.  Read off the
+    tree, not by reaching: a ``continue``'s state joins the pass's end, so reaching cannot tell the two apart."""
+    child: ast.AST = statement
+    parent = getattr(statement, "parent", None)
+    while parent is not None and parent is not turn:
+        whole = (isinstance(parent, (ast.With, ast.AsyncWith)) and any(one is child for one in parent.body)) or (
+            isinstance(parent, _TRIES)
+            and (
+                any(one is child for one in parent.finalbody)  # type: ignore[attr-defined]
+                or (not parent.handlers and any(one is child for one in parent.body))  # type: ignore[attr-defined]
+            )
+        )
+        if not whole:
+            return False
+        child, parent = parent, getattr(parent, "parent", None)
+    return parent is turn and any(one is child for one in turn.body)  # type: ignore[attr-defined]

@@ -946,8 +946,9 @@ def statement_leads_resolve(fragment: MapFragment) -> GateResult:
     wrong fails the same way: it hands a reader a coordinate to look at and
     the coordinate is not the one the map means.
 
-    * an ``exits`` line must fall inside the statement's own ``region`` or in
-      the stretch where its rows are worked through.  The region is what tells
+    * an ``exits`` line must fall inside the statement's own ``region``, its
+      ``tail`` (the stretch after an ``if`` where its rows land too), or the
+      stretch where its rows are worked through.  The region is what tells
       three ``holding`` queries in one 1353-line function apart, and an exit
       outside both belongs to a different query.  ``rows_handled`` is in the
       claim because a row loop opened inside the region runs to its own end,
@@ -978,7 +979,7 @@ def statement_leads_resolve(fragment: MapFragment) -> GateResult:
     failures: list[str] = []
     for site in sorted(fragment.read_sites, key=lambda s: s.name):
         spans = [
-            tuple(span[:2]) for span in (site.region, site.rows_handled) if len(span) >= 2
+            tuple(span[:2]) for span in (site.region, site.tail, site.rows_handled) if len(span) >= 2
         ]
         for exit_at in site.exits:
             _kind, _sep, where = exit_at.rpartition("@")
@@ -1563,8 +1564,11 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
                 if not pair.row and not pair.row_why:
                     failures.append(f"{at}: row not read, and no reason given")
                 history_key = HISTORY_KEYS.get(junction.subject.rpartition(".")[0], "")
-                if pair.row == HISTORY_ROW_CAN:
+                # A same row read on a followed way names it as a can row does.
+                if pair.row == HISTORY_ROW_CAN or (pair.row == HISTORY_ROW_SAME and pair.row_via):
                     failures += [f"{at}: {why}" for why in _row_via_unresolved(pair, rows, history_key)]
+                if pair.same_why and pair.row != HISTORY_ROW_CAN:
+                    failures.append(f"{at}: same_why on a {pair.row or 'unread'} row")
                 failures += [f"{at}: {why}" for why in _rekeyed_unresolved(pair, rows, prints, history_key)]
                 if pair.carries and pair.row not in (HISTORY_ROW_SAME, HISTORY_ROW_CAN):
                     failures.append(f"{at}: carries on a {pair.row or 'unread'} row")
@@ -1630,7 +1634,8 @@ def _rekeyed_unresolved(
 
 
 def _row_via_unresolved(pair: HistoryPair, rows: dict[str, ReachNode], key: str) -> list[str]:
-    """Why a ``can`` pair's object and way are not a walk a dump-only reader can make; empty where they are.
+    """Why a ``can`` pair's object and way -- or a ``same`` one's read on a way -- are not a walk a dump-only reader can
+    make; empty where they are.
 
     The walk starts in the pair's caller, holding the object or its *key* --
     the subject's class's (:data:`bamboo.codemap.panda.runs.HISTORY_KEYS`),
@@ -2072,7 +2077,9 @@ def runnable_fields_are_read(fragment: MapFragment) -> GateResult:
     for one in fragment.runnables:
         if RUN_CONDITION not in one.asked:
             continue
-        fields = [read_.partition(".")[2] for read_ in one.reads if read_.startswith("self.")]
+        # The field of self the read starts at: a read carried from a method run on a part of it,
+        # ``self.part.status``, reads the field ``part``.
+        fields = list(dict.fromkeys(read_.split(".")[1] for read_ in one.reads if read_.startswith("self.")))
         for bound in one.bound:
             file, _, name = bound.partition("::")
             for field in fields:

@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from bamboo.codemap import store
 from bamboo.scripts.panda.fieldtest.run import FieldTestError, load_case, sha256
 from bamboo.utils import panda_client as PC
 
@@ -84,7 +85,7 @@ class Tables:
 
     @classmethod
     def read(cls, dump: Path) -> Tables:
-        return cls.of(json.loads(dump.read_text()))
+        return cls.of(store.resolve_puts(json.loads(dump.read_text())))
 
     @classmethod
     def of(cls, dump: dict) -> Tables:

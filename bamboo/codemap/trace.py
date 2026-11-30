@@ -940,7 +940,7 @@ def reads_literally(row: PrintRow | SkeletonLine, token: Optional[str], message:
     :func:`reads_whole` is."""
     if not _reads_whole_at_all(row):
         return None
-    capture, prefix = _loosened(row.capture), _loosened(row.prefix_capture)
+    capture, prefix = loosened(row.capture), loosened(row.prefix_capture)
     literals = _literals(prefix) + _literals(capture)
     lines = [message, f"{token} {message}", f"{token}{message}"] if token else [message]
     if not any(_in_order(line, literals) for line in lines):
@@ -978,9 +978,36 @@ def _groups(pattern: str) -> list[tuple[int, int]]:
     return found
 
 
-def _loosened(pattern: str) -> str:
+def literal_capture(capture: str, holes: list[SkeletonHole]) -> str:
+    """*capture* with the group of each hole that holds it alone and prints only literals
+    (:attr:`SkeletonHole.literals`) matching those alone, longest first: ``JobBrokerBase.add_summary_message``'s
+    ``candidates\\ passed\\ (.*)`` takes one of the 49 texts its callers hand, not ``data check``.  Such a group is
+    no guess, so :func:`reads_literally` leaves it as it is; a group several holes share keeps its class."""
+    if not capture:
+        return capture
+    sharing = Counter(hole.group for hole in holes)
+    alternatives = {
+        hole.group: hole.literals for hole in holes if hole.literals and hole.group and sharing[hole.group] == 1
+    }
+    if not alternatives:
+        return capture
+    spans = _groups(capture)
+    out, at = [], 0
+    for number, (start, end) in enumerate(spans, 1):
+        texts = alternatives.get(number)
+        if texts is None:
+            continue
+        ordered = sorted(texts, key=lambda one: (-len(one), one))
+        out.append(capture[at:start] + "(" + "|".join(re.escape(one) for one in ordered) + ")")
+        at = end
+    out.append(capture[at:])
+    return "".join(out)
+
+
+def loosened(pattern: str) -> str:
     """*pattern* with each hole whose class is guessed from the literal after it taking any characters:
-    ``code=(.*?)\\ user=(.*?)`` for ``code=([^\\ ]*)\\ user=([^\\ ]*)``; every other group as it is."""
+    ``code=(.*?)\\ user=(.*?)`` for ``code=([^\\ ]*)\\ user=([^\\ ]*)``; every other group as it is.  A reader
+    reading a row as :func:`reads_literally` does (copyArchive 1111's ``{prodUserName}`` takes a name of two words)."""
     out: list[str] = []
     at = 0
     for start, end in _groups(pattern):
@@ -990,6 +1017,10 @@ def _loosened(pattern: str) -> str:
         at = end
     out.append(pattern[at:])
     return "".join(out)
+
+
+#: The name a reader called it by first; :func:`loosened` is the one to call.
+_loosened = loosened
 
 
 def _literals(pattern: str) -> list[str]:
@@ -1034,6 +1065,10 @@ def _reads_whole_at_all(row: PrintRow | SkeletonLine) -> bool:
     return bool(row.capture) and (bool(row.prefix) or not row.prefix_hole)
 
 
+#: The blanks a capture starts with, escaped or not.
+_LEADING_BLANKS = re.compile(r"^(?:\\?[ \t])+")
+
+
 def _whole_match(
     row: PrintRow | SkeletonLine, token: Optional[str], message: str
 ) -> Optional[tuple[re.Match[str], int]]:
@@ -1045,7 +1080,9 @@ def _whole_match(
         # The logger writes a blank after a mark whose pattern ends with one.
         head = row.prefix_capture + (r"\s+" if row.prefix.endswith("\\ ") and row.capture else r"\s*")
         before = re.compile(row.prefix_capture).groups
-    pattern = re.compile(r"\s*" + head + row.capture + r"\s*", re.S)
+    # The blanks a print's text starts with are the reader's split's to drop, as those after the mark are: a logger
+    # with no mark writes copyArchive's "    -> skip ..." and the split's token is "->".
+    pattern = re.compile(r"\s*" + head + _LEADING_BLANKS.sub("", row.capture) + r"\s*", re.S)
     # A record with no message after its mark is the mark alone: no blank after it for a last hole to take.
     lines = [message] if not token else [f"{token} {message}" if message else token]
     if token and token.endswith(">"):
@@ -1192,6 +1229,14 @@ def _holes_of(
     return holes
 
 
+def _also_written(held: list[SkeletonHole], again: list[SkeletonHole]) -> None:
+    """Add to each of *held*, a row's holes, the line *again*'s hole at its place is written out at, where that is
+    another line: one text two bindings write alike (:attr:`SkeletonHole.lines`)."""
+    for hole, other in zip(held, again, strict=False):
+        if other.line and other.line != hole.line and other.line not in hole.lines:
+            hole.lines = sorted({hole.line, *hole.lines, other.line} - {0})
+
+
 def keyed(message: ast.expr) -> bool:
     """Whether a rendered *message* is a question only together with the entity's key.
 
@@ -1268,6 +1313,21 @@ _PRINTF = re.compile(
 #: :func:`_hole_prints` reads.
 _PRINTF_NUMBER = {"d": "d", "i": "d", "u": "d", "o": "o", "x": "x", "X": "X",
                   "e": "e", "E": "E", "f": "f", "F": "F", "g": "g", "G": "G"}
+
+
+def _empty_container(value: ast.expr) -> bool:
+    """Whether *value* makes an empty container: ``[]``, ``{}``, ``()``, ``set()``, ``list()``, ``dict()``."""
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("set", "list", "dict", "tuple")
+        and not value.args
+        and not value.keywords
+    )
 
 
 def _hole(value: ast.expr, spec: str = "", conversion: int = -1) -> ast.FormattedValue:
@@ -1420,6 +1480,10 @@ PREFIX_BOUND_BY = "the logger {logger} is bound by a {kind}, to no value this re
 PREFIX_NOT_BUILT = "the logger {logger} is bound to {value}, not built by a call here"
 PREFIX_NOT_FOLLOWED = "the logger {logger} is built by {call}(...), which is not followed to a LogWrapper's prefix"
 PREFIX_STAMP = "the logger {logger} marks its lines with the time it is made: a mark of None, or a MsgWrapper's absent token"
+#: A row's reading of its logger's mark (:meth:`_Skeleton.prefixes_of`): the pattern it writes before the message, why
+#: that is empty where the logger may write one, the holes, the capture, and whether every mark on the row's paths is
+#: a time stamp or none (:attr:`SkeletonLine.prefix_stamp`).
+_Prefix = tuple[str, str, list[SkeletonHole], str, bool]
 PREFIX_NOT_FOLDED = "the logger {logger}'s prefix {prefix} is not a string this reading folds"
 PREFIX_KEYWORD = "the logger {logger}'s prefix is given by keyword, which is not read"
 #: How many calls deep a maker's parameters are folded through the callers that came into it (:meth:`Trace._env_at`).
@@ -2627,7 +2691,7 @@ class _Walk:
         #: hundred logging calls asks for the same local a hundred times.
         self._sites: dict[tuple[int, str], tuple[list[ast.expr], list[ast.expr], list[ast.AST]]] = {}
         self._asked: dict[tuple[str, str], str] = {}
-        self._prefixes: dict[tuple[str, int], list[tuple[str, str, list[SkeletonHole], str]]] = {}
+        self._prefixes: dict[tuple[str, int], list[_Prefix]] = {}
         #: The walk back from a logging call to the calls making its logger (:meth:`_makers`), made on first use.
         self._loggers = None
         #: The role the name being explained was asked in -- see
@@ -3456,6 +3520,11 @@ class _Walk:
         # told is printed as before, its text then a hole, and the ``+=`` parts then each a row of their own.
         alone = not plain
         for value in plain:
+            if isinstance(expr, ast.Name) and _empty_container(value):
+                # ``command_ids = []`` then appended to before ``f"command_ids {command_ids}"``: the literal is not
+                # the value printed, and a reader of the name reads what was put into it -- the hole keeps the name.
+                ways.append([_hole(expr)])
+                continue
             found, why = self._message_ways(frame, value, value, depth + 1, seen)
             chains = _added_after(value, appended, at, spelled) if appended else [[]]
             joined = [
@@ -3482,7 +3551,7 @@ class _Walk:
             return [[_hole(expr)]], []
         return ways, refused
 
-    def prefixes_of(self, frame: _Frame, argument: ast.expr) -> list[tuple[str, str, list[SkeletonHole], str]]:
+    def prefixes_of(self, frame: _Frame, argument: ast.expr) -> list[_Prefix]:
         """The pattern a logging call's logger writes before *argument*, why it is ``""`` if it may not be, and its
         holes with what fills them -- one each per mark its paths make it with.
 
@@ -3500,19 +3569,24 @@ class _Walk:
         """
         call = getattr(argument, "parent", None)
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
-            return [("", PREFIX_NOT_A_NAME.format(logger=_text(call) if call is not None else ""), [], "")]
+            return [("", PREFIX_NOT_A_NAME.format(logger=_text(call) if call is not None else ""), [], "", False)]
         receiver = call.func.value
         key = (frame.file, id(call))
         if key in self._prefixes:
             return self._prefixes[key]
         makers, stopped = self._makers().makers_of(frame.file, frame.func, call)
         marks = [self._mark_of(maker) for maker in makers] if makers and not stopped else []
-        said: list[tuple[str, str, list[SkeletonHole], str]]
+        said: list[_Prefix]
         if not marks:
             said = [self._bound_prefix(frame, receiver)]
         elif any(pieces is None for pieces, _why in marks):
             why = next(why for pieces, why in marks if pieces is None)
-            said = [("", why.replace("{logger}", _text(receiver)), [], "")]
+            # A time stamp holds no value of the run; a print through a logger stamped, or unmarked, on every path is
+            # read whole -- not where another path makes a mark this row does not carry.
+            stamp = all(why == PREFIX_STAMP for pieces, why in marks if pieces is None) and not any(
+                pieces for pieces, _why in marks if pieces is not None
+            )
+            said = [("", why.replace("{logger}", _text(receiver)), [], "", stamp)]
         else:
             distinct = {_spelled(pieces): pieces for pieces, _why in cast("list[tuple[list, str]]", marks)}
             said = sorted(
@@ -3522,6 +3596,7 @@ class _Walk:
                         "",
                         _prefix_holes(pieces),
                         _folded_capture(pieces) if pieces else "",
+                        False,
                     )
                     for pieces in distinct.values()
                 ),
@@ -3530,22 +3605,23 @@ class _Walk:
         self._prefixes[key] = said
         return said
 
-    def _bound_prefix(self, frame: _Frame, receiver: ast.expr) -> tuple[str, str, list[SkeletonHole], str]:
+    def _bound_prefix(self, frame: _Frame, receiver: ast.expr) -> _Prefix:
         """The prefix of a logger that is a local this function binds once by a call, or why there is none: read
         where the walk back to its makers stops short (:meth:`prefixes_of`)."""
         if not isinstance(receiver, ast.Name):
-            return "", PREFIX_NOT_A_NAME.format(logger=_text(receiver)), [], ""
+            return "", PREFIX_NOT_A_NAME.format(logger=_text(receiver)), [], "", False
         bound = pathcond.single_definition(frame.func, receiver.id)
         if not isinstance(bound, ast.Call):
-            return "", _unbuilt(frame.func, receiver.id, bound), [], ""
+            return "", _unbuilt(frame.func, receiver.id, bound), [], "", False
         pieces, why = self._logger_prefix(frame, bound)
         if pieces is None:
-            return "", why.replace("{logger}", receiver.id), [], ""
+            return "", why.replace("{logger}", receiver.id), [], "", why == PREFIX_STAMP
         return (
             (_folded_pattern(pieces) + r"\ " if pieces else ""),
             "",
             _prefix_holes(pieces),
             _folded_capture(pieces),
+            False,
         )
 
     def _makers(self):
@@ -3879,19 +3955,26 @@ class _Walk:
                     value, hole, because = "", "", ""
                 refused = "" if pattern else _refusal(message)
                 # A row per mark the logger is made with on its paths: the line carries one of them.
-                for prefix, prefix_hole, prefix_holes, prefix_capture in (
-                    self.prefixes_of(frame, argument) if pattern else [("", PREFIX_REFUSED, [], "")]
+                for prefix, prefix_hole, prefix_holes, prefix_capture, prefix_stamp in (
+                    self.prefixes_of(frame, argument) if pattern else [("", PREFIX_REFUSED, [], "", False)]
                 ):
                     # Deduped on what the row would *say*, refusals included: one
                     # call can resolve to several messages that render the same,
                     # and three identical refusals on one line tell a reader
                     # nothing three times.
                     marked = (prefix, [one.expression for one in prefix_holes])
-                    if any(
-                        (row.pattern, row.text, (row.prefix, [one.expression for one in row.prefix_holes]))
-                        == (pattern, _text(message), marked)
-                        for row in rows
-                    ):
+                    same = next(
+                        (
+                            row
+                            for row in rows
+                            if (row.pattern, row.text, (row.prefix, [one.expression for one in row.prefix_holes]))
+                            == (pattern, _text(message), marked)
+                        ),
+                        None,
+                    )
+                    if same is not None:
+                        # The same text from a binding at another line: the row says that line too.
+                        _also_written(same.holes, _holes_of(message, groups, frame.func, statement))
                         continue
                     rows.append(
                         SkeletonLine(
@@ -3906,6 +3989,7 @@ class _Walk:
                             capture=capture,
                             prefix=prefix,
                             prefix_hole=prefix_hole,
+                            prefix_stamp=prefix_stamp,
                             prefix_holes=prefix_holes,
                             prefix_capture=prefix_capture,
                             arms=sorted(arms),
@@ -6291,6 +6375,7 @@ def function_prints(
                         capture=row.capture,
                         prefix=row.prefix,
                         prefix_hole=row.prefix_hole,
+                        prefix_stamp=row.prefix_stamp,
                         prefix_holes=row.prefix_holes,
                         prefix_capture=row.prefix_capture,
                     )

@@ -38,14 +38,16 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import Callable, Iterator, NamedTuple, Optional, cast
+from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, cast
 
 from bamboo.codemap import callfacts, evaluate, pathcond, values
 from bamboo.codemap.astwalk import walk
 from bamboo.codemap.calls import def_name, def_named
 from bamboo.codemap.models import (
+    KEY_ROWS,
     Accumulation,
     Anchor,
+    AtomRead,
     Branch,
     ConditionAtom,
     ConditionValue,
@@ -53,6 +55,7 @@ from bamboo.codemap.models import (
     CoverageStat,
     DiagnosticTemplate,
     EnumerationWrite,
+    GuardFrom,
     HandedParameter,
     JunctionNode,
     PrintedCount,
@@ -1248,11 +1251,14 @@ def attach_condition_atoms(
     modules: list[SourceModule],
     attributor: SpecAttributor,
     declarations: dict[str, set[str]],
+    guard_froms: Sequence[GuardFrom] = (),
 ) -> int:
     """Each branch's :attr:`Branch.condition_atoms` (:func:`condition_atoms`) and :attr:`Branch.accumulated`
     (:func:`accumulations`), whichever recognizer made it -- an attribute's write, an SQL write, a producer's return, a
-    field's unset default: the function its junction's owner names, and the class enclosing that.  The branches
-    given any atom."""
+    field's unset default: the function its junction's owner names, and the class enclosing that.  A local the
+    *guard_froms* read from one site's fetched row at a test enclosing the branch's statement gives read atoms
+    (:attr:`ConditionAtom.read`).  The branches given any atom."""
+    reads_by_owner = _row_reads(guard_froms)
     trees = {module.rel_path: module.tree for module in modules}
     for tree in trees.values():
         # Path conditions are read up the parent links (:func:`accumulations`); a tree the build has not linked yet is.
@@ -1261,7 +1267,7 @@ def attach_condition_atoms(
     by_owner: dict[str, list[JunctionNode]] = {}
     for junction in junctions:
         by_owner.setdefault(junction.owner, []).append(junction)
-    bound_by_owner: dict[str, Callable[[str], Optional[str]]] = {}
+    bound_by_owner: dict[str, Callable[[str], Optional[_Written]]] = {}
     given = 0
     for junction in junctions:
         rel_path, _, name = junction.owner.partition("::")
@@ -1269,31 +1275,101 @@ def attach_condition_atoms(
         func = def_named(tree, name) if tree is not None else None
         owner_class = enclosing_class(func) if func is not None else None
         bound = None
+        reads = reads_by_owner.get(junction.owner, {})
         if func is not None:
             bound = bound_by_owner.get(junction.owner)
             if bound is None:
                 bound = bound_by_owner[junction.owner] = _bound_subjects(func, by_owner[junction.owner])
         for branch in junction.branches:
+            statement = _statement_at(func, branch.line or 0) if func is not None and reads else None
             branch.condition_atoms = condition_atoms(
-                branch.path_condition, func, attributor, owner_class, declarations, bound
+                branch.path_condition,
+                func,
+                attributor,
+                owner_class,
+                declarations,
+                bound,
+                _read_at(reads, _enclosing_tests(statement)) if statement is not None else None,
             )
             branch.accumulated = accumulations(
-                branch.outcome, func, attributor, owner_class, declarations, bound, branch.line or 0
+                branch.outcome, func, attributor, owner_class, declarations, bound, branch.line or 0, reads
             )
             given += bool(branch.condition_atoms)
     return given
 
 
+#: A bare local's written value (:attr:`ConditionAtom.written`): the junction's subject, and the lines of its branches
+#: filling the bind (:attr:`ConditionAtom.filled_at`).
+_Written = tuple[str, list[int]]
+#: Where a local is read from a fetched row (:attr:`ConditionAtom.read`, :attr:`ConditionAtom.reads`): each read site
+#: with the column its rows source names, sorted.
+_Read = tuple[tuple[str, str], ...]
+
+
+def _row_reads(guard_froms: Sequence[GuardFrom]) -> dict[str, dict[str, list[tuple[int, _Read]]]]:
+    """By owner and name, each test a :class:`GuardFrom` reads the name at with every way ending at the rows of read
+    sites, and no stop: (the test's line, each site with the column its rows source names -- '' for the row itself --,
+    sorted).  More than one site where the fetch after an ``if`` takes the rows of whichever arm's statement ran
+    (:func:`bamboo.codemap.panda.sql.tails`), each by its own column (``jobParamsTable_ARCH``'s and
+    ``jobParamsTable``'s)."""
+    found: dict[str, dict[str, list[tuple[int, _Read]]]] = {}
+    for guard in guard_froms:
+        reads = tuple(sorted({(source.name, source.column) for source in guard.sources}))
+        if (
+            guard.stops
+            or not reads
+            or any(source.kind != KEY_ROWS for source in guard.sources)
+            or len({site for site, _column in reads}) != len(reads)
+        ):
+            continue
+        found.setdefault(guard.owner, {}).setdefault(guard.name, []).append((guard.test_line, reads))
+    return found
+
+
+def _enclosing_tests(statement: Optional[ast.AST]) -> set[int]:
+    """The lines of the tests a run of *statement* passed: each ``if`` or ``while`` around it, and each ``if`` of an
+    early exit above it (:func:`pathcond.exits_above_at`)."""
+    if statement is None:
+        return set()
+    lines = {
+        ancestor.test.lineno
+        for ancestor in pathcond.ancestors(statement)
+        if isinstance(ancestor, (ast.If, ast.While)) and ancestor is not statement
+    }
+    lines.update(line for _, at in pathcond.exits_above_at(statement) for line in at)
+    return lines
+
+
+def _read_at(reads: dict[str, list[tuple[int, _Read]]], tests: set[int]) -> Callable[[str], Optional[_Read]]:
+    """Where a local is read from a fetched row at one of *tests* (:func:`_row_reads`): one set of sites with their
+    columns, or ``None`` where none, or several, are."""
+
+    def read(name: str) -> Optional[_Read]:
+        found = {held for line, held in reads.get(name, ()) if line in tests}
+        return found.pop() if len(found) == 1 else None
+
+    return read
+
+
+def _read_fields(held: _Read) -> dict[str, Any]:
+    """:attr:`ConditionAtom.read` and :attr:`ConditionAtom.read_column` for one site, :attr:`ConditionAtom.reads` for
+    several."""
+    if len(held) == 1:
+        return {"read": held[0][0], "read_column": held[0][1]}
+    return {"reads": [AtomRead(site=site, column=column) for site, column in held]}
+
+
 def _bound_subjects(
     func: ast.FunctionDef | ast.AsyncFunctionDef, junctions: list[JunctionNode]
-) -> Callable[[str], Optional[str]]:
-    """The subject a bare local of *func* holds the value this run writes to: a local defined once from an SQL bind
-    -- propagateResultToJEDI's ``fileStatus = varMap[':status']`` --, where the statements filling that bind
-    (``varMap[':status'] = ...``) are the branches of one of *junctions*, the function's own (JediFileSpec.status's
-    at 3993 to 4017).  None for any other local, and where the bind's branches are several junctions'."""
-    held: dict[str, Optional[str]] = {}
+) -> Callable[[str], Optional[_Written]]:
+    """The subject a bare local of *func* holds the value this run writes to, and the lines of the branches filling
+    it: a local defined once from an SQL bind -- propagateResultToJEDI's ``fileStatus = varMap[':status']`` --, where
+    the statements filling that bind (``varMap[':status'] = ...``) are the branches of one of *junctions*, the
+    function's own (JediFileSpec.status's at 3993 to 4017, not its 4162).  None for any other local, and where the
+    bind's branches are several junctions'."""
+    held: dict[str, Optional[_Written]] = {}
 
-    def subject(name: str) -> Optional[str]:
+    def subject(name: str) -> Optional[_Written]:
         if name not in held:
             held[name] = None
             value = pathcond.single_definition(func, name)
@@ -1317,13 +1393,14 @@ def _bound_subjects(
                         for target in one.targets
                     )
                 }
-                subjects = {
-                    junction.subject
-                    for junction in junctions
-                    if any(branch.line in filled or filled & set(branch.other_lines) for branch in junction.branches)
-                }
-                if len(subjects) == 1:
-                    held[name] = subjects.pop()
+                filling: dict[str, set[int]] = {}
+                for junction in junctions:
+                    for branch in junction.branches:
+                        if branch.line in filled or filled & set(branch.other_lines):
+                            filling.setdefault(junction.subject, set()).add(branch.line or 0)
+                if len(filling) == 1:
+                    subject_filled, lines = filling.popitem()
+                    held[name] = (subject_filled, sorted(lines))
         return held[name]
 
     return subject
@@ -1339,8 +1416,9 @@ def accumulations(
     attributor: Optional[SpecAttributor],
     owner_class: Optional[str],
     declarations: dict[str, set[str]],
-    bound: Optional[Callable[[str], Optional[str]]] = None,
+    bound: Optional[Callable[[str], Optional[_Written]]] = None,
     line: int = 0,
+    reads: Optional[dict[str, list[tuple[int, _Read]]]] = None,
 ) -> list[Accumulation]:
     """:attr:`Branch.accumulated` of a branch of *func* at *line* whose outcome is *outcome*.
 
@@ -1352,8 +1430,10 @@ def accumulations(
     (``tmp_job.nInputDataFiles += 1``), so that each run of the branch is followed by them -- less one a later set
     of the attribute always runs before, the nearer set's (event_picker's ``self.user_task_name += "/"``).  Each
     with its path condition read as a write's branch's is (its tests, then the exits above it), its atoms, and the
-    loops it runs once an element of that do not hold the branch's statement (*per*).  Not read: an entry rebuilt
-    whole (``C[k]['col'] = C[k]['col'] + 1``), an attribute set again from itself (``o.a = o.a + 1``)."""
+    loops it runs once an element of that do not hold the branch's statement (*per*); a local *reads* says is read
+    from a fetched row at a test around the statement gives read atoms (:func:`_row_reads`: 4153's attempt test).
+    Not read: an entry rebuilt whole (``C[k]['col'] = C[k]['col'] + 1``), an attribute set again from itself (``o.a =
+    o.a + 1``)."""
     if func is None:
         return []
     start = _statement_at(func, line)
@@ -1393,7 +1473,15 @@ def accumulations(
                 op="+" if isinstance(node.op, ast.Add) else "-",
                 amount=ast.unparse(node.value),
                 path_condition=entries,
-                condition_atoms=condition_atoms(entries, func, attributor, owner_class, declarations, bound),
+                condition_atoms=condition_atoms(
+                    entries,
+                    func,
+                    attributor,
+                    owner_class,
+                    declarations,
+                    bound,
+                    _read_at(reads, _enclosing_tests(node)) if reads else None,
+                ),
                 per=_loops_apart(node, start, func),
             )
         )
@@ -1459,14 +1547,17 @@ def condition_atoms(
     attributor: Optional[SpecAttributor],
     owner_class: Optional[str],
     declarations: dict[str, set[str]],
-    bound: Optional[Callable[[str], Optional[str]]] = None,
+    bound: Optional[Callable[[str], Optional[_Written]]] = None,
+    read: Optional[Callable[[str], Optional[_Read]]] = None,
 ) -> list[ConditionAtom]:
     """:attr:`Branch.condition_atoms` of a branch of *func* whose path condition is *entries*: each comparison of an
     object's attribute with constants, read again from the entry's text, the object placed in its class by
     *attributor* where the class declares the attribute (*declarations*), and named as *func*'s parameter where it is
-    one; and each comparison of a bare local *bound* places on the column whose written value it holds
-    (:attr:`ConditionAtom.written`).  A comparison of anything else -- a call's value, two attributes, another name
-    -- is none, and so is an entry read where *func*'s names are not its own (:func:`evaluate.read_elsewhere`: a
+    one; each comparison of a bare local *bound* places on the column whose written value it holds, with the
+    branches filling it (:attr:`ConditionAtom.written`, ``filled_at``); and each comparison of a bare local *read*
+    says is read from a fetched row, with constants or with another local read from the same row
+    (:attr:`ConditionAtom.read`).  A comparison of anything else -- a call's value, two attributes, another name --
+    is none, and so is an entry read where *func*'s names are not its own (:func:`evaluate.read_elsewhere`: a
     callee's test, a later write's)."""
     arguments = getattr(func, "args", None)
     parameters = (
@@ -1499,18 +1590,51 @@ def condition_atoms(
                 and (held := _constants(left)) is not None
             ):
                 compared, constants, op = right, held, _SWAPPED[op]
+            elif isinstance(left, ast.Name) and isinstance(right, ast.Name) and read is not None:
+                one, other = read(left.id), read(right.id)
+                # Two locals of one row: the same sites, and the other's column one for all of them.
+                if (
+                    one is not None
+                    and other is not None
+                    and [site for site, _ in one] == [site for site, _ in other]
+                    and len({column for _, column in other}) == 1
+                ):
+                    found.append(
+                        ConditionAtom(
+                            entry=index,
+                            text=ast.unparse(node),
+                            op=op,
+                            object=left.id,
+                            **_read_fields(one),
+                            against=other[0][1],
+                        )
+                    )
+                continue
             if isinstance(compared, ast.Name):
                 written = bound(compared.id) if bound is not None and compared.id not in parameters else None
+                fetched = read(compared.id) if read is not None and compared.id not in parameters else None
                 if written:
                     found.append(
                         ConditionAtom(
                             entry=index,
                             text=ast.unparse(node),
-                            subject=written,
+                            subject=written[0],
                             op=op,
                             values=constants,
                             object=compared.id,
                             written=True,
+                            filled_at=written[1],
+                        )
+                    )
+                elif fetched:
+                    found.append(
+                        ConditionAtom(
+                            entry=index,
+                            text=ast.unparse(node),
+                            op=op,
+                            values=constants,
+                            object=compared.id,
+                            **_read_fields(fetched),
                         )
                     )
                 continue

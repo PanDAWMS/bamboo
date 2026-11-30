@@ -139,7 +139,7 @@ def assigns_in(fragment: str) -> list[tuple[str, ColumnValue]]:
 class SqlWrite(BaseModel):
     """One ``UPDATE ... SET`` or ``INSERT``, as far as it could be read."""
 
-    kind: str = Field(..., description="update | insert")
+    kind: str = Field(..., description="update | insert | delete (:func:`deleted`, never from :func:`writes`)")
     table: str = Field(..., description="Table name, schema stripped.")
     columns: dict[str, ColumnValue] = Field(
         default_factory=dict,
@@ -174,6 +174,16 @@ class SqlWrite(BaseModel):
             "Column -> the one bind an ``IN`` list is spelt as, for the ``WHERE`` terms on columns this statement "
             "does not write that name its rows by a list a helper builds: ``datasetID IN (:dataset__in)`` "
             "(``sql.in_lists``).  Kept out of *keys*, whose readers take an equality: a list names several rows.  "
+            "Read off the tree only."
+        ),
+    )
+    filters: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Column -> the ``WHERE`` terms testing it, for the terms on columns this statement does not write that "
+            "name no row (no key, key list or key hole): ``status IN ('ready','running','scouting')`` beside ``SET "
+            "site=:site``, ``lockedBy IS NULL`` beside ``SET modificationTime=CURRENT_DATE-1``.  A row failing one "
+            "is left as it was, as one failing a precondition is, but it is no race on what the statement writes.  "
             "Read off the tree only."
         ),
     )
@@ -995,7 +1005,7 @@ def _conjunct_spans(tokens: list, lo: int, hi: int) -> list[tuple[int, int]]:
 
 
 def _guards(
-    node: exp.Update, sql: str, tokens: list, written: set[str]
+    node: exp.Update | exp.Delete, sql: str, tokens: list, written: set[str]
 ) -> Optional[
     tuple[
         dict[str, str],
@@ -1003,9 +1013,11 @@ def _guards(
         dict[str, list[tuple[int, int]]],
         list[tuple[int, str, tuple[int, ...]]],
         dict[str, str],
+        dict[str, str],
     ]
 ]:
-    """``(preconditions, keys, spans, key_holes, key_lists)`` of an ``UPDATE``, off its tree and in its own spelling.
+    """``(preconditions, keys, spans, key_holes, key_lists, filters)`` of an ``UPDATE``, off its tree and in its own
+    spelling.
 
     A term counts only where every row has to meet it -- a conjunct of the
     ``WHERE`` -- and only its own columns do: the text reading took a term
@@ -1019,6 +1031,8 @@ def _guards(
     its bind by holes, ``{}=:cr_{}``, is in *key_holes* (:attr:`SqlWrite.key_holes`),
     a loop's passes' or not: what the holes are says whether it names the row.
     A term naming its rows by an ``IN`` list a helper builds, ``datasetID IN (:dataset__in)``, is in *key_lists*.
+    Any other conjunct on columns the statement does not write names no row and is in *filters*, under each column it
+    tests: ``queryTasksToPreassign_JEDI``'s ``status IN ('ready','running','scouting')`` beside ``SET site=:site``.
     """
     where = node.args.get("where")
     preconditions: dict[str, str] = {}
@@ -1026,8 +1040,9 @@ def _guards(
     spans_of: dict[str, list[tuple[int, int]]] = {}
     key_holes: list[tuple[int, str, tuple[int, ...]]] = []
     key_lists: dict[str, str] = {}
+    filtering: dict[str, list[str]] = {}
     if where is None:
-        return preconditions, keys, spans_of, key_holes, key_lists
+        return preconditions, keys, spans_of, key_holes, key_lists, {}
     at = _at_depth(tokens, (_at_depth(tokens, 0, {_T.SET}) or 0) + 1, {_T.WHERE})
     if at is None:
         return None
@@ -1073,18 +1088,30 @@ def _guards(
             and term.expressions[0].name.endswith(IN_LIST_SUFFIX)
         ):
             key_lists.setdefault(term.this.name, f":{term.expressions[0].name}")
+        elif not hits:
+            # A test naming no row is one every row changed meets all the same: a filter of each column it tests.
+            for column in dict.fromkeys(one.name for one in own):
+                filtering.setdefault(column, []).append(spelled)
     preconditions.update((owner, " AND ".join(dict.fromkeys(said))) for owner, said in testing.items())
-    return preconditions, keys, spans_of, key_holes, key_lists
+    filters = {column: " AND ".join(dict.fromkeys(said)) for column, said in filtering.items()}
+    return preconditions, keys, spans_of, key_holes, key_lists, filters
 
 
-def where_terms(sql: str) -> Optional[dict[str, tuple[str, list[tuple[int, int]]]]]:
+def where_terms(sql: str, deletes: bool = False) -> Optional[dict[str, tuple[str, list[tuple[int, int]]]]]:
     """``{column: (its test, where in *sql* its conjuncts are)}`` for each column the ``WHERE`` of the ``UPDATE`` in
     *sql* tests, read as :func:`writes` reads a statement's preconditions -- a conjunct kept whole, every test of one
     column joined, a subquery's columns not the row's -- with every column taken as one the statement may write: a
     ``SET {}`` (a spec's ``bindUpdateChangesExpression()``) writes what its caller changed, which only the caller
-    says.  ``None`` where the statement is no ``UPDATE`` this reads so."""
+    says.  With *deletes*, a ``DELETE``'s too: the row it removes met every term (``activateJob``'s gate,
+    :mod:`bamboo.codemap.panda.rowgates`).  ``None`` where the statement is no ``UPDATE`` (or ``DELETE``) this reads so."""
     read = _statement(sql)
-    if read is None or not isinstance(read[0], exp.Update):
+    if deletes and read is None:
+        tree = parsed(sql).tree
+        while isinstance(tree, exp.Subquery):
+            tree = tree.this
+        if isinstance(tree, exp.Delete):
+            read = tree, _tokens(_source(sql)[0])
+    if read is None or not isinstance(read[0], (exp.Update, exp.Delete) if deletes else exp.Update):
         return None
     node, tokens = read
     where = node.args.get("where")
@@ -1092,7 +1119,7 @@ def where_terms(sql: str) -> Optional[dict[str, tuple[str, list[tuple[int, int]]
     guarded = _guards(node, sql, tokens, tested)
     if guarded is None:
         return None
-    preconditions, _keys, spans, _key_holes, _key_lists = guarded
+    preconditions, _keys, spans, _key_holes, _key_lists, _filters = guarded
     return {column: (term, spans.get(column, [])) for column, term in preconditions.items()}
 
 
@@ -1204,7 +1231,7 @@ def writes(sql: str) -> list[SqlWrite]:
         guarded = _guards(node, sql, tokens, set(columns))
         if guarded is None:
             return _writes_in_text(plain(sql)) if columns else []
-        preconditions, keys, spans, key_holes, key_lists = guarded
+        preconditions, keys, spans, key_holes, key_lists, filters = guarded
         return [
             SqlWrite(
                 kind="update",
@@ -1214,6 +1241,7 @@ def writes(sql: str) -> list[SqlWrite]:
                 keys=keys,
                 key_holes=key_holes,
                 key_lists=key_lists,
+                filters=filters,
                 column_holes=column_holes,
                 precondition_spans={
                     owner: [(_at_plain(sql, a), _at_plain(sql, b, end=True)) for a, b in found]
@@ -1226,6 +1254,27 @@ def writes(sql: str) -> list[SqlWrite]:
         return _writes_in_text(plain(sql))
     columns = {name: value for name, _end, value in pairs}
     return [SqlWrite(kind="insert", table=table, columns=columns)] if columns and table is not None else []
+
+
+def deleted(sql: str) -> list[SqlWrite]:
+    """The ``DELETE`` in *sql* as a :class:`SqlWrite` of kind ``delete``: no columns, every ``WHERE`` term on a column
+    of the row a key (:attr:`SqlWrite.keys`, ``key_lists``, ``key_holes``), read as :func:`writes` reads an
+    ``UPDATE``'s.  The rows it removes are named as a write's: ``killUnusedEventServiceConsumers``' ``DELETE FROM
+    ATLAS_PANDA.{0} WHERE PandaID=:PandaID``.  Kept apart from :func:`writes`, whose readers take a write's columns;
+    empty where *sql* is no ``DELETE`` read so."""
+    tree = parsed(sql).tree
+    while isinstance(tree, exp.Subquery):
+        tree = tree.this
+    if not isinstance(tree, exp.Delete):
+        return []
+    table = _named_table(tree.this, set())
+    if table is None:
+        return []
+    guarded = _guards(tree, sql, _tokens(_source(sql)[0]), set())
+    if guarded is None:
+        return []
+    _preconditions, keys, _spans, key_holes, key_lists, _filters = guarded
+    return [SqlWrite(kind="delete", table=table, keys=keys, key_holes=key_holes, key_lists=key_lists)]
 
 
 def unread_columns(sql: str) -> list[tuple[str, str]]:
@@ -2515,6 +2564,18 @@ def _counted(scope) -> tuple[tuple[str, str], ...]:
 def is_hole(name: str) -> bool:
     """Whether *name* holds a hole the code fills (``__h1``): no table or column the text names."""
     return bool(_NAMED_HOLE.search(name))
+
+
+#: A table reference that is nothing but holes -- ``{}`` or ``{0}``: what is left of a statement's table when the name
+#: the source supplies at run time could not be resolved (a write statement keeps the text's own braces).
+UNREAD_TABLE = re.compile(r"(?:\{\d*\})+")
+
+
+def table_unread(name: str) -> bool:
+    """Whether the table *name* (its last dotted part) is one the code supplies at run time and the reading did not
+    resolve: holes only as a statement keeps them (``{}``), or a hole a parsed text names (``__h1``)."""
+    last = name.rpartition(".")[2]
+    return bool(UNREAD_TABLE.fullmatch(last)) or is_hole(last)
 
 
 @functools.lru_cache(maxsize=None)

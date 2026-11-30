@@ -39,12 +39,21 @@ anchor records where the evidence was found; the signature says what it *is*.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    computed_field,
+    model_serializer,
+    model_validator,
+)
 
 from bamboo.models.graph_element import BaseNode, NodeType
 
@@ -391,12 +400,37 @@ class ConditionalGuard(BaseModel):
     )
 
 
+class PreconditionBind(BaseModel):
+    """A bind a row precondition keeps, and the parameter of the writing function filling it.
+
+    ``throttleTask_JEDI``'s write at 2969 needs ``status=:currentStatus``: no value settles there, since one caller
+    hands its parameter a constant and another a row's value.  The term says a column is tested; this says the test
+    takes what the function was handed as ``current_status``, so a reader takes that parameter's ways
+    (:class:`ParameterFrom`) on the route of the call it holds -- ``'running'`` from JediTaskBuffer 751.
+    """
+
+    term: str = Field(..., description="The precondition as the branch keeps it, the bind in it.")
+    bind: str = Field(..., description="The bind key, ``:currentStatus``.")
+    owner: str = Field(..., description="The writing function, ``file::Class.function``.")
+    parameter: str = Field(
+        ...,
+        description=(
+            "The parameter of *owner* every value the statement's run binds the key with is, the parameter never "
+            "bound again on the way to the statement."
+        ),
+    )
+
+
 #: :attr:`MustName.row` for a hole holding a column of the row the arm writes.
 MUST_ROW_WRITTEN = "written"
-#: :attr:`MustName.part`: a hole of the message, of the logger's mark, or an entry of a printed bind map.
+#: :attr:`MustName.part`: a hole of the message, of the logger's mark, an entry of a printed bind map, or a list
+#: the message prints whose elements fill an ``IN`` list.
 MUST_PART_MESSAGE = "message"
 MUST_PART_MARK = "mark"
 MUST_PART_BIND = "bind"
+MUST_PART_ELEMENT = "element"
+#: :attr:`MustName.value`: the hole holds the value the arm writes to its column, not the column as it was.
+MUST_VALUE_WRITTEN = "written"
 
 
 class MustName(BaseModel):
@@ -424,10 +458,17 @@ class MustName(BaseModel):
         default="",
         description=(
             f"{MUST_ROW_WRITTEN!r}: the row the arm writes.  Empty when the "
-            "hole is not known to hold it, with ``why``."
+            "hole is not known to hold it, with ``why``; empty for a name of the value written (*value*), which "
+            "names no row."
         ),
     )
-    why: str = Field(default="", description="Why the hole is not known to hold the written row's column.")
+    why: str = Field(
+        default="",
+        description=(
+            "Why the hole is not known to hold the written row's column -- or, for a name of the value written "
+            "(*value*), that value; empty where it is known to."
+        ),
+    )
     part: str = Field(
         default=MUST_PART_MESSAGE,
         description=(
@@ -435,13 +476,26 @@ class MustName(BaseModel):
             f":attr:`PrintRow.capture`); {MUST_PART_MARK!r}, a hole of the logger's mark, taken where the logger is "
             f"made (:attr:`PrintRow.prefix_capture`) -- ``create_tagged_logger(comment, f\"PandaID={{tmp_id}}\")``; "
             f"{MUST_PART_BIND!r}, the entry *bind* of a printed map: the bind map the statement runs with, or "
-            "another map the print's record reads (:attr:`SkeletonHole.entries`)."
+            f"another map the print's record reads (:attr:`SkeletonHole.entries`); {MUST_PART_ELEMENT!r}, a hole of "
+            "the message printing a list whose elements fill the statement's ``IN`` list -- the written row's column "
+            "is one of them, among others it may not write: ``Start reassigning {jedi_task_ids}`` before "
+            "``UPDATE ... WHERE jeditaskid IN (...)``."
         ),
     )
     bind: str = Field(
         default="",
         description=(
             f"The printed map's key, ``:jediTaskID`` of a bind map, where *part* is {MUST_PART_BIND!r}."
+        ),
+    )
+    value: str = Field(
+        default="",
+        description=(
+            f"{MUST_VALUE_WRITTEN!r}: the hole holds the value the arm writes to *column*, the branch's run-time "
+            "outcome, as the arm's statement reads it -- reassignShare prints ``to gshare={gshare}`` at 441 before "
+            "``var_map = {\":gshare\": gshare}`` sets ``jedi_tasks.gshare``: the line says which share the run "
+            "wrote.  Empty: the column as the print read it, for the column the arm writes the value before the "
+            "write."
         ),
     )
 
@@ -575,7 +629,9 @@ class AfterPrint(BaseModel):
 
 
 #: :attr:`HistoryPair.row` where the history row is the arm's row: the writer
-#: is handed an attribute of the object the arm writes, bound alike at both.
+#: is handed an attribute of the object the arm writes, bound alike at both; for
+#: an SQL arm, the very name its statement keys the row by, bound again on no way
+#: between the statement and the call.
 HISTORY_ROW_SAME = "same"
 #: :attr:`HistoryPair.row` where the history row can be the arm's row: the
 #: arm's object, or its key, followed into the call reaches the writer's key.
@@ -620,6 +676,20 @@ class HistoryRekey(BaseModel):
     )
 
 
+class HistoryRowTie(BaseModel):
+    """A row tie a pair's row reading used (:attr:`HistoryPair.row_ties`): an object packed from the rows of a select
+    whose ``WHERE`` sets its key's column equal to a bind holding the arm's key, so the object's key holds the arm's
+    key (:meth:`bamboo.codemap.panda.objects._Values.row_keys`).  resetDefinedJob's ``job.pack(res)`` at 428 (pin s),
+    ``res`` fetched from 421's ``SELECT ... WHERE PandaID=:PandaID`` with ``:PandaID`` set to ``pandaID``."""
+
+    pack: str = Field(description="``file:line`` of the pack (``job.pack(res)``).")
+    field: str = Field(description="The object's key the pack sets, as the function spells it: ``job.PandaID``.")
+    name: str = Field(description="The name the select's bind holds, the arm's key: ``pandaID``.")
+    selects: list[str] = Field(
+        default_factory=list, description="``file:line`` of each select run whose rows the pack reads."
+    )
+
+
 class HistoryPair(BaseModel):
     """A call that writes a history row in the same pass of a function as an arm.
 
@@ -636,7 +706,9 @@ class HistoryPair(BaseModel):
     on the way to the arm.  The call at ``call`` is in one pass with the
     point: one runs after the other with no run started between them and no
     turn of a loop holding both, read by
-    :func:`~bamboo.codemap.reaching.reaching`.  The walk up stops on
+    :func:`~bamboo.codemap.reaching.reaching`; a call after the point under an ``if`` those
+    literals decide against it (as for *taken*) is in none, and pairs with nothing: updateJobs'
+    ``job.jobStatus = "finished"`` never reaches ``updateJob`` at 667.  The walk up stops on
     each way at the first level with a pair, and does not take a way the
     values its calls hand rule out (``setErrDiag(diag)`` leaves ``append``
     False, so its append arm pairs only with callers handing it True); the
@@ -646,6 +718,8 @@ class HistoryPair(BaseModel):
     ``updateTask_JEDI`` records a task's status only when it changed -- pairs
     as if made on every path, and a function running one of several actions
     per pass pairs each action's arms with the others' history calls.
+    ``taken`` and ``writes_taken`` say where the pair is taken: the call runs
+    on every way of the pass, and writes on every way through it.
     ``writes`` names every history write the call can lead to, not the one it
     made.  Whether the row is the arm's own (``row``) is read in place where
     both are in one function and the arm writes an attribute; otherwise the
@@ -686,7 +760,12 @@ class HistoryPair(BaseModel):
     row: str = Field(
         default="",
         description=(
-            f"{HISTORY_ROW_SAME!r} read in place; {HISTORY_ROW_CAN!r} where the "
+            f"{HISTORY_ROW_SAME!r} read in place -- an SQL arm's where the call is handed "
+            "the name its statement keys the row by, ``record_task_status_change(jediTaskID)`` "
+            f"after ``varMap[\":jediTaskID\"] = jediTaskID`` -- or where the {HISTORY_ROW_CAN!r} "
+            "way below is one the object must take (``same_why`` empty): "
+            "``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` and hands ``taskSpec`` to "
+            f"``updateTask_JEDI``, which records ``taskSpec.jediTaskID``; {HISTORY_ROW_CAN!r} where the "
             "arm's object followed into the call reaches the writer's key by a "
             "way that runs in one pass (``object``, ``row_via``) -- each "
             "interval of it, between two events of the walk, held by a run "
@@ -700,6 +779,23 @@ class HistoryPair(BaseModel):
         ),
     )
     row_why: str = Field(default="", description="Why ``row`` is empty.")
+    same_why: str = Field(
+        default="",
+        description=(
+            f"With {HISTORY_ROW_CAN!r}, why the way is not one the object must take, so the row is not "
+            f"{HISTORY_ROW_SAME!r}: the first of these that fails -- a write of ``writes`` is reached (one it does not "
+            "reach is another object's record: archiveJob's of its downstream jobs at 1392 beside the job's own at "
+            "1850; the row is read on the reached ones, *carries*' keys); each "
+            "call up from the arm hands the object whole, as the receiver or a parameter the function below binds "
+            "again on no way before its statement on the way, or the one element of a list or tuple display the "
+            "callee's loop over the parameter binds (``updateJobs([job], False)``), the parameter changed in place "
+            "nowhere in it; the caller binds the path the way starts by again on "
+            "no way between the point and the call; each step down hands the parameter itself, bound again on no way "
+            "before the next step, an alias only where it has one binding; the writer is keyed by the parameter's "
+            "key attribute or the key itself.  ``alias tmpTaskSpec bound otherwise`` (TaskRefiner: ``tmpTaskSpec = "
+            "JediTaskSpec()`` on one side of an ``if``), ``another write <owner:line>`` where it reaches none."
+        ),
+    )
     object: str = Field(
         default="",
         description=(
@@ -723,6 +819,15 @@ class HistoryPair(BaseModel):
             "(kept on the callee's ``self``, or returned), and last "
             "``owner:line key`` -- the history write and the path it is "
             "handed as its key."
+        ),
+    )
+    row_ties: list[HistoryRowTie] = Field(
+        default_factory=list,
+        description=(
+            f"With {HISTORY_ROW_SAME!r} read through an object packed from a select's rows (an alias the object "
+            "has more bindings than: ``job = None`` before ``job = JobSpec()``): each such tie the reading used, "
+            "neither the object nor the name its key holds bound again on any way from the pack to the call.  "
+            "Empty for any other pair."
         ),
     )
     rekeyed: list[HistoryRekey] = Field(
@@ -781,6 +886,160 @@ class HistoryPair(BaseModel):
         ),
     )
     run_hole: str = Field(default="", description="Why ``runs`` is empty.")
+    taken: bool = Field(
+        default=False,
+        description=(
+            "The call runs on every way of the pass from the point -- after it, before the turn of a loop holding "
+            "both ends (:func:`~bamboo.codemap.panda.flow.passes_after`) or else before the function ends; or "
+            "before it on every way from the function's entry (:func:`~bamboo.codemap.panda.flow.passes_before`), "
+            "as *order* says -- with no test, ``return`` or ``raise`` that can skip it; a statement raises only "
+            "where a ``raise`` says so, and an ``if`` holding the call whose test the literals every way from the "
+            "point binds decide toward it skips nothing (killJob's ``updatedFlag = True`` before ``if "
+            "updatedFlag:``; an attribute chain the way assigns a literal, with no call handed its root between, "
+            "as well: updateJobs' ``job.jobStatus = \"finished\"`` before ``if job.jobStatus in [...]:``).  Above level 0, "
+            "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
+            "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
+        ),
+    )
+    taken_if_landed: bool = Field(
+        default=False,
+        description=(
+            "*taken* where the arm's own statement changed its row: every way from each statement of its function the "
+            "arm hands its value to runs the call, an ``if`` testing the statement's row count "
+            "(:mod:`~bamboo.codemap.panda.rowcounts`) skipping nothing on the side saying it changed a row.  "
+            "``kickExhaustedTasks_JEDI``'s arms and their ``record_task_status_change`` at 1989, under ``if nRow > "
+            "0:`` after 1983's ``UPDATE``: not taken, taken where the ``UPDATE`` landed -- the status binds in the "
+            "loop and the ``SET`` text at 1963 before it alike, though a way from 1963 may run no turn.  The count is "
+            "read on the ways from the statement, one turn (:func:`~bamboo.codemap.panda.rowcounts.tests_from`): "
+            "setCloudToTasks_JEDI's ``nRow`` is another ``UPDATE``'s on the other arm, getTasksToExecCommand_JEDI's "
+            "``nRow = 0`` where nothing ran.  An ``if`` "
+            "whose test what the ways from that side bind decide toward the call holds it there too: activateJob's "
+            "``if updatedFlag:``, the flag set on the side saying the row changed; resetDefinedJob's ``if job is not "
+            "None:``, ``job = JobSpec()`` on that side -- a ``raise`` there that a handler of the function rolls "
+            "back ends no way the write stands on.  Above level 0, read from the caller's statements running a text "
+            "with a bind filled by the attribute the arm wrote, off the object handed down: "
+            "setScoutJobDataToTasks_JEDI's ``UPDATE`` at 3605 with ``varMap[\":newStatus\"] = taskSpec.status`` "
+            "after setScoutJobData_JEDI's arms, its record under ``if nRow > 0:``.  The same as *taken* where there "
+            "is none, and for an arm handing its value to no statement of its own function."
+        ),
+    )
+    taken_if_changed: bool = Field(
+        default=False,
+        description=(
+            "*taken_if_landed* where the arm's statement also changed the value: an ``if`` holding the call is passed "
+            "too where its test holds on every way the value changed -- a comparison of the arm's value with a "
+            "value of a row the function fetched (``oldJobStatus != jobStatus``; which column the row's value is of "
+            "is not read, as :attr:`writes_taken_if_changed` reads its callee), or that row value ``is not None`` "
+            "(the row held a value), the rest of the test decided as *taken_if_landed* decides it: updateJobStatus' "
+            "``if updatedFlag and oldJobStatus is not None and oldJobStatus != jobStatus:``.  The arm's value is the "
+            "name it binds, the name an ``x[...] = name`` arm hands, a name bound after it to an ``a if t else b`` "
+            "whose test the arm's literals decide toward such a value (getTasksToExecCommand_JEDI's "
+            "``actualNewStatus``), or an attribute chain ending in the attribute the history is of, none bound again "
+            "on the way; for an arm binding no name and assigning no chain -- a flushed statement, a kept write's "
+            "recorder (:attr:`KeptWrite.recorders`) --, its object's attribute the history is of, the object not bound "
+            "again nor the chain written on the way (updateJob's ``job.jobStatus`` after its UPDATE at 539, pin s).  "
+            "A name the test reads where its truth is read -- the test itself, an operand of ``and`` / ``or`` / "
+            "``not`` -- is read as its value where it has one plain assignment every way to the test passes, nothing "
+            "its value reads bound or written between: updateJob's ``if status_changed:`` (712) as ``updatedFlag and "
+            "job.jobStatus != last_jobstatus`` (711).  The same as *taken_if_landed* above level 0."
+        ),
+    )
+    taken_if_changed_with: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where *taken_if_changed* is False at level 0: the lines of the arm's other history calls (the same "
+            "caller, the same subject, after it) with which this call covers every statement the arm's value lands "
+            "in (*lands*) -- from each, this call or one of those runs on every way the value changed, read as "
+            "*taken_if_changed* reads a call -- each covering a landed statement this call does not.  "
+            "retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != taskOldStatus and ...:``) or "
+            "5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == 'exhausted' or newTaskStatus != "
+            "taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty otherwise."
+        ),
+    )
+    taken_tests: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests *taken_if_landed* and *taken_if_changed* take as going the way to the call -- a row-count "
+            "test's side saying the statement changed a row, a test the ways from that side decide, a value-change "
+            "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``; with "
+            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair).  Empty where "
+            "both are False or *taken* is, and *taken_if_changed_with* empty."
+        ),
+    )
+    lands: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of *caller*'s statements where the arm's value lands in its row, the ones *taken_if_landed* "
+            "reads from: at level 0 the statements of the arm's function writing its row with its value after it (an SQL "
+            "arm's execute where the arm is its text or a bind, an object arm's saves) -- none where the arm's own "
+            "statement runs the write (insertNewJob's execute at 3200) or none writes the object (an attribute set "
+            "in memory); above it the runs after *point* whose bind the "
+            "attribute fills, off the object handed down (``varMap[':newStatus'] = taskSpec.status``), or a name an "
+            "``if`` testing the attribute against the arm's literal binds to it (prepareTasksToBeFinished_JEDI 4075 "
+            "after ``if taskSpec.status == 'exhausted': newTaskStatus = 'exhausted'``) -- the statements persisting an "
+            "arm set in memory (setScoutJobData_JEDI 1426).  The columns they write beside are their KeyFroms'."
+        ),
+    )
+    writes_taken: bool = Field(
+        default=False,
+        description=(
+            "The call writes a history row on every way through it: each class its callee runs as passes, on "
+            "every way from its entry to its end, its own ``INSERT`` into a history table or a call that always "
+            "writes one.  ``record_task_status_change`` does; ``updateTask_JEDI``, which records only where the "
+            "status changed, does not.  The constants the call hands and the callee's literal defaults decide "
+            "the callee's tests of its parameters (:func:`~bamboo.codemap.pathcond.decided`): "
+            "``record_job_status_change``'s ``if no_late_bulk_exec:`` runs its ``INSERT`` where the call hands "
+            "nothing for it.  A parameter the call hands any other value is not read: its test can skip the "
+            "write.  A test of configuration alone is a premise (*writes_given*).  Where the object reaches some of "
+            "the call's writes and not all, only those count (the record of the job at archiveJob 1850, not of its "
+            "downstream jobs at 1392)."
+        ),
+    )
+    writes_given: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests of configuration alone (``panda_config`` / ``jedi_config``) *writes_taken* takes as going "
+            "the way that writes, each as ``<file>:<line> <test> is <True|False>``: "
+            "``record_job_status_change`` returns at once unless ``panda_config.record_statuschange`` is True.  "
+            "Empty where *writes_taken* is False or rests on no such test."
+        ),
+    )
+    writes_taken_if_changed: bool = Field(
+        default=False,
+        description=(
+            "Where *writes_taken* is False: the call writes a history row on every way through it where the callee's "
+            "own statement changed the value -- the tests that skip it are only ones comparing the value it writes with "
+            "the one it read from the row before (``updateTask_JEDI``'s ``statusInDB != taskSpec.status`` at 1466, "
+            "through ``statusUpdated``), or its statement's row count (``nRows > 0``), or a flag set only under them "
+            "(``updateJob``'s ``status_changed = updatedFlag and job.jobStatus != last_jobstatus``).  A pass that "
+            "changes the value writes the row.  A statement changing only an object the callee makes itself "
+            "(archiveJob's downstream ``dJob = JobSpec()``) changes no handed object's value, and a way ending in a "
+            "raise the callee's handler rolls back, no commit between, changed nothing (archiveJob's 1690 after 1648).  "
+            "The writes that count as for *writes_taken*."
+        ),
+    )
+    writes_if_changed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests *writes_taken_if_changed* takes as going the way that writes, as *writes_given* spells them: "
+            "``<file>:<line> <test> is <True|False>``.  Empty where it is False."
+        ),
+    )
+    begins: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The transaction the call runs in, as :attr:`LockedRun.begins` says a statement's "
+            "(:func:`~bamboo.codemap.panda.transactions.around`): the ``begin()`` calls of the caller it can run "
+            "after with no commit, rollback or other begin between.  Beside the caller's "
+            ":attr:`FunctionTransactions.runs`, the same begins and *ends* as the arm's save say the arm's row and "
+            "the history row commit together -- killJob's arms, its save and ``record_job_status_change`` at 1139 "
+            "between ``begin()`` 898 and the commit at 1141.  Commits inside the callee are not read."
+        ),
+    )
+    ends: list[int] = Field(
+        default_factory=list,
+        description="The commits and rollbacks of the caller the call can run before with none between (*begins*).",
+    )
 
 
 #: Why no row is written from an arm's object (:attr:`OffRow.why`): no function it is held in writes a table of its
@@ -1105,6 +1364,18 @@ class HandedParameter(BaseModel):
     )
 
 
+class AtomRead(BaseModel):
+    """One read site whose rows a :class:`ConditionAtom`'s local is read from, where there are several
+    (:attr:`ConditionAtom.reads`)."""
+
+    site: str = Field(description="The read site, as :attr:`ConditionAtom.read` names one.")
+    column: str = Field(
+        default="",
+        description="The column of its rows the local holds, as :attr:`ConditionAtom.read_column` names it; empty "
+        "for the row itself.",
+    )
+
+
 class ConditionAtom(BaseModel):
     """One comparison of an object's attribute with constants in a branch's path condition, the object placed in its
     class: propagateResultToJEDI's ``jobSpec.jobStatus == 'finished'`` is ``JobSpec.jobStatus`` ``==``
@@ -1140,6 +1411,50 @@ class ConditionAtom(BaseModel):
             "branches fill that bind: the value this run writes there, not the row's current one."
         ),
     )
+    filled_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "For a ``written`` atom, the lines of the branches of ``subject``'s junction whose statements fill the "
+            "bind -- propagateResultToJEDI's ``varMap[':status'] = ...`` at 3993 to 4017, not the junction's other "
+            "statements: each branch's outcome is a value this run may write there, under that branch's path "
+            "condition and atoms, the later stores of the bind it does not survive said there."
+        ),
+    )
+    read: str = Field(
+        default="",
+        description=(
+            "Where the local compared is read from the database in this run, not written by it: the read site whose "
+            "fetched row every way of the local at an enclosing test ends at (its :class:`GuardFrom`'s sources) -- "
+            "propagateResultToJEDI's ``maxAttempt`` from the row fetched after the select at 4135.  A reader holds "
+            "the comparison as a premise on the row read, not as the run's write.  Empty where the fetch takes the "
+            "rows of more than one read site (*reads*)."
+        ),
+    )
+    reads: list["AtomRead"] = Field(
+        default_factory=list,
+        description=(
+            "Where the local is read from the rows of more than one read site: each site with the column of its rows "
+            "the local holds, sorted -- the fetch after an ``if`` whose arms run two statements takes the rows of "
+            "whichever ran (``_read_task_with_unprocessed_inputs``'s ``tmp_res`` at 2120, of 2115's or 2119's "
+            "select; ``getOriginalConsumers``' ``clobJobP`` of ``jobParamsTable_ARCH``'s or ``jobParamsTable``'s).  "
+            "*read* and *read_column* are then empty.  Empty where one site is (*read*) or none."
+        ),
+    )
+    read_column: str = Field(
+        default="",
+        description=(
+            "For a ``read`` atom, the column of the read site's rows the local holds, as the rows source names it "
+            "(``jedi_dataset_contents.maxattempt``); empty where the local holds the fetched row itself "
+            "(``resAttNr is not None``)."
+        ),
+    )
+    against: str = Field(
+        default="",
+        description=(
+            "For a ``read`` atom comparing two locals read from one site's row (``maxAttempt > newAttemptNr``), the "
+            "other's column, as ``read_column`` names it; ``values`` is then empty."
+        ),
+    )
 
 
 class Accumulation(BaseModel):
@@ -1164,6 +1479,43 @@ class Accumulation(BaseModel):
             "The loops around the statement that are not around the branch's own, outermost first, as ``target in "
             "iterable``: ``tmp_file in tmp_job.Files``.  It runs once for each of their elements *path_condition* "
             "admits, for each run of the branch."
+        ),
+    )
+
+
+class ReadBack(BaseModel):
+    """What shows an SQL arm writes back the value its row's column held when the pass read it -- see
+    :attr:`Branch.read_back` (:mod:`bamboo.codemap.panda.readback`).
+
+    ``_check_task_with_unprocessed_inputs`` binds ``original_task_spec.status`` at 2306 for its ``UPDATE JEDI_Tasks
+    SET ...,status=:status,... WHERE jediTaskID=:jediTaskID``; the task is the one ``_read_task_with_unprocessed_inputs``
+    packed from its select of that row at 2115 or 2119, handed on by ``getTasksToBeProcessed_JEDI`` (3340, 3360).
+    """
+
+    reads: list[str] = Field(
+        description="Each read statement whose rows every way of the arm's value ends at, as ``file::function@line``, sorted."
+    )
+    column: str = Field(description="The column those ways end at, which the arm writes: ``jedi_tasks.status``.")
+    keys: list[str] = Field(
+        description=(
+            "How each read's row is the arm's: what fills both keys, and where -- ``jediTaskID at <file>:3340 and "
+            "<file>:3360``, the caller's name handed to both functions at those calls (or one function's expression at "
+            "the read and the arm), bound again on no way between.  Sorted."
+        )
+    )
+    locked: bool = Field(
+        description=(
+            "Whether every text of each read that may run on the arm's pass locks the row (``FOR UPDATE``): a text "
+            "lacking it runs only where a ``bool`` parameter tied as the key is rules the arm out (``is_dry_run``)."
+        )
+    )
+    between: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What may run on the pass between the read and the arm and change the row or end the lock, as ``file:line "
+            "what`` (``commit``, ``rollback``, ``write`` of the column, ``call`` reaching the database), sorted: in "
+            "the read's function after it, in the caller between the two calls, in the arm's function before it.  "
+            "Empty: nothing does."
         ),
     )
 
@@ -1245,6 +1597,28 @@ class Branch(BaseModel):
             "guard there as unconditional stays right; read where the "
             "statement was read by running the function, whose pieces say "
             "where each part of the text was written."
+        ),
+    )
+    row_precondition_binds: list[PreconditionBind] = Field(
+        default_factory=list,
+        description=(
+            "For each bind a term of ``row_precondition`` keeps, the parameter of the writing function filling it, "
+            "where the statement binds the key with that parameter alone: what the term's value is on a route is "
+            "that parameter's ways (:class:`ParameterFrom`), read from the call the reader holds.  A bind filled "
+            "otherwise -- a local, an expression, a row -- has none here."
+        ),
+    )
+    row_filter: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What else the row had to hold for this write to change it: the statement's tests of columns it does "
+            "not write that name no row (:attr:`bamboo.codemap.panda.sqltext.SqlWrite.filters`), settled as "
+            "``row_precondition`` is -- ``queryTasksToPreassign_JEDI``'s ``status IN ('ready','running','scouting')`` "
+            "beside ``SET site=:site``; ``updateInputFilesStaged_JEDI``'s ``lockedBy IS NULL`` beside ``SET "
+            "modificationTime=CURRENT_DATE-1``.  A row failing one is left as it was, silently, as one failing a "
+            "precondition is; apart from ``row_precondition``, whose readers take a guard on a column the write "
+            "moves.  A term whose bind nothing settles keeps its bind.  Kept where every statement writing the "
+            "value gives it."
         ),
     )
     tags: list[str] = Field(
@@ -1382,8 +1756,9 @@ class Branch(BaseModel):
             ":attr:`CallReading.chain` spells one (the call into the owner first): the arm never runs on them "
             "(:func:`bamboo.codemap.panda.recognizers.sqlwrite.routes_ruling_out`, as :attr:`CallReading.not_run` "
             "says it of a read site).  ``getTaskWithID_JEDI``'s ``lockedBy`` arm under ``if lockTask:`` is not run "
-            "on the routes handing ``lockTask`` the default ``False``.  A route not listed may run it: one whose "
-            "constants decide nothing, one the routes do not reach.  Sorted."
+            "on the routes handing ``lockTask`` the default ``False``.  A route ruled out at one of its calls "
+            "(:attr:`CallReading.ruled_out_at`), which never enters the owner, is here too.  A route not listed may "
+            "run it: one whose constants decide nothing, one the routes do not reach.  Sorted."
         ),
     )
     count_prints: list[CountPrint] = Field(
@@ -1564,6 +1939,15 @@ class Branch(BaseModel):
             "read."
         ),
     )
+    read_back: Optional[ReadBack] = Field(
+        default=None,
+        description=(
+            "Where the arm is an SQL bind whose value is the column it writes, of the row the same pass read and the "
+            "write names (:class:`ReadBack`).  Locked, with nothing between, the arm leaves the column as the row held "
+            "it, and a reader of a value the row holds skips it (:func:`writes_its_value`); else it may write a value "
+            "another session wrote between, back over it.  ``None`` where not shown."
+        ),
+    )
     after_made: Optional[AfterMade] = Field(
         default=None,
         description=(
@@ -1588,8 +1972,10 @@ class Branch(BaseModel):
 def writes_its_value(branch: Branch) -> bool:
     """Whether the arm may leave its value in its column where the row held another: neither is its object written to
     no row (:attr:`Branch.off_row`), nor does every write it reaches take the row only where the column holds its
-    value already (:attr:`Branch.unchanged`).  What a reader of a value the row holds reads an arm by."""
-    return branch.off_row is None and branch.unchanged is None
+    value already (:attr:`Branch.unchanged`), nor does it write back what its row held, locked from the read with
+    nothing between (:attr:`Branch.read_back`).  What a reader of a value the row holds reads an arm by."""
+    back = branch.read_back
+    return branch.off_row is None and branch.unchanged is None and not (back is not None and back.locked and not back.between)
 
 
 #: A hole in a frame -- see :attr:`Branch.value_frames`.
@@ -2448,7 +2834,7 @@ class TermPlace(BaseModel):
 class AddedTerm(BaseModel):
     """A term a statement's fields hold on some builds of it only."""
 
-    field: str = Field(..., description="``selects``, ``excludes``, ``conditions`` or ``order_by``.")
+    field: str = Field(..., description="``selects``, ``excludes``, ``conditions``, ``order_by`` or ``keys``.")
     term: str = Field(..., description="As that field spells it.")
     places: list[TermPlace] = Field(default_factory=list)
     unplaced: str = Field(
@@ -2528,6 +2914,15 @@ class ConditionValue(BaseModel):
     needs: list[str] = Field(
         default_factory=list,
         description="``<function>.<parameter>`` for each value the offset waits for: ``lockJobOutputReport.time_limit``.",
+    )
+    need_owners: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "For each of *needs*, the owner (``file::function``) of the :class:`ParameterFrom` its parameter is read "
+            "in: the function the value was read in, or one enclosing it -- a call reading's, the outermost function "
+            "of its route (:class:`CallReading`).  The bare name is not enough: TaskBuffer's ``lockJobOutputReport`` "
+            "wraps the proxy's.  A need whose function is not found has no entry."
+        ),
     )
     said: str = Field(
         default="",
@@ -2652,6 +3047,30 @@ class ConditionReading(BaseModel):
     tree: ConditionNode
 
 
+class TimedBy(BaseModel):
+    """A print a reader takes a statement's run time from (:mod:`bamboo.codemap.panda.timing`).
+
+    ``reactivatePendingTasks_JEDI`` prints ``start`` at 4663 and selects at 4695: every way to the ``execute`` passes
+    the print, and between them the statement's text and map are built, the clock is read, the transaction begins.
+    The line's time is the select's start, give or take what *between* names (a driver's ``begin`` may wait on the
+    database); the select's own run prints nothing.
+    """
+
+    line: int = Field(..., description="The print statement's line: :attr:`PrintStatement.line` of the function's prints.")
+    where: str = Field(
+        ...,
+        description="``before`` the ``execute`` (every way to it passes the print) or ``after`` the fetch (every way on from it).",
+    )
+    between: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The calls on a way between them a reader may weigh, as spelled: ``self.conn.begin`` (the driver starts a "
+            "transaction; no statement runs), ``naive_utcnow``, ``datetime.timedelta``, another print.  Builtins and "
+            "text or container methods are not named."
+        ),
+    )
+
+
 class PrintedBy(BaseModel):
     """A logging call that prints this statement's text and the bind map it runs with.
 
@@ -2749,6 +3168,87 @@ class JoinPair(BaseModel):
     b_attr: str = ""
 
 
+class RouteRun(BaseModel):
+    """A run whose mark key holds a route key's value at the route's call (:attr:`RouteKey.runs`)."""
+
+    owner: str = Field(description="The function holding the run, as :attr:`FunctionPrintsNode.owner`.")
+    run: int = Field(description="The run's :attr:`RunStart.line`.")
+    key: int = Field(description="The key's place in :attr:`RunStart.key`.")
+
+
+class RouteKey(BaseModel):
+    """What one route of calls hands for a term picking the statement's rows by one of its function's parameters
+    (:attr:`CallReading.keys`): the value at the route's last call, where the values are written down."""
+
+    column: str = Field(description="The column the term picks the rows by, as the class's attribute: ``DatasetSpec.name``.")
+    expression: str = Field(
+        default="",
+        description=(
+            "What the route's last call hands for it, as written: ``destination_data_block`` for ``Closer.run``'s "
+            "``queryDatasetWithMap({\"name\": destination_data_block})`` at closer.py:185.  Empty where *unread*."
+        ),
+    )
+    element: bool = Field(
+        default=False,
+        description="The term is filled by one element of *expression*, not by it (:attr:`RowKeyTie.element`).",
+    )
+    unread: str = Field(default="", description="Why *expression* is not said: one of :data:`ROUTE_KEY_UNREAD`.")
+    at: str = Field(
+        default="",
+        description=(
+            "``file:line`` of the call holding the value the term is filled from, whose ways *sources* are: the "
+            "route's last call where *expression* is said; where a call of the route hands no parameter of its "
+            "caller alone (:data:`ROUTE_KEY_NO_HOP`), that call -- the value is written there, not at the route's "
+            "end.  Empty where neither is read."
+        ),
+    )
+    steps: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What of the value at *at* fills the term: ``['[*]']`` where one element does, an item's key "
+            "(``[\"['name']\"]``) where a mapping's value at the key does; empty where the value whole does."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description=(
+            "The ways of the value at *at*, as a ParameterFrom's sources are read: ``destination_data_block`` at "
+            "closer.py:185, a loop's target over ``self.destination_data_blocks``, ends at that field with the step "
+            "``[*]`` -- its FieldFrom's bindings read on.  Where a call hands no parameter of its caller alone, what "
+            "that call hands, read in its function."
+        ),
+    )
+    stops: list[KeyStop] = Field(default_factory=list, description="Each way of the value at *at* not read to its end.")
+    runs: list[RouteRun] = Field(
+        default_factory=list,
+        description=(
+            "Each run bound in the function holding *at* whose binding leads to the call there, a key of which is "
+            "*expression* as the mark spells it, nothing on a way between changing it -- the root bound again, the "
+            "chain or a part of it written, a setter of an attribute of it called on the root or handed it "
+            "(:class:`bamboo.codemap.setters.Setters`), a part of it handed to a call that may set the attribute "
+            "next in the chain: Activator.run's run at 65, key 1 ``self.dataset.name``, for activator.py:70's route "
+            "into updateInFilesReturnPandaIDs.  A setter is read one level down: one reached through a second call "
+            "is not read.  A run bound anew each turn counts only for a call in that loop's body; an object's run "
+            "(bound in ``__init__``) is not read here (:func:`bamboo.codemap.panda.heldfrom.route_runs`)."
+        ),
+    )
+
+
+#: Why a :class:`RouteKey` says no value.
+ROUTE_KEY_NO_HOP = "a call of the route hands no parameter of its caller alone"
+ROUTE_KEY_CALL_UNREAD = "the route's last call is not read"
+ROUTE_KEY_NOT_HANDED = "the route's last call hands no value for it"
+ROUTE_KEY_NO_ELEMENT = "the value handed is no list of one, and its element is not the last step"
+ROUTE_KEY_NO_ITEM = "the mapping handed is no dict display holding the key"
+ROUTE_KEY_UNREAD = (
+    ROUTE_KEY_NO_HOP,
+    ROUTE_KEY_CALL_UNREAD,
+    ROUTE_KEY_NOT_HANDED,
+    ROUTE_KEY_NO_ELEMENT,
+    ROUTE_KEY_NO_ITEM,
+)
+
+
 class CallReading(BaseModel):
     """What one statement reads when one route of calls runs it: :attr:`ReadSiteNode.call_readings`.
 
@@ -2767,7 +3267,27 @@ class CallReading(BaseModel):
         default_factory=dict,
         description="The constants the route hands the parameters the function tests, as Python spells them -- what names the call.",
     )
+    stamped: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "For a parameter the function tests that the route hands an attribute a factory stamped on the object "
+            "it starts in (``self.prodSourceLabel`` in ``AtlasProdWatchDog``), the values it may hold, sorted -- "
+            "one of them on each run.  The route is read once per value, as a constant, and the readings joined: "
+            "what any of them selects, what each of them restricts or refuses, the conditions all of them require.  "
+            "Empty where no tested parameter is handed one."
+        ),
+    )
     not_run: bool = Field(default=False, description="The route's constants rule the statement out: it never runs on this route.")
+    ruled_out_at: str = Field(
+        default="",
+        description=(
+            "``file:line`` of the first call of *chain* its own function never makes on this route: the constants the "
+            "calls after it hand rule it out there (an ``if`` holding it, an ``if`` before it that leaves) -- "
+            "``TaskBuffer.storeJobs``' 455 under ``if not bulk_job_insert:``, ``JobGenerator`` 845 handing ``True``.  "
+            "The route never runs at all; *not_run* is set and the reading carries no fields.  Empty where every call "
+            "of the route may run."
+        ),
+    )
     open: list[str] = Field(
         default_factory=list,
         description=(
@@ -2796,10 +3316,19 @@ class CallReading(BaseModel):
         default_factory=list,
         description="The conditions every build of the route requires, as trees with the route's values in them.",
     )
+    keys: list[RouteKey] = Field(
+        default_factory=list,
+        description=(
+            "For each term picking the statement's rows by a parameter of its function (or its item, or an element "
+            "of it), what the route's last call hands for it -- a reader holding an object filled from these rows "
+            "by a way through that call takes the key from here.  Empty for a statement with no such term, and on a "
+            "route the statement never runs on (*not_run*)."
+        ),
+    )
 
 
 #: :class:`CallReading`'s fields that say which route, not what it reads.
-CALL_READING_ROUTE = frozenset({"chain", "constants", "not_run", "as_statement", "open"})
+CALL_READING_ROUTE = frozenset({"chain", "constants", "stamped", "not_run", "ruled_out_at", "as_statement", "open", "keys"})
 
 #: :attr:`ReadSiteNode.result`: rows of the statement's tables, values computed from them, or the one and the other.
 RESULT_ROWS = "rows"
@@ -2849,6 +3378,10 @@ class BornTerm(BaseModel):
     needs: list[str] = Field(
         default_factory=list,
         description="``after`` / ``until``: ``<function>.<parameter>`` the offset waits for: ``listJobOutputReport.grace_period``.",
+    )
+    need_owners: dict[str, str] = Field(
+        default_factory=dict,
+        description="Each need's ParameterFrom owner, as the term's value says it (:attr:`ConditionValue.need_owners`).",
     )
     added: bool = Field(
         default=False, description="In an entry the statement adds under a test, on the routes that add it only."
@@ -3224,16 +3757,21 @@ class ReadSiteNode(BaseNode):
     callers_complete: bool = Field(
         default=False,
         description=(
-            "Every call spelled with the name of the statement's function, and "
-            "of each forwarder a route passes through, is placed -- so "
-            "``call_readings`` is every way the statement is run from the "
-            "corpus.  A call placed open is in the list, its route marked "
-            "(:attr:`CallReading.open`).  ``False`` can be "
+            "Every way the statement may run is in ``call_readings``: every "
+            "call spelled with the name of the statement's function, and of "
+            "each forwarder a route passes through, is placed -- but beyond a "
+            "call handing only a part of a parameter (``Calls.routes``' "
+            "*parts*) where every route through that call is not run by what "
+            "lies on the function's side of it (its constants, a call before "
+            "it ruled out): no constant crosses a part, so a route a call not "
+            "placed beyond it would make is not run either.  *callers_stop* "
+            "lists those calls too.  A call placed open is in the list, its "
+            "route marked (:attr:`CallReading.open`).  ``False`` can be "
             "said of a complete list, a call by the same name to another "
-            "function counting against it; ``True`` is never said of an "
-            "incomplete one.  The corpus is the one the map reads: a test "
-            "module is not read, so a call from one neither makes a route "
-            "nor counts against the list."
+            "function counting against it; ``True`` is never said of a list "
+            "missing a way the statement may run.  The corpus is the one the "
+            "map reads: a test module is not read, so a call from one neither "
+            "makes a route nor counts against the list."
         ),
     )
     callers_stop: list[str] = Field(
@@ -3310,6 +3848,14 @@ class ReadSiteNode(BaseNode):
             "nothing of their SQL, and this is empty for them."
         ),
     )
+    timed_by: list[TimedBy] = Field(
+        default_factory=list,
+        description=(
+            "The prints of the statement's own function a reader takes its run's time from "
+            "(:class:`TimedBy`): the last before the ``execute`` on every way to it, and the first after the "
+            "fetch, each with nothing between that can wait.  Empty where none is."
+        ),
+    )
     condition_trees: list[ConditionReading] = Field(
         default_factory=list,
         description=(
@@ -3332,9 +3878,12 @@ class ReadSiteNode(BaseNode):
     added_under: Optional[list[AddedTerm]] = Field(
         default=None,
         description=(
-            "Every term ``selects``, ``excludes``, ``conditions`` and ``order_by`` "
+            "Every term ``selects``, ``excludes``, ``conditions``, ``order_by`` and ``keys`` "
             "hold on some builds of the statement only, with the tests that add it; "
-            "a term not here is in every build.\n\n"
+            "a term not here is in every build.  A key is its subject: ``getTasksToBeFinished_JEDI`` "
+            "appends ``tabT.vo=:vo`` only where ``vo not in [None, 'any']``, so ``JediTaskSpec.vo`` is "
+            "here with that test, and a run handing None picks no rows by it.  A key a bind map fills "
+            "is not read build by build and is never here.\n\n"
             "``getJobs``' ``WHERE`` is ``construct_where_clause``'s return, and six of "
             "its terms are each appended under an ``if`` there -- ``mem not in [0, "
             "'0']`` for ``minRamCount``.  Read as one piece, every run required them, "
@@ -3389,6 +3938,18 @@ class ReadSiteNode(BaseNode):
             "``[374, 399]``, ``[400, 428]`` and ``[429, 453]``. Median 21 "
             "lines against the enclosing function's 86, and 363 at worst "
             "against 1353."
+        ),
+    )
+    tail: list[int] = Field(
+        default_factory=list,
+        description=(
+            "``[first, last]`` -- the stretch after an ``if`` where this statement's rows land though its "
+            "``region`` ends before it: the statement runs in one arm, another arm runs another, and the fetch after "
+            "the ``if`` takes the rows of whichever ran (:func:`bamboo.codemap.panda.sql.tails`).  "
+            "``_read_task_with_unprocessed_inputs``'s select at 2115 (the body of 2113's ``if``) owns 2110-2116, "
+            "and its tail is 2120-2136, the stretch 2119's select (the ``else``) owns past the ``if``: its "
+            "``exits`` and crossings are read there too.  Empty where the statement has none.  Its logging and "
+            "binds are its region's alone."
         ),
     )
     exits: list[str] = Field(
@@ -3903,6 +4464,14 @@ class HandlerMark(BaseModel):
             f"{HANDLER_MARKED!r}; a raise inside the handler that leaves it is no exit counted, as for :attr:`kind`."
         ),
     )
+    raised_by: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the guarded ``try`` body's statements that may raise into it -- a call that is not a print, "
+            "a builtin or a text's method (:func:`bamboo.codemap.panda.exitkeeps.may_raise`), outside an inner ``try`` "
+            "that catches every exception first: AdderGen.run's ``self.process_job_report()`` at 114, caught at 126."
+        ),
+    )
 
 
 class ReadingStop(BaseModel):
@@ -3973,6 +4542,31 @@ class ReadingStop(BaseModel):
             "read as \"only writes\" and is really \"any rows\"."
         ),
     )
+
+
+class RowsWhere(BaseModel):
+    """A test on the way to a hand-on that a key's rows come through, reading a row's column: the rows are handed on
+    only where it holds.
+
+    ``updateUnmergedJobs`` puts each PandaID of 1205's rows into ``umPandaIDs`` only under ``if resUMS is not None and
+    resUMS[0] == "merging"``, ``resUMS`` 1216's row of that job: the jobs 1232 and 1243 key by are those 1216 finds
+    ``merging`` (``site`` 1216's read site, ``column`` ``jobsactive4.jobstatus``, ``values`` ``[merging]``).
+    """
+
+    rows: str = Field(
+        description=(
+            "The ``rows`` source whose hand-on the test is on the way to (:attr:`KeySource.name`, its "
+            ":attr:`KeySource.through_hand_ons`)."
+        )
+    )
+    site: str = Field(description="The read site whose row's column the test reads (:attr:`ReadSiteNode.name`).")
+    column: str = Field(description="That column, ``table.column`` lowered, as :attr:`RowKeySource.column` spells one.")
+    attr: str = Field(default="", description="The column as a subject, where its table's spec class has it.")
+    values: list[str] = Field(default_factory=list, description="The constants the test compares it with, as written.")
+    negated: bool = Field(
+        default=False, description="The hand-on runs where the column is none of *values*, not one of them."
+    )
+    line: int = Field(description="The line of the ``if`` holding the test.")
 
 
 class RowKeySource(BaseModel):
@@ -4053,7 +4647,11 @@ KEY_DATABASE = "database"
 #: itself, *name* the literal as written; its elements' ways sit beside it at their places (:attr:`KeySource.paths`),
 #: so a part is always a part of a value some source on its way is.
 KEY_CONTAINER = "container"
-HELD_KINDS = (*KEY_KINDS, KEY_OBJECT, KEY_GLOBAL, KEY_CALL, KEY_DATABASE, KEY_CONTAINER)
+#: And a field of the items of a recorded ``procConfig`` list a loop walks (:class:`ProcessItem`): *name* the list's
+#: :attr:`ProcessItem.config`, *site_owner* and *site_line* the loop's file and line, *steps* ``[i]``, the field --
+#: ``JediMaster.start``'s ``cloud = items[3]``.  The values are :attr:`MapFragment.process_items`' and nowhere else.
+KEY_PROCESS_FIELD = "process_field"
+HELD_KINDS = (*KEY_KINDS, KEY_OBJECT, KEY_GLOBAL, KEY_CALL, KEY_DATABASE, KEY_CONTAINER, KEY_PROCESS_FIELD)
 #: How a :class:`HeldChange` changes the object a way holds in place: an item or attribute stored or deleted, one
 #: changed inside (``m["a"]["b"] = v`` changes the item ``"a"``), a method of a builtin container changing it, the
 #: object put where the reading does not follow it, a call the reading cannot follow -- and ``row``: a spec's row
@@ -4066,6 +4664,10 @@ CHANGE_METHOD = "method"
 CHANGE_ESCAPED = "escaped"
 CHANGE_UNREAD = "unread"
 CHANGE_ROW = "row"
+#: :attr:`HeldSource.untouched`: no change on the way touched the field since the object was made, or since its row
+#: fill.
+UNTOUCHED_MADE = "made"
+UNTOUCHED_FILLED = "filled"
 HELD_CHANGES = (
     CHANGE_STORE,
     CHANGE_DELETE,
@@ -4092,6 +4694,9 @@ THROUGH_ONE = "one"
 THROUGH_TELLS = "tells"
 THROUGH_UNKNOWN = "unknown"
 THROUGH_ADDED = "added"
+#: And a part of a text a regex match takes -- ``re.search("^/([^/]+)/", tmpFQAN).group(1)`` --, the match spelled
+#: with its pattern, flags and group, the text ``_`` (:attr:`HeldThrough.call`); the pattern is not run.
+THROUGH_PART = "part"
 #: Why a row-naming term's values were not read (:attr:`KeyFrom.unread`); the last, a flush call's term the method
 #: fills with values no argument of the call brings -- its own rows, a field of its own ``self``.
 KEY_NO_MAP = "no bind map"
@@ -4119,6 +4724,12 @@ KEPT_DEPTH = 6
 HOP_KEPT = "kept"
 HOP_RETURNED = "returned"
 HOP_HANDED = "handed"
+#: Which of its object's fields a write persisting an object takes (:attr:`KeyFrom.takes`): every field (its
+#: ``valuesMap()``), only the fields changed on it (``valuesMap(onlyChanged=True)``, or a flush's
+#: ``bindUpdateChangesExpression()``), one or the other by the run (the statement runs with maps of both kinds).
+TAKES_ALL = "all"
+TAKES_CHANGED = "changed"
+TAKES_EITHER = "either"
 #: Why an ``INSERT`` makes a row or writes one that was a row of its class before (:attr:`KeyFrom.new_row_by`).
 #: New: a key column filled from a sequence, by ``RETURNING``, with a literal, with a value computed here, or with
 #: one carried from something not of the table's class (a scalar handed in, a parent's row).
@@ -4339,7 +4950,9 @@ class HeldThrough(BaseModel):
 
 class HeldPrinted(BaseModel):
     """A print of a function a :class:`HeldSource`'s way comes back from through a call of the corpus (one of
-    *route*), whose hole holds the value the call gives: what a reader of the run's records reads that value off.
+    *route*), whose hole holds the value the call gives: what a reader of the run's records reads that value off.  On
+    a :class:`ParameterFrom` (:attr:`ParameterFrom.printed`), a print of the caller whose hole holds the value the call
+    hands, read the same way with the call in the ``return``'s place.
 
     The function's ``return`` gives the value as a name, and the print is on every way from the function's entry to
     the ``return`` -- passed once it has printed --, with no binding of the name and no change in place of what it
@@ -4412,6 +5025,22 @@ class HeldSource(KeySource):
     """Where one way a :class:`GuardFrom` or :class:`ParameterFrom` reads ends: a :class:`KeySource`, its *kind* one
     of :data:`HELD_KINDS` and its *line* where the way ends, with what the way went through on the way to the read."""
 
+    #: ``(the class's owner, field, the steps after it)`` of each object field the way was read through to this end
+    #: (a store's value, a row's column: :meth:`bamboo.codemap.panda.heldfrom._Reader._field_end`): its FieldFrom is
+    #: read as it was where the way ended at the object.  Not said in the record.
+    _read_through: list = PrivateAttr(default_factory=list)
+
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For a way that a change puts into a container, ending at an object a call of the corpus fills from one "
+            "statement's rows: the value the change's function handed to pick those rows, as :attr:`WriteFrom.row_keys` "
+            "says it of an arm's object, with that value's own *sources*.  ``ActivatorThr.run`` appends each job "
+            "``peekJobs(ids)`` gives to the ``actJobs`` it hands ``activateJobs``: the job's row is picked by an "
+            "element of ``ids``, which is ``self.ids``, the rows of ``lockJobsForActivator``'s select."
+        ),
+    )
+
     aggregate: Optional[RowAggregate] = Field(
         default=None,
         description=(
@@ -4459,7 +5088,19 @@ class HeldSource(KeySource):
         description=(
             "On a GuardFrom's or ParameterFrom's way: each place the object the value is may be changed in place on "
             "the way -- in each function the way passes, after the value is bound there and before it is read or "
-            "handed on -- in the order run.  The end says what the value was; these, what may have been done to it."
+            "handed on -- in the order run.  The end says what the value was; these, what may have been done to it.  "
+            "On a way a change's *value* holds -- what a store stored or a method put --, an object a corpus class "
+            "builds and a container made empty carry theirs with what they store, those values one level down; past "
+            "that level, and on any other value stored, they say where and how only: their *value* is not read, and "
+            "each holds a stop ``uncarried`` in *value_stops* (``getTasksToBeProcessed_JEDI`` 3491 appends "
+            "``(task_spec, cloudName, input_chunk)`` to an item of ``return_map`` that ``return_list`` holds: the "
+            "object made at 2130 carries the store of ``.userName`` at 2272, *via* 3360, not the row it stored).  A "
+            "value nothing changes in place by itself -- a literal, a column's value, through nothing -- carries none, "
+            "and no change reaches it: where a reader takes a way's end on through the records to such values -- a "
+            "field through its FieldFrom and the ParameterFroms behind it, an object's *elements*, a container's puts "
+            "(:attr:`made_empty`) --, the way's changes do not apply to them.  TaskRefinerThread.runImpl's "
+            "``taskStatus``, ``self.taskList`` [.dataList, [*], [2]], is getTasksToRefine_JEDI's literal "
+            "``'registered'`` or a row's status: its escape into ``impl.taskSpec.status`` at 220 changes neither."
         ),
     )
     after: list["AfterChange"] = Field(
@@ -4479,6 +5120,17 @@ class HeldSource(KeySource):
         default_factory=list,
         description="Each such write the changes after the read were not read for, and why: :data:`KEY_STOPS`.",
     )
+    untouched: str = Field(
+        default="",
+        description=(
+            "Where the way ends at an object and its first step is a field no change on the way touches after its "
+            "making: ``made`` -- the field holds what the class's construction leaves in it (its ``__init__`` may set "
+            "it from an argument, with or without recording a change: a reader reads the class for that) -- or "
+            "``filled`` -- since the row fill among *changes*, running whenever the making does, whose column the map "
+            "could not name (several tables, an explicit select): what the class's fill (``pack``) gives it.  Empty "
+            "for any other end (:meth:`bamboo.codemap.panda.heldfrom._Reader._field_end`)."
+        ),
+    )
     made_empty: str = Field(
         default="",
         description=(
@@ -4487,6 +5139,35 @@ class HeldSource(KeySource):
             "What it holds is what *changes* put: a step taken past the end reads on into their *value* "
             "(:func:`bamboo.codemap.panda.heldfrom.held_elements`), as the map does where the way takes it.  Empty for "
             "any other end."
+        ),
+    )
+    iterated: bool = Field(
+        default=False,
+        description=(
+            "How the read took the way's first step, an element step at its end: by iterating the value there -- a "
+            "``for`` over it, or its ``.items()`` / ``.values()`` view --, on every way the record keeps here, so the "
+            "step reads only what was put into the value.  It says how the step was taken, whatever the end is.  A "
+            "mapping made empty so read, whose changes reach no further than its puts, adds nothing to its puts' "
+            "values beside it, though the record keeps it with the places of its puts: where the build took the step "
+            "(the way's *steps* begin with it), *values_beside* says so; where a reader takes it past an end (a "
+            "parameter, an object's field) into its ParameterFrom's or FieldFrom's container whole, "
+            ":func:`bamboo.codemap.panda.heldfrom.held_elements` with *iterated* does.  False for a subscript "
+            "(``m[k]``, a key maybe never put) and where no step is taken."
+        ),
+    )
+    values_beside: bool = Field(
+        default=False,
+        description=(
+            "The way ends at a mapping made empty whose ``[*]`` the build took (its *steps* begin with it), kept "
+            "beside the ways its puts' values give only for a key never put -- but the step iterates the mapping "
+            "(*iterated*) and no change of it reaches past its puts (no method but the builtin containers' own, no "
+            "escape, no call or put not read): its values are the ways beside it, and it adds none of its own, only "
+            "where and how its puts were made (its *changes*, said without their values).  "
+            "getTasksToBeProcessed_JEDI's ``return_map = {}`` (3296, pin s), filled by ``return_map[jediTaskID] = "
+            "[]`` (3487) and ``.append((task_spec, cloudName, input_chunk))`` on that list (3491), read through "
+            "``return_map.items()`` at 3535 into ``return_list``: beside it the list made at 3487 carries 3491's "
+            "tuple.  Ways merged into one source are so only where each is.  False wherever a way may stand for a "
+            "value no way beside it gives."
         ),
     )
     elements: list["HeldSource"] = Field(
@@ -4520,9 +5201,12 @@ class HeldSource(KeySource):
         description=(
             "The bindings the way came from that were one of several reaching their read, ``file:line`` of each "
             "binding's statement, each once: ``itemList = taskParamMap['jobParameters']`` under ``if 'log' not in "
-            "taskParamMap:``, where the bindings under its ``elif`` and ``else`` reach the loop too.  Which of them a "
+            "taskParamMap:``, where the bindings under its ``elif`` and ``else`` reach the loop too; and the "
+            "returns the way left a callee by that were one of several of the callee's: ``return retWaiting`` under "
+            "a throttle test of ``doBrokerage``, where its other returns give the other statuses.  Which of them a "
             "run made is the tests on the way to each, which have GuardFroms (:attr:`GuardFrom.calls`).  Not the "
-            "function's entry, which no statement is; empty where each read on the way had one binding reaching it."
+            "function's entry, which no statement is; empty where each read on the way had one binding reaching it "
+            "and each callee it left one return."
         ),
     )
     keyed: list[HeldKeyed] = Field(
@@ -4559,16 +5243,68 @@ class HeldSource(KeySource):
 VALUE_TEXT_CUT = 120
 
 
+#: While a dump is written: each put value by its id (:meth:`HeldChange._factored`).  None otherwise.
+_PUTS_OUT: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar("_PUTS_OUT", default=None)
+#: While a dump is read: its puts as written, and those read so far, by id (:meth:`HeldChange._put_back`).
+_PUTS_IN: contextvars.ContextVar[Optional[tuple[dict[str, Any], dict[str, Any]]]] = contextvars.ContextVar(
+    "_PUTS_IN", default=None
+)
+
+#: The form of a dump whose records name their put values (:func:`bamboo.codemap.store.factored_json`):
+#: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``.  Not a fragment's top level, so a reader
+#: without the puts' reading fails on it (no ``map_id``, no ``junctions``) rather than reading every value empty.
+DUMP_FORMAT_PUTS = 2
+
+
+def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    """``(records, puts)`` of a dump as JSON reads it: a :data:`DUMP_FORMAT_PUTS` dump's two parts, or a dump of
+    the records alone and None."""
+    if "dump_format" not in raw:
+        return raw, None
+    if raw["dump_format"] != DUMP_FORMAT_PUTS:
+        raise ValueError(f"a map dump of form {raw['dump_format']!r}: this code reads {DUMP_FORMAT_PUTS} and the records alone")
+    return raw["fragment"], raw["puts"]
+
+
+def put_id(at: str, kind: str, key: str, what: str, value: Any) -> str:
+    """The id of a put's value in a dump's puts: its site, and a hash of the value as written (sha256 of its
+    canonical JSON, 12 hex digits) -- the same in two builds wherever the value is."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"{at} {kind} {key} {what} {hashlib.sha256(text.encode()).hexdigest()[:12]}"
+
+
+def _held_sources() -> TypeAdapter:
+    """The adapter reading a put's value: a list of :class:`HeldSource`, made once the classes are complete."""
+    global _HELD_SOURCES
+    if _HELD_SOURCES is None:
+        _HELD_SOURCES = TypeAdapter(list[HeldSource])
+    return _HELD_SOURCES
+
+
+_HELD_SOURCES: Optional[TypeAdapter] = None
+
+
 class HeldChange(BaseModel):
     """One place the object a :class:`HeldSource`'s way holds may be changed in place before the read
     (:func:`bamboo.codemap.panda.changes.object_changes`): ``taskParamMap["transPath"] = ...`` at
     ``AtlasAnalTaskRefiner.extractCommon`` 60, before its call of the base's ``extractCommon``, whose guard reads
-    ``'transPath' in taskParamMap``.  Whether it ran is the reader's to decide, by the tests it sits under."""
+    ``'transPath' in taskParamMap``.  Whether it ran is the reader's to decide, by the tests it sits under.  It
+    changes nothing of a literal or a column's value taken through nothing, which no change in place reaches
+    (:attr:`HeldSource.changes`): an escape of such a value hands it where it is not followed, and leaves it as it
+    is."""
 
     at: str = Field(description="``file:line`` of the change.")
     kind: str = Field(description=f"How: one of {', '.join(HELD_CHANGES)}.")
     key: str = Field(
         description="The item (``'transPath'``) or attribute (``.status``) it changes; ``*`` where it is not said."
+    )
+    key_text: str = Field(
+        default="",
+        description=(
+            "Where *key* is ``*`` for a key the source spells and is no literal, that spelling: ``userName`` for "
+            "``user_motion_to_keep_throttled.setdefault(userName, set())``, ``k`` for ``d[k] = v``; empty otherwise.  "
+            "What it held where the change ran is the reader's, by the prints on the way there (:class:`ChangePoint`)."
+        ),
     )
     what: str = Field(default="", description="The method, where the object went, or the call not followed.")
     via: list[str] = Field(
@@ -4584,10 +5320,30 @@ class HeldChange(BaseModel):
         description=(
             "What a store stores or a method puts, read as a way is -- ``xs.append(v)``'s ``v``, ``xs.extend(vs)``'s "
             "elements (``vs`` with ``[*]``) --; empty for the other kinds, a computed store (``+=``) and a put whose "
-            "value is not read (a ``*`` argument, a merge, several)."
+            "value is not read (a ``*`` argument, a merge, several).  On a container kept beside its read elements (a "
+            "mapping's ``[*]``, a put not read) a change carries its value only where the value is constants: a "
+            "constant has no source to follow, so the literal is the store's own fact; a value with ways is its "
+            "sources' fact, read on the element ways beside the container, and said there only."
         ),
     )
-    value_stops: list["KeyStop"] = Field(default_factory=list, description="Where reading *value* stopped.")
+    value_stops: list["KeyStop"] = Field(
+        default_factory=list,
+        description=(
+            "Where reading *value* stopped; ``uncarried``, naming the change's own site, where the change is one a "
+            "stored value carries and *value* is not read (:attr:`HeldSource.changes`)."
+        ),
+    )
+    prints: list[int] = Field(
+        default_factory=list,
+        description=(
+            "For a change putting a value (one with *value_text*): the lines of the prints of its turn -- of the "
+            "innermost loop holding it, else of the call -- every way to it passes (:class:`TurnPrints`' *before*) "
+            "whose holes read a name of *key_text* or *value_text* holding there what it holds at the change: "
+            "_make_dicts_tasks_datasets_with_unprocessed_inputs' put at 1959 (pin s) is after 1945's print of "
+            "``jediTaskID={0} ... useJumbo={5}``, its key and its value.  A print after the change, one on some ways "
+            "only, or one before the name was bound again is none."
+        ),
+    )
     value_text: str = Field(
         default="",
         description=(
@@ -4596,6 +5352,49 @@ class HeldChange(BaseModel):
             f"where the change puts no value.  Cut at {VALUE_TEXT_CUT} characters, ``...`` ending it."
         ),
     )
+    value_ref: str = Field(
+        default="",
+        exclude=True,
+        description=(
+            "In a dump only: the id of *value* in the dump's puts (:func:`bamboo.codemap.store.factored_json`), "
+            "*value* written empty.  Reading the dump puts the value back and clears this; never dumped from a model."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _factored(self, handler: Any) -> Any:
+        """While a dump is written (:data:`_PUTS_OUT` set), *value* goes to the dump's puts once, under an id of its
+        put site and its content (:func:`put_id`), and the change names it: the copies of one put's value on every
+        way holding its container are one entry."""
+        dumped = handler(self)
+        out = _PUTS_OUT.get()
+        if out is None or not dumped.get("value"):
+            return dumped
+        ref = put_id(self.at, self.kind, self.key, self.what, dumped["value"])
+        out.setdefault(ref, dumped["value"])
+        return {**dumped, "value": [], "value_ref": ref}
+
+    @model_validator(mode="after")
+    def _put_back(self) -> "HeldChange":
+        """A change read from a dump that names its value (*value_ref*) takes the entry's value, read once and
+        shared by every change naming it (:data:`_PUTS_IN`, set while a :class:`MapFragment` is read)."""
+        if not self.value_ref:
+            return self
+        held = _PUTS_IN.get()
+        if held is None:
+            raise ValueError(
+                f"{self.at}: a dump's change names its value ({self.value_ref}) and no puts are read with it -- read "
+                "the dump through MapFragment, or bamboo.codemap.store.resolve_puts first"
+            )
+        raw, read = held
+        value = read.get(self.value_ref)
+        if value is None:
+            if self.value_ref not in raw:
+                raise ValueError(f"{self.at}: the dump's puts hold no value {self.value_ref}")
+            value = read[self.value_ref] = _held_sources().validate_python(raw[self.value_ref])
+        self.value = value
+        self.value_ref = ""
+        return self
 
 
 class AfterChange(HeldChange):
@@ -4630,6 +5429,80 @@ class KeptWrite(BaseModel):
 
     statement: int = Field(description="The write's :attr:`KeyFrom.statement` in the caller.")
     object: str = Field(description="Its :attr:`KeyFrom.object`, as the caller's record spells it.")
+    under: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the call making the write runs under in the caller, outermost first "
+            "(:func:`bamboo.codemap.pathcond.arm_condition`)."
+        ),
+    )
+    ruled_out: bool = Field(
+        default=False,
+        description=(
+            f"For a ``{HOP_HANDED}`` hop: whether the constants the calls of *via* hand "
+            "(:meth:`bamboo.codemap.calls.Calls.route_constant`) rule the write out "
+            "(:func:`bamboo.codemap.pathcond.ruled_out_by`): ``insertNewJob``'s write under ``if no_late_bulk_exec:`` "
+            "on the way through ``bulk_insert_new_jobs``, which hands ``no_late_bulk_exec=False``."
+        ),
+    )
+    recorders: list[HistoryPair] = Field(
+        default_factory=list,
+        description=(
+            "Where the write is a flush (a call whose record says :attr:`KeyFrom.flushed_in`) of an object whose "
+            "record writes a history column: the calls the flushed function makes after its persisting statement "
+            "that lead to a history row, each read as a branch's pair at level 0 there "
+            "(:mod:`bamboo.codemap.panda.keptrecorders`) -- the statement the point, the object the flushed "
+            "function's own record names the arm's -- with its row and where it is taken.  TaskBuffer.updateJobs' "
+            "``proxy.archiveJob(job, ...)`` (663, pin s): archiveJob's ``record_job_status_change(job.PandaID, ...)`` "
+            "at 1850 records the job's row, 1392 a downstream job's.  Not walked up; empty for any other write."
+        ),
+    )
+    #: While the build reads it: the call making the write and the function it is in.  Not dumped.
+    _taker: Optional[tuple] = PrivateAttr(default=None)
+
+
+class SortTest(BaseModel):
+    """One ``if`` on a :class:`KeptSort`'s way: the fill (or the call handing the container on) runs only where it
+    holds -- in its body -- or where it does not -- in its ``else``.  ``Setupper.update_jobs`` (pin s) fills
+    ``failed_jobs`` at 164 under ``if job.jobStatus in ["failed", "cancelled"]:`` (163, *holds*), ``waiting_jobs`` at
+    167 under 163 not holding and ``elif job.jobStatus == "waiting":`` (166) holding."""
+
+    at: str = Field(..., description="The ``if``'s ``file:line``.")
+    text: str = Field(default="", description="Its test as written.")
+    column: str = Field(
+        default="",
+        description=(
+            "Where the test compares an attribute of the element the way carries -- the target of the loop the fill or "
+            "the handed display takes it from -- with literals: the attribute (``jobStatus``); empty for any other "
+            "test (``job.notDiscardEvents() and ...``), which *text* alone says."
+        ),
+    )
+    op: str = Field(default="", description="With *column*: ``in``, ``not in``, ``==`` or ``!=``; else empty.")
+    values: list[str] = Field(
+        default_factory=list, description="With *column*: the literals compared with, as written (``'failed'``)."
+    )
+    holds: bool = Field(..., description="True where the way runs in the ``if``'s body, False in its ``else``.")
+
+
+class KeptSort(BaseModel):
+    """How the container a :class:`KeptHop`'s call hands on is filled from what its function was handed: one way of
+    fills, from the loop over the parameter the hop came in by, through each list filled from the one before, to the
+    container the call hands -- with each ``if`` on the way (:class:`SortTest`).  ``Setupper.update_jobs`` (pin s)
+    loops over ``job_list`` and fills four lists by ``job.jobStatus`` and ``job.dispatchDBlock`` (161-175): the call
+    at 224 hands ``failed_jobs``, filled at 164 under 163; the call at 218 hands ``activate_jobs`` -- rebound at 199
+    to ``new_activate_jobs``, filled at 197 from a loop over the ``activate_jobs`` filled at 170 under 163 and 166 not
+    holding and 169 holding, in the ``else`` of 185.  A job whose status is ``'failed'`` at the loop is handed at 224
+    only; the reader applies the value it knows."""
+
+    fills: list[str] = Field(
+        default_factory=list,
+        description="``file:line`` of each fill (``x.append(element)``), the one in the loop over the parameter first.",
+    )
+    into: str = Field(default="", description="The list the first fill fills, as spelled there (``failed_jobs``).")
+    tests: list[SortTest] = Field(
+        default_factory=list,
+        description="The ``if`` s around each fill and around the handing call, in that order, each once.",
+    )
 
 
 class KeptHop(BaseModel):
@@ -4646,7 +5519,9 @@ class KeptHop(BaseModel):
     or a caller a hop reaches, hands to a call (:data:`KEY_HANDED`): each function the call lands in holds it in a
     parameter, its writes persisting it read as a caller's are, and a call it hands it to again one hop further
     down.  ``JobGenerator.doGenerate`` makes the jobs it sets ``prodSourceLabel`` on and returns them; its caller hands
-    them to ``TaskBuffer.storeJobs``, which hands each to ``insertNewJob``, whose ``INSERT`` persists it."""
+    them to ``TaskBuffer.storeJobs``, which hands each to ``insertNewJob``, whose ``INSERT`` persists it.  Each call
+    handing it is a hop: ``storeJobs`` starts its ``Setupper`` holding the jobs by ``thr.start()`` at 540 or by
+    ``Setupper(...).start()`` at 544, two hops into ``Setupper.run``."""
 
     way: str = Field(
         default="",
@@ -4686,9 +5561,49 @@ class KeptHop(BaseModel):
         default="",
         description=f"Why the hop is not read: ``{KEPT_NO_CALL}``, ``{KEPT_NOT_A_NAME}``, ``{KEPT_TOO_DEEP}``.",
     )
+    replied: str = Field(
+        default="",
+        description=(
+            "Where the function returning the object is an API endpoint no function of the corpus calls: the route "
+            "whose answer it goes into (``v1 pilot/acquire_jobs``), the hop's end -- not open, no caller to persist "
+            "it.  ``getJobs`` returns an event service merge job's input copy up to ``pilot_api.acquire_jobs``, which "
+            "returns it to the pilot.  Not for an object an endpoint keeps in what it was handed."
+        ),
+    )
+    ruled_out_at: str = Field(
+        default="",
+        description=(
+            f"For a ``{HOP_HANDED}`` hop: the first call of *via* (``file:line``) that the constants the calls before "
+            "it hand rule out in its function -- ``TaskBuffer.storeJobs``' per-job insert under ``if not "
+            "bulk_job_insert:`` where ``JobGenerator`` hands ``bulk_job_insert=True``; empty where none is."
+        ),
+    )
+    sorts: list[KeptSort] = Field(
+        default_factory=list,
+        description=(
+            "Where a call of *via* hands the object into a function that hands it on in a container it filled from "
+            "what it was handed, how (:class:`KeptSort`, :mod:`bamboo.codemap.panda.keptsorts`): one entry for each "
+            "way of fills the container is traced back by; empty where no call of *via* does, or the container is not "
+            "traced (a fill other than an append of a loop's element, a value not made empty in the function)."
+        ),
+    )
     #: While the build reads it: ``(file, carry, calls)`` of a caller that hands the object on, where the hops down
     #: start (:func:`bamboo.codemap.panda.recognizers.sqlwrite._down_hops`).  Not dumped.
     _down: Optional[tuple] = PrivateAttr(default=None)
+
+
+class RouteRuledOut(BaseModel):
+    """A route of calls into a function that never runs (:attr:`KeyFrom.ruled_out_on`, as
+    :attr:`CallReading.ruled_out_at` says it of a read)."""
+
+    chain: list[str] = Field(..., description="``file:line`` of each call of the route, the call into the function first.")
+    at: str = Field(
+        ...,
+        description=(
+            "``file:line`` of the first call of *chain* its own function never makes on the constants the calls after "
+            "it hand (an ``if`` holding it, an ``if`` before it that leaves)."
+        ),
+    )
 
 
 class KeyFrom(BaseModel):
@@ -4741,6 +5656,14 @@ class KeyFrom(BaseModel):
             "line its fields reach the use on (the call, the statement, the return), else the first assignment's."
         ),
     )
+    deferred: str = Field(
+        default="",
+        description=(
+            "Where the statement is stored with its binds to be run later, the mapping and key as spelled "
+            "(``extracted_sqls['job']``; :attr:`bamboo.codemap.panda.sql.Execution.deferred`): it runs where the "
+            "caller handed the mapping runs what it holds, not at *statement*; empty for a statement run there."
+        ),
+    )
     table: str = Field(
         default="", description="The table written, or read (*reads*); empty for an object no write persists."
     )
@@ -4785,6 +5708,16 @@ class KeyFrom(BaseModel):
         ),
     )
     sources: list[KeySource] = Field(default_factory=list)
+    only_where: list[RowsWhere] = Field(
+        default_factory=list,
+        description=(
+            "For each ``rows`` source handed on through hand-ons (:attr:`KeySource.through_hand_ons`), each test on "
+            "the way to such a hand-on that compares a row's column with constants -- the source's rows' or another "
+            "read site's -- under which alone those rows are handed on (:class:`RowsWhere`).  A test that is one way "
+            "of an ``or``, or under a ``not``, is not read.  On the record, not on each source: a source is a way's "
+            "end the held records repeat."
+        ),
+    )
     each_element: bool = Field(
         default=False,
         description=(
@@ -4834,7 +5767,31 @@ class KeyFrom(BaseModel):
         default="",
         description=(
             "The term's column as a subject, ``JediTaskSpec.jediTaskID``, where *table*'s spec class has it; for an "
-            "object no write here persists, its key field the function gives a value (the *sources*)."
+            "object no write here persists, its key field the function gives a value (the *sources*), or, where it "
+            "gives none, the column its row is picked by (*tied_at*)."
+        ),
+    )
+    tied_at: str = Field(
+        default="",
+        description=(
+            "For an object no write here persists whose key the function gives no value: ``file:line`` of the call "
+            "handing the value its row is picked by, where every write of it here is tied there "
+            "(:attr:`WriteFrom.row_keys`, the same tie).  *attr* is that column and *sources* the ways of that "
+            "value, read on through a field of the object it is kept in (bound once, from a parameter of the "
+            "method binding it: :class:`FieldFrom`), that parameter's callers (:class:`ParameterFrom`) and, for "
+            "an element, what a container made empty is filled with -- ``FinisherThr.run`` 761's ``job`` is picked "
+            "by an element of ``ids`` at 658, the rows of ``lockJobsForFinisher``'s select at 900 through "
+            "``FinisherThr.ids``.  Empty, with no *sources*, where a way does not end at a source a reader takes "
+            "(a parameter or field of the function, a constant, a statement's rows), or an element's way does not "
+            "end at a statement's rows."
+        ),
+    )
+    tied_through: list[str] = Field(
+        default_factory=list,
+        description=(
+            "With *tied_at*: the fields of an object the *sources* are carried in on their ways, each as "
+            "``file::Class.field`` (its :class:`FieldFrom`), from the key back to the sources -- "
+            "``datasetManager.py::main.FinisherThr.ids`` for ``FinisherThr.run`` 761.  Empty where none."
         ),
     )
     object: str = Field(
@@ -4843,6 +5800,22 @@ class KeyFrom(BaseModel):
             "The object whose fields the write persists -- ``job`` of ``execute(sql, job.valuesMap())``, of "
             "``updateJob(job, ...)`` -- or none does; empty for a term of a bind map.  *writes* has the subjects the "
             "function assigns on it that reach the write (the map, the call), or the use *unread* names."
+        ),
+    )
+    takes: str = Field(
+        default="",
+        description=(
+            f"Where a write persists *object*: which of its fields it takes -- ``{TAKES_ALL}`` (``valuesMap()``), "
+            f"``{TAKES_CHANGED}`` (``valuesMap(onlyChanged=True)``, a flush's ``bindUpdateChangesExpression()``: a "
+            f"field is written only where it changed on the object), ``{TAKES_EITHER}`` (the statement runs with maps "
+            "of both kinds).  Empty for any other record, and where the map is not read."
+        ),
+    )
+    drops: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where a write persists *object*: the fields it takes back out before writing, whatever changed -- a "
+            "flushed method's ``resetChangedAttr(\"jediTaskID\")`` (``updateTask_JEDI``)."
         ),
     )
     handed_to: list[str] = Field(
@@ -4897,8 +5870,12 @@ class KeyFrom(BaseModel):
     routes_open: bool = Field(
         default=False,
         description=(
-            "Whether a route may be missing from *routes*: a call by the function's name placed nowhere, or the "
-            "function reached from outside the corpus (``Calls.missed``)."
+            "Whether a route the write may run on may be missing from *routes*: a call by the function's name, or "
+            "by a forwarder's, placed nowhere, or the function reached from outside the corpus (``Calls.missed``) -- "
+            "beyond a call handing only a part of a parameter (``Calls.routes``' *parts*), only where a route "
+            "through that call is not in *out_on* by what lies on the function's side of it (the constants it "
+            "hands, a call before it ruled out): no constant crosses a part, so every route a call not placed "
+            "beyond it would make is out too."
         ),
     )
     out_on: list[list[str]] = Field(
@@ -4909,7 +5886,17 @@ class KeyFrom(BaseModel):
             "flush's call, an object's uses) is ruled out by the constants the route hands the function's flag "
             "parameters -- an ``if`` holding it, an ``if`` before it that leaves.  A flag the function binds again "
             "rules nothing out.  All of *routes* with *routes_open* false: no placed caller runs it (``retryJob``'s "
-            "old-row ``UPDATE`` under ``if not getNewPandaID``, every caller handing ``True``)."
+            "old-row ``UPDATE`` under ``if not getNewPandaID``, every caller handing ``True``).  A route ruled out at "
+            "one of its calls (*ruled_out_on*) is here too: the function is never entered on it."
+        ),
+    )
+    ruled_out_on: list["RouteRuledOut"] = Field(
+        default_factory=list,
+        description=(
+            "Of *routes*, those ruled out at one of their own calls (:class:`RouteRuledOut`): a call of the route its "
+            "function never makes on the constants the calls after it hand, so the route never runs -- "
+            "``insertNewJob``'s write by ``TaskBuffer.storeJobs`` 455 from ``JobGenerator`` 845, which hands "
+            "``bulk_job_insert=True`` to 455's ``if not bulk_job_insert:``.  Each is in *out_on* as well."
         ),
     )
     #: The binds to read *sources* from, ``(func, file, [sql.Bind])``; the step after the reach record reads them.
@@ -5006,6 +5993,83 @@ class TableRecord(BaseModel):
             "The foreign keys the schema declares on it (:func:`bamboo.codemap.panda.sqltext.read_references`), "
             "sorted: ``jedi_datasets``' ``jeditaskid`` holds a ``jedi_tasks`` row's ``jeditaskid``.  Not the joins "
             "the corpus writes."
+        ),
+    )
+    column_values: list["ColumnValues"] = Field(
+        default_factory=list,
+        description=(
+            "For each column of *rows_of* the map reads writes of (:attr:`MapFragment.set_froms`), the values those "
+            "writes put and whether they are all (:class:`ColumnValues`): which statuses a row of this table can be "
+            "in, by column.  Empty where the table holds no spec class's rows."
+        ),
+    )
+
+
+class ColumnWrite(BaseModel):
+    """One statement writing a table's column, as :class:`ColumnValues` folds it: the values it puts, and why the rest
+    are not read."""
+
+    owner: str = Field(description="The function running the write (``file::name``), as :attr:`SetFrom.owner`.")
+    statement: int = Field(description="The line the write runs on, as :attr:`SetFrom.statement`.")
+    new_row: Optional[bool] = Field(
+        default=None, description="As :attr:`SetFrom.new_row`: True an insert's, False an update's, None either."
+    )
+    values: list[str] = Field(
+        default_factory=list,
+        description="The values its literal, or its ways' constant ends, put -- as a print shows them: ``holding``.",
+    )
+    open: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Why some of its values are not read: each way's end that is no constant (``parameter jobStatus``, "
+            "``rows ...@227``), each stop, or the write's own kind where it is neither a literal nor a way "
+            "(``expression attemptNr+1``, ``column status``).  Empty where every value it puts is in *values*."
+        ),
+    )
+    excludes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Of its column's candidates (:attr:`ColumnValues.never`) not in *values*, those it cannot put although it "
+            "is open (:mod:`bamboo.codemap.excluded`): a test on the way rules the value out -- the table its text "
+            "names picked by one (``ppEventServiceJob`` 5327's jobsActive4 text never runs with ``defined``) --, or "
+            "every way ends where it cannot hold it, up through the callers (``updateJobStatus`` 241's "
+            "``jobStatus``, past ``pilot_api.update_job``'s ``VALID_JOB_STATES``).  Empty where it is not open."
+        ),
+    )
+
+
+class ColumnValues(BaseModel):
+    """What one column of a table holds by the writes the map reads of it (:class:`SetFrom`): the values they put,
+    and whether those are all.
+
+    ``jobsActive4``'s ``jobStatus`` is written ``holding`` (``finalizePendingJobs``), ``sent`` (``getJobs``),
+    ``activated`` and ``throttled`` (the throttling updates) ..., and open by ``updateJobStatus`` 241 (its parameter
+    ``jobStatus``, the pilot's report) and ``updateJob`` 539 (the object its caller hands).  The writes are those
+    :attr:`MapFragment.set_froms` holds -- of the columns some guard reads -- so a column no guard reads has none.  A
+    write by text the map does not read as a statement is not among them.
+    """
+
+    attribute: str = Field(description="The column as its table's spec class names it: ``JobSpec.jobStatus``.")
+    column: str = Field(description="The column, lowered: ``jobstatus``.")
+    values: list[str] = Field(default_factory=list, description="Every value *writes* put, sorted.")
+    closed: bool = Field(
+        default=False,
+        description=(
+            "Whether *values* are every value the column holds: the corpus inserts the table's rows "
+            "(:attr:`TableRecord.inserted`; rows the schema's procedure copies in carry values no write here puts) "
+            "and no write has an *open*."
+        ),
+    )
+    writes: list[ColumnWrite] = Field(default_factory=list, description="Each statement writing it, by owner and line.")
+    never: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The candidates no write of this table puts: the values any write of the same attribute puts, on any "
+            "table, that are in no write's *values* here and that every open write here excludes "
+            "(:attr:`ColumnWrite.excludes`); empty where the corpus does not insert the table's rows.  "
+            "``jobsActive4``'s ``jobStatus`` holds ``defined`` only if some write puts it there.  A write whose "
+            "table is named at run time counts as an open write of each such table holding the column.  Read off "
+            "the writes whose statement text the map reads: a statement it cannot read at all is not among them."
         ),
     )
 
@@ -5388,6 +6452,31 @@ class WritePrint(BaseModel):
     )
 
 
+#: :attr:`TurnKeeps.ends`: the exit ends the loop's turn only, or the loop.
+TURN_ENDS_TURN = "turn"
+TURN_ENDS_LOOP = "loop"
+
+
+class TargetName(BaseModel):
+    """A hole of a print on every way to a point in a loop's turn that holds the turn's target: the row key a turn's
+    lines carry (:attr:`TurnKeeps.names`).  ``getTasksToBeProcessed_JEDI``'s ``tmpLog.debug(f"skipping
+    jediTaskID={jediTaskID}")`` at 3325 before the ``continue`` at 3329 of the ``for`` at 3297; through a bind map:
+    ``getTasksToRefine_JEDI``'s ``tmpLog.debug(sqlOrpU + comment + str(varMap))`` at 1378, ``varMap[":jediTaskID"]``
+    filled from the target on every way there.  Said only where the target the hole reads is this turn's: no other
+    binding of the name reaches the print (or the logger's making, for a hole of its mark), and a map's entry is
+    filled from it after the map was last bound and after any other fill of the key."""
+
+    line: int = Field(description="The print statement's line.")
+    expression: str = Field(description="What fills the hole, as :attr:`SkeletonHole.expression` spells it.")
+    target: str = Field(description="The loop's target name it holds.")
+    map: str = Field(default="", description="The bind map the hole prints whole, where it holds the target as an entry.")
+    key: str = Field(default="", description="That entry's key: ``:jediTaskID``.")
+    mark: bool = Field(
+        default=False,
+        description="A hole of the logger's mark (:attr:`PrintRow.prefix_holes`), made in the turn on every way there.",
+    )
+
+
 class TurnKeeps(BaseModel):
     """What an exit keeps a run from over one turn of a loop whose body holds it (:attr:`ExitKeeps.turns`): that loop
     and every loop around it gone round once, every loop inside it as often as it may, and only the statements of its
@@ -5399,6 +6488,52 @@ class TurnKeeps(BaseModel):
     arms: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.arms`, over the turn.")
     prints: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.prints`, over the turn.")
     calls: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.calls`, over the turn.")
+    ends: str = Field(
+        default="",
+        description=(
+            f"What the exit ends of this loop: ``{TURN_ENDS_TURN}`` for the loop's own ``continue``, ``{TURN_ENDS_LOOP}`` "
+            "for its own ``break``, a ``return``, and a raise no handler inside the loop catches; empty where the turn "
+            "goes on -- an inner loop's ``continue`` or ``break``, a raise caught inside the loop (:attr:`ExitKeeps.caught`)."
+        ),
+    )
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the turn's start (the loop's header taking its next item; a way ends there) to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the turn's start (the loop's header taking its next item; a way ends there) to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="Of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
+
+
+class EnclosingTest(BaseModel):
+    """One ``if`` whose branch holds a statement (:attr:`ExitKeeps.tests`, :attr:`FallOff.tests`,
+    :attr:`ChangePoint.tests`): a run that reached the statement took that branch.  TaskCommandoThread.runImpl's break
+    at 211 (pin s) sits under 131 and 148, in 149's ``else`` (``pandaIDs == []`` false) and under 210 -- a pass that
+    left by it did not run 149's body."""
+
+    line: int = Field(..., description="The ``if``'s line.")
+    test: str = Field(..., description="Its test as the source spells it: ``pandaIDs == []``.")
+    orelse: bool = Field(default=False, description="Whether the statement sits in its ``else`` (an ``elif``'s too).")
+    loop: int = Field(
+        default=0, description="The line of the innermost loop whose body holds the ``if``; 0 where none does."
+    )
 
 
 class ExitKeeps(BaseModel):
@@ -5454,6 +6589,93 @@ class ExitKeeps(BaseModel):
             "*calls*; a ``return`` or raise in no loop has none."
         ),
     )
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the function's entry to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the function's entry to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
+    caught: int = Field(
+        default=0,
+        description=(
+            "A raise's: the line of the handler catching it, of the innermost ``try`` of its function holding it in its "
+            "body with one that catches every exception (:func:`bamboo.codemap.reaching.catches_all`) or names the "
+            "raised class as the raise spells it (``raise KeyError(...)``, ``except KeyError``) -- a way the function "
+            "goes on, not one out of it; 0 where none does, and for the other kinds."
+        ),
+    )
+    handled: list[int] = Field(
+        default_factory=list,
+        description=(
+            "A caught raise's: the handler's print statements on every way through its body -- those before any "
+            "statement of it that may leave it (copyArchive's raise at 1142, caught at 1180, prints 1181).  Its calls "
+            "into a function printing on every way through it are in *handled_by*."
+        ),
+    )
+    handled_by: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "A caught raise's: each function the handler calls on every way through its body that prints on every way "
+            "through itself, ``module::function`` -> those print lines: the one every way prints, or, where none "
+            "does, the ones each way prints one of (``dump_error_message``'s two)."
+        ),
+    )
+    after_handler: list[int] = Field(
+        default_factory=list,
+        description=(
+            "A caught raise's whose handler falls on: the print statements on every way from the handler's end to the "
+            "end of the turn of the innermost loop around it (or of the function, outside one).  The flow's alone: a "
+            "print under a test the raised class or the handler's flags decide is not read as certain."
+        ),
+    )
+    handler_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "A caught raise's whose handler falls on: the calls into arms or a table's write on some way from the "
+            "handler's end to that end, callee -> lines (ContentsFeeder's raise at 415, caught at 457: "
+            "``updateTaskStatusByContFeeder_JEDI`` at 748)."
+        ),
+    )
+    may_skip_arms: list[int] = Field(
+        default_factory=list,
+        description=(
+            "An ``uncaught`` exit's (an exception no handler of the function catches, raised in a turn of the loop "
+            "at its line or in the body, at the function's line): the arms after its first call that may raise, which "
+            "such an exception may skip -- not that it does.  ContentsFeeder's turn at 146 raising out to runImpl's "
+            "except at 138 may skip the unlocks at 777 / 781 and the turn's end print at 790."
+        ),
+    )
+    may_skip_prints: list[int] = Field(default_factory=list, description="As *may_skip_arms*, the print statements.")
+    may_skip_calls: list[int] = Field(
+        default_factory=list, description="As *may_skip_arms*, the calls into arms or a table's write."
+    )
 
 
 class PrintLoops(BaseModel):
@@ -5465,6 +6687,581 @@ class PrintLoops(BaseModel):
     owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
     line: int = Field(description="The print statement's line (:attr:`PrintStatement.line`).")
     loops: list[int] = Field(default_factory=list, description="The loops' header lines, innermost first.")
+
+
+class FallOff(BaseModel):
+    """One way a run falls off the end of a function's body or of a loop's body -- the function's or the turn's end
+    with no ``return``, raise, ``continue`` or ``break`` (:mod:`bamboo.codemap.panda.exitkeeps`): the exits
+    :class:`ExitKeeps` does not list.  Read beside them so that every way a pass or a turn ends is a record:
+    ``AdderGen.run`` has no exit statement, and its ends are two -- off the ``try`` body after ``del`` at 125, with
+    the prints at 105, 115 and 118 on every way there, and off the handler after ``unlockJobOutputReport`` at 132,
+    with 128 and 130.
+
+    One per statement a run may fall off the body after: the last of a block whose fall-through is the body's end --
+    an ``if``'s both sides (the ``if`` itself where a side is missing), a ``try``'s ``else`` or body and each handler,
+    or its ``finally``, a ``with``'s body, a loop's own ``break`` statements, its ``else``, and its header unless it is
+    ``while True``.  For every function :attr:`MapFragment.exit_keeps` reads, and every loop of it."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    loop: int = Field(default=0, description="The loop's header line whose body it ends; 0 for the function's body.")
+    after: int = Field(description="The line of the statement the run falls off after.")
+    before: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's print statements on every way from the function's entry -- for a loop's, the turn's start -- to it (mustprints' rule: no way "
+            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "run that reached it printed each."
+        ),
+    )
+    must_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description=(
+            "Of the calls into arms (as *calls* reads them) or into a table's write (a function :attr:`EntityNode.created_by`, ``updated_by`` or ``deleted_by`` names, or one reaching it: ``deleteJobOutputReport``), each callee every way from the function's entry -- for a loop's, the turn's start -- to it runs a call "
+            "of -- the reach record's ``to`` -- with the lines of its calls on a way there: "
+            "``unlockSingleTask_JEDI`` at 777 or 781, neither on every way, one of them on each."
+        ),
+    )
+    may_calls: dict[str, list[int]] = Field(
+        default_factory=dict,
+        description="As *must_calls*, each callee some way there runs a call of and not every way.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="A loop's: of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
+
+
+class PointTurn(BaseModel):
+    """What a run reaching a point passed over one turn of a loop holding it (:attr:`ChangePoint.turns`)."""
+
+    loop: int = Field(description="The loop's header line.")
+    before: list[int] = Field(
+        default_factory=list,
+        description="The function's print statements on every way from the turn's start to the point.",
+    )
+    names: list[TargetName] = Field(
+        default_factory=list,
+        description="Of *before*, the holes holding the loop's target (:class:`TargetName`).",
+    )
+
+
+#: :attr:`SpreadSet.names` where the name ranges over the class's column list (``_attributes``, JEDI's
+#: ``attributes``): every attribute.
+SPREAD_EVERY = "every"
+
+
+class SpreadSet(BaseModel):
+    """A call in a method of a class setting an attribute of ``self`` by a name computed at run time
+    (:mod:`bamboo.codemap.panda.spreads`): a spec's ``__init__`` setting every attribute ``None``, its ``pack``
+    setting each from a row's values, its ``__setstate__`` from a state's elements.
+
+    Not a junction arm -- an arm is a named write with its own value; this is every attribute of the class at once.
+    A reader asking who writes ``C.attr`` takes the arms of ``C.attr`` and the spread sets of ``C`` (or of a class
+    ``C`` inherits from) whose *names* is :data:`SPREAD_EVERY`.  ``JobSpec.__setstate__`` 482 sets
+    ``destinationDBlock`` with an element of ``state``; the :class:`ParameterFrom` of ``state`` (its *owner* the
+    method's file and name, without the class; its *line* :attr:`function_line`) follows it up to ``job/submit``'s
+    ``jobs``, the JSON a client hands the server.  ``__setattr__`` and ``__delattr__`` themselves are not spread sets:
+    they write the name their caller assigned.
+    """
+
+    cls: str = Field(description="The class whose method it is: ``file::Class``.")
+    owner: str = Field(description="The method: ``file::Class.method``.")
+    function_line: int = Field(description="The line of the method's ``def``.")
+    line: int = Field(description="The line of the call.")
+    names: str = Field(
+        description=(
+            f"{SPREAD_EVERY!r} where the name ranges over the class's column list, ``_attributes`` (JEDI's specs: "
+            "``attributes``) -- ``self._attributes[i]`` in ``for i in range(len(self._attributes))``, a ``for`` over "
+            "it, its ``enumerate`` or its ``zip``, or a local bound to one of those in the loop; else the name as "
+            "written (``key`` of a ``for key, value in kwargs.items()``)."
+        )
+    )
+    value: str = Field(description="What it sets, as written: ``state[i]``, ``None``, ``'NULL'``.")
+    parameter: str = Field(
+        default="",
+        description=(
+            "The method's parameter *value* is an element of -- ``state`` of ``state[i]``, ``values`` of ``val`` in "
+            "``zip(self._attributes, values)``; empty where it is none."
+        ),
+    )
+    steps: str = Field(default="", description="The steps into *parameter* to the value: ``[*]``.")
+    under: str = Field(
+        default="",
+        description="The test of the innermost ``if`` holding the call, as written: ``i + 1 < len(state)``.",
+    )
+    under_else: bool = Field(default=False, description="Whether the call is in that ``if``'s ``else``.")
+
+
+class ChangePoint(BaseModel):
+    """Where a :class:`HeldChange` runs, read as a point a run reaches (:mod:`bamboo.codemap.panda.exitkeeps`): the
+    ``if`` it sits under and the prints on every way to it -- the operands a reader of a run's lines tells whether
+    it ran by.  ``AtlasAnalWatchDog.doForPreStaging``'s ``setdefault`` at 184 runs under 175 (``userTotal >
+    maxSize``), with 173 and 176 printing the operands on every way there from each turn's start.  One per
+    :attr:`HeldChange.at` of the fragment's :attr:`MapFragment.guard_froms`, joined to the change by it."""
+
+    at: str = Field(description="``file:line``, as :attr:`HeldChange.at`.")
+    owner: str = Field(description="``module::function`` holding the line, as :attr:`ExitKeeps.owner`.")
+    before: list[int] = Field(
+        default_factory=list,
+        description="The function's print statements on every way from its entry to the change.",
+    )
+    turns: list[PointTurn] = Field(
+        default_factory=list, description="One per loop whose body holds the change, innermost first."
+    )
+    under: int = Field(
+        default=0,
+        description="The line of the innermost ``if`` whose branch holds it; 0 where none does.",
+    )
+    under_test: str = Field(default="", description="That ``if``'s test as the source spells it: ``not got_lock``.")
+    under_else: bool = Field(default=False, description="Whether it sits in that ``if``'s ``else`` (an ``elif``'s too).")
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` whose branch holds it, outermost first (:class:`EnclosingTest`); the last is *under*, "
+            "*under_test* and *under_else*."
+        ),
+    )
+
+
+class TurnRun(BaseModel):
+    """A call in a loop's turn into a function whose run is keyed by what the call hands it of the turn's target
+    (:func:`bamboo.codemap.panda.exitkeeps.attach_turn_runs`).  ``reactivatePendingTasks_JEDI``'s loop at 4700 calls
+    ``checkParentTask_JEDI(parent_tid, jediTaskID, use_commit=False)`` at 4705, whose run's mark
+    ``<jediTaskID={jedi_task_id} parent={parent_task_id}>`` carries the turn's task: the turn's lines in the callee's
+    log are that run's with the turn's key, though the loop's own function prints none of them."""
+
+    callee: str = Field(description="``module::function`` called.")
+    lines: list[int] = Field(default_factory=list, description="The lines of the calls in the turn.")
+    run: int = Field(description="The line of the callee's run start (:attr:`RunStart.line`).")
+    mark: str = Field(default="", description="Its mark, holes as ``{}`` (:attr:`RunStart.mark`).")
+    keys: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Each key of the run the turn's value fills, keyed by the run key's expression as the mark spells it (for a "
+            "parameter key, its name), and the turn's expression it holds: ``{\"jedi_task_id\": \"jediTaskID\", "
+            "\"parent_task_id\": \"parent_tid\"}``; a chain read off a parameter the turn's value fills is the turn's "
+            "expression with the chain's steps (``updateTask_JEDI``'s ``{\"taskSpec.jediTaskID\": "
+            "\"taskSpec.jediTaskID\"}``, ``insertNewJob``'s ``job.jediTaskID`` of a list's element ``[*]``)."
+        ),
+    )
+    same_as: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Each key of *keys* whose turn's value equals a loop target's value, keyed alike: the target's expression "
+            "-- the key's own turn expression where it is a chain of a target or a name the body binds from one "
+            "(``taskSpec.jediTaskID``), else read off the ways of a name the body binds by a call handed a turn's "
+            "name, every way ending at a way of that name with one same rest after it (``first = pick(group)``, "
+            "``pick`` returning ``items[0]``: ``group[0]``).  A key with another way has none: its value is not known "
+            "to be the turn's (``original_output_files[original_lfn].lfn``, ``int(scatter_step.target_id)``)."
+        ),
+    )
+    every: bool = Field(
+        default=False,
+        description=(
+            "Whether every turn calls it: a call in a simple statement of the loop's body itself, with no "
+            "``continue``, ``break``, ``return`` or ``raise`` before it there."
+        ),
+    )
+    route: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where the call enters a function of the corpus that hands the turn's value on unchanged to *callee*: each "
+            "call it went through after the turn's, ``file:line`` in the order the value went "
+            "(``TaskBuffer.py:1957`` for copyArchive's ``taskBuffer.isValidMergeJob(pandaID, jediTaskID)`` at 1248); "
+            "empty where the turn calls *callee* itself.  A run the turn reaches by two routes -- itself and through a "
+            "wrapper -- is two of these, each with the lines of its own route's calls."
+        ),
+    )
+
+
+class PutTie(BaseModel):
+    """A test of an earlier write's row count every way of the turn to the put takes one side of
+    (:mod:`bamboo.codemap.panda.putwrites`): getTasksToExecCommand_JEDI's put at 4529 is on the ``one`` side of 4491's
+    ``if nRow != 1:``, whose other side sets ``toSkip = True`` (4493), which 4517's ``if not toSkip:`` holding the put
+    is shut by."""
+
+    test: int = Field(description="The line of the ``if`` testing the count (:func:`bamboo.codemap.panda.rowcounts.tests_from`).")
+    side: str = Field(
+        description=(
+            "What the rows are on the put's side (``one``, ``not_one``, ``some``, ``none``, as "
+            ":class:`CountPrint` says them)."
+        )
+    )
+    flag: str = Field(
+        default="",
+        description=(
+            "``name=value@line``: the flag the other side sets, a statement of its own block, which shuts the "
+            "tests holding the put; empty where the test itself holds the put or its other side's ways leave the "
+            "turn (``continue``)."
+        ),
+    )
+    holding: list[int] = Field(
+        default_factory=list,
+        description="The lines of the tests holding the put that read it: the count's test itself, or the flag's.",
+    )
+
+
+class WriteArm(BaseModel):
+    """One arm an earlier write's statement writes (:attr:`KeyFrom.writes`), and whether it lies on a way to the put
+    (:attr:`EarlierWrite.arms`): getTasksToExecCommand_JEDI's 4434 (``newTaskStatus = "running"``) sets
+    ``sync_action_only = True`` after it, which 4528's ``not sync_action_only`` holding the put at 4529 reads -- a
+    task whose status 4487 wrote from that arm is handed on by no way.
+
+    *reaches* is read by the function's flags alone (:func:`bamboo.codemap.pathcond.flag_shut`): a test of another
+    value is open.  4469's ``SET status=oldStatus`` runs where ``newTaskStatus == 'dummy'``, which commandStatusMap
+    gives resume, avalanche and release: *reaches* says true.  Where the turn reads a constant mapping's item by a key
+    name (``newTaskStatus = commandStatusMap[commandStr]["doing"]`` at 4446), *keys* reads it once per key: avalanche
+    takes 4440's branch first, release's ``update_task = False`` keeps it from the ``UPDATE``, 4528 shuts resume, and
+    every other command's item is no 'dummy' -- 4469 is reached by none."""
+
+    line: int = Field(description="The arm's line.")
+    reaches: bool = Field(
+        description=(
+            "Whether a way from the arm comes to the put, the tests the flags decide walking one arm and, for an arm in "
+            "the put's turn, the next turn's start ending the way: an arm before the loop runs before every turn."
+        )
+    )
+    shut_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the tests holding the put that a way from the arm reaches and the flags decide against it "
+            "(4528 for 4434); empty where every way reaches the put, or ends before such a test."
+        ),
+    )
+    keyed_by: str = Field(
+        default="",
+        description=(
+            "For an arm of the put's turn that *reaches* it, where the turn reads a constant mapping's item by a key "
+            "name (:attr:`keys`): that name, ``commandStr``; empty where the arm is not read per key."
+        ),
+    )
+    keys: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The mapping's keys, in its order, for which a way from the turn's start comes to the arm and from it to "
+            "the put, *keyed_by* holding the key and the names bound from the mapping's item followed "
+            "(:func:`bamboo.codemap.pathcond.flag_reaches` with values): 4446 by kill, finish, retry, incexec, "
+            "reassign and break; 4469 by none.  A key the rows never hold is a key all the same: the mapping's keys "
+            "are the commands any row may name."
+        ),
+    )
+
+
+class EarlierWrite(BaseModel):
+    """A write of a row keyed by a turn's key, before a put of that key (or a call handed it) on every way of the turn
+    (:class:`PutWrites`)."""
+
+    line: int = Field(description="The line of the statement's run (:attr:`DbWrite.lines`).")
+    table: str
+    keys: list[str] = Field(
+        description=(
+            "Each ``WHERE`` term naming its row, ``column=path`` (:attr:`DbWrite.keys`), the turn's key among them.  "
+            "Which name the turn's row and which others under it (``JEDI_Datasets`` by ``jediTaskID`` and "
+            "``datasetID``) is not said: that needs the schema."
+        )
+    )
+    columns: list[str] = Field(default_factory=list, description="The columns its texts write, sorted.")
+    recorded_at: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the calls writing the history row of the change: the history pairs (row ``same``, "
+            "``after``, the arm's own function) of the arms the statement writes (:attr:`KeyFrom.writes`)."
+        ),
+    )
+    ties: list[PutTie] = Field(default_factory=list)
+    arms: list[WriteArm] = Field(
+        default_factory=list,
+        description=(
+            "Each arm the statement writes (:attr:`KeyFrom.writes`, every subject), sorted by line (:class:`WriteArm`); "
+            "an arm line holding no statement of the function is left out (none on pins s and d)."
+        ),
+    )
+    values: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "For a put of a dict, each key whose value names the binding a column the statement writes is read from: "
+            "``comment`` -> ``errorDialog <- comComment@4349``.  By the name only: a column copied in the statement "
+            "(``oldStatus=status``) is not read back to the value the row held."
+        ),
+    )
+    read: str = Field(
+        description=(
+            "How every way was read to pass it: ``flow`` (:func:`bamboo.codemap.panda.flow.passes_before`, which "
+            "runs a ``for`` over a non-empty display), else ``flags`` (:func:`bamboo.codemap.pathcond.flag_reaches`, "
+            "which walks one arm of a test the function's flags decide)."
+        )
+    )
+
+
+class PutWrites(BaseModel):
+    """A put of a turn's key into a container the function returns, or a call handed the key, and the writes of the
+    key's rows before it on every way of the turn (:mod:`bamboo.codemap.panda.putwrites`).
+
+    getTasksToExecCommand_JEDI hands back ``retTaskIDs``, its tasks put at 4529 by ``jediTaskID``, each only after
+    4487's ``UPDATE`` of that task's row: a caller reading the task it is handed reads the row already moved, and the
+    history row 4514 wrote of the move.
+
+    Each write is read alone: writes on alternative arms, each on some ways only, give none -- undoPreassignedTasks_JEDI
+    puts a task at 5028 after one of two ``UPDATE`` texts of its row (5019 / 5023, ``if force:``), and has no record.
+    No record is not that no write came before."""
+
+    owner: str = Field(description="``file::function``, as :func:`bamboo.codemap.panda.heldfrom.owner_of` spells it.")
+    line: int
+    kind: str = Field(description="``put`` or ``call``.")
+    into: str = Field(
+        description=(
+            "A put's container, the name the function returns (or walks into one it returns); a call's callees, "
+            "their reach rows' owners joined by ``,``."
+        )
+    )
+    key: str = Field(description="The turn's key as the writes' paths spell it: ``jediTaskID@4349``.")
+    loop: int = Field(description="The line of the innermost ``for`` whose target binds the key.")
+    value_keys: list[str] = Field(default_factory=list, description="A put of a dict display: its string keys.")
+    earlier: list[EarlierWrite]
+
+
+class ReturnRead(BaseModel):
+    """One way a call of a function hands back its value (:class:`CallReturns`): a ``return`` of the function's own
+    body, or its end where a run falls off it.  compare_share_task's ``return False`` at 755 (pin s) sits under 750's
+    rtype test and 754's, in a ``try`` whose ``except`` returns False at 757; ``return True`` at 759 under none."""
+
+    line: int = Field(description="The ``return``'s line; for *fall*, the line of the statement the body falls off after.")
+    fall: bool = Field(
+        default=False, description="The body's end, which a run comes to with no ``return``: the value is ``None``."
+    )
+    value: str = Field(
+        default="",
+        description=(
+            "The value's text where it is a constant (``False``, ``'input'``), ``None`` for a bare ``return`` and a "
+            "fall; empty where it is not, and *sources* says its ways."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description="The ways of a value that is no constant, read at the ``return`` as a ParameterFrom's sources are.",
+    )
+    stops: list[KeyStop] = Field(default_factory=list)
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description="Every ``if`` whose branch holds it, outermost first: a run that came to it took each such branch.",
+    )
+    handler: int = Field(
+        default=0,
+        description=(
+            "The line of the innermost ``except`` whose body holds it: a run came to it only by a raise in that "
+            "``try``'s body; 0 where none does."
+        ),
+    )
+
+
+class JobFile(BaseModel):
+    """A file a function adds to a job it makes, with what the value reader says of the file's type and name at the
+    call (:mod:`bamboo.codemap.panda.jobfiles`): doGenerateBuild's ``buildJobSpec.addFile(lib_file_spec)`` (pin s) adds
+    the lib.tgz typed ``'output'`` (2071); doGenerate's ``jobSpec.addFile(tmpBuildFileSpec)`` at 1801 a copy of the
+    build's run spec typed ``'input'`` (2134).  A way the reader leaves at the file's object (a field end) is one no
+    store can be read through: doGenerate 1801's reuse way is left at the file, which a dummy job at 1962 keeps."""
+
+    owner: str = Field(description="The function's :attr:`ReachNode.owner`.")
+    line: int = Field(description="The line of the ``addFile`` call.")
+    job: str = Field(description="The job the file is added to, as spelled: ``jobSpec``.")
+    made: list[int] = Field(
+        default_factory=list, description="The lines of the function making that job (its object ways made there)."
+    )
+    file: str = Field(description="The file added, as spelled: ``tmpBuildFileSpec``.")
+    type: list[HeldSource] = Field(default_factory=list, description="The ways of the file's ``type`` at the call.")
+    type_stops: list[KeyStop] = Field(default_factory=list)
+    lfn: list[HeldSource] = Field(
+        default_factory=list,
+        description="The ways of the file's ``lfn`` at the call; a name made of parts keeps its constants among them.",
+    )
+    lfn_stops: list[KeyStop] = Field(default_factory=list)
+
+
+class CallReturns(BaseModel):
+    """The values a function's call hands back, for a function a call in an ``if`` or ``while`` test reads
+    (:mod:`bamboo.codemap.panda.callreturns`).
+
+    EntityModule.get_share_for_task (pin s, entity_module 795) takes the first leaf share for which ``if
+    self.compare_share_task(share, task):`` holds: which leaf a task gets is which of compare_share_task's returns its
+    run comes to -- False at 732 / 739 / 742 / 745 / 748 under the prodsourcelabel, workinggroup, campaign,
+    processingtype and transpath tests, at 755 under the rtype tests, at 757 in the ``except``; True at 759.
+
+    A generator's or a coroutine's call hands back no return: such a function has no record.  The calls are the reach
+    rows' (:attr:`ReachNode.calls`), matched to the test's calls by their callee's text and line."""
+
+    owner: str = Field(description="The function's :attr:`ReachNode.owner`.")
+    line: int = Field(description="The line of its ``def``.")
+    tests: list[str] = Field(
+        default_factory=list, description="``file:line`` of each ``if`` / ``while`` whose test calls it, sorted."
+    )
+    returns: list[ReturnRead] = Field(default_factory=list, description="Sorted by line, a fall after a return there.")
+
+
+class OrderDraw(BaseModel):
+    """The random draws that decide the order of a container a function binds (:mod:`bamboo.codemap.panda.orderdraw`).
+
+    ``_make_dicts_tasks_datasets_with_unprocessed_inputs`` builds ``jedi_task_id_list`` (1925) one task per group in
+    turn: the groups in the order ``random.shuffle`` drew at 2010, the express group's task first where
+    ``random.randint`` says so at 2024, a group's tasks in the order the shuffle at 2001 drew.  An item's place in it is
+    drawn anew on each run: a reader of a way ending at the container (made at *line* in *owner*) says the place is in
+    no record, and where it is drawn.
+    """
+
+    owner: str = Field(description="``file::function``, as :func:`bamboo.codemap.panda.heldfrom.owner_of` spells it.")
+    name: str = Field(description="The name the function binds the container to.")
+    line: int = Field(
+        description=(
+            "The binding's line: a name bound more than once has a record for each binding with a draw, the shuffles "
+            "and puts that binding reaches."
+        )
+    )
+    draws: list[str] = Field(
+        description=(
+            "Each draw deciding the order of its items, as ``line random.<call>``, sorted by line: a shuffle of it; "
+            "for a put into it, a draw of a container a loop holding the put walks in order, of a container its "
+            "value is taken from by position, or in a test holding the put; for a container the binding makes, a "
+            "draw in a test holding the binding or of what it takes its order from (``list(d.keys())``, "
+            "``x[:1000]``, a concatenation).  What a value takes its order from: the container itself, the first "
+            "argument of ``enumerate`` / ``list`` / ``tuple`` / ``reversed`` / ``iter``, each of ``zip``'s, the "
+            "receiver of ``.items()`` / ``.keys()`` / ``.values()`` / ``.copy()``, a slice's container, a "
+            "concatenation's operands, a comprehension's iterables; ``sorted(...)`` and ``range(...)`` none."
+        )
+    )
+
+
+class LoopTarget(BaseModel):
+    """A loop of a function :attr:`MapFragment.exit_keeps` reads, and the names each turn binds
+    (:mod:`bamboo.codemap.panda.exitkeeps`): ``for jediTaskID, dsList in task_ds_list`` binds ``jediTaskID`` and
+    ``dsList``; a ``while`` binds none."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    line: int = Field(description="The loop's header line.")
+    iter: str = Field(default="", description="What a ``for`` walks, as the source spells it; empty for a ``while``.")
+    targets: list[str] = Field(default_factory=list, description="The names its target binds, as spelled, in order.")
+    last: int = Field(default=0, description="The loop's last line, its ``else`` included.")
+    keyed_runs: list[TurnRun] = Field(
+        default_factory=list,
+        description=(
+            "The calls in a turn into functions whose run is keyed by the turn's target (:class:`TurnRun`), one per "
+            "callee's run and route."
+        ),
+    )
+    sure_runs: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the function's own runs every way of one turn passes, from its first statement to the "
+            "turn's end, for a call that raised nowhere (as :func:`bamboo.codemap.panda.flow.passes_after` reads "
+            "one): getLibForWaitingRunJob_JEDI's 2649 runs 2656 and 2679 each turn.  What the function makes inside "
+            "the turn (its line within the loop) went with those runs: the ``JediFileSpec`` made at 2670 and returned "
+            "goes with the ``modificationTime`` UPDATE of its job group at 2679.  A run under an ``if``, or in a "
+            "nested loop, is in none."
+        ),
+    )
+    order_draws: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where what a ``for`` walks in order (as :attr:`OrderDraw.draws` says) is a container whose order random "
+            "draws decide: each draw, ``file:line random.<call>``, sorted -- of the bindings of it reaching the loop "
+            "in its own function, and of the containers its value reader reads it to through the calls its way came "
+            "back by (:class:`OrderDraw`).  getTasksToBeProcessed_JEDI's 3297 walks ``jedi_task_id_list``, made at "
+            "1925 by _make_dicts_tasks_datasets_with_unprocessed_inputs, so an item's turn is drawn at 2001, 2010 and "
+            "2024 and is in no record.  Empty where none is read."
+        ),
+    )
+    carried: list[TurnCarry] = Field(
+        default_factory=list,
+        description=(
+            "The names the loop's own turns carry that a loop cut's conditions read (:class:`TurnCarry`, "
+            ":mod:`bamboo.codemap.panda.turncarry`): getTasksToBeProcessed_JEDI's 3297 (pin s) carries ``maxNumJobs``, "
+            "taken down at 3495 by each chunk a turn took, which 3301's cut reads.  Sorted by name."
+        ),
+    )
+
+
+class CarryStep(BaseModel):
+    """One rebinding of a carried name in its loop's body (:class:`TurnCarry`): getTasksToBeProcessed_JEDI's 3495
+    ``maxNumJobs -= int(math.ceil(float(len(input_chunk.masterDataset.Files)) / float(typical_num_files_per_job)))``,
+    once per chunk a turn takes.
+
+    What a turn's step took off is not printed: the reader reads it from its *sources*' prints, where one says it --
+    the divisor's ``typicalNumFilesPerJob`` at 2828, in the call at 3463 --, and not where a print says the same number
+    by another expression: 3145's ``has {M} files`` counts the files the master dataset was given, not
+    ``len(masterDataset.Files)`` as read here."""
+
+    line: int = Field(description="The rebinding's line.")
+    op: str = Field(description="Its operator, ``-=``, ``+=`` ...; ``=`` for a value read off the name itself (``x = f(x)``).")
+    loops: list[int] = Field(
+        default_factory=list,
+        description="The loops of the turn holding it, innermost first: it runs once per turn of each (3489, 3370).",
+    )
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description="The ``if``s of the turn holding it, outermost first: a turn that ran it took each such branch.",
+    )
+    prints: TurnPrints = Field(description="The turn's prints around it, the turn the carrying loop's (:class:`TurnPrints`).")
+    calls: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the turn's calls whose callee the reach rows place and every way of the turn to it passes: "
+            "their prints are their callees' (3463's _read_unprocessed_inputs prints 2828 and 3145)."
+        ),
+    )
+    sources: list[HeldSource] = Field(
+        default_factory=list,
+        description=(
+            "The ways of what it takes off or adds, the carried name's own read left out (as :class:`WriteFrom` "
+            "reads an arm's value).  A callee reading the carried name itself (3463 sizes what it reads by "
+            "``max_num_jobs``) makes the step depend on what is left; the ways do not say so."
+        ),
+    )
+    stops: list[KeyStop] = Field(default_factory=list)
+
+
+class TurnCarry(BaseModel):
+    """A name a loop's own turns carry: bound before the loop and again in its body off its own value or by an
+    augmented assignment, read where both reach -- so a turn reads what the turns before it left
+    (:mod:`bamboo.codemap.panda.turncarry`).  getTasksToBeProcessed_JEDI (pin s) cuts a task's turn at 3329, its
+    ``skipping no pmerge or jumbo`` at 3325, under 3301's ``maxNumJobs is not None and maxNumJobs <= 0 or ...``:
+    ``maxNumJobs`` came in as the parameter (printed at 3225) and the turns before took it down at 3495.  The cut's
+    print does not say which of its conditions held; ``mergeUnThrottled`` and the task's jumbo state are the others."""
+
+    name: str
+    before: list[int] = Field(
+        default_factory=list,
+        description="The lines of the bindings outside the loop reaching its reads; 0 for the function's entry, a parameter's ParameterFrom.",
+    )
+    before_prints: list[int] = Field(
+        default_factory=list,
+        description="The lines of the function's prints outside the loop whose holes read it with only *before* reaching: 3225 ``max_num_jobs=``.",
+    )
+    rebinds: list[CarryStep] = Field(default_factory=list)
+    reads: list[int] = Field(
+        default_factory=list,
+        description="The lines of the ``if`` / ``while`` tests in the loop, at any depth, that read it where a rebinding reaches.",
+    )
+    cuts: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The anchor lines of the loop cuts (:class:`LoopCutNode`) whose conditions read it where a rebinding "
+            "reaches -- in this loop's turn or a loop's inside it: 3297 carries ``numNewTaskWithJumbo`` for the cuts "
+            "3415 and 3430 in the turns of 3370.  A cut inside nested carrying loops is listed on each: 3430's "
+            "``maxNumJobs`` comes from an earlier turn of 3370 in the same turn of 3297, or from an earlier turn of "
+            "3297, so both 3370's record and 3297's list it."
+        ),
+    )
 
 
 class MessageEdge(BaseModel):
@@ -5563,7 +7360,26 @@ class MapFragment(BaseModel):
     The plugin contract is shaped around this rather than around how the
     extraction is done, so a recognizer implemented with a different tool
     still composes -- fragments merge on the semantic signature.
+
+    A dump holds each put's value once, in its ``puts`` (:func:`bamboo.codemap.store.factored_json`); read, every
+    change has its value again, one object shared by the changes naming it, and the fragment is as built.
     """
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _puts_read(cls, data: Any, handler: Any) -> Any:
+        """Read a :data:`DUMP_FORMAT_PUTS` dump's records with its puts, for each :class:`HeldChange` naming one
+        (:data:`_PUTS_IN`); a fragment's own top level as it is."""
+        if not isinstance(data, dict):
+            return handler(data)
+        records, puts = dump_parts(data)
+        if puts is None:
+            return handler(records)
+        token = _PUTS_IN.set((puts, {}))
+        try:
+            return handler(records)
+        finally:
+            _PUTS_IN.reset(token)
 
     map_id: str
     derived_from: str
@@ -5648,6 +7464,7 @@ class MapFragment(BaseModel):
     set_froms: list["SetFrom"] = Field(default_factory=list)
     runnables: list["Runnable"] = Field(default_factory=list)
     entered_froms: list["EnteredFrom"] = Field(default_factory=list)
+    transactions: list["FunctionTransactions"] = Field(default_factory=list)
     write_froms: list["WriteFrom"] = Field(default_factory=list)
     field_froms: list["FieldFrom"] = Field(default_factory=list)
     tables: list[TableRecord] = Field(default_factory=list)
@@ -5694,6 +7511,67 @@ class MapFragment(BaseModel):
         description=(
             "The loops holding each print statement of a function :attr:`exit_keeps` reads (:class:`PrintLoops`), in "
             "the order of the files and lines."
+        ),
+    )
+    fall_offs: list[FallOff] = Field(
+        default_factory=list,
+        description=(
+            "Each way a run falls off a function's or a loop's body, of a function :attr:`exit_keeps` reads "
+            "(:class:`FallOff`), in the order of the files, loops and lines."
+        ),
+    )
+    loop_targets: list[LoopTarget] = Field(
+        default_factory=list,
+        description=(
+            "Each loop of a function :attr:`exit_keeps` reads and the names it binds (:class:`LoopTarget`), in the "
+            "order of the files and lines."
+        ),
+    )
+    order_draws: list[OrderDraw] = Field(
+        default_factory=list,
+        description=(
+            "Each binding of a container in a function whose items' order a random draw decides (:class:`OrderDraw`), "
+            "in the order of the files, functions, names and bindings."
+        ),
+    )
+    put_writes: list[PutWrites] = Field(
+        default_factory=list,
+        description=(
+            "Each put of a turn's key into a container a function returns, and each call handed the key, with the "
+            "writes of the key's rows before it on every way of the turn (:class:`PutWrites`), sorted by owner and "
+            "line."
+        ),
+    )
+    job_files: list[JobFile] = Field(
+        default_factory=list,
+        description="Each file a function adds to a job it makes (:class:`JobFile`), sorted by owner and line.",
+    )
+    call_returns: list[CallReturns] = Field(
+        default_factory=list,
+        description=(
+            "For each function a call in an ``if`` / ``while`` test reads, the values its call hands back "
+            "(:class:`CallReturns`), sorted by owner."
+        ),
+    )
+    change_points: list[ChangePoint] = Field(
+        default_factory=list,
+        description=(
+            "Where each change a guard's ways list runs, read as a point (:class:`ChangePoint`), in the order of "
+            "the files and lines."
+        ),
+    )
+    spread_sets: list[SpreadSet] = Field(
+        default_factory=list,
+        description=(
+            "Each call in a method setting an attribute of ``self`` by a computed name (:class:`SpreadSet`): a spec's "
+            "``__init__``, ``pack`` and ``__setstate__``, sorted by owner and line."
+        ),
+    )
+    fields_given: list["FieldsGiven"] = Field(
+        default_factory=list,
+        description=(
+            "The fields a function gives one object from one other object under the same tests "
+            "(:class:`FieldsGiven`), by owner and line."
         ),
     )
     declaration_yields: dict[str, int] = Field(
@@ -7143,6 +9021,53 @@ class MapEntry(BaseModel):
     )
 
 
+#: :attr:`HoleRow.row`: the run's own row, another row.
+HOLE_ROW_OWN = "own"
+HOLE_ROW_ANOTHER = "another"
+#: :attr:`HoleRow.value`: as the rows' statement fetched it; as the object holds it at the print.
+HOLE_VALUE_READ = "read"
+HOLE_VALUE_HELD = "held"
+
+
+class HoleRow(BaseModel):
+    """Whose row a print hole's value is, for one of its sources (:attr:`SkeletonHole.rows`): the run's own -- the row
+    the run's key names -- or another's, and whether the value is as a statement read it or as an object holds it.
+
+    insertFilesForDataset_JEDI prints ``masterStatus`` under the run keyed ``datasetSpec.jediTaskID`` /
+    ``datasetSpec.datasetID``: the statement at 1142 picks its rows by ``datasetID=:datasetID`` filled with
+    ``datasetSpec.masterID``, so the value is another row's (``by`` "datasetID <- JediDatasetSpec.masterID"), as
+    read; ``datasetSpec.status`` at 1212 is the run's own row's field, as held -- what the next write puts.
+    """
+
+    line: int = Field(description="The source's line (:attr:`KeySource.line`): the fetch, or the object's binding.")
+    site: int = Field(default=0, description="For a row's column, the line of the statement that read the rows.")
+    column: str = Field(
+        description="The source's column (``jedi_datasets.status``), or the object's field (``JediDatasetSpec.status``)."
+    )
+    row: str = Field(
+        default="",
+        description=(
+            f"``{HOLE_ROW_OWN}`` -- every column of the run's key of the rows' class is picked by the run key's own "
+            "expression, as the function fills the bind, nothing binding its root again: of a key expression's "
+            "columns, those naming the table's rows (its key less its dated columns) where there are any; "
+            f"``{HOLE_ROW_ANOTHER}`` -- a column of it is picked by another value, or the rows are another table's "
+            "(*by*); empty where not read (*why*)."
+        ),
+    )
+    by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "For another row, how: each key column picked otherwise (``datasetID <- JediDatasetSpec.masterID``), or "
+            "``table JEDI_Tasks``."
+        ),
+    )
+    value: str = Field(
+        default="",
+        description=f"``{HOLE_VALUE_READ}`` for a row's column, ``{HOLE_VALUE_HELD}`` for an object's field.",
+    )
+    why: str = Field(default="", description="Why *row* is empty: the first rule that did not hold.")
+
+
 class SkeletonHole(BaseModel):
     """One hole of a printed line, and the expression the source fills it with.
 
@@ -7205,12 +9130,29 @@ class SkeletonHole(BaseModel):
             "it (``tmpMsg = f\"...{prodUserName}...\"``).  0 where the source does not say."
         ),
     )
+    lines: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where bindings at more than one line write the hole out alike, so one row says them all: each line, "
+            "*line* among them, sorted -- ``isValidMergeJob``'s ``retVal = False`` at 1979 and at 1985 for "
+            "``ret={retVal}``.  Empty where *line* is the only one."
+        ),
+    )
     columns: list[str] = Field(
         default_factory=list,
         description=(
             "For a hole of the message, ``Class.attribute`` for each column the value is read to be, as "
             ":attr:`RunKey.columns` reads a mark's, at :attr:`line`: what a reader asks a log by when the line names "
             "a row by other values than its key (``doForPriorityMassage``'s ``prodUserName``)."
+        ),
+    )
+    literals: list[str] = Field(
+        default_factory=list,
+        description=(
+            "For a hole of the message every way of whose value ends at a literal -- a caller's, a default, a "
+            "constant a name is bound to -- and that reads no column: the text each prints, sorted.  Its group of "
+            "the row's ``capture`` is then these alone, where it holds no other hole: ``JobBrokerBase."
+            "add_summary_message``'s ``{message}``, one of the 49 its callers hand, not any text."
         ),
     )
     stops: list[KeyStop] = Field(
@@ -7225,8 +9167,18 @@ class SkeletonHole(BaseModel):
         description=(
             "Whether the hole prints several values of *columns* at once: a list the function makes and only appends "
             "to, or a slice of it (:func:`bamboo.codemap.panda.keycolumns.listed`) -- copyArchive's ``killJobs for "
-            "Pending ({str(jobs[iJob:iJob + nJob])})``, a hundred PandaIDs of the rows its SELECT returned.  A reader "
-            "finds a row's value inside the printed list."
+            "Pending ({str(jobs[iJob:iJob + nJob])})``, a hundred PandaIDs of the rows its SELECT returned.  Or a "
+            "list a statement's ``IN`` list is filled with, or with its elements through a new list "
+            "(:meth:`bamboo.codemap.panda.keycolumns.Reader.read`'s *listed*): reassignShare's ``Start reassigning "
+            "{jedi_task_ids}``, cut by ``create_shards`` into the shards its SELECT's ``jediTaskID IN (...)`` is "
+            "filled with.  A reader finds a row's value inside the printed list."
+        ),
+    )
+    made: list["MadeString"] = Field(
+        default_factory=list,
+        description=(
+            "For a hole of the message, each string a reading of its value ended at that the source makes from "
+            "parts, part by part (:attr:`RunKey.made`)."
         ),
     )
     aggregate: Optional[RowAggregate] = Field(
@@ -7235,6 +9187,25 @@ class SkeletonHole(BaseModel):
             "Where the hole prints a select item that is a column's ``MAX`` or ``MIN`` over a ``GROUP BY`` (the one "
             "aggregate its stops carry, :attr:`KeyStop.aggregate`): copyArchive's ``maxModTime={maxModificationTime}``, "
             "``MAX(JobSpec.creationTime)`` by ``JobSpec.jobDefinitionID``, ...  Not among *columns*: no row holds it."
+        ),
+    )
+    sources: list["HeldSource"] = Field(
+        default_factory=list,
+        description=(
+            "For a hole naming a column (*columns*), the ways of its value read at the statement printing it, as a "
+            "run key's are where the run binds its logger (:attr:`RunKey.sources`, "
+            ":func:`bamboo.codemap.panda.heldfrom.hole_ways`): insertFilesForDataset_JEDI's ``masterStatus`` at 1145 "
+            "is ``None`` from 1137 or the ``jedi_datasets.status`` of the rows the statement at 1142 reads."
+        ),
+    )
+    way_stops: list[KeyStop] = Field(
+        default_factory=list, description="Each way of the value at the print not read to its end (as *sources*)."
+    )
+    rows: list[HoleRow] = Field(
+        default_factory=list,
+        description=(
+            "Whose row each of *sources* that is a row's column or an object's field holds, against the runs the "
+            "statement prints through (:class:`HoleRow`)."
         ),
     )
 
@@ -7346,6 +9317,14 @@ class SkeletonLine(BaseModel):
             "does not say the line starts with the message."
         ),
     )
+    prefix_stamp: bool = Field(
+        default=False,
+        description=(
+            "Every mark the logger is made with on the row's paths is a time stamp or none -- ``LogWrapper(_logger, "
+            "None)``: ``prefix_hole`` says the stamp, and the mark holds no value of the run.  False where another "
+            "mark is made on a path too: that mark is not read."
+        ),
+    )
     prefix_holes: list[SkeletonHole] = Field(
         default_factory=list,
         description=(
@@ -7400,6 +9379,7 @@ class PrintRow(BaseModel):
     capture: str = Field(default="", description="As :attr:`SkeletonLine.capture`.")
     prefix: str = Field(default="", description="As :attr:`SkeletonLine.prefix`.")
     prefix_hole: str = Field(default="", description="As :attr:`SkeletonLine.prefix_hole`.")
+    prefix_stamp: bool = Field(default=False, description="As :attr:`SkeletonLine.prefix_stamp`.")
     prefix_holes: list[SkeletonHole] = Field(
         default_factory=list, description="As :attr:`SkeletonLine.prefix_holes`."
     )
@@ -7485,6 +9465,16 @@ class PrintStatement(BaseModel):
             "close, the rows' ``prefix_hole`` says."
         ),
     )
+    tests: list[EnclosingTest] = Field(
+        default_factory=list,
+        description=(
+            "Every ``if`` of the function whose branch holds the call, outermost first, with the side it sits on and "
+            "the loop around it (:class:`EnclosingTest`, as :attr:`ExitKeeps.tests` says an exit's): "
+            "``insertNewJob``'s print at 3560 (pin s) sits under 3555 ``useJEDI and ...`` and 3559 "
+            "``no_late_bulk_exec``, its print at 3564 under 3555 alone -- a pass printing 3564 and not 3560 went "
+            "past 3559 on its false side.  Empty where no ``if`` holds it."
+        ),
+    )
 
 
 #: :attr:`RunKey.columns` for a mark the logger stamps with the time it was made.
@@ -7511,6 +9501,8 @@ KEY_STOPS: dict[str, str] = {
     "hole": "handed to a call not placed at {at}",
     "cut": "following it from {at} stopped at its cap on {what}, so it can be used further than read",
     "capped": "a path holding it, {name}, has too many parts to be followed, at {at}",
+    "sources_capped": "{name} ends at {what}, more than one record keeps, at {at}",
+    "sources_merged": "{name}'s ways ending alike through the same f-strings are kept once: {what}, at {at}",
     "no_class": "keys {name}, a table no class holds, at {at}",
     "not_declared": "keys {name}, which {what} does not declare, at {at}",
     "no_use": "no use of it in {at} or the calls it is handed to names a column",
@@ -7530,7 +9522,9 @@ KEY_STOPS: dict[str, str] = {
     "receiver": "the call at {at} runs {name} on an object it does not name",
     "computed": "{name} may be set at {at} by a name computed there: {what}",
     "method": "{name} is a method or property the class defines at {at}",
-    "uncarried": "what changed {name} in place before it was stored, at {what}, is not carried with it",
+    "uncarried": "{name} was stored carrying its change at {what} by where and how only: what that change stores is "
+    "not read",
+    "ruled_out": "{name}'s own tests at {what} rule out every value it is given where it is read at {at}",
 }
 
 
@@ -7604,8 +9598,8 @@ class KeyStop(BaseModel):
         description=(
             "``owner:line`` of each site, or the function, in the order met.  On a held way "
             "(:class:`HeldSource`) that came back through calls of the corpus, those calls first, as the way's "
-            "*route* lists them, then the stop's own site; an ``uncarried`` stop has no site of its own, so its *at* "
-            "is the route alone (``TaskBuffer.py:1025``, then ``adder_gen.py:111``)."
+            "*route* lists them, then the stop's own site.  An ``uncarried`` stop is a change's (*value_stops*), "
+            "named by its *what*, the change's site: it has none."
         ),
     )
     aggregate: Optional[RowAggregate] = Field(
@@ -7615,9 +9609,51 @@ class KeyStop(BaseModel):
             "value is no row's, so no column is said; a reader comparing it with rows' values reads it here."
         ),
     )
+    paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where in the value read the stop sits, spelled as :attr:`KeySource.paths`, where the value is a display "
+            "read by its parts: TaskBuffer 476's ``params_for_bulk_insert.append([[job, user, ...], {...}])`` (pin "
+            "s) stops at ``[1]['fileIDPool']`` and ``[1]['unprocessedMap']``, so a read of ``[*][0][1]`` (the user) "
+            "reaches neither (:func:`bamboo.codemap.panda.heldfrom.held_elements` with the read's steps).  Empty for "
+            "a stop on the value whole."
+        ),
+    )
 
     def said(self) -> str:
         return KEY_STOPS[self.kind].format(name=self.name, what=self.what, at=", ".join(self.at))
+
+
+class StringPart(BaseModel):
+    """One part of a string made from parts (:class:`MadeString`): text the source writes, or a value it puts in."""
+
+    text: str = Field(default="", description="The text, where the part is text; empty for a value.")
+    expression: str = Field(default="", description="The value, as the source spells it, where the part is one.")
+    columns: list[str] = Field(
+        default_factory=list,
+        description="For a value, ``Class.attribute`` for each column it is read to be, as :attr:`RunKey.columns`.",
+    )
+    stops: list[KeyStop] = Field(
+        default_factory=list,
+        description=(
+            "For a value, where each reading of it stopped, as :attr:`RunKey.stops`.  A value that is itself made "
+            "from parts stops so here: one level of parts is read."
+        ),
+    )
+
+
+class MadeString(BaseModel):
+    """A string the source makes from parts where a reading of a value ended (:attr:`RunKey.made`).
+
+    ``f"<jediTaskID={taskSpec.jediTaskID} datasetID={inputChunk.masterDataset.datasetID}>"`` is the text
+    ``<jediTaskID=``, the value ``taskSpec.jediTaskID`` (``JediTaskSpec.jediTaskID``), the text `` datasetID=``, ... --
+    what a reader asks a log by when only some parts are known: from the text before a key's value to the next value.
+    An f-string's ``{x!r}`` or ``{x:>5}`` is a value all the same; ``"a" + x + "b"`` and ``"a %s b" % (x,)`` are
+    read the same way, a ``%`` only where its conversions can be counted against the values.
+    """
+
+    at: str = Field(description="``owner:line`` of the string, as the stop at it says the site.")
+    parts: list[StringPart] = Field(default_factory=list, description="The parts, in the order the string has them.")
 
 
 class GuardFrom(BaseModel):
@@ -7646,13 +9682,27 @@ class GuardFrom(BaseModel):
     A selection by a key computed at run time a way goes through (:class:`HeldKeyed`) is a test of its key: each name
     the key reads has a GuardFrom at the selection, *test* the selection as written
     (``JediTaskSpec.commandStatusMap()[commandStr]``), *test_line* its line, which is among its *calls*.
+
+    A class's attribute a test reads off the class's name is a name too, where the class holds it as a constant
+    (:func:`bamboo.codemap.panda.heldfrom._class_constant`): its body binds it once, to a literal, and nothing in
+    the corpus binds or changes an attribute of that name on any object.  ``getTasksToBeProcessed_JEDI`` 3301 (pin
+    s) reads ``JediTaskSpec.enum_useJumbo["pending"]``: its GuardFrom, *name* ``JediTaskSpec.enum_useJumbo`` and
+    *items* ``[["['pending']"]]``, has the literal's ways -- the dict as written (``container``), at
+    ``JediTaskSpec.py`` 247 with the class as *site_owner*, and each value at its key, ``'P'`` at ``['pending']``.
+    A method, a value no literal (a tuple of the class's other names), one bound twice, one any object's attribute
+    of the name is stored, deleted or changed through, and a list, dict or set that holds one or that a read of the
+    name anywhere hands on as a value (not a subscript's value, a comparison's operand, a loop's iterable or a
+    receiver) has none.
     """
 
     owner: str = Field(description="The function's owner, as the junction's (``file::name``).")
     test_line: int = Field(description="The line of the test.")
     test: str = Field(description="The test, as written (``'reqID' in taskParamMap``).")
     name: str = Field(
-        description="The name the test reads, or the path of the object on ``self`` it reads off (``self.taskSpec``)."
+        description=(
+            "The name the test reads, the path of the object on ``self`` it reads off (``self.taskSpec``), or a "
+            "class constant as spelled (``JediTaskSpec.enum_useJumbo``)."
+        )
     )
     arms: list[int] = Field(
         default_factory=list, description="The lines of the junction branches the test is on the way to."
@@ -7677,6 +9727,96 @@ class GuardFrom(BaseModel):
     )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    chains: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The attribute steps the test reads *name* by, each chain once and the longest only, in the order the "
+            "test spells them: ``share.prodsourcelabel is not None and ... re.match(share.prodsourcelabel, "
+            "task.prodSourceLabel)`` at ``compare_share_task`` 731 reads ``share`` by ``[\".prodsourcelabel\"]`` -- "
+            "a reader takes them on from each way's end (a :class:`FieldFrom` of the class it ends at), and decides "
+            "the test by its text with those values (:mod:`bamboo.codemap.evaluate`).  A chain ends at the "
+            "receiver of a method called on it and before a subscript: ``task.site.split(\",\")`` reads "
+            "``[\".site\"]`` and ``task.Files[0].status`` ``[\".Files\"]``, so a method called on the name, "
+            "or a name subscripted first, reads none; empty where the test reads the name whole only."
+        ),
+    )
+    items: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The subscript steps the test reads *name* by, as the source spells each key, each chain once and the "
+            "longest only, in the order the test spells them: getTasksToBeProcessed_JEDI's 3301 (pin s) reads "
+            "``task_with_jumbo_map`` by ``[\"[jediTaskID]\"]``.  Where a way ends at a container made empty and "
+            "filled by puts (:attr:`HeldSource.made_empty`), :func:`bamboo.codemap.panda.heldfrom.held_elements` "
+            "with the step gives the ways of the values the puts put: 1959's ``use_jumbo``, a row of the select at "
+            "1877 by its ``[10]``.  A key put more than once is each put's value -- a task with several datasets is "
+            "put once per row, and the last row's value stands, which the ways do not order; each row's print says "
+            "its own (:attr:`HeldChange.prints`).  Empty where the test reads the name by no subscript."
+        ),
+    )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), and each place a put is made on a "
+            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), -> the tests the statement "
+            "there runs under, as a junction's path condition spells them "
+            "(:func:`bamboo.codemap.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
+            "the flag -- archiveJob's flag set at 1759 under ``isEventServiceJob(job)`` -- or adds to the container -- "
+            "doForPreStaging's ``user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)`` under "
+            "``userTotal > maxSize``.  A place whose statement is not read (a parameter's default) is not listed."
+        ),
+    )
+    at_prints: dict[str, list["TurnPrints"]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place of *at_conditions* -> the prints that tell whether it ran, per turn: the innermost loop around "
+            "it, and the loop whose body binds the name anew (else the call) -- ContentsFeeder's ``taskBroken = True`` "
+            "at 657 in a dataset's turn of 251 (before: 'start loop for ...' 252; exits: the break at 658; skips: 'end "
+            "loop' 707) and in the task's turn of 146, which sets it False at 148.  A reader of a turn's prints: the "
+            "place did not run in a turn where a print of *before* is absent or a print of *skips* is there, and ran "
+            "where a print of *leads* is there."
+        ),
+    )
+
+
+class TurnPrints(BaseModel):
+    """The prints of one turn that tell whether a place ran in it: :attr:`GuardFrom.at_prints`."""
+
+    turn: int = Field(
+        ..., description="The line of the loop whose one turn this reads; 0 for the call, where no loop is read."
+    )
+    before: list[int] = Field(
+        default_factory=list,
+        description="The print lines every way from the turn's start to the place passes, in the turn.",
+    )
+    after: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn every way on from the place passes before the turn ends; a return or a raise "
+            "ends it, and a statement raises only into the handlers the place is in "
+            "(:func:`bamboo.codemap.panda.flow.passes_after`'s reading)."
+        ),
+    )
+    leads: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn that its start reaches and from which every way on passes the place before "
+            "the turn ends, read for a run that entered no handler but those a run at the print entered "
+            "(:func:`bamboo.codemap.panda.flow.passes_after`): a print of these in a turn says the place ran in it.  "
+            "JobGenerator runImpl's 'brokerage failed for ...' (700) leads to ``goForward = False`` (705), which the "
+            "jumbo branch (696) reaches without it, so 700 is in no *before*."
+        ),
+    )
+    exits: list[int] = Field(
+        default_factory=list,
+        description="The ``break`` / ``continue`` / ``return`` / ``raise`` lines ending the turn early that a way on from the place reaches.",
+    )
+    skips: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines in the turn that its start reaches and that cannot print in a turn the place ran in: no way "
+            "on from the place reaches them in the turn, and no way from them reaches the place in it."
+        ),
+    )
 
 
 class ParameterFrom(BaseModel):
@@ -7705,13 +9845,33 @@ class ParameterFrom(BaseModel):
             "parameter."
         ),
     )
+    printed: list[HeldPrinted] = Field(
+        default_factory=list,
+        description=(
+            "Each print of a caller holding the value its call hands the parameter (:class:`HeldPrinted`, *at* the "
+            "call): a run's record of the print says what that call handed.  ``JobGeneratorThread.runImpl`` prints "
+            "``cloud={cloudName}`` at 627, after its one binding of ``cloudName`` at 614 on every way to the call of "
+            "``doGenerate`` at 771."
+        ),
+    )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set and each place a "
+            "put is made on a container made empty one ends at -> the tests the statement there runs under.  "
+            "``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` (``setOldModTime = True``) -> the tests "
+            "at 940 and 943 it runs under -- a guard reading the parameter learns which way of the caller handed it."
+        ),
+    )
 
 
 #: What a :class:`WriteFrom` reads of its arm: the object the arm writes a field of, or the value a passthrough arm
-#: hands on.
+#: hands on -- or a runtime arm whose value calls the corpus, read through the callee's returns.
 WRITE_OBJECT = "object"
 WRITE_VALUE = "value"
-WRITE_ROLES = (WRITE_OBJECT, WRITE_VALUE)
+#: A value a runtime arm's expression reads, with the calls and operators it goes through to the value written.
+WRITE_INPUT = "input"
+WRITE_ROLES = (WRITE_OBJECT, WRITE_VALUE, WRITE_INPUT)
 
 
 #: How a :class:`FieldBinding` binds the field: ``self.f = v`` (with a tuple target at any depth), ``self.f: T = v``,
@@ -7752,6 +9912,15 @@ class FieldBinding(BaseModel):
     how: str = Field(description=f"How: one of {', '.join(FIELD_BINDS)}; ``augmented``'s ways are the operand's.")
     sources: list[HeldSource] = Field(default_factory=list)
     stops: list[KeyStop] = Field(default_factory=list)
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For an object filled from the rows of one statement on every way, the value the binding's method handed "
+            "to pick those rows, as :attr:`WriteFrom.row_keys` says it of an arm's object: ``AdderGen.run``'s "
+            "``self.job = self.taskBuffer.peekJobs([self.job_id], ...)[0]`` at 111, ``JobSpec.PandaID`` and "
+            "``self.job_id``."
+        ),
+    )
 
 
 class FieldFrom(BaseModel):
@@ -7794,12 +9963,23 @@ class FieldFrom(BaseModel):
             "is stored on another object than a method's ``self``."
         ),
     )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set "
+            "and each place a put is made on a container made empty one ends at -> the tests the statement there runs "
+            "under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
+            "``GlobalShares.py:31`` (``leaves.append(self)``) -> ``not self.children`` -- a share is a leaf of the "
+            "list only where it has no children.  Not of *changes*: a put on the field itself is no source's."
+        ),
+    )
 
 
 class WriteFrom(BaseModel):
-    """What the object a junction's arm writes holds, or the value a passthrough arm hands on, way by way -- read as
-    :class:`GuardFrom` reads a name, for a reader binding a guard's name to the row the arm writes by these records
-    rather than by how the name is spelled.
+    """What the object a junction's arm writes holds, the value a passthrough arm hands on, or a value a runtime arm's
+    expression reads, way by way -- read as :class:`GuardFrom` reads a name, for a reader binding a guard's name to
+    the row the arm writes by these records rather than by how the name is spelled, or walking what a written value
+    was made of.
 
     ``jobSpec.jediTaskID = taskSpec.jediTaskID`` at ``JobGenerator.doGenerate`` writes ``jobSpec`` (role ``object``),
     a local whose one way ends at the ``JobSpec`` built at 1197, and hands on ``taskSpec.jediTaskID`` (role
@@ -7807,7 +9987,18 @@ class WriteFrom(BaseModel):
     guard ``taskSpec.usePrePro()`` reads, so a reader holding both knows the guard reads the task whose ID the job is
     given.  ``setattr(o, "f", v)`` writes ``o``; a call of a method of the subject's class at the arm's line
     (``taskSpec.setOnHold()``) writes its receiver.  An SQL arm writes its statement's rows, and has none.  A way
-    says where it ends, not what may change the object on it (no *changes*): which object, not what it holds.
+    says where it ends and, of what may change the object on it (*changes*), only a spec's row read (kind ``row``):
+    which object, and which statement's rows fill it, not what else it holds.  ``finalizePendingJobs`` writes the
+    ``JobSpec()`` built at 4508, filled at 4509 by ``job.pack(res[0])`` from the rows its select read.
+
+    A runtime arm's value is made at run time of what its expression reads: each such input -- a name or a chain of
+    attributes and items on one, not a call's callee nor the receiver of a call the corpus places -- has a record of
+    role ``input``, its ways through each call and operator between it and the value (*through*, ``computed`` for a
+    call).  ``insertNewJob`` writes ``job.prodUserName = CoreUtils.clean_user_id(job.prodUserID)`` at 3082: one
+    input, ``job.prodUserID``, whose way ends at the parameter ``job`` with the step ``.prodUserID`` through
+    ``CoreUtils.clean_user_id``.  A value's or an input's way keeps too each store of the attribute it is read off
+    (kind ``store``, its first step), with what it stored: there ``job.prodUserID = user`` at 3079, the parameter
+    ``user``.  Whether that store ran before is the reader's, by the tests on the way to it.
     """
 
     owner: str = Field(description="The function's owner, as the junction's (``file::name``).")
@@ -7817,6 +10008,90 @@ class WriteFrom(BaseModel):
     expression: str = Field(description="The expression read, as written (``jobSpec``, ``self.taskSpec``).")
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end (:attr:`KeySource.kind`).")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    row_keys: list["RowKeyTie"] = Field(
+        default_factory=list,
+        description=(
+            "For an object filled from the rows of one statement on every way, the value the arm's function handed "
+            "to pick those rows, by the column the statement picks them by: ``Watcher.run``'s ``job`` is the row "
+            "``peekJob`` selects by ``PandaID=:PandaID``, and ``run`` handed ``self.pandaID`` at 51 (:class:`RowKeyTie`)."
+        ),
+    )
+
+
+class RowKeyTie(BaseModel):
+    """The value a function hands a call to pick the rows the object an arm writes is filled from: the key of the
+    row the arm writes, as the arm's function holds it where the call runs (:attr:`WriteFrom.row_keys`).
+
+    ``Watcher.run`` binds ``job = self.taskBuffer.peekJobs([self.pandaID], ...)[0]`` at 51.  Every way of ``job``
+    but ``None`` ends at the ``JobSpec`` ``peekJob`` builds at 518 and fills by ``job.pack(res[0])`` from the rows of
+    its select at 511, whose term ``PandaID=:PandaID`` is filled by its parameter ``pandaID`` alone; ``peekJobs``
+    hands ``peekJob`` an element of its ``jobIDs`` at 982 (:class:`ParameterFrom`); ``run`` hands ``jobIDs`` the
+    list ``[self.pandaID]`` at 51.  So the job's ``PandaID`` is what ``self.pandaID`` held at 51: a print reading
+    ``self.pandaID`` names the row the arm writes where nothing binds either between.
+
+    Said where every way is an object filled by one row change (:data:`CHANGE_ROW`) from one statement's rows read
+    in the function building it, nothing after the fill changing the column's attribute or the object unread (a
+    store of it, a call or a hand-on that may), the term an equality filled by one parameter on every text of the
+    statement, each call of the way's route handing that parameter on as a parameter or an element of one
+    (:attr:`HeldSource.steps` ``[*]``) by one source, and the last call -- in the arm's function -- handing it as an
+    expression or the one element of a list or tuple display.  The fill is read as the map reads ``x.f`` after
+    ``x.pack(row)`` everywhere: the row's column of the attribute's name.
+    """
+
+    column: str = Field(description="The column the statement picks its rows by, as the class's attribute: ``JobSpec.PandaID``.")
+    expression: str = Field(description="What the arm's function handed for it, as written: ``self.pandaID``.")
+    element: bool = Field(
+        default=False,
+        description=(
+            "The column holds one element of *expression*, not *expression*: the last call hands a list whose "
+            "elements the route hands on one by one (``FinisherThr.run`` hands ``peekJobs`` its ``ids`` at 658, "
+            "``peekJobs`` each to ``peekJob``).  A print of *expression* then names a set the row is one of, not the "
+            "row."
+        ),
+    )
+    at: str = Field(description="``file:line`` of the call in the arm's function, where *expression* holds the value.")
+    sites: list[str] = Field(default_factory=list, description="The read sites whose rows fill the object, by name.")
+    sources: list[KeySource] = Field(
+        default_factory=list,
+        description=(
+            "On a :attr:`HeldSource.row_keys` tie: where *expression*'s value comes from, its ways read at *at* and on "
+            "through the records as :attr:`KeyFrom.sources` are for a tie (a field bound once to its binding, a "
+            "parameter of it to its callers, an element of a container made empty to what its changes put): "
+            "``ActivatorThr.run``'s ``ids`` ends at the rows of ``lockJobsForActivator``'s select.  Empty where a "
+            "way ends where no reader takes it, and on a :class:`WriteFrom`'s ties, whose :class:`KeyFrom` says it."
+        ),
+    )
+    through: list[str] = Field(
+        default_factory=list,
+        description="The fields those ways went through (``datasetManager.py::main.ActivatorThr.ids``), as :attr:`KeyFrom.tied_through`.",
+    )
+
+
+class GivenField(BaseModel):
+    """One field of :class:`FieldsGiven`: the field an arm gives the object, at its line, from the other object's."""
+
+    field: str = Field(description="The field given, as the junction's subject (``JediFileSpec.type``).")
+    line: int = Field(description="The arm's line.")
+    source_field: str = Field(description="The other object's field it is given, as the passthrough names it.")
+
+
+class FieldsGiven(BaseModel):
+    """The fields one function gives one object from one other object, under the same tests -- its passthrough arms
+    whose objects' ways (:class:`WriteFrom`, role ``object``) end alike and whose values' ways end alike but for the
+    field read.  ``insertFilesForDataset_JEDI`` gives the file it makes ``jediTaskID``, ``datasetID`` and ``type``
+    from the dataset it is handed, so the file's row's ``type`` is the type of the dataset row its ``jediTaskID`` and
+    ``datasetID`` name; ``getPreproLog_JEDI`` gives its file ``type = "log"`` in a dataset of type ``pp_log``, no
+    passthrough, and has none.  Which given fields are a row's key is the reader's (the schema's).  A way not read
+    to its end, or a value read through more than its field, gives none."""
+
+    owner: str = Field(description="The function's owner, as the junctions' (``file::name``).")
+    target: list[HeldSource] = Field(default_factory=list, description="Where the ways of the object given end.")
+    source: HeldSource = Field(description="Where the way of the object the fields are read off ends.")
+    path_condition: list[str] = Field(
+        default_factory=list, description="The arms' path condition, the same for each (:attr:`Branch.path_condition`)."
+    )
+    given: list[GivenField] = Field(default_factory=list, description="The fields given, two or more, by line.")
+
 
 #: How a write gives a column its value (:attr:`SetFrom.value`): as the statement's text says it -- the kinds
 #: ``sqltext.ColumnValue`` reads -- or an object's field, where the statement writes the object's map.
@@ -7865,10 +10140,23 @@ class SetFrom(BaseModel):
     new_row: Optional[bool] = Field(
         default=None, description="True an insert's, False an update's; None where the statement may do either."
     )
+    only_changed: bool = Field(
+        default=False,
+        description=(
+            "For *value* ``object``: whether every map the write is handed holds only the attributes changed on the "
+            "object (``valuesMap(onlyChanged=True)`` beside ``SET {file.bindUpdateChangesExpression()}``), so the "
+            "column is written only where its attribute changed since the object was read or inserted -- a spec's "
+            "``__setattr__`` records a change of value, ``pack`` none, ``insertNewJob`` clears the record after its "
+            "``INSERT``.  ``activateJob``'s ``UPDATE`` of ``filesTable4`` writes ``type`` only for a file whose "
+            "``type`` was assigned a new value after its row was read.  Which ones changed is the run's."
+        ),
+    )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end, as a GuardFrom's.")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
     _reads: list = PrivateAttr(default_factory=list)
+    #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).
+    _call: Any = PrivateAttr(default=None)
 
 
 #: Why a definition of the corpus may not be run by a reader with a run's values (:attr:`Runnable.stops`): it changes
@@ -8006,6 +10294,21 @@ class EnteredFrom(BaseModel):
     open: list[EnteredOpen] = Field(default_factory=list)
 
 
+class AskedCall(BaseModel):
+    """One call in a path condition a :class:`Runnable` is asked of at, with the class the build places each of its
+    arguments in: ``ppEventServiceJob``'s ``not EventServiceUtils.isEventServiceJob(jobSpec)`` hands a ``JobSpec``
+    (``jobSpec = copy.copy(job)``), so a reader runs it with the job row's columns."""
+
+    at: str = Field(description="``file:line`` of the call, one of :attr:`Runnable.asked_at`.")
+    arguments: list[str] = Field(
+        default_factory=list,
+        description="Each positional argument's class, in order (``JobSpec``); ``\"\"`` where the build places it in none.",
+    )
+    keywords: dict[str, str] = Field(
+        default_factory=dict, description="Each keyword argument's class by its name; ``\"\"`` where none."
+    )
+
+
 class Runnable(BaseModel):
     """Whether a reader may run one definition of the corpus with a run's values and get what the run got
     (:mod:`bamboo.codemap.panda.runnable`): ``DataServiceUtils.is_sub_dataset`` in a test on the way to an arm,
@@ -8028,6 +10331,10 @@ class Runnable(BaseModel):
     asked_at: list[str] = Field(
         default_factory=list,
         description="``file:line`` of each call in a path condition, or of the JSON maker, it is asked of at.",
+    )
+    asked_with: list[AskedCall] = Field(
+        default_factory=list,
+        description="Of *asked_at*, each call in a path condition with its arguments' classes (:class:`AskedCall`).",
     )
     runnable: bool = Field(description="No stop: a reader may run it.")
     reads: list[str] = Field(
@@ -8100,10 +10407,100 @@ class RunKey(BaseModel):
         ),
     )
 
+    sources: list["HeldSource"] = Field(
+        default_factory=list,
+        description=(
+            "The ways of the value, read where the run's logger is bound as a guard's name is "
+            "(:func:`bamboo.codemap.panda.heldfrom.run_key_ways`): AtlasAnalWatchDog's ``tmpFileSpec.jediTaskID`` at 84 "
+            "is ``jedi_dataset_contents.jeditaskid`` of the rows getLibForWaitingRunJob_JEDI reads at 2666; a "
+            "parameter's way ends at it (kind ``parameter``), its :class:`ParameterFrom` read on -- "
+            "bulk_insert_new_jobs' ``jedi_task_id``, handed ``jobs[0].jediTaskID`` by TaskBuffer.storeJobs.  Empty for "
+            "a time stamp."
+        ),
+    )
+    way_stops: list[KeyStop] = Field(
+        default_factory=list,
+        description=(
+            "Where those ways stopped short, as a guard's do; *stops* says where the reading of the columns did."
+        ),
+    )
+    made: list["MadeString"] = Field(
+        default_factory=list,
+        description=(
+            "Where a reading of the value ended at a string the source makes from parts -- an f-string, a ``+`` "
+            "with text, a ``%`` of text -- each such string, part by part, in the order the readings met them "
+            "(:class:`MadeString`).  The stop saying ``a value made from parts`` stays in *stops*: the value as a "
+            "whole is no column.  ``AtlasAnalJobBroker.doBrokerage``'s ``msg_tag`` is ``<jediTaskID=`` "
+            "``taskSpec.jediTaskID`` ``>`` on one way and has a ``datasetID=`` part on the other."
+        ),
+    )
+
     @property
     def why(self) -> str:
         """Where each reading of the value stopped: ``stops``, said (:data:`KEY_STOPS`); empty where none did."""
         return "; ".join(stop.said() for stop in self.stops)
+
+
+#: How a call hands a parameter a run's tests read (:attr:`RunHanded.how`): a literal written at the call, the
+#: default the call leaves it to, another expression, or not said (a ``*args`` or ``**kwargs`` spread at the call).
+HANDED_LITERAL = "literal"
+HANDED_DEFAULT = "default"
+HANDED_EXPRESSION = "expression"
+HANDED_UNKNOWN = "unknown"
+#: The function binds the parameter again before the test on the call's route, and *value* is what that binding gives.
+HANDED_BOUND = "bound again"
+
+
+class RunHanded(BaseModel):
+    """What one call hands a parameter the tests a run starts under read."""
+
+    parameter: str
+    value: str = Field(
+        default="",
+        description=(
+            "The expression as source where it is written -- the call's, or the default's -- or the constant a "
+            "binding again gives (``repr``); empty where unknown."
+        ),
+    )
+    how: str = Field(
+        description=(
+            f"``{HANDED_LITERAL}``, ``{HANDED_DEFAULT}``, ``{HANDED_EXPRESSION}``, ``{HANDED_BOUND}`` or "
+            f"``{HANDED_UNKNOWN}``."
+        )
+    )
+    at: str = Field(
+        default="",
+        description=(
+            "The call of the route the value is written at, ``file:line``: past each forwarder handing its own "
+            "parameter on unchanged; the call into the function where it is left to the default."
+        ),
+    )
+
+
+class RunCall(BaseModel):
+    """One placed call of the function a run starts in, and what it hands the parameters of the run's tests.
+
+    ``getTasksToBeProcessed_JEDI`` binds the run marked ``jediTasks={}`` under ``if target_tasks:``; the periodic
+    ``JobGenerator`` call leaves ``target_tasks`` to its default ``None``, so that run never starts from it
+    (*ruled_out*), while the message processors' calls hand a list.
+    """
+
+    at: str = Field(description="The call placed at the function, ``file:line``: the route's first.")
+    chain: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The route's calls, ``file:line``, the call into the function first, out through each forwarder handing "
+            "one of its own parameters on (:meth:`bamboo.codemap.calls.Calls.routes`)."
+        ),
+    )
+    handed: list[RunHanded] = Field(default_factory=list, description="One per parameter the run's tests read.")
+    ruled_out: bool = Field(
+        default=False,
+        description=(
+            "Whether the constants the call's route hands (:meth:`bamboo.codemap.calls.Calls.route_constant`) rule "
+            "the run's binding out (:func:`bamboo.codemap.pathcond.ruled_out_by`)."
+        ),
+    )
 
 
 class RunStart(BaseModel):
@@ -8138,6 +10535,82 @@ class RunStart(BaseModel):
     )
     key: list[RunKey] = Field(default_factory=list, description="One per hole of the mark, in order; a time stamp's one.")
     object: bool = Field(default=False, description="Whether it is an object's run, bound to ``self`` in ``__init__``.")
+    path_condition: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the binding statement runs under, outermost first (:func:`bamboo.codemap.pathcond.arm_condition`, "
+            "a branch's own): the run starts only on ways passing them."
+        ),
+    )
+    per_turn_of: int = Field(
+        default=0,
+        description=(
+            "The header line of the innermost loop of the function holding the binding statement: the logger is "
+            "bound anew each turn, so a mark's lines over many turns are as many runs, one turn's lines each.  "
+            "``ContentsFeeder``'s ``<jediTaskID={} gshare={}>`` at 173 in the loop at 146: the same task's turns, "
+            "hours apart, print under one mark.  A turn's ends are the loop's: :class:`FallOff` and "
+            ":class:`TurnKeeps` with *loop* this line, :class:`LoopTarget` with *line* it.  0 outside a loop."
+        ),
+    )
+    calls: list[RunCall] = Field(
+        default_factory=list,
+        description=(
+            "Each route of calls into :attr:`at`, where *path_condition* reads one of its parameters; empty "
+            "otherwise."
+        ),
+    )
+
+
+class PrintSkip(BaseModel):
+    """A print of a loop's turn not every way out of the turn passes, and the turn's jumps that skip it
+    (:attr:`LoopPrints.skipped_by`)."""
+
+    line: int = Field(..., description="The print's line.")
+    jumps: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The turn's ``break`` / ``continue`` of this loop and ``return`` / ``raise`` in its body that a way from "
+            "the turn's start reaches without passing the print.  A raise out of a statement (an exception) skips any "
+            "print after it and is not listed."
+        ),
+    )
+
+
+class LoopPrints(BaseModel):
+    """One loop of a function whose turn holds prints of the function's own at the turn's level: which a turn prints
+    at most once, which every turn, which unless it leaves early (:func:`bamboo.codemap.panda.mustprints.
+    attach_loop_prints`).  ContentsFeeder.feed_contents_to_tasks' dataset loop at 241 (pin d): 'start loop for' at
+    242 every turn, 'end loop' at 690 unless the turn leaves by a continue (248, 251, 321), the raise at 405 or a break
+    (641, 646) -- so a pass printing each n times took none of those before 690 in any turn.  Prints in a callee are
+    not read, nor a call made twice in a turn whose callee prints once."""
+
+    line: int = Field(..., description="The loop's line.")
+    once: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The print lines whose innermost loop is this one -- none in a loop inside it (a retry ``while`` is one), "
+            "in its ``else`` or in a nested function: a turn prints each at most once."
+        ),
+    )
+    every: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *once*, those every way from the turn's start out of the turn passes, any expression read as able to "
+            "raise into a handler of the function.  A raise out of the function is not such a way: a pass that raised "
+            "out in a turn may lack that turn's, so their count is the pass's turns, or one less where it raised."
+        ),
+    )
+    unless_early: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *once*, not *every*, those every way off the end of the turn's body runs: each block from the print "
+            "up to the body runs whole where it ends normally (the body, a ``with``'s, a ``finally``, a ``try``'s "
+            "without handlers).  A turn leaving early -- by a jump in *skipped_by*, or an exception -- may skip one."
+        ),
+    )
+    skipped_by: list[PrintSkip] = Field(
+        default_factory=list, description="Each print of *once* not in *every*, with the jumps that skip it."
+    )
 
 
 class FunctionPrintsNode(BaseNode):
@@ -8217,11 +10690,86 @@ class FunctionPrintsNode(BaseNode):
             "a factory, and its object's run -- see :class:`RunStart`."
         ),
     )
+    loops: list[LoopPrints] = Field(
+        default_factory=list,
+        description="Each loop whose turn holds prints of the function's own at its level: :class:`LoopPrints`.",
+    )
     anchor: Optional[Anchor] = None
 
     @staticmethod
     def make_name(map_id: str, owner: str) -> str:
         return f"{map_id}:{owner}"
+
+
+#: How a statement takes the rows it locks (:attr:`LockedRun.lock`).  ``UPDATE``, ``DELETE`` and ``MERGE`` lock the
+#: rows they change and ``SELECT ... FOR UPDATE`` the rows it picks; each waits while another transaction holds one
+#: (``LOCK_WAIT``, ``WAIT n`` for at most n seconds), unless ``NOWAIT`` makes it fail at once (ORA-00054) or ``SKIP
+#: LOCKED`` passes the rows another holds.  An ``INSERT`` or a plain ``SELECT`` takes none it waits for: ``""``.
+LOCK_WAIT = "wait"
+LOCK_NOWAIT = "nowait"
+LOCK_SKIP_LOCKED = "skip locked"
+
+
+class LockedRun(BaseModel):
+    """One statement a function runs, the row locks it takes, and the transaction it holds them in.
+
+    ``reactivatePendingTasks_JEDI`` begins a transaction at 4694, runs its select's rows one by one, each ``UPDATE``
+    at 4729 locking the task's row, and commits at 4749 after the last row: a second pass over the same rows waits
+    at its ``UPDATE`` until the first pass commits.
+    """
+
+    line: int = Field(description="The call running it (:attr:`bamboo.codemap.panda.sql.Execution.call`).")
+    verb: str = Field(description="``select``, ``insert``, ``update``, ``delete`` or ``merge``.")
+    tables: list[str] = Field(default_factory=list, description="The tables it locks rows of; empty where it locks none.")
+    lock: str = Field(
+        default="",
+        description=f"``{LOCK_WAIT}``, ``{LOCK_NOWAIT}``, ``{LOCK_SKIP_LOCKED}``, or empty for none.",
+    )
+    seconds: Optional[int] = Field(default=None, description="``FOR UPDATE WAIT n``'s n: how long it waits at most.")
+    begins: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The ``begin()`` calls of the function it can run after with no commit, rollback or other begin "
+            "between; empty where the transaction is the caller's."
+        ),
+    )
+    ends: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The commit and rollback calls of the function it can run before with no other between: its locks are "
+            "held until one of them; empty where the caller ends the transaction."
+        ),
+    )
+
+
+class FunctionTransactions(BaseModel):
+    """A function's transactions: where it begins and ends them, and the statements it runs with their locks.
+
+    For every function that begins, commits or rolls back a transaction, or runs a statement taking locks.
+    """
+
+    owner: str = Field(description="``file::Class.method``, as :attr:`ReachNode.owner` spells it.")
+    begins: list[int] = Field(default_factory=list, description="The lines of its ``conn.begin()`` calls.")
+    commits: list[int] = Field(default_factory=list, description="The lines of its commit calls (``_commit()``).")
+    rollbacks: list[int] = Field(default_factory=list, description="The lines of its rollback calls (``_rollback()``).")
+    runs: list[LockedRun] = Field(default_factory=list, description="Each statement it runs, in line order.")
+
+
+class CallWay(BaseModel):
+    """One line of a :class:`ReachCall` that runs under a test, and the tests.
+
+    ``JobComplexModule.archiveJob`` calls ``propagateResultToJEDI`` at 1764 under ``if to_propagate:`` (1763): the
+    line's *path_condition* is ``["to_propagate"]``, and which ways give the flag which value is the flag's test's
+    record (:class:`GuardFrom` at ``test_line`` 1763), read beside it.
+    """
+
+    line: int = Field(description="One of :attr:`ReachCall.lines`.")
+    path_condition: list[str] = Field(
+        description=(
+            "The tests the call's statement runs under, outermost first: the ``if`` statements holding it and what "
+            "each early exit above it says (:func:`bamboo.codemap.pathcond.arm_condition`, a branch's own)."
+        ),
+    )
 
 
 class ReachCall(BaseModel):
@@ -8259,7 +10807,13 @@ class ReachCall(BaseModel):
             "Empty in a dump built before they were recorded, where :attr:`line` is one of the calls only."
         ),
     )
-    callee: str = Field(..., description="The called or handed expression, as source, cut at 80 characters.")
+    callee: str = Field(
+        ...,
+        description=(
+            "The called or handed expression, as source, cut at 80 characters; for ``sent``, the route "
+            "(``v1 job/kill``)."
+        ),
+    )
     to: str = Field(..., description="The :attr:`ReachNode.owner` it goes into.")
     how: str = Field(
         default="call",
@@ -8269,7 +10823,11 @@ class ReachCall(BaseModel):
             "as called; ``lambda``, a call in a lambda's body, taken as made "
             "by the function holding the lambda; ``setattr``, an attribute "
             "store running its object's ``__setattr__`` -- ``job.jobStatus = "
-            "'closed'`` -- or ``setattr(x, name, v)``."
+            "'closed'`` -- or ``setattr(x, name, v)``; ``sent``, a request the "
+            "corpus's HTTP client sends, running the server's handler of its "
+            "route (``Client.kill_jobs`` posting to ``job/kill`` runs "
+            "``job_api.kill``) -- the client waits for the reply, so the "
+            "handler runs within the sender's pass."
         ),
     )
     for_classes: list[str] = Field(
@@ -8283,6 +10841,13 @@ class ReachCall(BaseModel):
     thread: bool = Field(
         default=False,
         description="``thr.start()`` running ``run`` on another thread or process (:attr:`calls.Placed.thread`).",
+    )
+    conditions: list[CallWay] = Field(
+        default_factory=list,
+        description=(
+            "Each of :attr:`lines` that runs under a test, in line order, with the tests; a line not here runs under "
+            "none.  Empty in a dump built before they were recorded."
+        ),
     )
 
 
@@ -8393,6 +10958,10 @@ class PathBinding(BaseModel):
             "one outside the corpus."
         ),
     )
+    #: While the build reads it: for an alias a pack ties (``O.K`` from a select's rows,
+    #: :meth:`bamboo.codemap.panda.objects._Values.row_keys`), the lines of the select runs whose rows it reads.
+    #: Not dumped.
+    _selects: tuple[int, ...] = PrivateAttr(default=())
 
 
 class CallBinding(BaseModel):
@@ -8666,6 +11235,24 @@ class ReachNode(BaseNode):
     database: list[int] = Field(
         default_factory=list,
         description="The lines of the calls that are the database: a statement the map reads at that call, or the driver.",
+    )
+    runs_stored: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Of *database*, the lines of the runner calls that run what the function's callees stored to run later "
+            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`): bulk_insert_new_jobs' 3732, which runs each "
+            "``insertNewJob``'s ``extracted_sqls`` -- not 3679, which runs a statement of its own.  Empty elsewhere."
+        ),
+    )
+    stored_run_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The runner calls that run what this function stores to run later, as ``<owner>:<line>`` of their rows' "
+            "*runs_stored*: where the statement such a call runs reaches this function's put "
+            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`).  ``insertNewJob``'s and "
+            "``record_job_status_change``'s (handed ``extracted_sqls`` by ``insertNewJob``) name "
+            "``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty elsewhere."
+        ),
     )
     holes: list[ReachHole] = Field(default_factory=list)
     settled: dict[str, int] = Field(

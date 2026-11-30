@@ -88,7 +88,7 @@ import string
 from typing import Callable, NamedTuple, Optional, cast
 
 from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import walk
+from bamboo.codemap.astwalk import derived, walk
 from bamboo.codemap.pathcond import positive
 
 HOLE = "\x00"
@@ -359,24 +359,30 @@ class Cat:
 
 
 class Lst:
-    __slots__ = ("items", "dims", "_h")
+    """A list; *spelled* where it is a display a route hands (:class:`bamboo.codemap.calls.Displayed`, read by
+    :func:`from_py`): as many items as it holds, though none is read -- a list any operation makes, a loop's appends
+    among them (one item for the passes), is not."""
+
+    __slots__ = ("items", "dims", "_h", "spelled")
     items: tuple
     dims: frozenset
     _h: Optional[int]
+    spelled: bool
 
-    def __init__(self, items: tuple):
+    def __init__(self, items: tuple, spelled: bool = False):
         self.items = items
         self.dims = _dims_of(items)
         self._h = None
+        self.spelled = spelled
 
     def __hash__(self) -> int:
         h = self._h
         if h is None:
-            h = self._h = hash(("L", self.items))
+            h = self._h = hash(("L", self.items, self.spelled))
         return h
 
     def __eq__(self, other) -> bool:
-        return self is other or (type(other) is Lst and other.items == self.items)
+        return self is other or (type(other) is Lst and other.items == self.items and other.spelled == self.spelled)
 
     def __repr__(self) -> str:
         return f"Lst({list(self.items)!r})"
@@ -798,12 +804,13 @@ def to_py(value):
 
 def plain(value):
     """*value* with no origins: what a name that never flows into a text holds (two paths whose values differ only in
-    where a piece was written are one path, as in the oracle)."""
+    where a piece was written are one path, as in the oracle).  A route's display stays one (:attr:`Lst.spelled`):
+    its length is not where a piece was written."""
     t = type(value)
     if t is Str:
         return value.s
     if t is Lst:
-        return Lst(tuple(plain(x) for x in value.items))
+        return Lst(tuple(plain(x) for x in value.items), spelled=value.spelled)
     if t is Tup:
         return Tup(tuple(plain(x) for x in value.items))
     if t is Dct:
@@ -819,7 +826,7 @@ def from_py(value, origin=None):
     if isinstance(value, str):
         return lit(value, origin) if value else EMPTY
     if isinstance(value, list):
-        return Lst(tuple(from_py(item, origin) for item in value))
+        return Lst(tuple(from_py(item, origin) for item in value), spelled=getattr(value, "spelled", False))
     if isinstance(value, tuple):
         return Tup(tuple(from_py(item, origin) for item in value))
     if isinstance(value, dict):
@@ -1015,6 +1022,109 @@ def _names(node: ast.AST) -> set[str]:
             found.add(here.id)
         stack.extend(ast.iter_child_nodes(here))
     return found
+
+
+def _nested_defs(func: ast.AST, assigned: set[str]) -> dict[str, ast.FunctionDef]:
+    """``{name: def}`` for each def nested in *func* that :meth:`Evaluator.nested_def` reads; held on *func*."""
+    return derived(func, "_sqleval_nested_defs", lambda: _read_nested_defs(func, assigned))
+
+
+def _read_nested_defs(func: ast.AST, assigned: set[str]) -> dict[str, ast.FunctionDef]:
+    arguments = getattr(func, "args", None)
+    own = {a.arg for a in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)} if arguments else set()
+    by_name: dict[str, list[ast.AST]] = {}
+    for node in _own_nodes(func):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            by_name.setdefault(node.name, []).append(node)
+    found: dict[str, ast.FunctionDef] = {}
+    for name, defs in by_name.items():
+        if len(defs) != 1 or not isinstance(defs[0], ast.FunctionDef) or name in assigned or name in own:
+            continue
+        nested = defs[0]
+        body = list(nested.body)
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            body = body[1:]
+        arguments_of = nested.args
+        if (
+            len(body) != 1
+            or not isinstance(body[0], ast.Return)
+            or body[0].value is None
+            or nested.decorator_list
+            or arguments_of.vararg is not None
+            or arguments_of.kwarg is not None
+            or arguments_of.kwonlyargs
+            or arguments_of.posonlyargs
+        ):
+            continue
+        found[name] = nested
+    return found
+
+
+def _module_of(func: ast.AST) -> Optional[ast.Module]:
+    """The module *func* is in, by its parent links; ``None`` where they are not set."""
+    node = getattr(func, "parent", None)
+    while node is not None and not isinstance(node, ast.Module):
+        node = getattr(node, "parent", None)
+    return node
+
+
+def module_constants(module: ast.Module) -> dict[str, tuple[object, ast.stmt]]:
+    """``{name: (value, statement)}`` for each name *module* binds once at its top level, to a display of constants
+    -- a str, a number, a tuple or list of them -- and binds nowhere else: no import, def, class, loop, other
+    assignment or ``global`` of it in the module.  ``TASK_JOB_ROW_COLUMNS = ("PandaID", "jobStatus", ...)``."""
+    return derived(module, "_sqleval_module_constants", lambda: _module_constants(module))
+
+
+def _module_constants(module: ast.Module) -> dict[str, tuple[object, ast.stmt]]:
+    bound: dict[str, int] = {}
+    candidates: dict[str, tuple[object, ast.stmt]] = {}
+    for node in walk(module):
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                bound[name] = bound.get(name, 0) + 2
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                name = (alias.asname or alias.name).split(".")[0]
+                bound[name] = bound.get(name, 0) + 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(node, "parent", None) is module:
+            bound[node.name] = bound.get(node.name, 0) + 1
+    for statement in module.body:
+        targets: list[ast.expr] = []
+        value: Optional[ast.expr] = None
+        if isinstance(statement, ast.Assign):
+            targets, value = list(statement.targets), statement.value
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            targets, value = [statement.target], statement.value
+        elif isinstance(statement, (ast.AugAssign, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+            for one in walk(statement):
+                if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store):
+                    bound[one.id] = bound.get(one.id, 0) + 2
+            continue
+        else:
+            continue
+        for target in targets:
+            for one in walk(target):
+                if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store):
+                    bound[one.id] = bound.get(one.id, 0) + 1
+        if len(targets) == 1 and isinstance(targets[0], ast.Name) and value is not None:
+            try:
+                held = ast.literal_eval(value)
+            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                continue
+            if _constant_display(held):
+                candidates[targets[0].id] = (held, statement)
+    return {name: one for name, one in candidates.items() if bound.get(name) == 1}
+
+
+def _constant_display(value: object) -> bool:
+    if isinstance(value, (list, tuple)):
+        return all(isinstance(item, (str, int, float)) and not isinstance(item, bool) for item in value)
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
 
 
 def _own_nodes(func: ast.AST):
@@ -1229,6 +1339,149 @@ def _expression_nodes(node: ast.AST):
         stack.extend(ast.iter_child_nodes(here))
 
 
+class DeferredCall(ast.Call):
+    """The call a stored statement is read as run by (:attr:`Execution.deferred`): ``execute(S, V)`` for each map a
+    store holds or later appends, ``executemany(S, Vs)`` for a list of them named, at the store's -- or the
+    append's -- place, its parent the statement that stores; *args* are the store's own nodes.  Not in the tree: no
+    walk of the function meets it.  *mapping* and *key* say where: ``extracted_sqls`` and ``"job"``.  *texts* are the
+    statements it runs: the store's own, or at an append each the function stores at that mapping and key (*args*
+    holds the first)."""
+
+    mapping: str = ""
+    key: object = None
+    texts: tuple[ast.expr, ...] = ()
+
+
+def deferred_calls(func: ast.AST) -> list[tuple[DeferredCall, str]]:
+    """Each statement *func* stores with its binds to be run later, as the call it is read as run by, and the
+    mapping and key as spelled (:attr:`Execution.deferred`).
+
+    The corpus's one form: a mapping's item ``{"sql": S, "vars": V}`` -- stored by ``M[K] = {...}``, or by
+    ``M.setdefault(K, {..., "vars": []})`` with ``M[K]["vars"].append(E)`` for each map (``recordStatusChange``'s
+    ``state_change``).  A list display of maps is one run per map; a name, an ``executemany`` of the list it holds;
+    an append, a run of each statement the function stores at that mapping and key, whichever store ran.  Kept on
+    *func*, so every reading meets the same nodes.
+    """
+    held = getattr(func, "_deferred_calls", None)
+    if held is not None:
+        return list(held)
+    found: list[tuple[DeferredCall, str]] = []
+    stored: dict[tuple[str, object], list[ast.expr]] = {}
+    appends: list[tuple[str, object, ast.Call]] = []
+    statements = statement_map(func)
+    for node in sorted(_own_nodes(func), key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
+        item = _stored_item(node)
+        if item is not None:
+            mapping, key, text, maps, at = item
+            stored.setdefault((mapping, key), []).append(text)
+            spelled = f"{mapping}[{key!r}]"
+            if isinstance(maps, ast.List):
+                found.extend(
+                    (_deferred(at, "execute", text, one, statements, mapping, key), spelled) for one in maps.elts
+                )
+            elif isinstance(maps, ast.Name):
+                found.append((_deferred(at, "executemany", text, maps, statements, mapping, key), spelled))
+            continue
+        appended = _appended_map(node)
+        if appended is not None:
+            appends.append(appended)
+    for mapping, key, call in appends:
+        texts = stored.get((mapping, key))
+        if texts:
+            made = _deferred(call, "execute", texts[0], call.args[0], statements, mapping, key)
+            made.texts = tuple(texts)
+            found.append((made, f"{mapping}[{key!r}]"))
+    try:
+        func._deferred_calls = found  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+    return list(found)
+
+
+def _stored_item(node: ast.AST) -> Optional[tuple[str, object, ast.expr, ast.expr, ast.AST]]:
+    """``(mapping, key, statement, maps, place)`` where *node* stores a ``{"sql": ..., "vars": ...}`` item."""
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and isinstance(target.slice, ast.Constant)
+        ):
+            parts = _sql_and_vars(node.value)
+            if parts is not None:
+                return target.value.id, target.slice.value, parts[0], parts[1], node.value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "setdefault"
+        and isinstance(node.func.value, ast.Name)
+        and len(node.args) == 2
+        and isinstance(node.args[0], ast.Constant)
+    ):
+        parts = _sql_and_vars(node.args[1])
+        if parts is not None:
+            return node.func.value.id, node.args[0].value, parts[0], parts[1], node.args[1]
+    return None
+
+
+def _sql_and_vars(node: ast.AST) -> Optional[tuple[ast.expr, ast.expr]]:
+    if not isinstance(node, ast.Dict) or len(node.keys) != 2:
+        return None
+    parts = {key.value: value for key, value in zip(node.keys, node.values, strict=True) if isinstance(key, ast.Constant)}
+    if set(parts) != {"sql", "vars"}:
+        return None
+    return parts["sql"], parts["vars"]
+
+
+def _appended_map(node: ast.AST) -> Optional[tuple[str, object, ast.Call]]:
+    """``(mapping, key, call)`` where *node* is ``M[K]["vars"].append(E)``."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and len(node.args) == 1
+        and isinstance(vars_item := node.func.value, ast.Subscript)
+        and isinstance(vars_item.slice, ast.Constant)
+        and vars_item.slice.value == "vars"
+        and isinstance(entry := vars_item.value, ast.Subscript)
+        and isinstance(entry.value, ast.Name)
+        and isinstance(entry.slice, ast.Constant)
+    ):
+        return None
+    return entry.value.id, entry.slice.value, node
+
+
+def _deferred(
+    place: ast.AST,
+    runner: str,
+    text: ast.expr,
+    binds: ast.expr,
+    statements: dict[int, ast.AST],
+    mapping: str,
+    key: object,
+) -> DeferredCall:
+    """A :class:`DeferredCall` ``<stored>.runner(text, binds)`` at *place*, its parent the statement holding it, the
+    statement stored in *mapping* at *key*."""
+    call = DeferredCall(
+        func=ast.Attribute(value=ast.Name(id="<stored>", ctx=ast.Load()), attr=runner, ctx=ast.Load()),
+        args=[text, binds],
+        keywords=[],
+    )
+    ast.copy_location(call, place)
+    call.end_lineno = getattr(place, "end_lineno", call.lineno)
+    call.end_col_offset = getattr(place, "end_col_offset", call.col_offset)
+    call.func.lineno = call.func.end_lineno = call.lineno  # type: ignore[attr-defined]
+    call.func.col_offset = call.func.end_col_offset = call.col_offset  # type: ignore[attr-defined]
+    call.parent = statements.get(id(place), place)  # type: ignore[attr-defined]
+    call.mapping, call.key, call.texts = mapping, key, (text,)
+    return call
+
+
+def _texts(call: ast.Call) -> tuple[ast.expr, ...]:
+    """The statements *call* runs as written: a runner call's first argument, a :class:`DeferredCall`'s *texts*."""
+    return call.texts if isinstance(call, DeferredCall) else (call.args[0],)
+
+
 def runner_calls(func: ast.AST) -> list[ast.Call]:
     return [
         node
@@ -1238,6 +1491,12 @@ def runner_calls(func: ast.AST) -> list[ast.Call]:
         and node.func.attr in _RUNNERS
         and node.args
     ]
+
+
+def statement_calls(func: ast.AST) -> list[ast.Call]:
+    """The calls a reading records statement texts at: the runner calls of *func*, and the calls its statements
+    stored to run later are read as run by (:func:`deferred_calls`)."""
+    return [*runner_calls(func), *(call for call, _spelled in deferred_calls(func))]
 
 
 #: How a piece of statement text reads, and a log line does not: a verb in capitals anywhere; a statement that
@@ -1296,8 +1555,9 @@ def _built_names(func: ast.AST) -> frozenset:
     ``sql_exe = (sql_jt + comment) % table``, ``for sql, var_map in [(sql_defined, {}), ...]``."""
     found: set = {
         n.id
-        for call in runner_calls(func)
-        for n in walk(call.args[0])
+        for call in statement_calls(func)
+        for text in _texts(call)
+        for n in walk(text)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
     }
     writes: list = []
@@ -1951,6 +2211,7 @@ class Ref:
             "joined_all": 0,
             "work": 0,
         }
+        self._deferred: list = []
         if mode == "return":
             returns = [n for n in _own_nodes(func) if isinstance(n, ast.Return)]
             self.runners: list = []
@@ -1973,12 +2234,16 @@ class Ref:
         else:
             self.runners = [
                 call
-                for call in runner_calls(func)
+                for call in statement_calls(func)
                 if line is None or call.lineno == line
             ]
-            self._targets = {id(call) for call in self.runners}
+            # A stored statement's call is in no tree: the reading meets its text, a node of the storing statement.
+            self._deferred = [call for call in self.runners if isinstance(call, DeferredCall)]
+            self._targets = {id(call) for call in self.runners} | {
+                id(text) for call in self._deferred for text in call.texts
+            }
             self._last_target = max((call.lineno for call in self.runners), default=0)
-            seeds = [call.args[0] for call in self.runners]
+            seeds = [text for call in self.runners for text in _texts(call)]
         self._loop_names: dict[int | tuple, frozenset] = {}
         self._contains: dict[int, bool] = {}
         self._loads: dict = {}
@@ -2109,8 +2374,20 @@ class Ref:
                     whole.add(here.id)
                 else:
                     keyed.add((here.id, key))
+            stack.extend(self._nested_body(here))
             stack.extend(ast.iter_child_nodes(here))
         return whole, keyed
+
+    def _nested_body(self, node: ast.AST) -> list[ast.AST]:
+        """The expression a call of a def nested in the function returns (:meth:`nested_def`), read where the call
+        is: the names it reads besides its parameters are the function's at the call (get_task_job_rows' ``tables``
+        in ``union``)."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            return []
+        nested = self.nested_def(node.func.id)
+        if nested is None:
+            return []
+        return [cast(ast.Return, nested.body[-1]).value or ast.Constant(value=None)]
 
     def _value_reads(
         self, node: Optional[ast.AST]
@@ -2125,8 +2402,9 @@ class Ref:
         stack = [node]
         while stack:
             here = stack.pop()
+            nested = self._nested_body(here)
             if isinstance(here, ast.Lambda) or (
-                isinstance(here, ast.Call) and not _modelled_call(here)
+                isinstance(here, ast.Call) and not nested and not _modelled_call(here)
             ):
                 continue
             if isinstance(here, ast.Name):
@@ -2135,6 +2413,7 @@ class Ref:
                     whole.add(here.id)
                 else:
                     keyed.add((here.id, key))
+            stack.extend(nested)
             stack.extend(ast.iter_child_nodes(here))
         return whole, keyed
 
@@ -2378,6 +2657,24 @@ class Ref:
         for name, value in self.conventions.get("globals", {}).items():
             if name not in self.relevant_assigned and name not in self.params:
                 vars[name] = value
+        # A name the function binds nowhere that its module binds once to a display of constants holds that
+        # display: get_task_job_rows' ``",".join(TASK_JOB_ROW_COLUMNS)``.  Only a name whose value reaches the
+        # statement's text (:attr:`text_names`): a constant that only decides a test or counts a loop would
+        # multiply the paths -- get_jobs_db's ``range(MAX_ARCHITECTURE_MATCHING_TRIES)`` read five times over,
+        # 3 s -> 1200 s -- and settle no text.
+        module = _module_of(self.func)
+        if module is not None:
+            held = module_constants(module)
+            for name in self.read_names:
+                if (
+                    name in held
+                    and name in self.text_names
+                    and name not in vars
+                    and name not in self.relevant_assigned
+                    and name not in self.params
+                ):
+                    value, statement = held[name]
+                    vars[name] = from_py(value, statement)
         vars.update(self.free)
         for name, value in self.constants.items():
             vars[name] = from_py(value, Entry(name)) if self.entry else value
@@ -2846,19 +3143,23 @@ class Ref:
             and here.func.attr in _RUNNERS
             and here.args
         ]
-        for call in calls:
+        runs = [(call, call.args[0]) for call in calls]
+        if self._deferred:
+            met = {id(here) for here in _expression_nodes(node)}
+            runs += [(call, text) for call in self._deferred for text in call.texts if id(text) in met]
+        for call, text in runs:
             line = call.lineno
             if self.line is not None and line != self.line:
                 continue
             self.reached.add(line)
             held = self.values.setdefault(line, {})
             named = self.names_at.setdefault(line, {})
-            inside = [name for name in _names(call.args[0]) if name in self.text_names]
-            statement, tag = self.stated(call)
+            inside = [name for name in _names(text) if name in self.text_names]
+            statement, tag = self.stated(call, text)
             self._for_text = True
             try:
                 for env in envs:
-                    run = call.args[0]
+                    run = text
                     if tag is not None and all(
                         _no_sql(one) for one in self.ev(tag, env)
                     ):
@@ -2876,8 +3177,9 @@ class Ref:
             if self.widened:
                 self.widened_lines.add(line)
 
-    def stated(self, call: ast.Call) -> tuple[ast.expr, Optional[ast.expr]]:
-        """What a runner's first argument runs, and the tracing tag it ends in.
+    def stated(self, call: ast.Call, text: Optional[ast.expr] = None) -> tuple[ast.expr, Optional[ast.expr]]:
+        """What a runner's first argument runs -- or *text*, one of a :class:`DeferredCall`'s -- and the tracing tag
+        it ends in.
 
         With ``conventions["tracing_tag"]``, as the map's readers take it:
         ``execute(sql + comment)`` runs ``sql`` tagged ``comment``, and so does
@@ -2886,10 +3188,10 @@ class Ref:
         -- a reader of ``SET a=:a`` reads `` /* DBProxy.x */`` after it as part
         of the value.  Otherwise the whole argument, and no tag.
         """
-        expression = call.args[0]
+        expression = call.args[0] if text is None else text
         if not self.conventions.get("tracing_tag"):
             return expression, None
-        held = self._stated.get(id(call))
+        held = self._stated.get(id(expression))
         if held is None:
             held = (expression, None)
             if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
@@ -2912,7 +3214,7 @@ class Ref:
                     )
                     self._stmt[id(statement)] = cast(ast.AST, self._stmt.get(id(expression)))
                     held = (statement, cast(ast.FormattedValue, expression.values[last]).value)
-            self._stated[id(call)] = held
+            self._stated[id(expression)] = held
         return held
 
     def contains_target(self, node: ast.AST) -> bool:
@@ -2932,6 +3234,9 @@ class Ref:
                     found.add(n.id)
                 elif isinstance(n, ast.AugAssign):
                     found |= _names(n.target)
+                # A call of a def nested in the function reads, when it runs, the names its body reads.
+                for body in self._nested_body(n):
+                    found |= {m.id for m in ast.walk(body) if isinstance(m, ast.Name) and isinstance(m.ctx, ast.Load)}
             found |= {"?" + test for test in self.tests(node)}
             self._loads[key] = frozenset(found)
         loads: frozenset = self._loads[key]
@@ -3893,6 +4198,16 @@ class Ref:
         return lit(str(to_py(value)), self.stmt_of(node))
 
     @property
+    def read_names(self) -> set[str]:
+        """The names the function's own body reads."""
+        func = self.func
+        return derived(
+            func,
+            "_sqleval_read_names",
+            lambda: {node.id for node in _own_nodes(func) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)},
+        )
+
+    @property
     def relevant_assigned(self) -> set[str]:
         cached = getattr(self, "_assigned", None)
         if cached is None:
@@ -4236,6 +4551,10 @@ class Ref:
         return _distinct(out)
 
     def call(self, node: ast.Call, env: Env) -> list:
+        # A numbered IN list written out by hand (sql.in_lists): its one placeholder, as the helper's is.
+        joined = self.conventions.get("joins", {}).get(id(node))
+        if joined is not None:
+            return [lit(joined, self.stmt_of(node))]
         func = node.func
         if (
             isinstance(func, ast.Attribute)
@@ -4307,6 +4626,10 @@ class Ref:
                             )
                         )
             return _distinct(out)
+        if isinstance(func, ast.Name) and func.id not in env.vars:
+            nested = self.nested_def(func.id)
+            if nested is not None:
+                return self.nested_call(nested, node, env)
         if (
             isinstance(func, ast.Name)
             and func.id in _BUILTINS
@@ -4333,6 +4656,55 @@ class Ref:
                     )
             return _distinct(out)
         return self.follow(node, env)
+
+    def nested_def(self, name: str) -> Optional[ast.FunctionDef]:
+        """The def nested in the function that a call of *name* runs, where it reads as one expression: defined once
+        in the function's own body, *name* bound nowhere else there, its body one ``return`` of a value (a docstring
+        aside), its parameters plain -- positional, defaults allowed, no ``*args``, ``**kwargs`` or keyword-only.
+        get_task_job_rows' ``union(columns, page="")``.  ``None`` for any other.  Read once per function: the slices
+        ask it of every call they pass."""
+        held = getattr(self, "_nested_defs", None)
+        if held is None:
+            held = self._nested_defs = _nested_defs(self.func, self.relevant_assigned)
+        return held.get(name)
+
+    def nested_call(self, nested: ast.FunctionDef, node: ast.Call, env: Env) -> list:
+        """What *node*, a call of the def *nested* in the function (:meth:`nested_def`), returns: its one expression
+        read with its parameters holding the call's values, a default where the call passes none, and every other name
+        as the function holds it at the call -- a closure reads the name when it runs.  Its texts are put down at the
+        call's statement."""
+        if any(isinstance(arg, ast.Starred) for arg in node.args) or any(k.arg is None for k in node.keywords):
+            return [UNK]
+        names = [a.arg for a in nested.args.args]
+        if len(node.args) > len(names):
+            return [UNK]
+        handed: dict[str, ast.expr] = dict(zip(names, node.args, strict=False))
+        for keyword in node.keywords:
+            if keyword.arg not in names or keyword.arg in handed:
+                return [UNK]
+            handed[cast(str, keyword.arg)] = keyword.value
+        defaults = dict(zip(names[len(names) - len(nested.args.defaults) :], nested.args.defaults, strict=False))
+        for name in names:
+            if name not in handed:
+                if name not in defaults:
+                    return [UNK]
+                handed[name] = defaults[name]
+        returned = cast(ast.Return, nested.body[-1]).value
+        statement = self.stmt_of(node)
+        if statement is not None:
+            for one in ast.walk(cast(ast.AST, returned)):
+                self._stmt.setdefault(id(one), statement)
+        try:
+            combinations = _product([self.ev(handed[name], env) for name in names])
+        except Overflow:
+            return [UNK]
+        out: list = []
+        for values in combinations:
+            inner = env
+            for name, value in zip(names, values, strict=True):
+                inner = self.assign_name(inner, name, value)
+            out.extend(self.ev(cast(ast.expr, returned), inner))
+        return _distinct(out)
 
     def in_list(self, node: ast.Call):
         """``get_sql_IN_bind_variables(values, prefix=P)`` as the map reads it (sql.in_lists): one placeholder bind
@@ -5288,6 +5660,11 @@ def _compare_one(op: ast.cmpop, left, right):
         else:
             return UNK
         return found if isinstance(op, ast.In) else not found
+    if isinstance(op, (ast.Eq, ast.NotEq)) and None not in (lengths := (_exact_length(left), _exact_length(right))):
+        if lengths[0] != lengths[1]:
+            # Lists of other lengths are unequal whatever their items: ``if labels != []:`` on a route handing
+            # ``["managed", "test"]`` (lockJobsForReassign).
+            return isinstance(op, ast.NotEq)
     if isinstance(op, (ast.Eq, ast.NotEq)) and (
         (_empty_text(left) and _holds_a_letter(right, {}))
         or (_empty_text(right) and _holds_a_letter(left, {}))
@@ -5316,6 +5693,16 @@ def _compare_one(op: ast.cmpop, left, right):
     except TypeError:
         return UNK
     return UNK
+
+
+def _exact_length(value) -> Optional[int]:
+    """How many items *value* holds where that is known: a list or tuple known whole, or a route's display
+    (:attr:`Lst.spelled`); ``None`` for anything else -- a list a loop appended to holds one item for its passes."""
+    if type(value) is Lst and value.spelled:
+        return len(value.items)
+    if type(value) in (Lst, Tup) and known(value):
+        return len(value.items)
+    return None
 
 
 _FLIP = {
@@ -6081,7 +6468,7 @@ class Reading:
         lines = (
             [line]
             if line is not None
-            else sorted({call.lineno for call in runner_calls(func)})
+            else sorted({call.lineno for call in statement_calls(func)})
         )
         whole = (
             Ref(

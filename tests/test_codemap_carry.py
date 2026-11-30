@@ -467,3 +467,29 @@ def test_a_name_no_comprehension_holds_reads_as_it_did_walking_up_its_parents(ti
     assert [again.held(node, node) for node in names_again] == passed
     if title == "comprehensions":
         assert any(passed) and len(outside) < len(names)
+
+
+def test_a_loop_elements_field_reaches_an_aliases_containers_but_a_write_on_the_alias_does_not():
+    """KH (the querier's P90 ask 2): ``for job in jobs_list: job.status = v`` after ``jobs_list = self.jobs[i:]``
+    puts at ``.jobs[*].status`` of ``self``, as setup_destination's 999 does.  ``entry["status"] = v`` after ``entry =
+    self.table[key]`` (getTaskWithJumbo_JEDI's ``taskData``), ``entry[name] = v``, ``jobs_list[0].status = v`` and
+    ``jobs_list[start].status = v`` are writes made on the name itself, carried nowhere: the name is read as a
+    container of others' elements, not as the object it may be."""
+    text = """
+        def f(self, key, start, name):
+            entry = self.table[key]
+            entry["status"] = 1
+            jobs_list = self.jobs[start:]
+            for job in jobs_list:
+                job.status = 2
+            jobs_list[0].status = 3
+            entry[name] = 4
+            jobs_list[start].status = 5
+    """
+    tree = ast.parse(textwrap.dedent(text))
+    attach_parents(tree)
+    writes = _PathCarry.read_writes(tree.body[0])
+    of_self = sorted(
+        (write.steps, getattr(write.node, "lineno", 0)) for write in writes if write.name == "self" and write.steps
+    )
+    assert of_self == [((".jobs", "[*]", ".status"), 7)]
