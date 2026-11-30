@@ -831,6 +831,14 @@ TEMPLATES: dict[str, str] = {
     "h-read-on-end": "END {ends:join=; END }",
     "h-read-on-stop": "it stopped: {stop}",
     "h-read-on-end-outside": "END outside: {stop}",
+    "stored-run-asked": ("for the statement {funcs:join=, } stored, its runner {runner}:{line}'s run at the row, "
+                         "{lo} .. {hi} (P37b)"),
+    "stored-run-not-recorded": ("{funcs:join=, }: the runner of the statement stored, {runner}:{line}, {lo} .. {hi}, "
+                                "is not in the records: asked (P37b)"),
+    "stored-run-found": ("{funcs:join=, }: the runner of the statement stored, {runner}:{line}, ran at the row, "
+                         "its first record {first} ({n} record(s) on {machines} machine(s)) (P37b)"),
+    "stored-run-none": ("{funcs:join=, }: no run of the runner of the statement stored, {runner}:{line}, in "
+                        "{lo} .. {hi} (P37b)"),
     "kept-off-by-what-one-add-put": ("{fn_name}'s test at {line}, {guard}, was false in every pass ({n}): {member} "
                                      "was in {box}, which it makes empty at {made} and puts a value in only by the "
                                      "add at {add} -- so that add ran with it, under {conditions:join=; }; why those "

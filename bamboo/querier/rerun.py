@@ -9910,6 +9910,7 @@ class Rerun:
         at = {name: held for name, rs in runs.items() if (held := [r for r in rs if spans(r, (lo, hi))])}
         handed = self._batched(cands, at, runs, holes, state, hi, subject)
         at.update(self._ended_before(cands, at, handed, runs, (lo, hi)))
+        self._stored_runs(cands, state, subject, key, at)
         env = self.base_env(at=state["time"])
         unnamed = [c for c in cands if not any(f in named or f in holes for f in c.log_files)]
         # G-4 (P33, bundle G, tmaeno's OK 2026-11-17 16:0x): a writer whose every arm's run is marked by the key names
@@ -10707,6 +10708,7 @@ class Rerun:
         at = {name: held for name, rs in runs.items() if (held := [r for r in rs if spans(r, (lo, hi))])}
         handed = self._batched(cands, at, runs, holes, state, hi, subject)
         at.update(self._ended_before(cands, at, handed, runs, (lo, hi)))
+        self._stored_runs(cands, state, subject, key, at)
         if no_run and not at and not handed and not holes:
             return None
         self.need(T.Said("a-run-of-at", {"key": key, "when": when}), at or handed)
@@ -11039,6 +11041,90 @@ class Rerun:
         for c in cands:
             if c.owner in owners:
                 c.row_after = since
+                c.stored, c.stored_by = self._stored_save(c, subject)
+
+    def _stored_save(self, c: Candidate, subject: str) -> tuple[str, list[str]]:
+        """P37b (the investigator's walk-w38 (a), NR-J gshare): ``(said, runners)`` where the candidate's write of
+        *subject* is saved by a statement it stores to run later (the map's ``RowSave.deferred`` / ``run_by``, as P87a
+        reads them): insertNewJob's 3202, stored in extracted_sqls['job'] and run by bulk_insert_new_jobs' 3732 -- the
+        row is written when the runner runs, after the pass that stored it ended.  ("", []) otherwise, and where the
+        map names no runner."""
+        saves = importlib.import_module("bamboo.codemap.saves")
+        fragment = mapdump.fragment()
+        if fragment is None:
+            return "", []
+        stored = [s for line in c.lines for o in dict.fromkeys((c.owner, _bare(c.owner)))
+                  for s in saves.row_saves(fragment, subject, o, line)[0] if getattr(s, "deferred", "")]
+        runners = sorted({str(r) for s in stored for r in getattr(s, "run_by", None) or ()})
+        if not stored or not runners:
+            return "", []
+        shown_runners = ", ".join(f"{_bare(r.rpartition(':')[0]).rpartition('::')[2].rpartition('.')[2]}:"
+                                  f"{r.rpartition(':')[2]}" for r in runners)
+        statements = ", ".join(sorted({f"{s.statement} ({s.deferred})" for s in stored}))
+        return f"its statement {statements} is stored and run by {shown_runners} (the map's RowSave.deferred)", runners
+
+    #: P37b: the span around the row's second a stored statement's runner is asked over (its run follows the pass)
+    STORED_EDGE = (datetime.timedelta(seconds=1), datetime.timedelta(seconds=2))
+
+    def _stored_runs(self, cands: list[Candidate], state: dict | None, subject: str, key: str,
+                     at_logs: Iterable[str] = ()) -> None:
+        """P37b: for the candidates whose write is stored to run later (:meth:`_stored_save`), each runner's run at the
+        row is asked once -- the runner's mark in the logs the pass was found in (*at_logs*: the statement runs in the
+        process that stored it; none asked where no pass was found there), every machine, from the row's second less 1 s
+        to 2 s after (the investigator's walk-w38: bulk_insert_new_jobs' run 13:49:43.84 wrote NR-J gshare's row of
+        13:49:43, its pass having ended at 42.818) -- by the mark's text with the values the rows file holds for the
+        columns the map ties its holes to (:func:`mark_text`, as P158 asks a sender).  Said once a run, with the
+        candidates storing for it: found, with its first record's time; none; or not in the records, the ask kept,
+        stopping nothing.  A premise: the runner's run after the pass on its machine ran what the pass stored."""
+        by_runner: dict[str, list[str]] = {}
+        for c in cands:
+            for runner in getattr(c, "stored_by", None) or ():
+                by_runner.setdefault(runner, []).append(c.func)
+        if not by_runner or state is None or not state.get("time"):
+            return
+        at = W.when(str(state["time"]))
+        lo = f"{at - self.STORED_EDGE[0]:%Y-%m-%d %H:%M:%S}"
+        hi = f"{at + self.STORED_EDGE[1]:%Y-%m-%d %H:%M:%S}"
+        cls = subject.partition(".")[0]
+        said_before = vars(self).setdefault("_stored_said", set())
+        for runner, funcs in sorted(by_runner.items()):
+            if (runner, lo, hi) in said_before:
+                continue
+            said_before.add((runner, lo, hi))
+            site = runner.rpartition(":")[0]
+            try:
+                found = R._prints_of(site)
+            except (LookupError, ValueError, SyntaxError):
+                continue
+            for run in getattr(found, "runs", None) or []:
+                held = []
+                for i, k in enumerate(run.key or []):
+                    column = next((x for x in getattr(k, "columns", None) or [] if x.startswith(f"{cls}.")), None)
+                    if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
+                        held.append((i, column, str(value)))
+                text = mark_text(run.mark, held)
+                files = list(getattr(found, "log_files", None) or [])
+                names = self.logs.names(self.files_of(site, files, [run.line]))
+                names = [n for n in names if n in set(at_logs)]
+                if not text or not names:
+                    continue
+                head = {"funcs": sorted(set(funcs)), "runner": _bare(site).rpartition("::")[2].rpartition(".")[2],
+                        "line": runner.rpartition(":")[2], "lo": lo, "hi": hi}
+                asking = W.Asking((lo, hi), None, T.Said("stored-run-asked", head), strings=(text,))
+                got, missed = self._records_asked(names, asking, key)
+                if missed:
+                    self._keep_unanswered(missed)
+                    self.say("  " + T.text(T.Said("stored-run-not-recorded", head)))
+                    continue
+                mine = sorted((r for r in got if lo <= str(r.stamp)[:19] <= hi
+                               and (vs := mark_values(str(r.token), run.mark)) is not None
+                               and all(i < len(vs) and vs[i] == v for i, _, v in held)), key=lambda r: str(r.stamp))
+                if mine:
+                    self.say("  " + T.text(T.Said("stored-run-found", {
+                        **head, "first": str(mine[0].stamp), "n": len(mine),
+                        "machines": len({r.machine for r in mine})})))
+                else:
+                    self.say("  " + T.text(T.Said("stored-run-none", head)))
 
     def _ended_before(self, cands: list[Candidate], at: dict[str, list], handed: dict[str, Run], runs: dict[str, list],
                       window: tuple[str, str]) -> dict[str, list]:

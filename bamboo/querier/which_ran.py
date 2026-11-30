@@ -765,6 +765,10 @@ class Candidate:
     #: history pairs, order ``after``): the time of the row before ("" where none), from which a pass that ended
     #: before the row is read where none is at it (:func:`ends_before`); None for any other candidate
     row_after: str | None = None
+    #: P37b: where its write of the subject is a statement it stores to run later (the map's RowSave.deferred), that
+    #: said -- its statement, the store and its runner(s) -- and the runners (``file::function:line``); empty otherwise
+    stored: str = ""
+    stored_by: list[str] = field(default_factory=list)
 
     @property
     def owner(self) -> str:
@@ -3003,9 +3007,13 @@ def judge(
                     run = run_holding(c, found, mode)
                     if run is not None:
                         if window is not None and not spans(run, window):
-                            p_notes.append(f"ROW AFTER: {c.func}'s pass {run.first}..{run.last} ended before the row at "
-                                           f"{window[0]}: the map has its history call after its write, and no pass of "
-                                           f"it is at the row (P37)")
+                            p_notes.append(
+                                f"ROW STORED: {c.func}'s pass {run.first}..{run.last} ended before the row at "
+                                f"{window[0]}: {c.stored}, so the row is that run's time, not the pass's (P37b)"
+                                if c.stored else
+                                f"ROW AFTER: {c.func}'s pass {run.first}..{run.last} ended before the row at "
+                                f"{window[0]}: the map has its history call after its write, and no pass of "
+                                f"it is at the row (P37)")
                         break
                     reasons.append(f"none of the key's {len(found)} runs in {name} at {window[0] if window else 'any time'} holds a row of it")
                     continue

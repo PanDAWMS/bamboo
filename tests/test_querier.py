@@ -33332,3 +33332,74 @@ def test_q2_the_key_s_turn_one_deciding_test_and_one_add(tmp_path):
     assert got["two"] is None and got["unspelled"] is None, got
     assert got["add"] == got["not in"] == "kept-off-by-what-one-add-put", got
     assert [got[k] for k in ("two adds", "in a loop", "sent", "was not in")] == [None] * 4, got
+
+
+def test_p37b_a_stored_statement_s_runner_is_asked_at_the_row(tmp_path):
+    """P37b (the investigator's walk-w38 (a), NR-J gshare): a candidate whose write of the subject is a statement it
+    stores to run later (the map's RowSave.deferred / run_by) is said so, and its runner's run at the row is asked by
+    its mark with the rows file's values, in the logs the pass was found in, every machine, the row's second less 1 s
+    to 2 s after: found, none, or not in the records (the ask kept); nothing where no pass was found.  A save run in
+    place, or one no runner is named for, says nothing."""
+    out = _ok(_run(tmp_path, '''
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        saves = RR.importlib.import_module("bamboo.codemap.saves")
+        RR.mapdump.fragment = lambda: object()
+        got = {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        c = N(owner="p/j.py::insertNewJob", lines=[3136], func="insertNewJob", stored="", stored_by=[])
+        for name, save in [("stored", N(statement=3202, deferred="extracted_sqls['job']",
+                                        run_by=["p/j.py::J.bulk_insert_new_jobs:3732"])),
+                           ("in place", N(statement=3202, deferred="", run_by=[])),
+                           ("no runner", N(statement=3202, deferred="extracted_sqls['job']", run_by=[]))]:
+            saves.row_saves = lambda fragment, subject, owner, line, save=save: ([save], [])
+            got[name] = list(r._stored_save(c, "JobSpec.gshare"))
+        c.stored_by = ["p/j.py::J.bulk_insert_new_jobs:3732"]
+        RR.R._prints_of = lambda site: N(log_files=["panda-DBProxy.log", "panda-JediDBProxy.log"], runs=[N(
+            mark="jediTaskID={}", line=3674, key=[N(columns=["JobSpec.jediTaskID"])])])
+        r._rows_file_value = lambda cls, attr: "42" if attr == "jediTaskID" else None
+        r.logs = N(names=lambda names: list(names))
+        r.files_of = lambda owner, files, lines: files
+        said, kept, asked = [], [], []
+        r.say = said.append
+        r._keep_unanswered = kept.extend
+        state = {"time": "2026-11-14 13:49:43", "status": "defined"}
+        for name, records, missed in [
+                ("found", [N(stamp="2026-11-14 13:49:43,840", token="jediTaskID=42", machine="m1")], []),
+                ("other task", [N(stamp="2026-11-14 13:49:43,840", token="jediTaskID=43", machine="m1")], []),
+                ("missed", [], ["ask"])]:
+            def asked_(names, asking, key, records=records, missed=missed):
+                asked.append([asking.window, asking.machine, list(asking.strings), names])
+                return records, missed
+            r._records_asked = asked_
+            said.clear()
+            r._stored_said = set()
+            r._stored_runs([c], state, "JobSpec.gshare", "7", ["panda-JediDBProxy.log"])
+            got[name] = [s.split(" (P37b)")[0] for s in said]
+        got["asked"] = asked[0]
+        got["kept"] = kept
+        said.clear()
+        r._stored_runs([c], state, "JobSpec.gshare", "7", ["panda-JediDBProxy.log"])
+        got["again"] = list(said)
+        r._stored_said = set()
+        n_asked = len(asked)
+        r._stored_runs([c], state, "JobSpec.gshare", "7", [])
+        got["no pass"] = [list(said), len(asked) - n_asked]
+        print(json.dumps(got))
+    '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["stored"] == ["its statement 3202 (extracted_sqls['job']) is stored and run by "
+                             "bulk_insert_new_jobs:3732 (the map's RowSave.deferred)",
+                             ["p/j.py::J.bulk_insert_new_jobs:3732"]], got
+    assert got["in place"] == ["", []] and got["no runner"] == ["", []], got
+    assert got["asked"] == [["2026-11-14 13:49:42", "2026-11-14 13:49:45"], None, ["jediTaskID=42"],
+                            ["panda-JediDBProxy.log"]], got
+    assert got["found"] == ["  insertNewJob: the runner of the statement stored, bulk_insert_new_jobs:3732, ran at the "
+                            "row, its first record 2026-11-14 13:49:43,840 (1 record(s) on 1 machine(s))"], got
+    assert got["other task"] == ["  insertNewJob: no run of the runner of the statement stored, "
+                                 "bulk_insert_new_jobs:3732, in 2026-11-14 13:49:42 .. 2026-11-14 13:49:45"], got
+    assert got["missed"][0].startswith("  insertNewJob: the runner of the statement stored, bulk_insert_new_jobs"), got
+
+    assert got["kept"] == ["ask"] and got["again"] == [] and got["no pass"] == [[], 0], got

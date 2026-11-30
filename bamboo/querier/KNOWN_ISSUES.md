@@ -6344,6 +6344,25 @@ run of the key held from the row before (...) to ...; not asked".
 *Revisit:* where H2 cannot choose without a batched writer's run that is not held: then ask back to the row before,
 by the writer's mark where it has one.
 
+*Changed (P37b, 2026-11-30, the investigator's walk-w38 (a), NR-J gshare, delegated design):* a write saved by a
+statement the function stores to run later is not a batch (no loop hands it on), and a birth has no row before, so
+neither K52's reading nor its "no run held" applies.  P37 read insertNewJob's pass (13:49:42,715 .. 42,818) as ended
+before NR-J gshare's row at 13:49:43 and said "the map has its history call after its write, and no pass of it is at
+the row".  The DB truncates, and the row was written by bulk_insert_new_jobs at 13:49:43.84, which runs the
+statements insertNewJob stored (3202 into extracted_sqls['job'], the map's RowSave.deferred / run_by, as P87a reads
+them).  Now a candidate P37 reads whose write is so stored (`_stored_save`) says "ROW STORED: ... its statement is
+stored and run by <runner>, so the row is that run's time, not the pass's".  The runner's run at the row is asked
+once per runner (`_stored_runs`): its mark with the rows file's values for the columns the map ties its holes to
+(`bulk_insert_new_jobs <jediTaskID=...>`), in the logs the pass was found in (the statement runs in the process that
+stored it), every machine, the row's second less 1 s to 2 s after.  Said: found, with its first record; none; or not
+in the records, the ask kept, stopping nothing.  A premise: the runner's run after the pass on its machine ran what
+the pass stored.  The pass stays the candidate's run, as before.
+Measured: p37m (tree-QX101I = the map's x101 + this, before asking only in the pass's logs) against q2m
+(02d4b3c), 69 runs, 4 changed, no END or STOP line moved.  NR-J gshare, prodUserName and VO say "ROW STORED" for
+insertNewJob's pass and ask bulk_insert_new_jobs's run at the row once each (panda-JediDBProxy.log, every machine,
+3 s): asks 2 -> 3, 0 -> 1, 1 -> 2.  NR-J cloud, where no pass was found before the row, asked the runner in both of
+its logs (13 -> 15); asked only in the pass's logs now, it is as before (p37d-unjcoud: asks 13).  END 50, STOP 19.
+
 ## The walks (`asked.py`)
 
 ### K32. The walks read the code alone, not the instance record the map was built with
