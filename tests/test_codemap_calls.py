@@ -3380,6 +3380,64 @@ def test_a_fragment_under_a_test_no_pass_of_its_loop_decides_is_added_under_it_n
     assert all(route.condition_trees == [] for route in got.call_readings)
 
 
+def test_a_key_term_appended_under_a_test_is_added_under_it(tmp_path):
+    """AK (the querier's u44 asks 4 and 3): getTasksToBeFinished_JEDI appends ``AND tabT.vo=:vo`` only where ``vo not
+    in [None, "any"]``, and _get_tasks_datasets_with_unprocessed_inputs ``AND gshare=:wq_name`` where the queue is a
+    global share, else ``AND workQueue_ID=:wq_id``.  Each such key is in added_under, field ``keys``, with the test
+    adding it, so that a run whose value is None is read as not picking rows by it.  A key every build holds is not,
+    nor one an excluding term (``vo<>:other``) names in every build beside it, nor a key of a ``WHERE {key}=:{key}``
+    built over a mapping, which no build is read for."""
+    db = (
+        "def get(cur, vo, wq, is_share, task, other):\n"
+        "    sql = 'SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:task AND vo<>:other '\n"
+        "    varMap = {':task': task, ':other': other}\n"
+        "    if vo not in [None, 'any']:\n"
+        "        varMap[':vo'] = vo\n"
+        "        sql += 'AND vo=:vo '\n"
+        "    if is_share:\n"
+        "        sql += 'AND gshare=:wq_name '\n"
+        "        varMap[':wq_name'] = wq\n"
+        "    else:\n"
+        "        sql += 'AND workQueue_ID=:wq_id '\n"
+        "        varMap[':wq_id'] = wq\n"
+        "    cur.execute(sql, varMap)\n"
+        "\n"
+        "\n"
+        "def by_map(cur, criteria):\n"
+        "    sql = 'SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE '\n"
+        "    varMap = {}\n"
+        "    for key in criteria:\n"
+        "        sql += f'{key}=:{key} AND '\n"
+        "        varMap[f':{key}'] = criteria[key]\n"
+        "    sql = sql[:-4]\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    main = (
+        "from pkg.db import by_map, get\n\n"
+        "def run(cur, vo, wq, share, task, other):\n"
+        "    get(cur, vo, wq, share, task, other)\n"
+        "    by_map(cur, {'taskName': 'x', 'status': 'y'})\n"
+    )
+    side = _read_side(tmp_path, db=db, main=main)
+
+    read = {
+        tuple(sorted(got.keys)): {
+            one.term: [[(test.kind, test.test) for test in place.tests] for place in one.places] or one.unplaced
+            for one in got.added_under
+            if one.field == "keys"
+        }
+        for got in side.statements.values()
+    }
+    assert read == {
+        ("JEDI_Tasks.gshare", "JEDI_Tasks.jediTaskID", "JEDI_Tasks.vo", "JEDI_Tasks.workQueue_ID"): {
+            "JEDI_Tasks.gshare": [[("if", "is_share")]],
+            "JEDI_Tasks.vo": [[("if", "vo not in [None, 'any']")]],
+            "JEDI_Tasks.workQueue_ID": [[("else", "not (is_share)")]],
+        },
+        ("JEDI_Tasks.status", "JEDI_Tasks.taskName"): {},
+    }
+
+
 def test_a_route_constant_is_handed_through_a_forwarder_only_as_it_came(tmp_path):
     """Renamed and passed by position, it is the caller's; bound again on the route, it is what the one binding the
     route runs binds, else no one's; a literal or a default is the forwarder's."""

@@ -4787,6 +4787,10 @@ def read_side(
                 values_of = values(run, key, along)
                 unsaid = unsaid or not values_of
                 found.extend(((field, f"{subject}={value}"), (key,), ()) for value in values_of)
+                if not term.excluding and not values_of:
+                    # A key the read picks its rows by where no constant fills the bind; a field only where none does
+                    # on any way (ReadSiteNode.keys, *fields* below).
+                    found.append((("keys", subject), (key,), ()))
             if term.excluding and unsaid:
                 found.append(((field, f"{subject}={{}}"), term.binds, (term.column,)))
             return found
@@ -4858,11 +4862,14 @@ def read_side(
         if not readable:
             return (), ()
         every = set.intersection(*readable)
+        some = set().union(*readable)
         fields = (
             [("selects", f"{subject}={value}") for subject, value in kept.selects]
             + [("excludes", f"{subject}={value}") for subject, value in kept.excludes]
             + list(spelled)
             + [("order_by", order) for order in kept.order_by]
+            # The keys a build's terms hold; a bind map's (_read_keyed) no build's terms say, so they are not here.
+            + [("keys", subject) for subject in sorted(kept.keys) if ("keys", subject) in some]
         )
         missing = sorted(set(fields) - every)
         places: dict[tuple[str, str], dict[tuple, TermPlace]] = {key: {} for key in missing}

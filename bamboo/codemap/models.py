@@ -2815,7 +2815,7 @@ class TermPlace(BaseModel):
 class AddedTerm(BaseModel):
     """A term a statement's fields hold on some builds of it only."""
 
-    field: str = Field(..., description="``selects``, ``excludes``, ``conditions`` or ``order_by``.")
+    field: str = Field(..., description="``selects``, ``excludes``, ``conditions``, ``order_by`` or ``keys``.")
     term: str = Field(..., description="As that field spells it.")
     places: list[TermPlace] = Field(default_factory=list)
     unplaced: str = Field(
@@ -3859,9 +3859,12 @@ class ReadSiteNode(BaseNode):
     added_under: Optional[list[AddedTerm]] = Field(
         default=None,
         description=(
-            "Every term ``selects``, ``excludes``, ``conditions`` and ``order_by`` "
+            "Every term ``selects``, ``excludes``, ``conditions``, ``order_by`` and ``keys`` "
             "hold on some builds of the statement only, with the tests that add it; "
-            "a term not here is in every build.\n\n"
+            "a term not here is in every build.  A key is its subject: ``getTasksToBeFinished_JEDI`` "
+            "appends ``tabT.vo=:vo`` only where ``vo not in [None, 'any']``, so ``JediTaskSpec.vo`` is "
+            "here with that test, and a run handing None picks no rows by it.  A key a bind map fills "
+            "is not read build by build and is never here.\n\n"
             "``getJobs``' ``WHERE`` is ``construct_where_clause``'s return, and six of "
             "its terms are each appended under an ``if`` there -- ``mem not in [0, "
             "'0']`` for ``minRamCount``.  Read as one piece, every run required them, "
