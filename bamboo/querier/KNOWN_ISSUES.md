@@ -4948,6 +4948,17 @@ stay (P113's).  NT-throttled-late (S3, P106's unread passes) is not reached here
 read at S3, and P113 does not run there.
 Measured: single runs on tree-QX102D (x102 + b8ec23b + this) against bxm, the two cases saying P107 or P113:
 MT-throttled-late STOP -> END; NT-throttled-late unchanged.  On x102: END 53 -> 54, STOP 16 -> 15.
+*Changed (P113c, 2026-11-30, the investigator's walk-w41 4, NT-throttled-late; delegated design):* NT-throttled-late
+stopped on P106: of doForPreStaging's passes in the stay, 96 print the key (S3 reads them) and 1208 print none, read
+only on the premise that a pass holding the row prints the key, which the keeping exits (189 / 191, 285 / 287) make
+fail ("kept").  At U2's caller path, where that premise is "kept", the value moved and a moving pass is at hand,
+P113's reading is run on the move's values (195's at 03:38:21): where P113b shows every call kept in every turn of
+the row's before the move, the premise is shown ("kept-every-turn") and the END over the passes stands, saying it.
+`_every_turn_led` now also needs the keeping turn's prints that name no key (192 `user=... release throttled tasks
+with ...`, printed before each release of the turn's tasks) to have no line before the move: the caller's mark
+records end early on 8 of 9 machines there, while P107's lines are the user's on every machine, all the stay.
+Measured: single runs on tree-QX102E (x102 + b6e33b7 + this) against bxm: NT-throttled-late STOP -> END;
+MT-throttled-late's END gains the 192 clause.  On x102: END 54 -> 55, STOP 15 -> 14.
 
 *Changed (P99, 2026-11-25, the investigator's NJ-defined-stuck 3; walk w14's W14-b; the map's BC, 6b6fc9e):* a caller
 whose marks hold no key of the row stopped here (K55), though a run of it may be marked by what a route through it

@@ -552,8 +552,9 @@ TEMPLATES: dict[str, str] = {
     "kept-by-the-move-s-values": ("; the last line naming the key at the move, {line} at {at}, prints the turn's "
                                   "{values:join=, }{off}{on}{left:join=} (P113){over:join=}{every}"),
     "every-turn-led": ("; every turn there printed {leads:join=/}, which leads to {put} (the map's at_prints), but the "
-                       "{k} whose {start} is at {under:join=, }: {n_led} line(s) of {leads:join=/} to {n} of {start} "
-                       "(P113b)"),
+                       "{k} whose {start} is at {under:join=, }: {n_led} line(s) of {leads:join=/} to {n} of {start}"
+                       "{quiet} (P113b)"),
+    "release-quiet-before": ", and {release:join=/} printed no line before {move}",
     "kept-in-every-turn": ("; so every turn of the row's before {move} left before its call(s) into the mover: "
                            "{by:join=; } (P113b)"),
     "call-kept-by": "{call} by {exits:join= / }",
@@ -587,6 +588,8 @@ TEMPLATES: dict[str, str] = {
                             "one -- they are not read"),
     "passes-read-as-holding-none": ("the {n} pass(es) of {caller} from {start} to {end}{cover} printing no line with the key, beside "
                                     "the {read} read, are read as holding no row of it: {premise}"),
+    "passes-kept-in-every-turn": ("the {n} pass(es) of {caller} from {start} to {end}{cover} printing no line with the "
+                                  "key, beside the {read} read, took the row in no turn{move}"),
     "passes-records-end": (" (those its records hold, which end before {end} on {n} of the {of} machines, the earliest "
                            "at {at})"),
     "an-end-taking-passes-unread": "{what}; premise: {shown:join=; } (P106)",

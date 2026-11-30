@@ -6544,7 +6544,8 @@ def print_loops(owner: str, line: int) -> list[int] | None:
     return held.get((_bare(owner), line), [])
 
 
-def _every_turn_led(lines: dict, starts: list[int], leads: list[int], put: int, move: str | None) -> T.Said | None:
+def _every_turn_led(lines: dict, starts: list[int], leads: list[int], put: int, move: str | None,
+                    release: list[int] | tuple = ()) -> T.Said | None:
     """P113b (the investigator's walk-w41 4, MT-throttled-late): P107's lines of a turn over the stay (*lines*, by
     print: ``(time, second, values)``) read for a put the keeping exit's container is filled by.  The map's
     ``TurnPrints`` give the prints on every way to the put in its turn (*starts*: those of them that are not
@@ -6553,8 +6554,13 @@ def _every_turn_led(lines: dict, starts: list[int], leads: list[int], put: int, 
     turn's values into the container.  Where the lead lines number the start lines less those after the last lead,
     and all of those are at the move's second or later, every turn of the stay before the move printed a lead: the
     container held the values in each.  Premise: a turn prints its start before its lead (every way to the put passes
-    the start; the lead leads to it).  None otherwise, or where there is no lead, no start, or no turn without one."""
+    the start; the lead leads to it).  P113c: *release*, the keeping turn's prints that name no key (192 ``user=...
+    release throttled tasks with ...``, printed before every release of the turn's tasks), has no line before the
+    move: no turn released them before it, on every machine, whatever the caller's mark records hold.  None otherwise,
+    or where there is no lead, no start, or no turn without one."""
     if len(starts) != 1 or not leads or not move:
+        return None
+    if any(x[1] < move[:19] for p in release for x in lines.get(p) or []):
         return None
     first = sorted(lines.get(starts[0]) or [], key=lambda x: x[0])
     led = sorted((x for p in leads for x in lines.get(p) or []), key=lambda x: x[0])
@@ -6564,7 +6570,9 @@ def _every_turn_led(lines: dict, starts: list[int], leads: list[int], put: int, 
     if not after or len(first) - len(led) != len(after) or any(x[1] < move[:19] for x in after):
         return None
     return T.Said("every-turn-led", {"start": starts[0], "leads": leads, "put": put, "n": len(first),
-                                     "n_led": len(led), "k": len(after), "under": [x[1] for x in after]})
+                                     "n_led": len(led), "k": len(after), "under": [x[1] for x in after],
+                                     "quiet": T.Said("release-quiet-before", {"release": list(release), "move": move[:19]})
+                                     if release else ""})
 
 
 def _loop_chain(fragment: Any, owner: str, loop: int) -> list[tuple[str, tuple]]:
@@ -7050,7 +7058,7 @@ class Rerun:
         pass holding the row is not shown to print the key, what it found is a stop's premise, not an END; where it is
         shown, the END says it rests on that."""
         unread = list(getattr(self, "unread", ()))
-        if stops := [u for u in unread if u.kind != "passes-read-as-holding-none"]:
+        if stops := [u for u in unread if u.kind not in ("passes-read-as-holding-none", "passes-kept-in-every-turn")]:
             raise Stop(T.at(self.hop, T.Said("an-end-over-passes-read", {"what": what, "unread": stops})), "P106")
         if unread:
             what = T.Said("an-end-taking-passes-unread", {"what": what, "shown": unread})
@@ -16792,6 +16800,12 @@ class Rerun:
                     up = replace(up, window=(start, moved[0].first))
         if not keyed:
             return self._caller_absent(c, up, to_hand, asking, holes, moving)
+        if premise is not None and premise["kind"] == "kept" and up.before is not None and moving:
+            # P113c (walk-w41 4, NT-throttled-late): the passes printing no key, read by the move's values -- every turn
+            # of the row's before the move kept from each call into the mover (P113b) -- are not left unread
+            kept_said = self._kept_by_the_move_s_values(c, up, moving, list(c.lines))
+            if kept_said is not None and (getattr(kept_said, "facts", None) or {}).get("every"):
+                premise = {**premise, "kind": "kept-every-turn", "said": kept_said}
         if premise is not None:
             self._note_unread(premise, func, unkeyed, len(keyed), start, end, cover)
         outcomes = sorted({o for a in up.arms for o in a.outcomes})
@@ -18596,6 +18610,9 @@ class Rerun:
         if premise["kind"] == "kept":
             return T.Said("passes-left-unread", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover,
                                                  **premise["keeps"]})
+        if premise["kind"] == "kept-every-turn":
+            return T.Said("passes-kept-in-every-turn", {"caller": func, "n": n, "read": read, "start": start, "end": end,
+                                                        "cover": cover, "move": premise["said"]})
         if premise["kind"] == "unshown":
             return T.Said("passes-left-unshown", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover})
         return T.Said("passes-read-as-holding-none", {"caller": func, "n": n, "read": read, "start": start, "end": end, "cover": cover,
@@ -20789,7 +20806,8 @@ class Rerun:
                         fixed = {e: v for e, v in values.items()
                                  if e != hole and re.search(rf"\b{re.escape(e)}\b", under.test)}
                         others = sorted(set(before) | (set(tk.prints or []) - key_prints))
-                        closing = (sorted(set(before) - set(leads)), leads, put, up.before) if leads else None
+                        closing = ((sorted(set(before) - set(leads)), leads, put, up.before,
+                                    sorted(set(tk.prints or []) - key_prints)) if leads else None)
                         over = self._turn_lines(fn, owner, others, rows, hole, values[hole], fixed,
                                                 set(names) | {hole}, (start, end), files, closing=closing)
                         overs.append(over)

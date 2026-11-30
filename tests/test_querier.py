@@ -29793,7 +29793,57 @@ def test_p113b_every_turn_before_the_move_printed_the_put_s_lead(tmp_path):
     assert got["every"][0].endswith(got["every"][1]), got
     assert got["no lead"][1] == "" and got["no iter"][1] == "", got
     assert "continue@285" not in got["no iter"][0], got
-    assert got["closings"] == [[[173], [176], 184, "2026-10-29 12:05:23"]] * 3, got
+    assert got["closings"] == [[[173], [176], 184, "2026-10-29 12:05:23", [192]]] * 3, got
+
+
+def test_p113c_the_passes_printing_no_key_are_read_by_every_turn_kept(tmp_path):
+    """P113c (the investigator's walk-w41 4, NT-throttled-late): the keeping turn's release print (192) with a line
+    before the move says a turn released before it -- no reading; at the move, the reading says it.  P106's passes
+    printing no key, shown kept in every turn (kind ``kept-every-turn``), are said so, and the END over them stands:
+    no stop.  A ``kept`` premise left so still stops the END (P106)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        W = RR.W
+        at = lambda s: (W.when(s), s[:19], {})
+        move = "2026-11-14 03:38:21"
+        lines = {173: [at("2026-11-14 01:00:00,000"), at("2026-11-14 03:38:21,300")],
+                 176: [at("2026-11-14 01:00:00,400")]}
+        got = {"early release": RR._every_turn_led({**lines, 192: [at("2026-11-14 02:00:00,000")]}, [173], [176], 184,
+                                                   move, [192]),
+               "at the move": T.text(RR._every_turn_led({**lines, 192: [at("2026-11-14 03:38:21,500")]}, [173], [176],
+                                                        184, move, [192]))}
+        r = object.__new__(RR.Rerun)
+        moved = T.Said("call-kept-by", {"call": 196, "exits": ["continue@191"]})
+        said = r._unread_said({"kind": "kept-every-turn", "said": moved, "keeps": {}}, "doForPreStaging", 1208, 96,
+                              "s", "e", "")
+        got["said"] = [said.kind, T.text(said)]
+        def ended(unread):
+            e = object.__new__(RR.Rerun)
+            e.lines, e.depth, e.hop, e.ends, e.rests, e.end_code, e.unread = [], 1, "S3", [], [], None, (unread,)
+            e.result = {}
+            try:
+                e.end(T.Said("window-not-asked"))
+                return ["end", T.text(e.ends[-1][1]) if e.ends else None]
+            except RR.Stop as s:
+                return ["stop", s.code]
+        got["kept every turn"] = ended(said)
+        got["kept"] = ended(T.Said("passes-left-unread", {"caller": "c", "n": 1, "read": 1, "start": "s", "end": "e",
+                                                          "cover": "", "ways": [], "prints": []}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["early release"] is None, got
+    assert got["at the move"] == ("; every turn there printed 176, which leads to 184 (the map's at_prints), but the 1 "
+                                  "whose 173 is at 2026-11-14 03:38:21: 1 line(s) of 176 to 2 of 173, and 192 printed "
+                                  "no line before 2026-11-14 03:38:21 (P113b)"), got
+    assert got["said"] == ["passes-kept-in-every-turn", "the 1208 pass(es) of doForPreStaging from s to e printing no "
+                           "line with the key, beside the 96 read, took the row in no turn196 by continue@191"], got
+    assert got["kept every turn"][0] == "end", got
+    assert got["kept"] == ["stop", "P106"], got
 
 
 def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path):
