@@ -13249,8 +13249,9 @@ class Rerun:
         keys on (P159 (c)'s premise, the rows file's value held in the span: useJumbo) -- not a lock or a time, which a
         moment's value does not stand for; of a linked row, a column only where every arm writing it is a birth
         (JediDatasetSpec.type).  Where each such pair has an entry false, the call
-        could not select the row.  Said with the counts; None where no cycle called, or no name of a place is
-        read."""
+        could not select the row, the entries under places read before the site's own (P159 (f)), so the one named
+        is a term of the statement built; a cycle is the span's where a line before its call and one after are in
+        it.  Said with the counts; None where no cycle called, or no name of a place is read."""
         sites = [rs for rs in mover_selections(q.owner, cls) if getattr(rs, "added_under", None)]
         if not sites:
             return None
@@ -13319,7 +13320,9 @@ class Rerun:
                                                      for pl in getattr(e, "places", None) or []]
                        for e in rs.added_under or [] if getattr(e, "field", "") == "conditions"}
             own = set(rs.conditions or [])
-            # the cycles: per machine and mark, a line after the call whose line before it is before the call
+            # the cycles: per machine and mark, a line after the call whose line before it is before the call -- both
+            # in the span, so the call is (P159 (f), the investigator's walk-w44 2c: a cycle begun before the span
+            # whose 'got' alone fell in it called the mover before it, naming the row)
             seqs: dict[tuple[str, str], list[tuple[Any, int]]] = {}
             for r in sorted(mine, key=lambda r: (W.when(r.stamp), r.offset)):
                 ln = line_of(r)
@@ -13332,7 +13335,7 @@ class Rerun:
             nrows = 0
             for seq in seqs.values():
                 for i, (_r, ln) in enumerate(seq):
-                    if ln <= call or (i and seq[i - 1][1] > call):
+                    if ln <= call or not i or seq[i - 1][1] > call:
                         continue
                     before: list[int] = []
                     last = call
@@ -13359,6 +13362,11 @@ class Rerun:
                         bound[f"{bname} {'True' if truths[bname] and bname in exact else bool(truths[bname])}"] += 1
                     applied = [ct for ct in rs.condition_trees or [] if ct.entry in own or any(
                         all(_place_holds(t, truths, exact) is True for t in place) for place in entries.get(ct.entry, []))]
+                    # P159 (f) (walk-w44 2c): the terms added under places that hold are the built statement's, read
+                    # first; the site's own conditions last -- the map's may join every build's where-clause in one OR
+                    # (1871's begins with target_tasks' terms), weaker than the built one: named only where no built
+                    # term is false
+                    applied.sort(key=lambda ct: ct.entry in own)
                     other = sorted({s.partition(".")[0] for ct in applied for s in _subjects_of(ct.tree) if s} - {cls})
                     if len(other) > 1:
                         continue

@@ -2228,6 +2228,19 @@ single runs on tree-QX104I (the map's x104 + 7d4cf7b + this) against g5m.  MT-re
 12:31:07): 1173 calling cycles, each bound merge_un_throttled True by 339, none able to select the row (its input row
 by the merge entry -- useJumbo NULL, type not MERGE -- its output and log rows by type).  NT-ready-stuck's two spans:
 747 of 747, and 407 of 408 (one cycle binds nothing, said).  Only these two cases' outputs hold P159 (c)'s span lines.
+*Changed (P159 (f), 2026-11-30, the investigator's walk-w44 2c, delegated design):* P159 (e) named, for the ready
+pair's output and log rows, the term '(tabT.jediTaskID IN (:jediTaskID__in@1855) AND type IN (...': the head of
+1871's own condition, which the map writes as the OR of every build's where-clause, the target_tasks build first.  The
+cycles have target_tasks False, so that build's terms are not in the statement they ran.  The OR is weaker than the
+built statement, so the reading's "could not select" held (the built terms are false too: the merge term, 1810-1821,
+on every row), but the term named was not the statement's.  Now the terms added under places that hold are read
+first, the site's own conditions last.  And NT's "407 of 408": the one cycle left began before the span (276 at
+08:21:39), its call naming the row (the loop cut's 64th, 08:21:45,989), and only its 'got' (399) fell in the span.
+Now a cycle is the span's where a line before its call and one after it are in the span.
+Measured: n1-mrs / n1-nrs (tree-QX104N = the map's x104 + cfbe636 + P160 (s) + this) against l1-mrs / l1-nrs, the
+only cases whose output holds P159 (e)'s reading: the term named is the merge term for all 4 rows (was the target_tasks
+term for 3); NT's second span 407 of 407 cycles; two lines each (the reading, and branch 1's END holding it); no END or
+STOP line moves.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
