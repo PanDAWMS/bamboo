@@ -630,6 +630,8 @@ class _Reader:
         #: The flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(line, object)]}``, by the records' owner
         #: (``file::name``; :meth:`_flushed_at`), read once when asked.
         self._flushes_by_owner: Optional[dict[str, list[tuple[int, str]]]] = None
+        #: Every function the rows have as ``Class.method`` (:meth:`_method_names`), read once when asked.
+        self._methods_by_name: Optional[frozenset[str]] = None
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -1546,6 +1548,12 @@ class _Reader:
             if len(reached) == 1 and reached[0] is statement:
                 lines.add(line)
         return frozenset(lines)
+
+    def _method_names(self) -> frozenset[str]:
+        """Every function the rows have, as ``Class.method`` (a module function as its name): read once."""
+        if self._methods_by_name is None:
+            self._methods_by_name = frozenset(owner.rpartition("::")[2] for owner in self.rows)
+        return self._methods_by_name
 
     def _flush_records(self) -> dict[str, list[tuple[int, str]]]:
         """The fragment's flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(statement, object)]}``: read
@@ -2966,14 +2974,24 @@ class _Reader:
             one.path for one in row.assigns if one.line in lines and attr in one.attrs
         }
         if not held:
-            # A method of the object's class run on it: ``taskSpec.setOnHold()``.
+            # A method of the object's class run on it: ``taskSpec.setOnHold()`` -- the callee the record places, else
+            # (the calls not knowing the receiver's class) a method of that name the subject's class declares, the
+            # junction having placed the arm on that class: JobGenerator's ``taskSpec.setOnHold()`` (643, pin s), its
+            # taskSpec an element of ``ListWithLock.get``'s ``list[Any]``.
             held = {
                 call.path
                 for call in row.call_bindings
                 if call.line in lines
                 and call.parameter == "self"
-                and (callee := self.rows.get(call.to)) is not None
-                and any(one.rpartition("::")[2] == cls for one in callee.classes)
+                and (
+                    (callee := self.rows.get(call.to)) is not None
+                    and any(one.rpartition("::")[2] == cls for one in callee.classes)
+                    or not call.to
+                    and any(
+                        f"{cls}.{name}" in self._method_names()
+                        for name in _methods_called(statement, _unversioned(call.path))
+                    )
+                )
             }
         if held:
             return _Arm(
@@ -4215,6 +4233,17 @@ def _passes(ask: Callable[..., bool], point: ast.stmt, site: object) -> bool:
         return ask(point, site)
     except ValueError:
         return False
+
+
+def _methods_called(statement: ast.stmt, path: str) -> set[str]:
+    """The names of the methods *statement* calls on *path* itself: ``setOnHold`` of ``taskSpec.setOnHold()``."""
+    return {
+        node.func.attr
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and ast.unparse(node.func.value) == path
+    }
 
 
 def _unversioned(path: str) -> str:

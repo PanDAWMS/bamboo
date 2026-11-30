@@ -9080,6 +9080,18 @@ HP5_PROXY = PROXY.replace(
             return
         self.update_flagged_held(job, criteria)  # HP5_N_F
 
+    def fail_listed(self, items, criteria):
+        for item in items:
+            job, _other = item
+            job.set_failed()  # HP5_ARM_S
+            self.update_flagged_held(job, criteria)  # HP5_S_F
+
+    def note_listed(self, items, criteria):
+        for item in items:
+            job, _other = item
+            job.note_change(job.PandaID, "x")  # HP5_ARM_U
+            self.update_flagged_held(job, criteria)  # HP5_U_F
+
     def set_holding_versioned(self, jobs, criteria):
         job = jobs[0]
         self.note_change(job.PandaID, job.jobStatus)
@@ -9188,6 +9200,51 @@ def test_an_object_arm_lands_where_a_later_call_flushes_its_object(tmp_path: Pat
         assert [(pair.call, pair.lands, pair.taken_if_landed) for pair in pairs] == [
             (pair.call, [], pair.taken) for pair in pairs
         ], marker
+
+
+def test_a_setter_arm_on_a_receiver_the_calls_do_not_type_holds_the_receiver(tmp_path: Path) -> None:
+    """The querier on x102 (pin s): JobGenerator's ``taskSpec.setOnHold()`` (643 ...) -- taskSpec an element of
+    ``ListWithLock.get``'s ``list[Any]``, so the calls place no callee -- is an arm of JediTaskSpec.status as its
+    junction says; its object is the receiver, as where the callee is placed, when the subject's class declares the
+    method the statement calls on it.  It then lands at 949's flush of taskSpec.  A method the class does not declare
+    holds nothing."""
+    proxy_file = f"{PACKAGE}/proxy.py"
+
+    def flush(function: str, marker: str) -> KeyFrom:
+        return KeyFrom(
+            owner=f"{proxy_file}::{function}",
+            file=proxy_file,
+            term="PandaID=job.PandaID",
+            statement=_line(HP5_PROXY, marker),
+            object="job",
+            flushed_in=f"{proxy_file}::update_flagged",
+            flushed_lines=[next(at for at, text in enumerate(HP5_PROXY.splitlines(), 1) if "def update_flagged(" in text)],
+        )
+
+    fragment = _build(
+        tmp_path,
+        [
+            ("proxy", "DBProxy.fail_listed", "HP5_ARM_S", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.note_listed", "HP5_ARM_U", "JobSpec.jobStatus"),
+        ],
+        spec=SPEC,
+        proxy=HP5_PROXY,
+        key_froms=[flush("fail_listed", "HP5_S_F"), flush("note_listed", "HP5_U_F")],
+    )
+    rows = {row.owner: row for row in fragment.reach_graph}
+    (bound,) = [one for one in rows[f"{proxy_file}::DBProxy.fail_listed"].call_bindings if one.line == _line(HP5_PROXY, "HP5_ARM_S")]
+    assert (bound.path, bound.parameter, bound.to) == ("job", "self", "")
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_S").history or []}
+    flushed = by_call[_line(HP5_PROXY, "HP5_S_F")]
+    assert (flushed.row, flushed.object, flushed.lands, flushed.taken_if_landed) == (
+        HISTORY_ROW_SAME,
+        "job",
+        [_line(HP5_PROXY, "HP5_S_F")],
+        True,
+    )
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_U").history or []}
+    unknown = by_call[_line(HP5_PROXY, "HP5_U_F")]
+    assert (unknown.row, unknown.object, unknown.lands) == ("", "", [])
 
 
 #: HP-5 (3): a flushed function recording the status under a flag set only where the row's status differed from the
