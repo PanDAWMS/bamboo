@@ -1991,6 +1991,20 @@ out by P1 ('moved no row') in 10 runs -- NT-finishing-late, NT-running-late, NT-
 NT-ready-late, NT-throttled-late, NT-ready-stuck, NT-exhausted-stuck, HT-pending-late, HT-scouting-late -- each with
 one mover fewer not ruled out (the HT pair's 'asks unanswered' too).  No END or STOP line moves; the asks are the
 same (one ask's reason in HT-scouting-late changes).
+*Changed (Q5, 2026-11-30, the map's HP-5 notice 3, NJ-transferring-stuck 7; delegated design):* P1 failed on
+updateJobStatus's 227 (`jobStatus = oldJobStatus`), which has no recorder of its own: the map's `Branch.read_back`
+ties it to the pass's read of the row at 120 by the row's key, not locked, nothing between.  A read-back writes what
+its pass read.  In a stuck stay, the row ends it holding the observed value with no history row in it, so no stale
+value a read-back may have written over a concurrent change stood: it moves nothing, locked or not.  P1 now reads
+such an arm so in a stuck stay (`_reads_back_its_row`), says it apart ("227 write(s) back what its pass read of the
+row, which in this stay is the held value (Q5)"), and keeps it out of the recorded arms; P166's and P161's lines
+carry the clause.  Not in a late stay (a revert before the move is not excluded there).  The dumps' read-backs:
+updateJobStatus 227 / 229 (unlocked), _check_task_with_unprocessed_inputs and updateTaskStatusByContFeeder_JEDI
+(locked; P1 reads the junctions whole, not `on_rows`).  render's formatter now renders a field a record lacks as
+empty: a result.json record made before a template gained a field (P113b's `kept` / `every`, this `back`) reads.
+Measured: q5m (tree-QX102F = x102 + 4f775b0 + this) against bxm, 69 runs: NJ-transferring-stuck STOP -> END
+(branch 7 by P1 and P166); NJ-defined-stuck and NJ-assigned-stuck gain the S1 line "updateJobStatus: moved no row".
+With P113b / P113c's two: END 53 -> 56, STOP 16 -> 13 on x102.
 *Changed (P160, 2026-11-29, the investigator's u40 Q10, NR-T userName 2, delegated design):* P58 said where a value's
 ways end -- the rows of a read site (getTaskParamsWithID_JEDI@1410, JEDI_TaskParams: the task's params) -- and read
 no further, while the hand asks whether the params' userName was the submitter's (insertTaskParamsPanda's mark

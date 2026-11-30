@@ -4215,6 +4215,14 @@ def _writes_literal(outcome: str | None, held: str) -> bool:
             and outcome.strip("'\"") == held)
 
 
+def _reads_back_its_row(branch: Any) -> bool:
+    """Q5 (the map's HP-5 notice, its read_back; NJ-transferring-stuck 7): whether the map's junction *branch* writes
+    back what its pass read of the row's column (``Branch.read_back``, the read and the write tied by the row's key):
+    updateJobStatus's 227 ``jobStatus = oldJobStatus``, read at 120.  Locked or not."""
+    back = getattr(branch, "read_back", None)
+    return back is not None and bool(getattr(back, "keys", None))
+
+
 def _records_the_arm(p: Any, moves: bool, taken: bool, others: list | tuple = ()) -> tuple[bool, bool, bool] | None:
     """For :func:`recorders`: how the history pair *p* records the arm -- ``(landed only, changed only, if changed)``
     -- or None where, read with *taken*, it does not record the arm's own row on every way it writes (*moves*: every
@@ -7550,7 +7558,7 @@ class Rerun:
                 "n": n, "mover": str(getattr(q.branches[n - 1], "owner", "")).split("::")[-1],
                 "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""), "persisted": facts.get("persisted", ""),
                 "end": facts.get("end", ""), "moved": facts.get("moved", ""), "given": facts.get("given", ""),
-                "stop": stop.said})
+                "back": facts.get("back", ""), "stop": stop.said})
             self.say(f"==== {n}: {T.text(ended)}")
             self.ends.append((self.hop, ended))
             self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
@@ -16687,7 +16695,7 @@ class Rerun:
             self.end(T.Said("caller-closed-by-history", {
                 "caller": func, "lines": q.caller.lines, "mover": q.callers.mover.split("::")[-1],
                 "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""), "persisted": facts.get("persisted", ""),
-                "moved": facts.get("moved", ""), "given": facts.get("given", "")}))
+                "moved": facts.get("moved", ""), "given": facts.get("given", ""), "back": facts.get("back", "")}))
             return None
 
     #: the END kinds that tie the run that moved the row (L1's ``moved_by``) to one caller's pass (walk w34 e)
@@ -23219,11 +23227,18 @@ class Rerun:
         # may run unrecorded: it is left out, its line read as moving no row; every other must be recorded
         found: dict[int, list[Recorder]] = {}
         same: list[int] = []
+        back: list[int] = []
         for line in lines:
             got: list[Recorder] = []
             for a in AT.arms(mapdump.fragment(), q.subject, [_ArmAt(owner, (line,))], every=True):
                 if _writes_literal(a.outcome, q.observed):
                     same += [line] if line not in same else []
+                    continue
+                # Q5: in a stuck stay an arm writing back what its pass read of the row writes the held value, locked or
+                # not -- the row ends the stay holding it, with no history row in it (read below), so no stale value it
+                # may have written stood; it moves nothing and needs no recorder
+                if stuck and _reads_back_its_row(getattr(a, "branch", None)):
+                    back += [line] if line not in back else []
                     continue
                 recs = recorders(q.subject, owner, line, taken=True, held=q.observed, moved=True, arms=[a])
                 if not recs:
@@ -23258,8 +23273,11 @@ class Rerun:
         if_changed = sorted({t for r in recs for t in r.if_changed})
         persisted = sorted({w for r in recs for w in r.persisted})
         # P170: an arm read so only as a run-time value's: no row moved, not "no row written"
+        # Q5: a line read back alone is no recorded arm; it is said apart
+        only_back = sorted(set(back) - {ln for ln, rs in found.items() if rs})
         return T.Said("history-shows-no-move" if same else "history-shows-no-write", {
-            "arms": sorted(lines), "calls": calls, "same": sorted(same),
+            "arms": sorted(set(lines) - set(only_back)), "calls": calls, "same": sorted(same),
+            "back": T.Said("history-reads-back", {"arms": only_back}) if only_back else "",
             "persisted": T.Said("history-kept-persisted", {"writes": persisted}) if persisted else "",
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",

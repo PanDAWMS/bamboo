@@ -29846,6 +29846,53 @@ def test_p113c_the_passes_printing_no_key_are_read_by_every_turn_kept(tmp_path):
     assert got["kept"] == ["stop", "P106"], got
 
 
+def test_q5_in_a_stuck_stay_an_arm_writing_back_what_its_pass_read_moves_nothing(tmp_path):
+    """Q5 (the map's HP-5 notice 3, NJ-transferring-stuck 7): updateJobStatus's 227 writes back what its pass read of
+    the row (read_back, tied by the row's key, not locked) and has no recorder; 240 records at 469.  In a stuck stay
+    with no history row, P1 reads 227 as writing the held value: said apart, not among the recorded arms.  Not in a
+    late stay, nor where the branch reads nothing back.  A record made before a template gained a field renders it
+    empty."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        T = RR.T
+        back = [N(keys=["pandaID at j.py:120 and j.py:240"], locked=False, between=[])]
+        def arms(fragment, subject, at, **kw):
+            line = at[0].lines[0]
+            return [N(outcome="runtime(jobStatus)" if line == 240 else "'running'", placed=[],
+                      branch=N(read_back=back[0] if line == 227 else None))]
+        RR.AT.arms = arms
+        RR.mapdump.fragment = lambda: None
+        RR.PT.history_of_class = lambda cls: N(subject="J.status") if cls == "J" else None
+        rec = RR.Recorder("p/j.py::M.updateJobStatus", 469, (("p/b.py::record", (980,)),), ())
+        RR.recorders = lambda subject, owner, line, taken=False, held=None, moved=False, arms=None: (
+            [rec] if line == 240 and taken else [])
+        t = datetime.datetime.fromisoformat
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [{"time": "2026-11-14 08:49:28", "status": "transferring"}],
+                                "as_of": "2026-11-15 09:43:31"}}
+        q = N(subject="J.status", observed="transferring", since=t("2026-11-14 08:49:28"),
+              moved=t("2026-11-15 09:43:31"))
+        def go(stuck):
+            x = r._history_shows_no_write(q, "p/j.py::M.updateJobStatus", [227, 240], stuck=stuck)
+            return T.text(x) if x else None
+        got = {"stuck": go(True), "late": go(False)}
+        back[0] = None
+        got["no read back"] = go(True)
+        got["old record"] = T.text(T.Said("history-shows-no-write", {
+            "arms": [1], "calls": ["b.py:9"], "landed": "", "persisted": "", "since": "s", "end": "as_of", "moved": "m",
+            "given": "", "changed": "", "kept": ""}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["stuck"].startswith("every pass of its arm(s) 240 records the row's history after it (j.py:469)"), got
+    assert got["stuck"].endswith("it did not write the row in the stay; 227 write(s) back what its pass read of the "
+                                 "row, which in this stay is the held value (Q5) (P1)"), got
+    assert got["late"] is None and got["no read back"] is None, got
+    assert got["old record"].endswith("from the stay's start (s) to as_of (m): it did not write the row in the stay (P1)"), got
+
+
 def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path):
     """P99 (the investigator's NJ-defined-stuck 3; walk w14's W14-b; the map's BC, ``RouteKey.runs``): Activator.run's
     marks hold no job key (K55), but its run at 65 holds, as the mark's key 1, what activator.py:70 hands
