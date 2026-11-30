@@ -207,6 +207,7 @@ from bamboo.codemap.models import (
     HistoryRowTie,
     JunctionNode,
     KeyStop,
+    KeyUse,
     MadeString,
     MapFragment,
     PrintStatement,
@@ -914,8 +915,17 @@ class _Reader:
         reads the value as a list of are put in it, its elements read where the value names no column (a printed
         list's: :attr:`FunctionHole.listed`; a mark's hole asks none)."""
         made: list[MadeString] = []
-        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed)
-        return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops, made=made)
+        uses: list[KeyUse] = []
+        transformed: list[RunKey] = []
+        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed, uses, transformed)
+        return RunKey(
+            expression=ast.unparse(expression),
+            columns=columns,
+            stops=stops,
+            made=made,
+            uses=uses,
+            transformed_from=transformed,
+        )
 
     # -- the columns of the messages' holes -------------------------------------- #
 

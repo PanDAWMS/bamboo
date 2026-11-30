@@ -8884,3 +8884,135 @@ def test_a_name_read_from_the_column_an_sql_arm_writes_its_own_from_holds_the_ar
     ):
         assert COMMANDS.count(old) == 1, name
         assert not _rvc_pair(tmp_path / name, COMMANDS.replace(old, new)).taken_if_changed, name
+
+
+# -- RKU: a run key's column says the use it was read at; a text made of another value is read through ------------ #
+
+RKU_SPEC = """\
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status", "gshare", "workQueue_ID")
+
+
+class WorkQueue:
+    def __init__(self):
+        self.queue_id = None
+        self.queue_name = None
+        self.is_global_share = False
+"""
+
+RKU_DB = """\
+from pkg.spec import WorkQueue
+
+
+class TaskDB:
+    def get_tasks(self, wq: WorkQueue):
+        sql = "SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:status "
+        var_map = {":status": "ready"}
+        if wq.is_global_share:
+            sql += "AND gshare=:wq_name "
+            var_map[":wq_name"] = wq.queue_name
+        else:
+            sql += "AND workQueue_ID=:wq_id "
+            var_map[":wq_id"] = wq.queue_id
+        self.cur.execute(sql, var_map)  # E1
+        return self.cur.fetchall()
+
+    def set_queue(self, task_id, wq_id):
+        # Which class JEDI_Tasks holds is learnt from the columns its writes name.
+        sql = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status, gshare=:gshare, workQueue_ID=:wq WHERE jediTaskID=:t"
+        self.cur.execute(sql, {":status": "ready", ":gshare": "x", ":wq": wq_id, ":t": task_id})
+"""
+
+RKU_GEN = """\
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+
+from pkg.db import TaskDB
+from pkg.spec import WorkQueue
+
+_logger = None
+
+
+class Generator:
+    def start(self, db: TaskDB, work_queue: WorkQueue, stamp, path, names, labels):
+        nice = "_".join(work_queue.queue_name.split(" "))
+        when = stamp.replace(tzinfo=None)
+        first = path.split("/")[0]
+        joined = "_".join(names)
+        label = ""
+        for one in labels:
+            label = label.strip()
+        log = MsgWrapper(_logger, f"queue={nice} ( id={work_queue.queue_id} ) {when} {first} {joined} {label}")  # G1
+        log.debug("start")
+        db.get_tasks(work_queue)
+"""
+
+
+def test_a_run_key_says_the_use_of_each_column_and_reads_a_text_made_of_another_value_through_it(
+    tmp_path: Path,
+) -> None:
+    """RKU (the querier's u44 ask 3): JobGenerator.start's mark prints ``workQueue.queue_id`` and
+    ``workqueue_name_nice = "_".join(workQueue.queue_name.split(" "))``; the queue, handed whole, picks its tasks by
+    ``gshare=:wq_name`` where it is a global share, else by ``workQueue_ID=:wq_id``.  The id's column says the
+    statement and the path it is read at, so that the statement's read site says the arm (AK's added_under).  The
+    nice name is no column; it is the queue's name read through the transform, which runs on a column's value.  A
+    datetime's replace with a keyword, a split's item and a join of a list are not read through; a name a loop binds
+    to a transform of itself is read once."""
+    fragment = _build(tmp_path, [], read_rows=True, spec=RKU_SPEC, db=RKU_DB, gen=RKU_GEN)
+    (run,) = [run for node in fragment.function_prints if node.owner.endswith("Generator.start") for run in node.runs]
+    keys = {key.expression: key for key in run.key}
+    statement = f"pkg/db.py::get_tasks@{_line(RKU_DB, 'E1')}"
+
+    ident = keys["work_queue.queue_id"]
+    assert "JediTaskSpec.workQueue_ID" in ident.columns
+    assert [(use.column, use.kind, use.statement, use.held) for use in ident.uses] == [
+        ("JediTaskSpec.workQueue_ID", "term", statement, "wq.queue_id")
+    ]
+    assert ident.transformed_from == [] and ident.through == ""
+    # The statement's read site, by the use's name, says which builds hold the term: the else of the share test.
+    (site,) = [one for one in fragment.read_sites if one.name == f"m:{statement}"]
+    added = {one.term: one for one in site.added_under if one.field == "keys"}
+    assert [(test.kind, test.test) for test in added["JediTaskSpec.workQueue_ID"].places[0].tests] == [
+        ("else", "not (wq.is_global_share)")
+    ]
+    assert [(test.kind, test.test) for test in added["JediTaskSpec.gshare"].places[0].tests] == [
+        ("if", "wq.is_global_share")
+    ]
+
+    nice = keys["nice"]
+    assert nice.columns == [] and nice.uses == []
+    assert any(stop.kind == "bound" and stop.what.endswith("join() returns") for stop in nice.stops)
+    (name,) = nice.transformed_from
+    assert (name.expression, name.through) == ("work_queue.queue_name", "'_'.join(value.split(' '))")
+    assert "JediTaskSpec.gshare" in name.columns
+    assert [(use.column, use.kind, use.statement, use.held) for use in name.uses] == [
+        ("JediTaskSpec.gshare", "term", statement, "wq.queue_name")
+    ]
+    assert keycolumns.apply_through(name.through, "Express Analysis") == "Express_Analysis"
+
+    for other in ("when", "first", "joined"):
+        assert keys[other].transformed_from == [], other
+    (stripped,) = keys["label"].transformed_from
+    assert (stripped.expression, stripped.through, stripped.transformed_from) == ("label", "value.strip()", [])
+
+
+def test_a_transform_runs_only_the_shapes_it_is_read_through() -> None:
+    """apply_through runs the transforms transformed() reads, of the value, on a string, and nothing else."""
+    assert keycolumns.apply_through("'_'.join(value.split(' '))", "Express Analysis") == "Express_Analysis"
+    assert keycolumns.apply_through("value.strip().lower()", " AbC ") == "abc"
+    assert keycolumns.apply_through("value.replace('a', 'b').upper()", "aXa") == "BXB"
+    assert keycolumns.apply_through("value.removeprefix('x_')", "x_y") == "y"
+    for through in (
+        "'_'.join(value.split(''))",
+        "'_'.join(value.split())",
+        "value.replace(tzinfo=None)",
+        "value.split('/')[0]",
+        "value.title()",
+        "other.lower()",
+        "'_'.join(names)",
+        "value.replace('a')",
+        "value.lower(x=1)",
+        "'_'.join(value.strip(' '))",
+        "not python(",
+    ):
+        assert keycolumns.apply_through(through, "a b") is None, through
+    assert keycolumns.apply_through("value.lower()", 3) is None

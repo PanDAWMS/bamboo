@@ -10348,6 +10348,42 @@ class Runnable(BaseModel):
     stops: list[RunStop] = Field(default_factory=list, description="Why it is not runnable, each place.")
 
 
+#: How a use names a value a row's column (:attr:`KeyUse.kind`): a term its statement picks rows by, a key of the
+#: rows a write writes, a column of a row it inserts.
+KEY_USE_TERM = "term"
+KEY_USE_KEY = "key"
+KEY_USE_INSERT = "insert"
+
+
+class KeyUse(BaseModel):
+    """One use the reading of a run key's value found it a row's column at (:attr:`RunKey.uses`).
+
+    JobGenerator.start's ``workQueue.queue_id`` is ``JediTaskSpec.workQueue_ID`` where
+    ``_get_tasks_datasets_with_unprocessed_inputs``, handed the queue whole, picks its tasks by ``workQueue_ID=:wq_id``
+    filled with ``work_queue.queue_id``.  Which builds of the statement hold the term is the statement's own record:
+    its read site's :attr:`ReadSiteNode.added_under` entry of field ``keys`` for the column, with the tests adding it
+    (the else of ``if work_queue.is_global_share:``); a column absent there is in every build.  A statement that
+    only writes -- an ``UPDATE``'s ``WHERE`` -- has no read site, so nothing here says which of its builds hold a
+    term: not every build, unknown.  Such a term's write says the same column as a ``key`` use at the write's line.
+    """
+
+    column: str = Field(description="``Class.attribute``, as :attr:`RunKey.columns` spells it.")
+    kind: str = Field(
+        description=(
+            f"``{KEY_USE_TERM}`` -- a term the statement picks its rows by, filled from the value; ``{KEY_USE_KEY}`` -- "
+            f"a key of the rows a write writes; ``{KEY_USE_INSERT}`` -- a column of a row it inserts."
+        )
+    )
+    statement: str = Field(
+        description=(
+            "``<file>::<function>@<line>``: for a term the ``execute``'s line, which is the statement's read site's "
+            "name past its map id (:meth:`ReadSiteNode.make_name`) where the statement reads; for a key or an "
+            "insert the write's first line."
+        )
+    )
+    held: str = Field(description="The path holding the value in that function: ``work_queue.queue_id``.")
+
+
 class RunKey(BaseModel):
     """One hole of a run's mark, and the columns the value it holds is.
 
@@ -10432,6 +10468,30 @@ class RunKey(BaseModel):
             "(:class:`MadeString`).  The stop saying ``a value made from parts`` stays in *stops*: the value as a "
             "whole is no column.  ``AtlasAnalJobBroker.doBrokerage``'s ``msg_tag`` is ``<jediTaskID=`` "
             "``taskSpec.jediTaskID`` ``>`` on one way and has a ``datasetID=`` part on the other."
+        ),
+    )
+    uses: list[KeyUse] = Field(
+        default_factory=list,
+        description=(
+            "Each use the reading of the value found it a row's column at, by the statement, sorted: where each column "
+            "of *columns* a use gives was read (:class:`KeyUse`).  A column a declaration or a binding gives has none."
+        ),
+    )
+    through: str = Field(
+        default="",
+        description=(
+            "On a key of *transformed_from*: what the hole prints of this value, the value written ``value`` -- "
+            "``'_'.join(value.split(' '))``; :func:`bamboo.codemap.panda.keycolumns.apply_through` runs it on a "
+            "column's value.  Empty on a hole's own key."
+        ),
+    )
+    transformed_from: list["RunKey"] = Field(
+        default_factory=list,
+        description=(
+            "Where a way of the value ends at a text Python's own string methods make of one other value with "
+            "constant arguments -- JobGenerator.start's ``workqueue_name_nice = \"_\".join(workQueue.queue_name"
+            ".split(\" \"))`` --, that value, read as a key is, with *through* saying the transform.  Its columns are "
+            "not this key's: the hole prints the transform.  The stop saying what the call returns stays in *stops*."
         ),
     )
 

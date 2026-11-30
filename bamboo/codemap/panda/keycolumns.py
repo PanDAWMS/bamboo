@@ -79,11 +79,16 @@ from typing import TYPE_CHECKING, Callable, Optional, cast
 from bamboo.codemap import callfacts, objects, pathcond, reach
 from bamboo.codemap import calls as C
 from bamboo.codemap.models import (
+    KEY_USE_INSERT,
+    KEY_USE_KEY,
+    KEY_USE_TERM,
     MAP_KEY,
     KeyStop,
+    KeyUse,
     MadeString,
     MapFragment,
     RowAggregate,
+    RunKey,
     SourceModule,
     StringPart,
 )
@@ -148,6 +153,14 @@ class Reader:
         self._made: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = None
         #: Where the reading in progress keeps the columns the value's elements are (:meth:`read`'s *listed*).
         self._listed: Optional[list[str]] = None
+        #: Where the reading in progress keeps the uses naming the value a row's column (:meth:`read`'s *uses*).
+        self._uses: Optional[list[KeyUse]] = None
+        #: Where the reading in progress keeps the texts its ways end at that string methods make of one other value,
+        #: as ``(file, function, that value, through)`` (:meth:`read`'s *transformed*).
+        self._through: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = None
+        #: The values being read through a transform (:meth:`_transformed`): one bound to a transform of itself in a
+        #: loop (``name = name.strip()``) is read once.
+        self._through_active: set[int] = set()
         #: How many calls' returns the reading in progress is inside (:meth:`_returned`).
         self._down = 0
         #: The calls :meth:`_returned` reads down from, innermost last: each callee placed, the call, the caller's *up*.
@@ -164,6 +177,23 @@ class Reader:
         if self._made is not None and isinstance(node, ast.expr) and made_parts(node) is not None:
             self._made.append((file, func, node, at))
 
+    def _through_at(self, file: str, func: ast.AST, node: Optional[ast.AST]) -> None:
+        """Keep *node*, a way's end in *func*, where it is a text string methods make of one other value
+        (:func:`transformed`) and the reading keeps them (:meth:`read`)."""
+        if self._through is None or node is None:
+            return
+        shape = transformed(node)
+        if shape is not None:
+            self._through.append((file, func, *shape))
+
+    def _use(self, column: Optional[str], kind: str, file: str, func: ast.AST, line: int, held: str) -> None:
+        """Keep the use at *line* of *func* naming the value *column*, held there by the path *held*, where the
+        reading keeps them (:meth:`read`)."""
+        if self._uses is not None and column is not None:
+            self._uses.append(
+                KeyUse(column=column, kind=kind, statement=f"{file}::{C.def_name(func)}@{line}", held=held)
+            )
+
     def holds_rows(self, column: str) -> bool:
         """Whether ``Class.attribute`` *column* is a column of a class a table holds."""
         return column.partition(".")[0] in self.holding
@@ -177,6 +207,8 @@ class Reader:
         literals: Optional[list[object]] = None,
         made: Optional[list[MadeString]] = None,
         listed: Optional[list[str]] = None,
+        uses: Optional[list[KeyUse]] = None,
+        transformed: Optional[list[RunKey]] = None,
     ) -> tuple[list[str], list[KeyStop]]:
         """``(columns, stops)`` of the value *node* holds in *func*: the columns sorted; the stops where each reading
         ended without a row's column, what the value is bound to first, then its uses, each follow of them reading
@@ -186,21 +218,30 @@ class Reader:
         (:class:`MadeString`).  With *listed*, the columns a use reads the value as a list of are put in it: a
         statement's ``IN`` list filled with the value, and, where neither the value's bindings nor its uses name a
         column of a class holding rows, with a list of its elements (:meth:`_elements`), whose columns are then
-        among the columns too -- a list of keys, each a row's.
+        among the columns too -- a list of keys, each a row's.  With *uses*, each use naming the value a row's
+        column is put in it, sorted, once (:class:`KeyUse`).  With *transformed*, each other value a way ends at a
+        text string methods make of (:func:`transformed`) is put in it, read as a key is, with the transform
+        (:attr:`RunKey.transformed_from`).
 
         An attribute of a name declared as a class holding rows is that column
         and nothing else is read: the declaration says it.
         """
         ended: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = [] if made is not None else None
+        found_uses: Optional[list[KeyUse]] = [] if uses is not None else None
+        through: Optional[list[tuple[str, ast.AST, ast.expr, str]]] = [] if transformed is not None else None
         held, self._literals = self._literals, literals
         held_made, self._made = self._made, ended
         held_listed, self._listed = self._listed, listed
+        held_uses, self._uses = self._uses, found_uses
+        held_through, self._through = self._through, through
         try:
             found = self._read(file, func, node, states)
         finally:
             self._literals = held
             self._made = held_made
             self._listed = held_listed
+            self._uses = held_uses
+            self._through = held_through
         if made is not None and ended:
             seen: set[int] = set()
             for at_file, at_func, string, at in ended:
@@ -210,7 +251,40 @@ class Reader:
                 made.append(self._string(at_file, at_func, string, at, states))
             # A part's own reading set the state count again.
             self._states = states
+        if uses is not None and found_uses:
+            once = {(one.column, one.statement, one.kind, one.held): one for one in found_uses}
+            uses.extend(once[key] for key in sorted(once))
+        if transformed is not None and through:
+            read_through: set[int] = set()
+            for at_file, at_func, value, how in through:
+                if id(value) in read_through or id(value) in self._through_active:
+                    continue
+                read_through.add(id(value))
+                self._through_active.add(id(value))
+                try:
+                    transformed.append(self._transformed(at_file, at_func, value, how, states))
+                finally:
+                    self._through_active.discard(id(value))
+            # The value's own reading set the state count again.
+            self._states = states
         return found
+
+    def _transformed(self, file: str, func: ast.AST, value: ast.expr, through: str, states: int) -> RunKey:
+        """*value*, which a way's text is made of by string methods at *func* (:func:`transformed`), read as a key is,
+        with the transform *through*."""
+        made: list[MadeString] = []
+        uses: list[KeyUse] = []
+        inner: list[RunKey] = []
+        columns, stops = self.read(file, func, value, states, made=made, uses=uses, transformed=inner)
+        return RunKey(
+            expression=ast.unparse(value),
+            columns=columns,
+            stops=stops,
+            made=made,
+            uses=uses,
+            through=through,
+            transformed_from=inner,
+        )
 
     def _string(self, file: str, func: ast.AST, node: ast.expr, at: str, states: int) -> MadeString:
         """*node*, a string made from parts at *at* in *func*, part by part: each value read as :meth:`read` reads
@@ -316,8 +390,11 @@ class Reader:
             return
         here = _short(owner)
         for write in row.writes if not elements else []:
-            named = [*write.keys, *(write.columns if write.kind == "insert" else [])]
-            for value in named:
+            named = [
+                *((KEY_USE_KEY, one) for one in write.keys),
+                *((KEY_USE_INSERT, one) for one in (write.columns if write.kind == "insert" else [])),
+            ]
+            for kind, value in named:
                 if value.column == MAP_KEY:
                     columns = objects.map_key_columns(value.path, held)
                 elif value.path and objects._holds(held, value.path):
@@ -325,13 +402,14 @@ class Reader:
                 else:
                     continue
                 for column in sorted(columns):
-                    self._column(
+                    named_column = self._column(
                         write.table,
                         column,
                         f"{here}:{write.lines[0]}",
                         found,
                         stops,
                     )
+                    self._use(named_column, kind, file, func, write.lines[0], value.path)
         for run in self._executions_of(func):
             try:
                 reading = sqltext.terms(run.reading)
@@ -344,9 +422,10 @@ class Reader:
                     if elements and not key.endswith(sqltext.IN_LIST_SUFFIX):
                         # Only an IN list's bind is filled with a list.
                         continue
-                    if self._filled(file, func, run, key, held, elements):
+                    filling = self._filled_by(file, func, run, key, held, elements)
+                    if filling:
                         at_term: set[str] = set()
-                        self._column(
+                        named_column = self._column(
                             term.table,
                             term.column,
                             f"{here}:{run.call.lineno}",
@@ -354,9 +433,28 @@ class Reader:
                             stops,
                         )
                         found |= at_term
+                        self._use(named_column, KEY_USE_TERM, file, func, run.call.lineno, filling[0])
                         if self._listed is not None and (elements or key.endswith(sqltext.IN_LIST_SUFFIX)):
                             # A list an IN list is filled with: the column is its elements'.
                             self._listed.extend(sorted(at_term))
+
+    def _filled_by(
+        self,
+        file: str,
+        func: ast.AST,
+        run: sql.Execution,
+        key: str,
+        held: set[str],
+        elements: bool = False,
+    ) -> list[str]:
+        """The paths of *func* holding the value *held* names that *run* fills its bind *key* with, sorted
+        (:meth:`_filled`)."""
+        self._filled(file, func, run, key, held, elements)
+        return sorted(
+            path
+            for path in self._binds[(id(run), key)]
+            if objects._holds(held, path + "[]" if elements else path)
+        )
 
     def _filled(
         self,
@@ -397,18 +495,21 @@ class Reader:
 
     def _column(
         self, table: str, column: str, at: str, found: set[str], stops: list[KeyStop]
-    ) -> None:
-        """*table*'s *column* as the attribute its class declares, or the stop saying why it is none."""
+    ) -> Optional[str]:
+        """*table*'s *column* as the attribute its class declares, put in *found* and returned, or the stop saying why
+        it is none (``None``)."""
         cls = self.tables.get(table.rpartition(".")[2].lower())
         spelled = f"{table}.{column}"
         if cls is None:
             stops.append(_stop("no_class", name=spelled, at=at))
-            return
+            return None
         attribute = self.declared.get(cls, {}).get(column.lower())
         if attribute is None:
             stops.append(_stop("not_declared", name=spelled, what=cls, at=at))
-            return
-        found.add(f"{cls}.{attribute}")
+            return None
+        named = f"{cls}.{attribute}"
+        found.add(named)
+        return named
 
     def _backward(
         self,
@@ -475,6 +576,7 @@ class Reader:
             stops.append(_stop("value", what=_kind(node), at=at))
             self._literal(node)
             self._made_at(file, func, node, at)
+            self._through_at(file, func, node)
             return
         if (owner, f"{node.id}@{id(node)}") in seen:
             return
@@ -569,6 +671,7 @@ class Reader:
                 stops[:] = [one for one in stops if one is not stop]
         if any(one is stop for one in stops):
             self._made_at(file, func, value, at)
+            self._through_at(file, func, value)
 
     def _returned(
         self,
@@ -779,6 +882,7 @@ class Reader:
             stops.append(_stop("value", what=_kind(handed), at=at))
             self._literal(handed)
             self._made_at(file, func, handed, at)
+            self._through_at(file, func, handed)
             return
         value = callfacts.unconverted(self.types, site.file, site.func, handed)
         self._backward(site.file, site.func, caller, value, found, stops, seen, up)
@@ -803,6 +907,7 @@ class Reader:
         at = f"{_short(owner)}:{getattr(value, 'lineno', '?')}"
         stops.append(_stop("bound", name=name, what=_kind(value), at=at))
         self._made_at(file, func, value, at)
+        self._through_at(file, func, value)
 
     def _reaching(
         self, func: ast.AST, name: str, node: ast.expr
@@ -884,6 +989,20 @@ RETURN_HOPS = 3
 _COPIES = frozenset({"sorted", "list", "tuple", "set"})
 #: The conversions a joined element may go through: ``str(i)`` of each i.
 _CONVERTERS = frozenset({"str", "int", "repr"})
+#: Python's own string methods a text made of one other value is read through (:func:`transformed`), each with the
+#: numbers of constant string arguments it takes; besides them ``S.join(X.split(T))``.
+_TEXT_METHODS: dict[str, tuple[int, ...]] = {
+    "replace": (2,),
+    "lower": (0,),
+    "upper": (0,),
+    "strip": (0, 1),
+    "lstrip": (0, 1),
+    "rstrip": (0, 1),
+    "removeprefix": (1,),
+    "removesuffix": (1,),
+}
+#: How a transform (:attr:`RunKey.through`) writes the value it is made of.
+THROUGH_VALUE = "value"
 
 
 def appended(
@@ -1071,6 +1190,90 @@ def joined(node: ast.AST) -> Optional[ast.expr]:
     if clause.ifs or not (isinstance(clause.target, ast.Name) and isinstance(element, ast.Name)):
         return None
     return clause.iter if element.id == clause.target.id else None
+
+
+def transformed(node: ast.AST) -> Optional[tuple[ast.expr, str]]:
+    """``(X, through)`` where *node* is a text Python's own string methods make of the one value X with constant
+    arguments -- ``S.join(X.split(T))`` (S and T strings, T not empty: X with each T as S), ``X.replace(A, B)``,
+    ``X.lower()``, ``X.upper()``, ``X.strip(C)`` and its sides, ``X.removeprefix(C)``, ``X.removesuffix(C)``, one
+    inside another, no keyword --, *through* the call with X written :data:`THROUGH_VALUE`: JobGenerator.start's
+    ``"_".join(workQueue.queue_name.split(" "))`` is ``workQueue.queue_name`` and ``'_'.join(value.split(' '))``.
+    X is a name, an attribute or a subscript.  ``None`` for anything else: a datetime's ``replace(tzinfo=None)``
+    takes a keyword, an item of a split is no text made of the value, a join of a list's elements is
+    :func:`joined`'s."""
+    if not isinstance(node, ast.Call):
+        return None
+    return _through(node)
+
+
+def _through(node: ast.expr) -> Optional[tuple[ast.expr, str]]:
+    """:func:`transformed` of *node*, which may be X itself."""
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+        return node, THROUGH_VALUE
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)) or node.keywords:
+        return None
+    method, receiver, args = node.func.attr, node.func.value, node.args
+    if method == "join":
+        split = args[0] if len(args) == 1 else None
+        if not (
+            _text(receiver)
+            and isinstance(split, ast.Call)
+            and isinstance(split.func, ast.Attribute)
+            and split.func.attr == "split"
+            and not split.keywords
+            and len(split.args) == 1
+            and _text(split.args[0])
+            and cast(ast.Constant, split.args[0]).value
+        ):
+            return None
+        inner = _through(split.func.value)
+        if inner is None:
+            return None
+        sep, by = cast(ast.Constant, receiver).value, cast(ast.Constant, split.args[0]).value
+        return inner[0], f"{sep!r}.join({inner[1]}.split({by!r}))"
+    if len(args) not in _TEXT_METHODS.get(method, ()) or not all(_text(one) for one in args):
+        return None
+    inner = _through(receiver)
+    if inner is None:
+        return None
+    said = ", ".join(repr(cast(ast.Constant, one).value) for one in args)
+    return inner[0], f"{inner[1]}.{method}({said})"
+
+
+def _text(node: Optional[ast.AST]) -> bool:
+    """Whether *node* is a constant string."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def apply_through(through: str, value: object) -> Optional[str]:
+    """What the transform *through* (:attr:`RunKey.through`) makes of *value*, a column's value: ``'_'.join(value
+    .split(' '))`` of ``"Express Analysis"`` is ``"Express_Analysis"``.  Only the shapes :func:`transformed` reads,
+    of :data:`THROUGH_VALUE`, on a string; ``None`` for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        node = ast.parse(through, mode="eval").body
+    except SyntaxError:
+        return None
+    shape = _through(node)
+    if shape is None or not (isinstance(shape[0], ast.Name) and shape[0].id == THROUGH_VALUE):
+        return None
+    return _run_through(node, value)
+
+
+def _run_through(node: ast.expr, value: str) -> str:
+    """*node*, a shape :func:`_through` read, run on *value*."""
+    if not isinstance(node, ast.Call):
+        return value
+    func = cast(ast.Attribute, node.func)
+    if func.attr == "join":
+        split = cast(ast.Call, node.args[0])
+        # _through read both as constant strings.
+        joined_by = str(cast(ast.Constant, func.value).value)
+        split_by = str(cast(ast.Constant, split.args[0]).value)
+        return joined_by.join(_run_through(cast(ast.Attribute, split.func).value, value).split(split_by))
+    args = [cast(ast.Constant, one).value for one in node.args]
+    return str(getattr(_run_through(func.value, value), func.attr)(*args))
 
 
 def _copied(node: ast.AST) -> Optional[ast.expr]:
