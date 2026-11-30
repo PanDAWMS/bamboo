@@ -4660,6 +4660,18 @@ RunKey.parameter adds nothing.  Measured (x65, tree-QP130 against e5c8f99's runs
 HT-pending-late alone moves -- U1 drops doActionForHighPrioPending ("its calls hand timeLimit ['10', '30'], none the
 value the run printed for it (G-5)"), and U2 reads pre_action alone, stopping at its one log ask; its 26 asks stay.  No
 other line moves (G-5 and P20 elsewhere read no mark's parameter).
+*Changed (G-5b, 2026-11-30, MJ-starting-late 1.2, the investigator's walk-w41 2):* G-5 read a caller by the ways
+whose routes hold one of its call lines.  A caller beyond hop 1 whose hop-1 site hands a literal was never read so:
+update_job calls killJob through TaskBuffer's updateJobStatus at 697, which hands user 'job cloning' and code '' as
+literals; the ways end at 697, and their routes never hold update_job's 669.  Now a caller's sites between
+(`Caller.between`) bring in the ways that hand the value there (the route's outermost call), not those that pass it on
+from other callers: TaskBuffer's 1190 is check_file_status_in_jedi's site between and main's too, and main's 1197
+hands '51' through it, while adder_gen's 226 hands '60'.  A site between that no way of the parameter goes through
+keeps the caller.  The call lines one by one (P9) are read as before.  Measured (x104): g5m (tree-QX104D = the map's
+x104 + be1ca4f + this) against x4m (be1ca4f), 69 runs, 5 changed, 3 END-changed: MJ-starting-late, NJ-defined-late and
+NJ-pending-late drop update_job by the literals at 697 (pin d) / 683 (pin s), 3 branches -> 2 (in the NJ pair U2 had
+excluded it); each is left stopped on killJobs's branch alone (K55) beside main's.  The throttled pair's G-5 lines
+name their sites between.  END 57, STOP 12, as before.
 *Changed (P29's rest, 2026-11-25, the investigator's u31 HT-pending-late 3, delegated design):* an amount a statement
 waits for (`_fill`) was read only from the function's runs over the window judgement 3 asks first; where that ask had
 no record, it was "not read", though the run that moved the value on, a run of the same function with its records at

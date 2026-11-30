@@ -16142,7 +16142,14 @@ class Rerun:
         copyArchive's calls handing '10' or '2' are not the one.  A caller with a way the map does not end at a literal,
         or at the value, stays; where every caller would go, none goes.  Only the mover's moving run of a late value.
         P9: of a caller kept, the call lines read the same way one by one: those every way through which hands another
-        literal go, where one is left (copyArchive's main, 21 calls into killJobs, the rebrokerage's handing '51')."""
+        literal go, where one is left (copyArchive's main, 21 calls into killJobs, the rebrokerage's handing '51').
+        G-5b (MJ-starting-late 1.2): a caller beyond hop 1 is read by its sites between too (``Caller.between``) --
+        update_job calls killJob through TaskBuffer's 697, which hands user 'job cloning' and code '' as literals: the
+        ways end there, and their routes never hold update_job's 669.  A site between brings in the ways that hand the
+        value there (the route's outermost call), not those that pass it on from other callers (TaskBuffer's 1190,
+        which main's 1197 hands '51' through, is check_file_status_in_jedi's site between too).  A site between that
+        no way of the parameter goes through keeps the caller.  The call lines one by one (P9) are read without the
+        sites between."""
         q2 = getattr(self, "_missed_q", None)
         if q2 is None or q2.mover != q.mover or q2.run is None:
             return found
@@ -16152,12 +16159,19 @@ class Rerun:
         bare = _bare(q.mover)
         ways = {p: SR.param_ways(bare, p) for p in printed}
 
-        def other_value(rel: str, lines: list[int]) -> tuple[str, set[str]] | None:
-            # the parameter every way through *lines* hands another literal of, with those literals; None where none
+        def site(at: str) -> str:
+            return f"{Path(at.rpartition(':')[0]).name}:{at.rpartition(':')[2]}"
+
+        def other_value(rel: str, lines: list[int], between: list[str] | tuple = ()) -> tuple[str, set[str]] | None:
+            # the parameter every way through *lines*, or handed at the sites *between* (G-5b), hands another
+            # literal of, with those literals; None where none
+            hops = {site(b) for b in between}
             sites = {f"{Path(rel).name}:{line}" for line in lines}
             for p, value in printed.items():
-                mine = [w for w in ways[p] if any(f"{Path(r.rpartition(':')[0]).name}:{r.rpartition(':')[2]}" in sites
-                                                  for r in w.route)]
+                mine = [w for w in ways[p] if any(site(r) in sites for r in w.route)
+                        or (w.route and site(w.route[0]) in hops)]
+                if any(not any(site(r) == h for w in ways[p] for r in w.route) for h in hops):
+                    continue
                 if mine and all(w.end == SR.CONSTANT and not w.steps and w.why not in SR.NO_LITERAL
                                 and not SR.same_value(w.value, value) for w in mine):
                     return p, {str(w.value) for w in mine}
@@ -16172,8 +16186,9 @@ class Rerun:
         kept: list[tuple[Caller, str]] = []
         dropped: list[tuple[Caller, str]] = []
         for c in found:
-            other = other_value(c.owner.partition("::")[0], c.lines) if len(found) > 1 else None
-            (dropped if other else kept).append((c, f"its calls hand {words([other])}" if other else ""))
+            other = other_value(c.owner.partition("::")[0], c.lines, c.between) if len(found) > 1 else None
+            through = f" through {', '.join(c.between)}" if c.between else ""
+            (dropped if other else kept).append((c, f"its calls{through} hand {words([other])}" if other else ""))
         if not kept:
             kept, dropped = [(c, "") for c in found], []
         for c, why in dropped:

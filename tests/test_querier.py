@@ -33698,3 +33698,60 @@ def test_b_a_fork_over_one_mover_s_callers_each_excluded_is_the_mover_s_exclusio
     assert got["one left"] == ["excluded", "end"], got
     assert got["two movers"] == ["Stop", "U1: a branch that was not excluded (each of the 2 was)",
                                  ["excluded", "excluded"]], got
+
+
+def test_g5b_a_caller_beyond_hop_1_goes_where_every_way_through_its_sites_between_hands_another_literal(tmp_path):
+    """G-5b (MJ-starting-late 1.2, the investigator's walk-w41 2): update_job calls killJob at hop 2 through
+    TaskBuffer's 697, which hands code '' as a literal; the way ends there, so its route never holds update_job's 669.
+    G-5 reads a caller's sites between too: update_job goes, said with the site.  A site between brings in only the
+    ways handing the value there: check_file_status_in_jedi's 226 hands '60' through TaskBuffer's 1190, which main's
+    1197 hands '51' through too, and it goes.  A site between that no way of the parameter goes through keeps the
+    caller; without the sites, both stay."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        def way(value, route):
+            return N(end="constant", value=value, why="", route=route, steps=())
+
+        ways = {"code": [way("''", ("pandaserver/taskbuffer/TaskBuffer.py:697",)),
+                         way("'51'", ("pandaserver/daemons/scripts/copyArchive.py:1197",
+                                      "pandaserver/taskbuffer/TaskBuffer.py:1190")),
+                         way("'60'", ("pandaserver/dataservice/adder_gen.py:226",
+                                      "pandaserver/taskbuffer/TaskBuffer.py:1190"))]}
+        RR.SR.param_ways = lambda owner, p: ways[p]
+        RR.R.named = lambda owner: owner
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines = []
+        said = []
+        r.say = said.append
+        r._missed_q = N(mover="j.py::killJob", run=N())
+        r._printed_parameters = lambda mover, run: {"code": "51"}
+        q = N(mover="j.py::killJob")
+
+        def left(*between):
+            found = [RR.Caller("pandaserver/api/v1/pilot_api.py::update_job", [669], 2, "marks", between=list(between)),
+                     RR.Caller("pandaserver/daemons/scripts/copyArchive.py::main", [1197], 2, "none",
+                               between=["pandaserver/taskbuffer/TaskBuffer.py:1190"])]
+            return [c.owner.split("::")[-1] for c in r._callers_by_printed(q, found)]
+
+        got = {"through": left("pandaserver/taskbuffer/TaskBuffer.py:697")}
+        got["said"] = [s for s in said if "update_job" in s]
+        got["no way"] = left("pandaserver/taskbuffer/TaskBuffer.py:697", "pandaserver/taskbuffer/TaskBuffer.py:700")
+        got["none between"] = left()
+        found = [RR.Caller("pandaserver/dataservice/adder_gen.py::check_file_status_in_jedi", [226], 2, "key",
+                           between=["pandaserver/taskbuffer/TaskBuffer.py:1190"]),
+                 RR.Caller("pandaserver/daemons/scripts/copyArchive.py::main", [1197], 2, "none",
+                           between=["pandaserver/taskbuffer/TaskBuffer.py:1190"])]
+        got["shared"] = [c.owner.split("::")[-1] for c in r._callers_by_printed(q, found)]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["through"] == ["main"], got
+    assert got["said"] == ["  update_job at [669]: not the caller of the run that moved it: its calls through "
+                           "pandaserver/taskbuffer/TaskBuffer.py:697 hand code [\"''\"], none the value the run printed "
+                           "for it (G-5)"], got
+    assert got["no way"] == ["update_job", "main"], got
+    assert got["none between"] == ["update_job", "main"], got
+    assert got["shared"] == ["main"], got
