@@ -6890,17 +6890,25 @@ class Rerun:
                 "pushes": [f"{at:%H:%M:%S} {m}" for at, m in pushes] or ["none"], "gaps": gaps}))
         return out
 
-    def _keep_unanswered(self, unanswered: list) -> None:
+    def _keep_unanswered(self, unanswered: list, role: str | None = None) -> None:
         """Keep the asks no record answered for the asks file, without a stop: L2's movers are a late answer's context,
         and the walk goes on (judgement 3 for late; tmaeno, 2026-11-01).  None inside a reading that asks nothing
-        (``_no_asks``: K-3 (a)'s notes on a term ``IS NULL``, read from the records at hand)."""
+        (``_no_asks``: K-3 (a)'s notes on a term ``IS NULL``, read from the records at hand).  Each with its *role*
+        (:data:`ASK_ROLES`): the one given, else the one the reading under way set (``_ask_role``), else
+        :data:`ASK_OPEN`; ``ask_roles`` keeps it by ``(step, ask key)``, the stronger where one is kept twice."""
         if self.__dict__.get("_no_asks"):
             return
-        self.unanswered += [(self.hop, ask, why) for ask, why in unanswered]
+        role = role or self.__dict__.get("_ask_role") or ASK_OPEN
+        roles = self.__dict__.setdefault("ask_roles", {})
+        for ask, why in unanswered:
+            self.unanswered.append((self.hop, ask, why))
+            # by the ask's key (a stub's ask, a bare text, by itself)
+            k = (self.hop, getattr(ask, "key", ask))
+            roles[k] = _stronger_role(roles.get(k), role)
 
     def _stop_unanswered(self, unanswered: list) -> None:
         if unanswered:
-            self._keep_unanswered(unanswered)
+            self._keep_unanswered(unanswered, ASK_STOP)
             # each ask once, as the asks file holds it: movers that share a log ask it alike
             n = len({ask.key for ask, _ in unanswered})
             raise Stop(T.at(self.hop, T.Said("ask-s-of-the-logs-not-in", {"n": n, "asks": self.args.asks})), "asks")
@@ -13462,6 +13470,8 @@ class Rerun:
         cut_keys: set[str] = set()
         after_keys: set[str] = set()
         n_kept = 0
+        sub_roles = sub.__dict__.get("ask_roles") or {}
+        roles = self.__dict__.setdefault("ask_roles", {})
         for at, ask, why in sub.unanswered:
             asked = _ask_by(ask, moment)
             if asked is None:
@@ -13471,6 +13481,9 @@ class Rerun:
                 cut_keys.add(asked.key)
             n_kept += 1
             self.unanswered.append((f"{self.hop}>{at}", asked, why))
+            # the hop's role for it, as its own walk kept it
+            roles[(f"{self.hop}>{at}", asked.key)] = _stronger_role(roles.get((f"{self.hop}>{at}", asked.key)),
+                                                                     sub_roles.get((at, ask.key), ASK_OPEN))
             if other:
                 self.__dict__.setdefault("_hop_asks", {})[(f"{self.hop}>{at}", asked.key)] = asked_by
         if cut_keys or after_keys:
@@ -22375,7 +22388,8 @@ class Rerun:
         # P180 (the investigator's u43 Q2, NT-scouting-late's Watcher.log): where the history decides it did not run (no
         # pass, and the logs did not), its asks no record answers are no question of this run's
         if passes or unwritten is None or entry["verdict"] == "did-not-run":
-            self._keep_unanswered(missed)
+            # judgement 3: L2's movers are a late answer's context
+            self._keep_unanswered(missed, ASK_CONTEXT)
         reasons += entry["reasons"]
         if not passes and entry["verdict"] == "no-run-found" and unwritten is None:
             self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
@@ -22648,7 +22662,8 @@ class Rerun:
             asking = W.Asking((lo, hi), None, T.Said("earlier-arm-runs-asked", {"arm": name}), strings=marks)
             runs, missed, holes = self._ask(key, names, asking, {}, quiet=True)
             if missed:
-                self._keep_unanswered(missed)
+                # the arm stays a premise till answered
+                self._keep_unanswered(missed, ASK_PREMISE)
                 rest.append(name)
                 continue
             after = q.since + CLOCKS_APART
@@ -23110,7 +23125,8 @@ class Rerun:
                 if (unprinted := self._unprinted_take(q, fn, p, lines)) is not None:
                     out.append(unprinted)
             if missed:
-                self._keep_unanswered(missed)
+                # a pass found makes the claim; the others' asks read one beside it (no premise): context
+                self._keep_unanswered(missed, ASK_CONTEXT)
                 out.append(T.Said("took-it-by-the-row-value-others", {
                     **where, "n": len({(ask.name, ask.machine) for ask, _ in missed}), "first": window[0],
                     "last": window[1]}))
@@ -24073,6 +24089,18 @@ class Rerun:
         an arm read as writing a value it knows only at run time is named (``premised``).  Kept as ``states``.  None
         while I-4 tries a selection (:meth:`_written_only_before`): a try asks no log, so a step after it reads and says
         the timeline as it would have."""
+        held_role = self.__dict__.get("_ask_role")
+        # ask roles: the timeline's asks read the column's other writes over the stay and as it began, which the claims
+        # built on it name as premises ("where none of ... wrote") and the walk goes on without (judgement 3: a late
+        # answer's context)
+        self.__dict__["_ask_role"] = ASK_CONTEXT
+        try:
+            return self._timeline_read(subject, q, nulls)
+        finally:
+            self.__dict__["_ask_role"] = held_role
+
+    def _timeline_read(self, subject: str, q: Missed, nulls: bool = False) -> TL.Timeline | None:
+        """:meth:`_timeline`'s reading, its asks kept as context."""
         if self.__dict__.get("_written_only_reading"):
             return None
         found = self._before(subject, q, nulls)
@@ -26599,12 +26627,35 @@ class Rerun:
         self.need(T.Said("a-count-under-the-order-that-took-it", {"took": took}), False)
         return None
 
-def _asks_json(unanswered: list, hops: dict) -> dict[str, dict]:
+#: An ask's role, the asks file's ``role`` (tmaeno's 2026-11-29 question, which asks no stage needs): what the
+#: reading that kept it did with it.  ``stop``: the walk stopped on it.  ``premise``: the reading made its claim and
+#: keeps the alternative the ask would rule out as a premise (P178's arms).  ``open``: the reading's claim waits on its
+#: answer (the default).  ``context``: the walk carries what the ask reads as context and goes on without it -- L2's
+#: other movers over the stay (``_late_absence``) and the timeline's reads of the column's writes over the stay and as
+#: it began (judgement 3, tmaeno 2026-11-01: a late answer's context; the claims built on the timeline still name those
+#: writes as premises, "where none of ... wrote"), and P177's other machines once a pass is found (said beside the
+#: pass, no premise).  Strongest first: an ask kept twice takes the stronger role, so none of an ask's uses is read as
+#: weaker than it is.
+ASK_ROLES = ("stop", "premise", "open", "context")
+ASK_STOP, ASK_PREMISE, ASK_OPEN, ASK_CONTEXT = ASK_ROLES
+
+
+def _stronger_role(a: str | None, b: str | None) -> str:
+    """The stronger of two roles (:data:`ASK_ROLES`), a missing one :data:`ASK_OPEN`'s place taken by the other."""
+    return min((r for r in (a, b) if r), key=ASK_ROLES.index, default=ASK_OPEN)
+
+
+def _asks_json(unanswered: list, hops: dict, roles: dict | None = None) -> dict[str, dict]:
     """The asks file's lines by ask, each once: the ask, the step that made it and why.  P79b: an ask only a hop's walk
     made (*hops*: ``(step, ask key)`` -> the hop's question) names the hop's question as ``hop``, so the harness records
-    it into the hop's records, which the hop's walk reads; one the case asked too is the case's."""
+    it into the hop's records, which the hop's walk reads; one the case asked too is the case's.  ``role``: the
+    strongest of the roles its readings kept it with (*roles*: ``(step, ask key)`` -> role; :data:`ASK_ROLES`), each
+    one not given :data:`ASK_OPEN`."""
     own = {ask.key for step, ask, _ in unanswered if (step, ask.key) not in hops}
-    return {ask.key: {"ask": ask.canonical(), "step": step, "why": why,
+    role: dict[str, str] = {}
+    for step, ask, _ in unanswered:
+        role[ask.key] = _stronger_role(role.get(ask.key), (roles or {}).get((step, ask.key), ASK_OPEN))
+    return {ask.key: {"ask": ask.canonical(), "step": step, "why": why, "role": role[ask.key],
                       **({"hop": hops[(step, ask.key)]} if (step, ask.key) in hops and ask.key not in own else {})}
             for step, ask, why in unanswered}
 
@@ -26661,7 +26712,7 @@ def main() -> None:
     asks = {}
     if r.unanswered:
         # every ask once, for the recording step to fetch together (analyzer-handover/stage2-record-format.md)
-        asks = _asks_json(r.unanswered, r.__dict__.get("_hop_asks") or {})
+        asks = _asks_json(r.unanswered, r.__dict__.get("_hop_asks") or {}, r.__dict__.get("ask_roles") or {})
         _write(args.asks, "".join(json.dumps(a) + "\n" for a in asks.values()))
     if r.rows_asks and args.rows_asks:
         _write(args.rows_asks, "".join(json.dumps(a) + "\n" for a in r.rows_asks.values()))

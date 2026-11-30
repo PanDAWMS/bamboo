@@ -10284,7 +10284,7 @@ def test_p25_the_writers_caller_pass_whose_selection_handed_the_row_is_read_by_i
             return {names[0]: held["runs"]}, [], {}
 
         r._ask = ask
-        r._keep_unanswered = lambda m: r.unanswered.extend(m)
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
         r._by_key_marks = lambda owner, lines, asking, cls, key: asking
         r._bare_over_a_move = lambda name, asking, missed, holes: missed
         rec = lambda stamp, text: N(stamp=stamp, text=text)
@@ -17052,7 +17052,7 @@ def test_hop_reader_asks_a_caller_across_a_send_on_every_machine_from_slack_befo
         r.mode = "outside"
         r.logs = N(names=lambda files: list(files))
         r.files_of = lambda owner, today, lines: today
-        r._keep_unanswered = lambda unanswered: None
+        r._keep_unanswered = lambda unanswered, role=None: None
         rerun.owners_of = lambda ids: {}
         shown, asked, opened, results = [], [], {"asks": []}, []
 
@@ -17369,7 +17369,7 @@ def test_a_callers_rows_after_its_call_show_it_after_the_send_and_rows_before_it
         r.mode, r.decide = "outside", "positive"
         r.logs = N(names=lambda files: list(files))
         r.files_of = lambda owner, today, lines: today
-        r._keep_unanswered = lambda unanswered: None
+        r._keep_unanswered = lambda unanswered, role=None: None
         rerun.owners_of = lambda ids: {}
         rerun.R._prints_of = lambda owner, lines: N(statements=[N(log_files=["panda-c.log"])])
         runs = {}
@@ -18209,7 +18209,7 @@ def test_an_amount_waiting_for_a_parameter_is_filled_from_what_the_runs_marks_pr
             r9 = RR.Rerun.__new__(RR.Rerun); r9.__dict__.update(r.__dict__)
             r9.logs = N(names=lambda wanted: list(wanted), needs_window=True, log=log)
             r9._held = lambda column, q: (True, "user")
-            r9._keep_unanswered = lambda asks: kept.extend(asks)
+            r9._keep_unanswered = lambda asks, role=None: kept.extend(asks)
             got["b1_asked"] = [r9._fill(kick(), q())[1], logged[:], [[a, why] for a, why in kept]]
             # the next round: its record holds a run of the row's label
             answers["record"] = [run("kick < label=user limit=240h >", "2026-01-01 00:40:00", "2026-01-01 00:41:00", "m3")]
@@ -19504,7 +19504,7 @@ def test_a_count_print_after_the_write_naming_the_row_is_a_write_of_it(tmp_path)
             r.logs = N(names=lambda files: list(files))
             r.files_of = lambda owner, files, lines: ["panda-JediDBProxy.log"]
             r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: ({"panda-JediDBProxy.log": [run]}, [], {})
-            r._keep_unanswered = lambda missed: None
+            r._keep_unanswered = lambda missed, role=None: None
             r._searched_whole = lambda *a: {"held": True}
             j = N(owner="t.py::reactivatePendingTasks_JEDI", log_files=["panda-JediDBProxy.log"])
             name = MustName(line=4735, expression="jediTaskID", column="JediTaskSpec.jediTaskID", row="written", part="message")
@@ -19712,7 +19712,7 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
                 r.logs = N(names=lambda files: list(files))
                 r._key_columns = lambda subject, key: {"JediTaskSpec.jediTaskID"}
                 r.files_of = lambda owner, today, lines: ["panda-PostProcessor.log"]
-                r._keep_unanswered = lambda missed: None
+                r._keep_unanswered = lambda missed, role=None: None
                 r.said = []
                 r.say = lambda words: r.said.append(words)
                 r.ended = []
@@ -19738,7 +19738,7 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
             r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: (
                 {"panda-JediDBProxy.log": runs}, [(N(key="k"), "why")], {})
             kept = []
-            r._keep_unanswered = lambda missed: kept.extend(missed)
+            r._keep_unanswered = lambda missed, role=None: kept.extend(missed)
             got["missed"] = [RR.Rerun._call_tied(r, c, up), r.ended, len(kept)]
             # C-2: the passes said on the row are read at the stay's edges as S2 reads a mover's (BP'): one over before
             # the row of the value in its second, or begun after the row of the move, is none of the caller's on it
@@ -20481,7 +20481,7 @@ def test_p74_what_called_the_caller_is_read_by_the_linked_value_on_the_moving_pa
             return {n: runs.get(n, []) for n in names}, [], {}
 
         r._ask = ask
-        r._keep_unanswered = lambda m: r.unanswered.extend(m)
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
         c = N(owner="p/activator.py::run")
         run = lambda machine, first, last="2026-10-29 13:33:50,000": N(token="<vuid=None site=S name=ds>", machine=machine,
                                                                       first=first, last=last)
@@ -20588,7 +20588,7 @@ def test_p76_the_makers_passes_between_its_wakers_last_write_and_the_birth_are_g
             return {"panda-JobGenerator.log": [N()]}, [], {}
 
         r._ask = ask
-        r._keep_unanswered = lambda m: r.unanswered.extend(m)
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
         since, born = datetime.datetime(2026, 11, 14, 9, 7, 42), datetime.datetime(2026, 11, 15, 3, 28, 25)
         owners = {gen, "pandaserver/taskbuffer/TaskBuffer.py::TaskBuffer.storeJobs"}
         said = [T.text(x) for x in r._maker_passes(owners, "JediTaskSpec", "5", since, born)]
@@ -20791,7 +20791,7 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
             r.__dict__["_waker_unshown"] = ["clobbered"]
             return state["ret"]
         r._waker_writes = writes
-        r._keep_unanswered = lambda missed: r.unanswered.extend(missed)
+        r._keep_unanswered = lambda missed, role=None: r.unanswered.extend(missed)
         rerun.MR.graph = lambda: N(function_at=lambda rel, line: "p/finisher.py::Finisher.update_job_output_report")
         rerun.R._prints_of = lambda o, lines: N(statements=[1]) if o.endswith("Finisher.run") else None
         r._graph = lambda: (None, None, [N(owner="p/finisher.py::Finisher.run",
@@ -21332,6 +21332,160 @@ def test_p158_a_a_mover_whose_key_comes_by_a_request_is_read_at_the_sender_s_cal
     assert got["missed"][0] == [head + ", on every machine, asked: not in the records yet (P158)"] and got["missed"][1] == 1, got
     assert got["also-direct"] == [] and got["no-request"] == [] and got["made-before"] == [], got
 
+
+def test_ask_roles_a_each_kept_ask_says_what_its_reading_did_with_it(tmp_path):
+    """Ask roles (tmaeno's 2026-11-29 question, which asks no stage needs; the investigator's u44 Q6 sort): each ask
+    the asks file holds says what the reading that kept it did with it -- ``stop`` (the walk stopped on it),
+    ``premise`` (P178: the arm stays a premise till answered), ``open`` (the default: a claim waits on it),
+    ``context`` (the walk carries what it reads as context and goes on without it: L2's other movers and the
+    timeline's reads of the column's writes over the stay and as it began, judgement 3; P177's other machines once a
+    pass is found).  An ask kept twice takes the stronger role; the timeline's role does not outlive it."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import Ask
+        from bamboo.querier.records import Unrecorded
+
+        ask = lambda k, m=None: Ask(f"{k}.log", (k,), ("2026-01-01 00:00:00", "2026-01-01 00:10:00"), m)
+        roles = {}
+
+        # the door: default, explicit, the reading's, stop, twice
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.unanswered, r.hop, r.args = [], "L2", N(asks="a.jsonl")
+        r._keep_unanswered([(ask("a"), "w")])
+        r._keep_unanswered([(ask("b"), "w")], RR.ASK_CONTEXT)
+        r.__dict__["_ask_role"] = RR.ASK_CONTEXT
+        r._keep_unanswered([(ask("c"), "w")])
+        r._keep_unanswered([(ask("b"), "w")], RR.ASK_PREMISE)
+        del r.__dict__["_ask_role"]
+        try:
+            r._stop_unanswered([(ask("d"), "w")])
+        except RR.Stop:
+            pass
+        lines = RR._asks_json(r.unanswered, {}, r.ask_roles)
+        roles["door"] = {lines[ask(k).key]["ask"]["name"]: lines[ask(k).key]["role"] for k in "abcd"}
+        # one ask kept at two steps takes the stronger; none given is open
+        two = [("L2", ask("e"), "w"), ("S1", ask("e"), "w")]
+        roles["steps"] = RR._asks_json(two, {}, {("L2", ask("e").key): RR.ASK_CONTEXT,
+                                                 ("S1", ask("e").key): RR.ASK_OPEN})[ask("e").key]["role"]
+        roles["none given"] = RR._asks_json(two, {})[ask("e").key]["role"]
+
+        # P177: a pass found -> the others are context; none found -> open
+        other = ask("p", "m2")
+
+        class Logs:
+            def names(self, files):
+                return ["p.log"]
+
+            def log(self, name, key, window, machine=None, owners=None, strings=None):
+                if machine is None:
+                    return "listed"
+                if machine == "m2":
+                    raise Unrecorded([(other, "")])
+                return "log-m1"
+
+        def p177(found):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.unanswered, r.hop, r.lines = [], "S3", []
+            r.args, r.mode, r.logs = N(key="1"), "s", Logs()
+            r.files_of = lambda owner, today, lines: ["f"]
+            r._row_mark_heads = lambda owner, lines: (("head",), {})
+            r._route_machines = lambda q, listed: (["m1", "m2"], [], [])
+            r._unprinted_take = lambda q, fn, p, lines: None
+            one = N(machine="m1.x", first="2026-11-15 02:06:38,100", last="2026-11-15 02:06:38,900")
+            RR.runs_for = lambda log, bare: ["run"] if log == "log-m1" and found else []
+            RR.of_mover = lambda run, m: True
+            RR.passes_of = lambda fn, run, mode: ([one], None)
+            RR.owners_of = lambda ids: {}
+            q = N(mover="p/t.py::C.prepareTasksToBeFinished_JEDI", run=None)
+            got = r._take_by_row_value(q, None, "JediTaskSpec.assessmentTime",
+                                       datetime.datetime(2026, 11, 15, 2, 6, 38),
+                                       ["prepareTasksToBeFinished_JEDI:3768"])
+            return [got[-1].kind, sorted(set(r.ask_roles.values()))]
+        roles["p177 found"], roles["p177 none"] = p177(True), p177(False)
+
+        # L2's other movers (judgement 3): context
+        L2ask = ask("l2")
+        RR.prints_nothing = lambda owner, lines: True
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args, r.unanswered, r.hop, r.lines = N(key="1"), [], "L2", []
+        r._history_shows_no_write = lambda q, owner, lines: None
+
+        def absence(owner, arms, today, entry, *a):
+            entry.update(verdict="asks-unanswered", reasons=[], premises={})
+            return None, [(L2ask, "why")]
+        r._absence = absence
+        r._say_judged = lambda *a, **k: None
+        lq = N(writers=[], reader_log_files=["f"], paths={}, movers={}, subject="JobSpec.jobStatus")
+        r._late_absence(lq, "p/W.py::Watcher.run", {117: "x"}, "v", [], [], N(why="w", window=None), None,
+                        lambda: None)
+        roles["l2 movers"] = r.ask_roles[("L2", L2ask.key)]
+
+        # P178: an arm whose asks no record answers stays a premise
+        UT = "p/u.py::updateTask_JEDI"
+        RR.key_marks = lambda owner, line, cls, key: ("updateTask_JEDI < jediTaskID=7 >",)
+        RR.R._prints_of = lambda owner, lines=None: N(statements=[N(log_files=["j.log"])])
+        RR.jedi_files = lambda owner, files: files
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7")
+        r._subject_writers = lambda subject: [N(owner=UT, branches=[N(line=1441)])]
+        r.logs = N(names=lambda names: names)
+        r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: ({}, [(ask("u"), "why")], {})
+        when = datetime.datetime.fromisoformat
+        q = N(subject="T.status", since=when("2026-01-01 22:37:53"), moved=when("2026-01-01 22:58:02"))
+        r._earlier_unrun([RR.SV._name(UT, 1441)], "T.modificationTime", q)
+        roles["p178"] = sorted(set(r.ask_roles.values()))
+
+        # the timeline: its arms' asks are context, and the role ends with it
+        W = "p/w.py::writeIt"
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7")
+        r._before = lambda subject, q, nulls: (N(known=False, left={RR.SV._name(W, 10)}), "2026-01-01 22:37:53")
+        r._subject_writers = lambda subject: [N(owner=W, branches=[N(line=10)])]
+        r._key_columns = lambda subject, key: {"T.id"}
+
+        def column_writes(j, b, keys, window, writers, missed, subject, **k):
+            r._keep_unanswered([(ask("t"), "w")])
+            return [], False
+        r._column_writes = column_writes
+        r._flushed_writes = lambda j, b, keys, window, subject: ([], None)
+        try:
+            r._timeline("T.modificationTime", N(subject="T.status", observed="x", since=when("2026-01-01 22:37:53"),
+                                                moved=when("2026-01-01 22:58:02")))
+        except Exception:
+            pass  # what follows the arms is not this test's
+        roles["timeline"] = [r.ask_roles.get(("L2", ask("t").key)), r.__dict__.get("_ask_role")]
+        r._keep_unanswered([(ask("after"), "w")])
+        roles["after the timeline"] = r.ask_roles[("L2", ask("after").key)]
+
+        # the whole timeline's asks are context, a stop's aside
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7", asks="a.jsonl")
+
+        def read(subject, q, nulls=False):
+            r._keep_unanswered([(ask("rt"), "w")])
+            try:
+                r._stop_unanswered([(ask("st"), "w")])
+            except RR.Stop:
+                pass
+            return None
+        r._timeline_read = read
+        r._timeline("T.modificationTime", None)
+        roles["whole timeline"] = [r.ask_roles[("L2", ask("rt").key)], r.ask_roles[("L2", ask("st").key)],
+                                   r.__dict__.get("_ask_role")]
+        print(json.dumps(roles))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["door"] == {"a.log": "open", "b.log": "premise", "c.log": "context", "d.log": "stop"}, got
+    assert got["steps"] == "open" and got["none given"] == "open", got
+    assert got["p177 found"] == ["took-it-by-the-row-value-others", ["context"]], got
+    assert got["p177 none"] == ["took-it-by-the-row-value-asked", ["open"]], got
+    assert got["p178"] == ["premise"] and got["l2 movers"] == "context", got
+    assert got["timeline"] == ["context", None] and got["after the timeline"] == "open", got
+    assert got["whole timeline"] == ["context", "stop", None], got
+
+
 def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_question_goes_on_to_them(tmp_path):
     """H (KNOWN_ISSUES.md K77): a mover's statement selecting the value with a NOT EXISTS term the map structures
     (``rows``) waits on the rows its correlation links; their carriers are the functions nearest the writers of the
@@ -21697,7 +21851,7 @@ def test_p21_a_time_column_s_writes_a_message_receiver_reaches_say_the_senders_a
                 q = RR.Rerun.__new__(RR.Rerun)
                 q.args = N(key="7", subject=subject)
                 q._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: (runs, list(unanswered), {})
-                q._keep_unanswered = kept.append
+                q._keep_unanswered = lambda m, role=None: kept.append(m)
                 return q
 
             w = lambda at, arm, m: N(at=t(at), arms=(arm,), machine=m)
@@ -21767,7 +21921,10 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
                 if q.key == "7":
                     self.end("updateJobStatus kept the value")
                     return
-                self.unanswered.append(("L2", N(key="k1", canonical=lambda: {"strings": ["k1"]}), "the pilot's reports"))
+                # kept by the door, as a stop's: its role goes up with it
+                self.hop = "L2"
+                self._keep_unanswered([(N(key="k1", canonical=lambda: {"strings": ["k1"]}), "the pilot's reports")],
+                                      RR.ASK_STOP)
                 raise RR.Stop(T.at("L2", "asks the records do not answer"), "asks")
 
             RR.Rerun.walk = walk
@@ -21803,8 +21960,9 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
                            [(at, a.key, why) for at, a, why in q.unanswered]]
             # the asks file: the hop's ask names its question; one the case asked too is the case's
             ask = lambda key: N(key=key, canonical=lambda: {"strings": [key]})
-            got["asks"] = RR._asks_json(q.unanswered, q._hop_asks)
-            got["asks shared"] = RR._asks_json([*q.unanswered, ("L2", ask("k1"), "the case's own")], q._hop_asks)
+            got["asks"] = RR._asks_json(q.unanswered, q._hop_asks, q.ask_roles)
+            got["asks shared"] = RR._asks_json([*q.unanswered, ("L2", ask("k1"), "the case's own")], q._hop_asks,
+                                               q.ask_roles)
             # no hop laid for the question, and one met a level deep: said as before, nothing walked
             got["walks"] = len(got["walked"])
             # P123: the case's own question with no hop laid is asked as rows; one level deep it is not
@@ -21837,10 +21995,13 @@ def test_p79b_a_next_question_with_its_hop_laid_is_read_on_in_the_same_process(t
     assert read == "it stopped: L2: asks the records do not answer", got
     assert kept["kind"] == "stop" and kept["code"] == "asks" and kept["asks"] == 1, got
     assert asks == [["S5>L2", "k1", "the pilot's reports"]], got
+    # the hop's stop's role comes up with its ask; the case's own keeping of it is weaker
     assert got["asks"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "S5>L2", "why": "the pilot's reports",
+                                  "role": "stop",
                                   "hop": {"subject": "JobSpec.jobStatus", "key": "8", "observed": "running",
                                           "since": "2026-01-01 01:00:00.000002"}}}, got
-    assert got["asks shared"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "L2", "why": "the case's own"}}, got
+    assert got["asks shared"] == {"k1": {"ask": {"strings": ["k1"]}, "step": "L2", "why": "the case's own",
+                                         "role": "stop"}}, got
     assert got["walks"] == 2 and got["walks after"] == 2, got
     question7 = {"kind": "late", "subject": "JobSpec.jobStatus", "observed": "running", "key": "7",
                  "since": "2026-01-01 01:00:00.000002"}
@@ -22224,7 +22385,7 @@ def test_p94_a_time_written_in_the_window_is_asked_what_wrote_it_in_the_same_run
             again = q._what_wrote("JobSpec.modificationTime", "2026-11-15 10:03:55")
             got["said"] = [T.text(said), T.text(again), len(got["walked"]), q.lines[0], q.data["rows"]["job"]["modificationTime"]]
             got["kept"] = q.result["asked_writes"]
-            got["asks"] = RR._asks_json(q.unanswered, q.__dict__.get("_hop_asks") or {})
+            got["asks"] = RR._asks_json(q.unanswered, q.__dict__.get("_hop_asks") or {}, q.__dict__.get("ask_roles"))
             got["deep"] = case(1)._what_wrote("JobSpec.modificationTime", "2026-11-15 10:03:55")
             got["own column"] = case(0, "JobSpec.modificationTime")._what_wrote("JobSpec.modificationTime", "x")
             got["walks after"] = len(got["walked"])
@@ -22246,7 +22407,8 @@ def test_p94_a_time_written_in_the_window_is_asked_what_wrote_it_in_the_same_run
                                               "observed": "2026-11-15 10:03:55", "key": "7"}], got
     assert kept[0]["read"]["kind"] == "stop" and kept[0]["read"]["code"] == "asks" and kept[0]["read"]["asks"] == 1, got
     # the same object's asks are the case's: no "hop"
-    assert got["asks"] == {"k2": {"ask": {"strings": ["k2"]}, "step": "L2>H2", "why": "getLib's logs"}}, got
+    assert got["asks"] == {"k2": {"ask": {"strings": ["k2"]}, "step": "L2>H2", "why": "getLib's logs",
+                                  "role": "open"}}, got
     assert got["deep"] is None and got["own column"] is None and got["walks after"] == 1, got
 
 
@@ -24870,7 +25032,7 @@ def test_p43_an_arm_writing_as_the_row_is_made_is_read_at_the_birth_with_the_run
         RR.of_mover = lambda run, owner: owner.endswith("insertNewJob")
         RR.owners_of = lambda ids: {}
         kept = []
-        r._keep_unanswered = lambda asks: kept.extend(asks)
+        r._keep_unanswered = lambda asks, role=None: kept.extend(asks)
         made = apart[-1][0]
         r._logs_at = lambda key, files, ask, owners: ({"panda-JediDBProxy.log": N()}, [])
         shown = str(r._birth_said("J.cloud", "7", made, [jg]))
@@ -25747,7 +25909,7 @@ def test_p55_the_lock_s_other_writers_are_read_on_the_key_and_an_unplaced_call_i
                 r.logs = N(names=lambda files: files)
                 asked = []
                 r._ask = lambda key, names, asking, owners, quiet=False: (asked.append(owners) or ({"db.log": runs}, list(missed), {}))
-                r._keep_unanswered = lambda m: r.unanswered.extend(m)
+                r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
                 said = r._lock_writers_read("j.py::lockX", "2026-11-13 15:35:35", "2026-11-13 15:57:07")
                 return {"key": said.kind if said else None, "facts": said.facts if said else None, "asked": asked}
 
@@ -26653,7 +26815,7 @@ def test_p77_the_waker_write_s_pass_mark_names_the_object_whose_end_kicked_it_an
             r.logs = N(names=lambda files: ["panda-closer.log"] if files else [])
             r.files_of = lambda owner, today, lines: ["closer.log"]
             r._ask = ask
-            r._keep_unanswered = lambda m: r.unanswered.extend(m)
+            r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
             p = N(token="updateUnmergedDatasets < PandaID=77 >", machine="aipanda099.cern.ch")
             said = [T.text(x) for x in r._kick_of(p, datetime.datetime(2026, 11, 14, 17, 44, 56), waker, 1971)]
             return said, [a["rows"] for a in r.rows_asks.values()], len(r.unanswered)
@@ -26716,7 +26878,7 @@ def test_p17_the_selections_passed_over_and_the_take_fit_the_selecting_function_
         r.logs = N(names=lambda files: ["panda-PostProcessor.log"])
         r.files_of = lambda owner, today, lines: ["PostProcessor.log"]
         r._ask = ask
-        r._keep_unanswered = lambda m: r.unanswered.extend(m)
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
         lock = N(span=datetime.timedelta(minutes=10), term="lockedTime<:timeLimit")
         c, sel = N(owner=worker, lines=[132]), N(callee="getTasksToBeFinished_JEDI")
         said = r._unprinted_lock(c, sel, picks, "user", [p88, p82, p84, late], first, lock)
@@ -27061,7 +27223,7 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         r.args = N(key="5")
         r.files_of = lambda owner, today, lines: ["aaw.log"]
         r._logs_at = lambda key, names, ask, owners: (asked.append([key, list(ask.strings)]), answer["logs"])[1]
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
         fn = N(rel="p/aaw.py", node=object(), rows=rows, shown="doForPreStaging")
         said = lambda x: T.text(x) if x is not None else None
         got = {"read": said(r._turn_reasons(fn, [(p, 180) for p in passes]))}
@@ -27085,7 +27247,7 @@ def test_p14_why_a_pass_took_the_way_read_off_the_other_prints_of_its_loop_turn(
         # the passes' ask unanswered: the stay's lines asked in the same round (one round answers both)
         answer["logs"] = ({}, [("ask", "why")])
         kept = []
-        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
         def unrecorded(*a, **k):
             raise RR.Unrecorded([("stay ask", "")])
         r.logs = N(names=lambda names: list(names), log=unrecorded)
@@ -27632,7 +27794,7 @@ def test_p1_decides_only_where_the_logs_do_not_a_mover_that_ran_is_followed(tmp_
         unwritten = T.Said("history-shows-no-write", {"arms": [1], "calls": ["b.py:9"], "landed": "", "persisted": "", "since": "s",
                                                       "end": "the move", "moved": "m", "given": "", "changed": "", "kept": ""})
         r._history_shows_no_write = lambda q, owner, lines, stuck=False: unwritten
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
         rerun.prints_nothing = lambda owner, lines: True
         rerun.replace = lambda p, **kw: p
         t = datetime.datetime(2026, 11, 13, 7, 0)
@@ -28235,7 +28397,7 @@ def test_p95_a_callers_test_read_off_its_callees_print_says_why_a_mover_did_not_
         r.files_of = lambda owner, today, lines: ["panda-DBProxy.log"]
         r._other_of = lambda key, log: None
         r._logs_at = lambda key, names, ask, owners: ({"panda-DBProxy.log": N()}, [])
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
         windows = [RR.W.Asking(("2026-11-15 04:00:00", "2026-11-15 10:00:00"), None, "w"),
                    RR.W.Asking(("2026-11-14 22:00:00", "2026-11-15 04:00:00"), None, "w")]
 
@@ -28652,7 +28814,7 @@ def test_s1_a_take_s_process_replaced_before_it_handed_the_row_on(tmp_path):
         r.args = N(key="5")
         r.files_of = lambda owner, today, lines: today
         kept = []
-        r._keep_unanswered = kept.extend
+        r._keep_unanswered = lambda m, role=None: kept.extend(m)
         got = {}
         for name, by_key, by_head in (
                 ("replaced", [rec("07:09:15,700", "user", "A"), rec("07:19:27,062", "user", "B")], None),
@@ -29461,7 +29623,7 @@ def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path
         answer = {"a": ({}, [("ask", "why")], {})}
         r._ask = lambda value, names, asking: (asked.append([value, names, list(asking.window), list(asking.strings)]),
                                                answer["a"])[1]
-        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
         c = N(owner=OWN, lines=[81], how="none")
         up = N(subject="JobSpec.jobStatus", key="5", window=("2026-11-14 22:00:15", "2026-11-15 10:17:38"))
         def stop():
@@ -29542,7 +29704,7 @@ def test_p92b_a_caller_with_no_run_is_asked_by_a_print_holding_its_route_key(tmp
                                                      rec("2026-11-15 02:00:00,000", "F9")])]}, [], {})}
         r._ask = lambda value, names, asking: (asked.append([value, names, list(asking.window), list(asking.strings)]),
                                                answer["a"])[1]
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
         c = N(owner=OWN, lines=[128], how="none")
         up = N(subject="JobSpec.jobStatus", key="5", window=("2026-11-14 22:00:15", "2026-11-15 10:17:38"))
         def stop():
@@ -30573,7 +30735,7 @@ def test_p81b_a_stood_write_s_pass_is_asked_by_its_caller_s_turn_marks(tmp_path)
         answer = {"a": ({}, [("ask", "why")], {})}
         r._ask = lambda value, names, asking: (asked.append([value, names, list(asking.window), asking.machine,
                                                              list(asking.strings)]), answer["a"])[1]
-        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
         at = datetime.datetime(2026, 11, 14, 0, 36, 12, 670000)
         # a TL.Write's shape: the short name for the words, the record's name for the ask (the harness's rr15 check)
         writes = [TL.Write(at, at, at, TL.RAN, ("lockTask_JEDI:2755",), "lockTask_JEDI:2759", "m1", "m1.example")]
@@ -30686,7 +30848,7 @@ def test_p40b_a_writer_keying_the_row_by_a_listed_column_is_read_by_its_list(tmp
         # P142: the print's own lines asked (lines=True), no run made whole
         r._logs_at = lambda key, names, asking, owners, lines=False: (asked.append([
             key, names, list(asking.window), list(asking.strings), lines]), answer["a"])[1]
-        r._keep_unanswered = lambda missed: kept.append(len(missed))
+        r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
         said = lambda got: None if got is None else [got[0], T.text(got[1])]
         rec = lambda stamp, ids: N(stamp=stamp, cap={"jedi_task_ids": ids, "gshare": "x"})
         run = lambda *recs: N(records=list(recs), hits={441: [(i, 0, 0) for i in range(len(recs))]})
@@ -30766,7 +30928,7 @@ def test_p142_later_a_listed_line_printing_another_written_value_did_not_write_i
         r._read_at = lambda subject: "2026-11-15 09:56:10"
         r.files_of = lambda owner, today, lines: today
         r.logs = N(names=lambda names: list(names))
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
         said = lambda got: None if got is None else [got[0], T.text(got[1])]
         rec = lambda stamp, share: N(stamp=stamp, cap={"jedi_task_ids": "[53651234]", "gshare": share})
         run = lambda *recs: N(records=list(recs), hits={441: [(i, 0, 0) for i in range(len(recs))]})
@@ -31273,7 +31435,7 @@ def test_p119_a_clock_writer_with_no_row_key_marks_is_asked_by_its_callers_marks
                 return {}, [("dog.log ask", "why")], {}
             return {"dog.log": [N(records=[N(stamp="2026-11-15 10:03:55.120", machine="m84.x")])]}, [], {}
         r._ask = ask
-        r._keep_unanswered = lambda missed: kept.extend(missed)
+        r._keep_unanswered = lambda missed, role=None: kept.extend(missed)
         a = N(owner="p/t.py::getLibForWaitingRunJob_JEDI", line=2631)
         around = RR.W.Asking(("2026-11-15 09:53:55", "2026-11-15 10:13:55"), None, "w")
         got = {"own": [[e, len(rows)] for e, rows in r._own_collections("JobSpec")], "other": r._own_collections("JediTaskSpec")}
@@ -31389,7 +31551,7 @@ def test_p82_rest_a_turns_list_time_is_asked_by_the_candidates_mark_over_the_lat
         r.mode = "outside"
         said, kept, asked = [], [], []
         r.say = said.append
-        r._keep_unanswered = kept.extend
+        r._keep_unanswered = lambda m, role=None: kept.extend(m)
         answer = {"log": None}
 
         def log(name, key, window, machine=None, owners=None, strings=()):
@@ -31588,7 +31750,7 @@ def test_p136_the_moving_pass_is_read_for_its_list_time_and_the_rows_written_sin
         r.mode = "outside"
         said, kept, asked = [], [], []
         r.say = said.append
-        r._keep_unanswered = kept.extend
+        r._keep_unanswered = lambda m, role=None: kept.extend(m)
         answer = {"log": None}
 
         def log(name, key, window, machine=None, owners=None, strings=()):
@@ -31735,7 +31897,7 @@ def test_p137_a_turn_inside_the_run_the_mover_was_chosen_by_is_that_runs_call_no
         r.mode = "outside"
         said, asked = [], []
         r.say = said.append
-        r._keep_unanswered = lambda x: None
+        r._keep_unanswered = lambda x, role=None: None
 
         def log(name, key, window, machine=None, owners=None, strings=()):
             asked.append(list(window))
@@ -31828,7 +31990,7 @@ def test_p140_p144_the_moving_pass_s_turn_is_its_key_s_record_and_a_list_read_be
         r.mode = "outside"
         said, asked = [], []
         r.say = said.append
-        r._keep_unanswered = lambda missed: None
+        r._keep_unanswered = lambda missed, role=None: None
 
         def log(name, key, window, machine=None, owners=None, strings=()):
             asked.append(list(window))

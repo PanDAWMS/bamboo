@@ -2040,6 +2040,27 @@ STOP 24 unchanged; it moved three (the other three moves are P149 (b)'s, qi95 be
 window, re-run on those (p158d; p158h-nds on qj95-nds's rows file): asks 142 -> 144 --
 NJ-pending-late's JobGenerator.log 07:27:56 .. 07:47:56 (the walk's first ask) and NJ-defined-stuck's hop over its
 build job's making (21:50:12 .. 22:10:12; likely no stage, as that hop's other asks); NJ-assigned-stuck's is gone.
+*Changed (ask roles, 2026-11-30, tmaeno's question which asks no stage needs; the investigator's u44 Q6 sort,
+delegated design):* the asks file held every ask alike -- 148 in u44, of which the investigator's walk found 18
+serving a stage.  Each ask now says what the reading that kept it did with it (``role``, ``ASK_ROLES``): ``stop`` --
+the walk stopped on it; ``premise`` -- the reading made its claim and keeps the alternative the ask would rule out as
+a premise (P178's arms); ``open`` -- a claim waits on its answer (the default); ``context`` -- the walk carries what
+the ask reads as context and goes on without it: L2's other movers over the stay (``_late_absence``) and the
+timeline's reads of the column's writes over the stay and as it began (``_timeline`` sets it for its whole reading)
+-- judgement 3, tmaeno 2026-11-01: a late answer's context -- and P177's other machines once a pass is found (said
+beside the pass).  The timeline's case rests on judgement 3, not on structure: the claims built on the timeline still
+name those writes as premises ("where none of ... wrote").  An ask
+kept twice takes the stronger role; a hop's asks keep the hop's.  No ask is dropped: the harness may put context
+asks last.  Not told apart: an open ask at a stage the hand already has and a hop's -- that needs the hand's stage
+table, which the querier does not hold.  The outcome's record is no test for it: NR-T assessmentTime's END holds no
+P177 line though its 9 asks served, and HT-scouting-late's END holds a hop's asks though none serves.
+Measured: qr4 (tree-QX100R4 = the map's x100 + this) against qk100 (x100 + 06aa053), both on rr21's records: 69
+runs, no out.txt line moves, END 46 / STOP 23, every asks file the same but for its roles.  Of the 139 log asks:
+context 60 (the timeline's writes 49, P177's other machines 7, L2's movers 4, 2 of them in hops), open 32, stop 47
+(39 of them a hop's stop).  None of the asks u44's sort found serving and still asked (P160's 4, P159 (c)'s 3,
+NJ-pending-late's P158 ask) is context; that sort's other serving asks were answered by rr21.  First cuts left
+writes asks open: 15 of 49 with the role set around the timeline's arm loop only (qr100), 1 with the whole timeline
+before L2's movers were context (qr3, HT-pending-late's retryTask_JEDI ask, which _late_absence keeps too).
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
