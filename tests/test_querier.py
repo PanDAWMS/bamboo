@@ -29657,7 +29657,7 @@ def test_p113_the_keeping_exits_are_read_on_what_the_move_s_line_with_the_key_pr
         r.mode = "m"
         r._key_prints = lambda owner, subject, key: [195, 291]
         r.files_of = lambda owner, today, ls: ["aaw.log"]
-        r._turn_lines = lambda fn, owner, others, rows, hole, asked, fixed, keyed, stay, files: (
+        r._turn_lines = lambda fn, owner, others, rows, hole, asked, fixed, keyed, stay, files, closing=None: (
             lines.append([others, hole, asked, fixed, list(stay), files]),
             T.Said("turn-lines-asked", {"start": stay[0], "end": stay[1], "n": 1}))[1]
         c = N(owner=OWN, lines=[196, 292])
@@ -29699,6 +29699,101 @@ def test_p113_the_keeping_exits_are_read_on_what_the_move_s_line_with_the_key_pr
         "(the map's at_prints): which passes put them is not printed (P113)"), got
     assert got["asked after jobs"] == 1, got
     assert got["too early"] is None and got["after"] is None and got["no moving pass"] is None, got
+
+
+def test_p113b_every_turn_before_the_move_printed_the_put_s_lead(tmp_path):
+    """P113b (the investigator's walk-w41 4, MT-throttled-late): 176 leads to 184 (the map's TurnPrints.leads), so a
+    turn printing it put the user and the type into the container 191 reads.  Over the stay 173 printed in 5 turns,
+    176 in 4, the one left at the move's second: every turn before the move was kept from the call at 196 by 191,
+    and from the call at 292 by 285, its test true on the move's values, its loops walking what 187's do.  A turn
+    without the lead before the move, or counts that do not close, say nothing; nor do lines with no lead found, or
+    loops with no iter (292 not read)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun as RR
+        from bamboo.querier import render as T
+
+        W = RR.W
+        at = lambda s: (W.when(s), s[:19], {})
+        move = "2026-10-29 12:05:23"
+        starts = [at(f"2026-10-29 11:{m:02d}:00,000") for m in (0, 15, 30, 45)]
+        leads = [at(f"2026-10-29 11:{m:02d}:00,500") for m in (0, 15, 30, 45)]
+        led = lambda s, l: RR._every_turn_led({173: s, 176: l}, [173], [176], 184, move)
+        said = lambda x: T.text(x) if x is not None else None
+        got = {"closed": said(led(starts + [at("2026-10-29 12:05:23,100")], leads)),
+               "under before": led(starts + [at("2026-10-29 11:50:00,000"), at("2026-10-29 12:05:23,100")], leads),
+               "open": led(starts + [at("2026-10-29 11:20:00,000"), at("2026-10-29 12:05:23,100")], leads),
+               "none under": led(starts, leads)}
+
+        OWN = "p/aaw.py::AtlasAnalWatchDog.doForPreStaging"
+        hole = lambda e, cols=(): N(expression=e, columns=list(cols))
+        user = hole("userName", ["JediTaskSpec.userName", "JediTaskSpec.workingGroup"])
+        row = lambda line: N(line=line, map_rows=[N(holes=[hole("transferType"), hole("taskID", ["JediTaskSpec.jediTaskID"]),
+                                                            user])], capture=lambda rec, known=None: dict(rec.cap))
+        fn = N(node=object(), rows=[row(195), row(291)])
+        RR.R.function = lambda rel, name, lines: fn
+        RR.R.seen = lambda fn, run, mode: N(hits=run.hits)
+        tk = lambda loop, calls, prints: N(loop=loop, ends="turn", arms=[], calls=list(calls), prints=list(prints))
+        under = lambda line, test: N(line=line, test=test, orelse=False)
+        RR.exit_keeps = lambda owner: {
+            189: N(exit="continue@189", turns=[tk(187, [196], [192, 195])],
+                   tests=[under(188, "transferType not in ['prestaging', 'transfer']")]),
+            191: N(exit="continue@191", turns=[tk(187, [196], [192, 195])],
+                   tests=[under(190, "userName in keep and transferType in keep[userName]")]),
+            285: N(exit="continue@285", turns=[tk(283, [292], [288, 291])], tests=[under(284, "transferType not in ['jobs']")]),
+            287: N(exit="continue@287", turns=[tk(283, [292], [288, 291])], tests=[under(286, "userName in users_keep")])}
+        lt = lambda line, last, it, *targets: N(owner=OWN, line=line, last=last, iter=it, targets=list(targets))
+        gf = lambda line, name, at, key_text, turn, before, leads: N(
+            owner=OWN, test_line=line, name=name, sources=[N(changes=[N(at=f"p/aaw.py:{at}", key_text=key_text)])],
+            at_prints={f"p/aaw.py:{at}": [N(turn=turn, before=list(before), leads=list(leads)),
+                                          N(turn=0, before=[136, *before], leads=list(leads))]})
+        def fragment(iters):
+            return N(loop_targets=[lt(186, 196, iters[0], "userName", "taskData"), lt(187, 196, iters[1], "transferType", "taskIDs"),
+                                   lt(194, 196, "taskIDs", "taskID"), lt(282, 292, iters[0], "userName", "taskData"),
+                                   lt(283, 292, iters[1], "transferType", "taskIDs"), lt(290, 292, "taskIDs", "taskID")],
+                     guard_froms=[gf(190, "keep", 184, "userName", 169, [173, 176], [176]),
+                                  gf(286, "users_keep", 280, "", 213, [], [])])
+        rec = lambda stamp, kind, task: N(stamp=stamp, cap={"transferType": kind, "taskID": task, "userName": "U1"})
+        closings = []
+        r = object.__new__(RR.Rerun)
+        r.mode = "m"
+        r._key_prints = lambda owner, subject, key: [195, 291]
+        r.files_of = lambda owner, today, ls: ["aaw.log"]
+        def turn_lines(kept):
+            def f(fn, owner, others, rows, hole, asked, fixed, keyed, stay, files, closing=None):
+                closings.append(list(closing) if closing else None)
+                return T.Said("turn-lines-over-the-stay", {"start": stay[0], "end": stay[1], "prints": [], "after": [],
+                                                           "kept": led(starts + [at("2026-10-29 12:05:23,100")], leads)
+                                                           if kept and closing else ""})
+            return f
+        c = N(owner=OWN, lines=[196, 292])
+        up = N(before=move, window=("2026-10-29 10:20:36", move), subject="JediTaskSpec.status", key="7")
+        moving = [N(records=[rec("2026-10-29 12:05:23,533", "transfer", "7")], hits={195: [(0, 0, 0)]})]
+        for name, iters, kept in [("every", ("thrUserTasks.items()", "taskData.items()"), True),
+                                  ("no lead", ("thrUserTasks.items()", "taskData.items()"), False),
+                                  ("no iter", ("", ""), True)]:
+            RR.mapdump.fragment = lambda iters=iters: fragment(iters)
+            r._turn_lines = turn_lines(kept)
+            x = r._kept_by_the_move_s_values(c, up, moving, [196, 292])
+            got[name] = [said(x), said(x.facts["every"]) if x.facts["every"] else ""]
+        got["closings"] = closings
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["closed"] == ("; every turn there printed 176, which leads to 184 (the map's at_prints), but the 1 whose "
+                             "173 is at 2026-10-29 12:05:23: 4 line(s) of 176 to 5 of 173 (P113b)"), got
+    assert [got[k] for k in ("under before", "open", "none under")] == [None, None, None], got
+    assert got["every"][1] == (
+        "; so every turn of the row's before 2026-10-29 12:05:23 left before its call(s) into the mover: 196 by "
+        "continue@191 (where 190's `userName in keep and transferType in keep[userName]` holds); 292 by continue@285 "
+        "(where 284's `transferType not in ['jobs']` holds) (P113b)"), got
+    assert "; on them continue@285 (where 284's `transferType not in ['jobs']` holds) keep(s) every turn of the row's" \
+        in got["every"][0], got
+    assert got["every"][0].endswith(got["every"][1]), got
+    assert got["no lead"][1] == "" and got["no iter"][1] == "", got
+    assert "continue@285" not in got["no iter"][0], got
+    assert got["closings"] == [[[173], [176], 184, "2026-10-29 12:05:23"]] * 3, got
 
 
 def test_p99_a_caller_whose_mark_holds_no_key_is_asked_by_its_route_key(tmp_path):

@@ -4933,6 +4933,21 @@ type is the task's, from its errorDialog, not read in the stay); the put's key a
 because the test compares them.  Measured on x65 (the map's 10b479f): MT-throttled-late is the one case saying P100;
 its stop gains the sentence and one ask (the AtlasAnalWatchDog log by the user over the stay, kept for a records
 round), and no other line of it moves.  The per-pass reading waits on that round.
+*Changed (P113b, 2026-11-30, the investigator's walk-w41 4, MT-throttled-late; delegated design):* P113 left "that
+one printing them put them" unread; the map's `TurnPrints.leads` now says it: a turn printing 176 (`has too large
+...`) passes 184's setdefault on every way on, so the container 191's test reads held the turn's values in it.
+P107's turn lines over the stay are read for it (`_every_turn_led`): where the lead lines number the start lines
+(173, the put's other `before` print) less those after the last lead, and all of those are at the move's second or
+later, every turn of the stay before the move printed the lead.  A turn of another loop keeping a call into the
+mover is read on the same values where its loops walk what the move's loop does (the map's `LoopTarget.iter`,
+`_loop_chain`): 285's `transferType not in ['jobs']` keeps every transfer turn from the call at 292.  Where every
+call is so kept, P100's site ends the branch -- the caller took the row in no turn of the stay, its exits keeping
+every turn from its calls until the first turn under the limit -- instead of stopping.  Premises: a turn prints its
+start before its lead; no line with the key in the window (P100's own); the move's values are the row's all the
+stay (P113's).  NT-throttled-late (S3, P106's unread passes) is not reached here: its passes printing the key are
+read at S3, and P113 does not run there.
+Measured: single runs on tree-QX102D (x102 + b8ec23b + this) against bxm, the two cases saying P107 or P113:
+MT-throttled-late STOP -> END; NT-throttled-late unchanged.  On x102: END 53 -> 54, STOP 16 -> 15.
 
 *Changed (P99, 2026-11-25, the investigator's NJ-defined-stuck 3; walk w14's W14-b; the map's BC, 6b6fc9e):* a caller
 whose marks hold no key of the row stopped here (K55), though a run of it may be marked by what a route through it

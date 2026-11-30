@@ -6544,6 +6544,41 @@ def print_loops(owner: str, line: int) -> list[int] | None:
     return held.get((_bare(owner), line), [])
 
 
+def _every_turn_led(lines: dict, starts: list[int], leads: list[int], put: int, move: str | None) -> T.Said | None:
+    """P113b (the investigator's walk-w41 4, MT-throttled-late): P107's lines of a turn over the stay (*lines*, by
+    print: ``(time, second, values)``) read for a put the keeping exit's container is filled by.  The map's
+    ``TurnPrints`` give the prints on every way to the put in its turn (*starts*: those of them that are not
+    *leads*, the turn's first print -- doForPreStaging's 173 ``user=... total=...``) and the prints from which every
+    way on passes the put (*leads*: 176 ``has too large ...``, then 184's setdefault).  A turn printing a lead put the
+    turn's values into the container.  Where the lead lines number the start lines less those after the last lead,
+    and all of those are at the move's second or later, every turn of the stay before the move printed a lead: the
+    container held the values in each.  Premise: a turn prints its start before its lead (every way to the put passes
+    the start; the lead leads to it).  None otherwise, or where there is no lead, no start, or no turn without one."""
+    if len(starts) != 1 or not leads or not move:
+        return None
+    first = sorted(lines.get(starts[0]) or [], key=lambda x: x[0])
+    led = sorted((x for p in leads for x in lines.get(p) or []), key=lambda x: x[0])
+    if not first or not led:
+        return None
+    after = [x for x in first if x[0] > led[-1][0]]
+    if not after or len(first) - len(led) != len(after) or any(x[1] < move[:19] for x in after):
+        return None
+    return T.Said("every-turn-led", {"start": starts[0], "leads": leads, "put": put, "n": len(first),
+                                     "n_led": len(led), "k": len(after), "under": [x[1] for x in after]})
+
+
+def _loop_chain(fragment: Any, owner: str, loop: int) -> list[tuple[str, tuple]]:
+    """P113b: the loops holding *loop* (itself among them), outermost first, each as the map's ``LoopTarget`` gives
+    it -- what it walks (``iter``) and the names it binds.  Empty where one has no ``iter``: two loops of one
+    function walking the same things bind a row's turn to the same values (doForPreStaging's 186 / 187 and 282 / 283,
+    ``thrUserTasks.items()`` then ``taskData.items()``)."""
+    held = sorted((lt for lt in getattr(fragment, "loop_targets", None) or [] if _bare(lt.owner) == _bare(owner)
+                   and lt.line <= loop <= (lt.last or lt.line)), key=lambda lt: lt.line)
+    if not held or any(not getattr(lt, "iter", None) for lt in held):
+        return []
+    return [(str(lt.iter), tuple(lt.targets or [])) for lt in held]
+
+
 def _turn_ranges(gots: list[dict], keyed: set[str]) -> list[str]:
     """P14's ranges: each numeric hole of a turn print's records but the turn's own, from its least to its most."""
     ranges = []
@@ -17921,6 +17956,11 @@ class Rerun:
             # P100: not finding a pass by the key is what a pass keeping the row looks like -- said so, not K55
             # P113: which of the keeping exits could keep the row's turn, on what the move's line with the key printed
             moved = self._kept_by_the_move_s_values(c, up, moving or [], calls)
+            if moved is not None and (getattr(moved, "facts", None) or {}).get("every"):
+                # P113b (walk-w41 4): every turn of the row's before the move kept from each call -- the delay read
+                self.end(T.Said("caller-kept-the-row-in-every-turn", {"caller": func, "start": start, "end": end,
+                                                                     "move": moved}))
+                return None
             self.need(T.Said("a-pass-of-the-caller-kept-the-row-by" if moved else "a-pass-of-the-caller-kept-the-row",
                              {"caller": func, "start": start, "end": end, **keeps, **({"move": moved} if moved else {})}),
                       False, "P100")
@@ -20555,7 +20595,8 @@ class Rerun:
                                        "values": turn_values, "prints": said, "over": over})
 
     def _turn_lines(self, fn: R.Function, owner: str, others: list[int], rows: dict, hole: str, asked: str,
-                    turn_values: dict[str, str], keyed: set[str], stay: tuple[str, str], files: list[str]) -> T.Said:
+                    turn_values: dict[str, str], keyed: set[str], stay: tuple[str, str], files: list[str],
+                    closing: tuple | None = None) -> T.Said:
         """P107 (the investigator's u27-ntl step 2; the harness on the passes' bounds, 2026-11-23): where U2 left the
         caller's passes unread and a keeping way prints no key (P106's kept), P14's turn prints are read over the whole
         stay *stay* -- line by line, not by pass: the records of the caller's passes do not hold every pass of the stay
@@ -20564,7 +20605,8 @@ class Rerun:
         its lines in the stay with the turn's values, the first and the last, and the ranges of its numeric holes; after
         each print's last line, the others' lines (the last 176 ``has too large ...`` and the 173 totals after it).  The
         lines are counted, not the passes; the value itself is not said.  Asked, kept for a records round, where no
-        record answers."""
+        record answers.  P113b: *closing* (the put's starts, leads, the put, the move) reads whether every turn before
+        the move printed a lead (:func:`_every_turn_led`), said as ``kept``."""
         start, end = stay
         ask = W.Asking((start, end), None, T.Said("for-a-turn-s-lines-over-the-stay", {
             "func": fn.shown, "prints": others, "hole": hole}), strings=(asked,))
@@ -20615,7 +20657,9 @@ class Rerun:
                     after.append(T.Said("turn-lines-after", {"line": p, "last": got[-1][1], "other": q, "n": len(later),
                                                              "first": later[0][1],
                                                              "ranges": _turn_ranges([g for _, _, g in later], keyed)}))
-        return T.Said("turn-lines-over-the-stay", {"start": start, "end": end, "prints": said, "after": after})
+        kept = _every_turn_led(lines, *closing) if closing else None
+        return T.Said("turn-lines-over-the-stay", {"start": start, "end": end, "prints": said, "after": after,
+                                                   "kept": kept or ""})
 
     def _kept_by_the_move_s_values(self, c: Caller, up: Callers, moving: list, calls: list[int]) -> T.Said | None:
         """P113 (the investigator's u28, MT-throttled-late 2; walk w21; the map's BK-2, a container's puts in
@@ -20674,11 +20718,17 @@ class Rerun:
         if not found:
             return None
         _, stamp, line, got = max(found, key=lambda x: x[0])
-        turns = [(ek, tk) for _, ek in sorted(eks.items()) for tk in ek.turns or []
-                 if tk.ends == "turn" and line in (tk.prints or []) and set(_kept_lines(tk)) & set(calls)]
+        keeping = [(ek, tk) for _, ek in sorted(eks.items()) for tk in ek.turns or []
+                   if tk.ends == "turn" and set(_kept_lines(tk)) & set(calls)]
+        turns = [(ek, tk) for ek, tk in keeping if line in (tk.prints or [])]
         if not turns or any(not getattr(ek, "tests", None) for ek, _ in turns):
             return None
         loop = turns[0][1].loop
+        # P113b: a turn of another loop keeping a call is the row's turn on the same values where its loops walk what
+        # the move's do (:func:`_loop_chain`): its exits' tests are read on them too (285's for the call at 292)
+        chain = _loop_chain(fragment, owner, loop)
+        alike = {tk.loop for _, tk in keeping if tk.loop != loop and chain and _loop_chain(fragment, owner, tk.loop) == chain}
+        turns += [(ek, tk) for ek, tk in keeping if tk.loop in alike and getattr(ek, "tests", None)]
         names = {n for lt in getattr(fragment, "loop_targets", None) or [] if _bare(lt.owner) == _bare(owner)
                  and lt.line <= loop and line <= (lt.last or lt.line) for n in lt.targets or []}
         values = {e: str(v) for e, v in got.items() if e in names and str(v).strip() != key}
@@ -20695,9 +20745,9 @@ class Rerun:
         left: list = []
         overs: list = []
         read = False
+        # P113b: each call into the mover, with the exits shown to keep every turn of the row's from it
+        kept_by: dict[int, list] = {}
         for ek, tk in turns:
-            if tk.loop != loop:
-                continue
             under = ek.tests[-1]
             try:
                 truth = E.truth(ast.parse(E.strip_annotation(under.test), mode="eval").body, {}, env)
@@ -20706,6 +20756,11 @@ class Rerun:
             if isinstance(truth, bool):
                 read = True
                 (on if truth != bool(under.orelse) else off).append(_exit_under(ek))
+                if truth != bool(under.orelse):
+                    for call in set(_kept_lines(tk)) & set(calls):
+                        kept_by.setdefault(call, []).append(_exit_under(ek))
+                continue
+            if tk.loop != loop:
                 continue
             # the test reads what the values do not settle: a container, filled by the map's puts
             for g in getattr(fragment, "guard_froms", None) or []:
@@ -20718,8 +20773,9 @@ class Rerun:
                         if not site.rpartition(":")[2].isdigit():
                             continue
                         put = int(site.rpartition(":")[2])
-                        before = sorted({b for t in (getattr(g, "at_prints", None) or {}).get(site, []) if t.turn
-                                         for b in t.before or []})
+                        tps = [t for t in (getattr(g, "at_prints", None) or {}).get(site, []) if t.turn]
+                        before = sorted({b for t in tps for b in t.before or []})
+                        leads = sorted({b for t in tps for b in getattr(t, "leads", None) or []})
                         read = True
                         if not before:
                             left.append(T.Said("kept-where-put-unprinted", {"exit": _exit_under(ek), "put": put,
@@ -20733,15 +20789,23 @@ class Rerun:
                         fixed = {e: v for e, v in values.items()
                                  if e != hole and re.search(rf"\b{re.escape(e)}\b", under.test)}
                         others = sorted(set(before) | (set(tk.prints or []) - key_prints))
-                        overs.append(self._turn_lines(fn, owner, others, rows, hole, values[hole], fixed,
-                                                      set(names) | {hole}, (start, end), files))
+                        closing = (sorted(set(before) - set(leads)), leads, put, up.before) if leads else None
+                        over = self._turn_lines(fn, owner, others, rows, hole, values[hole], fixed,
+                                                set(names) | {hole}, (start, end), files, closing=closing)
+                        overs.append(over)
+                        if (getattr(over, "facts", None) or {}).get("kept"):
+                            for call in set(_kept_lines(tk)) & set(calls):
+                                kept_by.setdefault(call, []).append(_exit_under(ek))
         if not read:
             return None
         shown = [f"{e}={v}" for e, v in values.items() if not columns.get(e)]
+        every = (T.Said("kept-in-every-turn", {"move": up.before, "by": [
+            T.Said("call-kept-by", {"call": call, "exits": kept_by[call]}) for call in sorted(set(calls))]})
+            if calls and all(kept_by.get(call) for call in calls) else "")
         return T.Said("kept-by-the-move-s-values", {
             "line": line, "at": stamp, "values": shown or [T.Said("move-values-not-said")],
             "off": T.Said("move-exits-off", {"exits": off}) if off else "",
-            "on": T.Said("move-exits-on", {"exits": on}) if on else "", "left": left, "over": overs})
+            "on": T.Said("move-exits-on", {"exits": on}) if on else "", "left": left, "over": overs, "every": every})
 
     def _left_on_values(self, q: Blocked) -> bool:
         """P50: every pass's exit read off the test of the ``if`` holding it on the values the pass printed before it

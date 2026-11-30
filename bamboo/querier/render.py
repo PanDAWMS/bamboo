@@ -550,7 +550,16 @@ TEMPLATES: dict[str, str] = {
                                              "({prints:join=, }); why its passes kept the row is those exits' tests, which "
                                              "no line with the key says (P100){move}"),
     "kept-by-the-move-s-values": ("; the last line naming the key at the move, {line} at {at}, prints the turn's "
-                                  "{values:join=, }{off}{on}{left:join=} (P113){over:join=}"),
+                                  "{values:join=, }{off}{on}{left:join=} (P113){over:join=}{every}"),
+    "every-turn-led": ("; every turn there printed {leads:join=/}, which leads to {put} (the map's at_prints), but the "
+                       "{k} whose {start} is at {under:join=, }: {n_led} line(s) of {leads:join=/} to {n} of {start} "
+                       "(P113b)"),
+    "kept-in-every-turn": ("; so every turn of the row's before {move} left before its call(s) into the mover: "
+                           "{by:join=; } (P113b)"),
+    "call-kept-by": "{call} by {exits:join= / }",
+    "caller-kept-the-row-in-every-turn": ("{caller} took the row in no turn from {start} to {end}: no line of it names "
+                                          "the key there, and its exits kept every turn of the row's from its calls "
+                                          "into the mover{move}"),
     "move-values-not-said": "values (from columns, not said)",
     "move-exits-off": "; on them {exits:join= / } keep(s) no turn of the row's",
     "move-exits-on": "; on them {exits:join= / } keep(s) every turn of the row's",
@@ -1335,7 +1344,7 @@ TEMPLATES: dict[str, str] = {
                      "{hole}, a value of {columns:join=/}, and {values}) (P14): {prints:join=; }{over}"),
     # P107: the turn's prints over the whole stay, line by line, where a keeping way prints no key (P106's kept)
     "turn-lines-over-the-stay": ("; over the stay ({start} .. {end}), by its lines on every machine, not by pass (P107): "
-                                 "{prints:join=; }{after:join=}"),
+                                 "{prints:join=; }{after:join=}{kept}"),
     "turn-lines-seen": "{line} in {n} line(s) from {first} to {last} ({ranges:join=, })",
     "turn-lines-after": "; after the last {line} ({last}): {other} in {n} line(s) from {first} ({ranges:join=, })",
     "turn-lines-asked": ("; over the stay ({start} .. {end}) its lines are asked of the logs by the turn's value ({n} "
