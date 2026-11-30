@@ -1951,6 +1951,21 @@ NJ-defined-stuck 19 -> 18 (its Watcher.log; the P174 (c) note line counts one cu
 by the history), HT-scouting-late 42 -> 38; no END or STOP line moves.  NJ-defined-stuck's Watcher.log ask at the
 stay's start and killJob's two come from other readings and stay.  Asks 159 -> 140 with the harness's round rr20
 (8 of the 11 asks of the five cases it answers).  END 45, STOP 24.
+*Changed (Q1, 2026-11-30, the 12 STOPs with every hand stage ok, delegated design):* P1 read each arm by its line's
+first junction branch (`AT.arms`).  A line the map gives several branches was read as its first:
+getTasksToExecCommand_JEDI's 4442 has one per command's 'doing' value (aborting, finishing, paused, toincexec,
+toreassign, toretry), and P1 read 'aborting'.  In MT-aborting-late's stay that is the held value, which the change-only
+recorder (4508, under `actualNewStatus != taskStatus`) does not record, so P1 failed there, though every other value
+the line writes is recorded.  Now P1 reads each branch of the line (`AT.arms(every=True)`, `recorders(arms=)`): one
+writing the held literal moves nothing and is left out, its line said as moving no row (P170's wording); every other
+must be recorded.  Other readers keep a line's first branch.
+Measured: qq1 (tree-QX101Q1 = the map's x101 + this) against qx101 (x101 + 3ea19c8), 69 runs:
+MT-aborting-late STOP -> END -- getTasksToExecCommand_JEDI's branch closed by P1 and P166, 4442's other branches
+recorded at 4508.  END 46 -> 47, STOP 23 -> 22; no END becomes a STOP.  13 runs more move lines only: P1 said
+beside a mover that ran (getTasksToExecCommand_JEDI, TaskCommando.runImpl), 'no run found' -> 'moved no row'
+(NT-running-late's getTasksToExecCommand_JEDI, its not-ruled-out movers 9 -> 8), 'did not run' -> 'moved no row'
+(MT-paused-stuck's doBasicPostProcess, whose 77 has a branch writing the held value).  NR-T userName's two are
+P160 (r)'s.
 *Changed (P160, 2026-11-29, the investigator's u40 Q10, NR-T userName 2, delegated design):* P58 said where a value's
 ways end -- the rows of a read site (getTaskParamsWithID_JEDI@1410, JEDI_TaskParams: the task's params) -- and read
 no further, while the hand asks whether the params' userName was the submitter's (insertTaskParamsPanda's mark

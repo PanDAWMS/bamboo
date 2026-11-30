@@ -4062,7 +4062,7 @@ def _joined_calls(calls: list[str]) -> str:
 
 
 def recorders(subject: str, owner: str, line: int, taken: bool = False, held: str | None = None,
-              moved: bool = False) -> list[Recorder]:
+              moved: bool = False, arms: list | None = None) -> list[Recorder]:
     """The calls that record the history row of *owner*'s arm at *line* after it, in its pass (:class:`Recorder`).
     A history pair is reachable, not taken (``HistoryPair``): a call made on some ways only pairs too.  With *taken*,
     only the pairs the map reads as taken on every way from the arm -- or on every way where the arm's own statement
@@ -4078,13 +4078,14 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
     ``taken_if_changed``, ``taken_tests``): a call made only where the arm's statement changed the value is read so
     too, its tests kept with the others.  P170 (*moved*: the question is whether the row moved, not whether the arm
     ran): such a call records an arm writing a value known at run time (``runtime(...)``, ``passthrough(...)``) as
-    well -- a write of the held value moves nothing, and a write of another changes the value, which it records."""
+    well -- a write of the held value moves nothing, and a write of another changes the value, which it records.
+    *arms* (Q1): the arms read, one branch each, in place of the line's first branch."""
     found: dict[tuple, list[int]] = {}
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
     changed: dict[tuple, list[str]] = {}
     by: dict[tuple, list[str]] = {}
-    for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]):
+    for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]) if arms is None else arms:
         # every write of the arm changes the value: a literal other than the one held
         moves = (held is not None and a.outcome is not None and not a.outcome.startswith(SV.RUN_TIME)
                  and a.outcome not in ("NO_TRANSITION", "None") and a.outcome.strip("'\"") != held)
@@ -4129,6 +4130,13 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
                      tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]),
                      tuple(by.get((caller, call, methods), ())))
             for (caller, call, methods), points in found.items()]
+
+
+def _writes_literal(outcome: str | None, held: str) -> bool:
+    """Q1: whether a branch's *outcome* is the literal *held* -- a write of the value the row holds, which moves
+    nothing (as :func:`recorders` reads ``moves``)."""
+    return (outcome is not None and not outcome.startswith(SV.RUN_TIME) and outcome not in ("NO_TRANSITION", "None")
+            and outcome.strip("'\"") == held)
 
 
 def _records_the_arm(p: Any, moves: bool, taken: bool) -> tuple[bool, bool, bool] | None:
@@ -22692,11 +22700,26 @@ class Rerun:
         if hist is None or hist.subject != q.subject or not lines:
             return None
         # a call recording only a change records an arm writing a literal other than the stay's value too; P170: one
-        # writing a value known at run time too, the question being whether the row moved
-        found = {line: recorders(q.subject, owner, line, taken=True, held=q.observed, moved=True) for line in lines}
-        if not all(found.values()):
+        # writing a value known at run time too, the question being whether the row moved.  Q1: every branch the map
+        # gives the line (4442's, one per command's 'doing' value) -- one writing the held literal moves nothing, and
+        # may run unrecorded: it is left out, its line read as moving no row; every other must be recorded
+        found: dict[int, list[Recorder]] = {}
+        same: list[int] = []
+        for line in lines:
+            got: list[Recorder] = []
+            for a in AT.arms(mapdump.fragment(), q.subject, [_ArmAt(owner, (line,))], every=True):
+                if _writes_literal(a.outcome, q.observed):
+                    same += [line] if line not in same else []
+                    continue
+                recs = recorders(q.subject, owner, line, taken=True, held=q.observed, moved=True, arms=[a])
+                if not recs:
+                    return None
+                got += [r for r in recs if r not in got]
+                if not recorders(q.subject, owner, line, taken=True, held=q.observed, arms=[a]):
+                    same += [line] if line not in same else []
+            found[line] = got
+        if not any(found.values()):
             return None
-        same = [line for line in lines if not recorders(q.subject, owner, line, taken=True, held=q.observed)]
         log = (self.data.get("statuslog") or {}) if isinstance(getattr(self, "data", None), dict) else {}
         since, moved = q.since, q.moved
         if (kept := log.get("retained_from")) and W.when(str(kept)[:19]) > since:

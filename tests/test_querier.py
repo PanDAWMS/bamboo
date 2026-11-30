@@ -27784,7 +27784,7 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
         pair = lambda call, row="same", **kw: N(order="after", writes=["p/b.py::record:980"], caller="p/tsm.py::M.kick",
                                                 call=call, point=1982, row=row, **kw)
         outcome = ["exhausted"]
-        RR.AT.arms = lambda fragment, subject, at: [N(outcome=outcome[0], placed=[
+        RR.AT.arms = lambda fragment, subject, at, **kw: [N(outcome=outcome[0], placed=[
             pair(1989, taken=True, writes_taken=True), pair(1990, taken=True, writes_taken=False), pair(1991),
             pair(1992, taken=False, taken_if_landed=True, writes_taken=True, writes_given=["b.py:723 cfg is True"]),
             pair(1993, taken=False, taken_if_landed=True, writes_taken=False),
@@ -27814,7 +27814,9 @@ def test_p1_an_arm_whose_every_pass_records_a_history_row_did_not_write_in_a_sta
                                    ("b.py:723 cfg is True",))],
                 1984: [RR.Recorder("p/tsm.py::M.kickExhaustedTasks_JEDI", 1989, (("p/b.py::record", (980,)),), (), False,
                                    (), ("tcm.py:1569 statusUpdated is True",))]}
-        RR.recorders = lambda subject, owner, line, taken=False, held=None, moved=False: (
+        # Q1: P1 reads each branch of the line; kickExhaustedTasks' arm writes another value than the held one
+        outcome[0] = "'running'"
+        RR.recorders = lambda subject, owner, line, taken=False, held=None, moved=False, arms=None: (
             recs.get(line, []) if taken and held == "exhausted" else [])
         r = RR.Rerun.__new__(RR.Rerun)
         edge = [{"time": "2026-11-13 23:14:21.652010", "status": "exhausted"}, {"time": "2026-11-14 10:18:13.418200", "status": "running"}]
@@ -30456,7 +30458,8 @@ def test_p170_a_run_time_arm_s_if_changed_recorder_holds_p1_as_no_move(tmp_path)
 
         outcomes = {1236: "passthrough(JobSpec.jobStatus)", 1240: "'closed'"}
         RR.mapdump.fragment = lambda: N()
-        RR.AT.arms = lambda frag, subject, ats: [N(line=ats[0].lines[0], outcome=outcomes[ats[0].lines[0]], placed=[pair()])]
+        RR.AT.arms = lambda frag, subject, ats, **kw: [N(line=ats[0].lines[0], outcome=outcomes[ats[0].lines[0]],
+                                                         placed=[pair()])]
         got = {"before": len(RR.recorders("JobSpec.jobStatus", "p/j.py::updateUnmergedJobs", 1236, taken=True, held="assigned")),
                "moved": len(RR.recorders("JobSpec.jobStatus", "p/j.py::updateUnmergedJobs", 1236, taken=True, held="assigned",
                                          moved=True)),
@@ -30515,7 +30518,7 @@ def test_p162_a_kept_arm_is_recorded_by_the_writes_persisting_its_object(tmp_pat
                 "plugin": N(open="", owner="p/p.py::run", via=["p/p.py:131"], persisted=[], sorts=[])}
         state = {"unread": RR.KEY_KEPT, "hops": list(hops.values()), "placed": []}
         RR.mapdump.fragment = lambda: N()
-        RR.AT.arms = lambda frag, subject, ats: [N(line=557, outcome="'failed'", placed=state["placed"])]
+        RR.AT.arms = lambda frag, subject, ats, **kw: [N(line=557, outcome="'failed'", placed=state["placed"])]
         RR.key_froms = lambda: [N(owner="p/p.py::P.setup_source", statement=505, unread=state["unread"], term="",
                                   writes={"JobSpec.jobStatus": [505, 557]}, kept_hops=state["hops"])]
         def read():
@@ -33090,3 +33093,51 @@ def test_p149_b_a_lead_print_s_words_are_said(tmp_path):
                                   "throttled, share above target'), which leads to it, and the test reads it on: no place "
                                   "of another value (5) runs between them (the map's at_prints, leads)"], got
     assert got["long"] == "x" * 300 + " ...", got
+
+
+def test_q1_a_p1_reads_every_branch_the_map_gives_a_line(tmp_path):
+    """Q1 (the 12 STOPs with every hand stage ok; MT-aborting-late's getTasksToExecCommand_JEDI): the map gives 4442 a
+    branch per command's 'doing' value; P1 read the line's first ('aborting', the held value), which a change-only
+    recorder does not record, and failed.  Now each branch is read: one writing the held literal moves nothing and is
+    left out, its line said as moving no row; every other must be recorded -- one that is not fails P1, as before.
+    AT.arms keeps a line's first branch unless *every* is asked."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        def pair():
+            return N(order=RR.HISTORY_AFTER, writes=["p/t.py::T.record_task_status_change:9"], taken=False,
+                     taken_if_landed=False, taken_if_changed=True, writes_taken=True, writes_taken_if_changed=False,
+                     row=RR.HISTORY_ROW_SAME, caller="p/t.py::T.getTasksToExecCommand_JEDI", call=4508, point=4442,
+                     writes_given=[], taken_tests=["4507 actualNewStatus != taskStatus is True"],
+                     writes_if_changed=[])
+
+        def frag(*outcomes, bare=()):
+            return N(junctions=[N(subject="JediTaskSpec.status", owner="p/t.py::T.getTasksToExecCommand_JEDI",
+                                  branches=[N(line=4442, outcome=o, history=[] if o in bare else [pair()],
+                                              history_hole=None) for o in outcomes])])
+
+        r = object.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [
+            {"status": "aborting", "time": "2026-10-31 17:36:49", "time_extended": "2026-10-31 17:36:49.261589"},
+            {"status": "toabort", "time": "2026-10-31 21:53:57", "time_extended": "2026-10-31 21:53:57.465311"}]}}
+        q = N(subject="JediTaskSpec.status", observed="aborting", since=RR.W.when("2026-10-31 17:36:49.261589"),
+              moved=RR.W.when("2026-10-31 21:53:57.465311"))
+        owner, at = "p/t.py::getTasksToExecCommand_JEDI", [RR._ArmAt("p/t.py::getTasksToExecCommand_JEDI", (4442,))]
+        got = {}
+        for name, f in {"every": frag("aborting", "finishing", "toretry"),
+                        "one not recorded": frag("aborting", "finishing", "toretry", bare=("toretry",)),
+                        "held alone": frag("aborting")}.items():
+            RR.mapdump.fragment = lambda f=f: f
+            said = r._history_shows_no_write(q, owner, [4442])
+            got[name] = None if said is None else [said.kind, said.facts["same"], RR._ruled_out_said(said)]
+        RR.mapdump.fragment = lambda: frag("aborting", "finishing")
+        got["first"] = [a.outcome for a in RR.AT.arms(RR.mapdump.fragment(), "JediTaskSpec.status", at)]
+        got["each"] = [a.outcome for a in RR.AT.arms(RR.mapdump.fragment(), "JediTaskSpec.status", at, every=True)]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out)
+    assert got["every"] == ["history-shows-no-move", [4442], "moved no row"], got
+    assert got["one not recorded"] is None and got["held alone"] is None, got
+    assert got["first"] == ["aborting"] and got["each"] == ["aborting", "finishing"], got

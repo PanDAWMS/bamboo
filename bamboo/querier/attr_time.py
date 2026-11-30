@@ -56,31 +56,35 @@ class Arm:
     branch: object = field(default=None, compare=False)
 
 
-def arms(fragment, subject: str, readings: list, born: Callable[[str, object], bool] | None = None) -> list[Arm]:
+def arms(fragment, subject: str, readings: list, born: Callable[[str, object], bool] | None = None,
+         every: bool = False) -> list[Arm]:
     """Each line of *readings* (H1's writers of *subject*) with the junction branch the map has for it.  A reading's
     owner is ``file::function``, a junction's ``file::Class.function``: they are matched by the file, the function's
-    name and the line.  *born* says whether a junction's branch (its owner, the branch) makes the row."""
-    branches: dict[tuple[str, str, int], tuple[str, Any]] = {}
+    name and the line.  *born* says whether a junction's branch (its owner, the branch) makes the row.  A line the map
+    gives several branches (getTasksToExecCommand_JEDI's 4442, one per command's 'doing' value) is its first; with
+    *every*, an arm per branch (Q1: P1 reads each)."""
+    branches: dict[tuple[str, str, int], list[tuple[str, Any]]] = {}
     for j in (fragment.junctions if fragment else []):
         if j.subject != subject:
             continue
         file, _, qual = j.owner.partition("::")
         for b in j.branches:
-            branches.setdefault((file, qual.rpartition(".")[2], b.line), (j.owner, b))
+            branches.setdefault((file, qual.rpartition(".")[2], b.line), []).append((j.owner, b))
     out = []
     for r in readings:
         file, _, func = r.owner.partition("::")
         for line in r.lines:
-            owner, b = branches.get((file, func.rpartition(".")[2], line), (None, None))
-            if b is None:
+            found = branches.get((file, func.rpartition(".")[2], line))
+            if not found:
                 out.append(Arm(r.owner, line, None, (), "the map has no branch of it"))
                 continue
-            pairs = b.history or []
-            placed = tuple(p for p in pairs if p.row in ON_THE_ROW)
-            why = "" if placed else _unplaced(pairs, b.history_hole)
-            out.append(Arm(r.owner, line, b.outcome, placed, why, bool(born and born(cast(str, owner), b)),
-                           tuple(getattr(b, "after_prints", None) or ()), getattr(b, "amount", None),
-                           getattr(b, "taken_back", None), b))
+            for owner, b in found if every else found[:1]:
+                pairs = b.history or []
+                placed = tuple(p for p in pairs if p.row in ON_THE_ROW)
+                why = "" if placed else _unplaced(pairs, b.history_hole)
+                out.append(Arm(r.owner, line, b.outcome, placed, why, bool(born and born(cast(str, owner), b)),
+                               tuple(getattr(b, "after_prints", None) or ()), getattr(b, "amount", None),
+                               getattr(b, "taken_back", None), b))
     return out
 
 
