@@ -18403,16 +18403,42 @@ class Rerun:
         # selection of main
         stopped = {"caller": func, "n": len(heads), "first": heads[0].stamp[:19], "last": heads[-1].stamp[:19]}
         sts = [s for s in q.statements if _bare(s.owner) == _bare(c.owner) and s.result == RESULT_AGGREGATE]
+        until = (T.Said("combination-until-the-last", {"last": heads[-1].stamp[:19]}) if up.before is not None
+                 else T.Said("combination-to-the-window-end", {"end": end}))
         if len(sts) != 1:
-            self.say(f"{where}: {len(sts)} selection(s) of aggregate rows by {func}: when it began to return the row is not read (P9)")
-            return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-no-one-selection", {
-                "n": len(sts), "caller": func})})
+            # P182 (MJ-starting-late 1.3, the investigator's walk-w42 3): no one selection to anchor the first turn
+            # by; every cycle of the caller in the window turning on the row's combination anchors it instead
+            no_one = T.Said("combination-no-one-selection", {"n": len(sts), "caller": func})
+            cycles = self._cycles_turned(up, statements, before_loop, heads, where, func)
+            if cycles is None:
+                self.say(f"{where}: {len(sts)} selection(s) of aggregate rows by {func}: when it began to return the row is not read (P9)")
+                return T.Said("combination-turns-unanchored", {**stopped, "why": no_one})
+            self.say(T.text(cycles))
+            if cycles.kind != "combination-every-cycle-turned":
+                return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-cycles-not-each", {
+                    "none": no_one})})
+            if (stop := self._turns_left_each(turns, heads, up, stopped)) is not None:
+                return stop
+            self.end(T.Said("combination-turns-each-cycle-turned", {
+                "turns": said, "calls": sorted(set(calls)), "until": until, "cycles": cycles}))
+            return True
         turn = self._turn(sts[0], q)[0]
         if turn is None or longest is None or not turn <= times[0] <= turn + longest[0] + CLOCKS_APART:
             self.say(f"{where}: the first turn on the row's combination at {heads[0].stamp[:19]} is not read to follow "
                      f"the selection at {sts[0].line} beginning to return the row ({turn or 'not read'}) (P9)")
             return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-first-turn-unfollowed", {
                 "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}" if turn else "not read"})})
+        if (stop := self._turns_left_each(turns, heads, up, stopped)) is not None:
+            return stop
+        self.end(T.Said("combination-turns-each-left-before-the-call", {
+            "turns": said, "calls": sorted(set(calls)), "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
+            "first": heads[0].stamp[:19], "after": _minutes(times[0] - turn), "until": until}))
+        return True
+
+    @staticmethod
+    def _turns_left_each(turns: list, heads: list, up: Callers, stopped: dict) -> T.Said | None:
+        """P9's rest: every turn's way out read, and the last alone (late) or none (stuck) went on to the call; else
+        what is not, the branch stopping on it."""
         went_on = [h for h, _, _, _, went in turns if went]
         if any(not read for _, _, read, _, _ in turns):
             return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said("combination-turns-unread")})
@@ -18420,12 +18446,61 @@ class Rerun:
             return T.Said("combination-turns-unanchored", {**stopped, "why": T.Said(
                 "combination-turns-went-on-else" if up.before is not None else "combination-turns-went-on-stuck",
                 {"went": [h.stamp[:19] for h in went_on] or ["none"]})})
-        self.end(T.Said("combination-turns-each-left-before-the-call", {
-            "turns": said, "calls": sorted(set(calls)), "line": sts[0].line, "turn": f"{turn:%Y-%m-%d %H:%M:%S}",
-            "first": heads[0].stamp[:19], "after": _minutes(times[0] - turn),
-            "until": T.Said("combination-until-the-last", {"last": heads[-1].stamp[:19]}) if up.before is not None
-            else T.Said("combination-to-the-window-end", {"end": end})}))
-        return True
+        return None
+
+    def _cycles_turned(self, up: Callers, statements: dict, before_loop: list[int], heads: list, where: str,
+                       func: str) -> T.Said | None:
+        """P182 (MJ-starting-late 1.3, the investigator's walk-w42 3): whether every cycle of the caller in the window
+        turned on the row's combination (*heads*, the turns read), where no one selection of aggregate rows says when
+        it began to return the row.  A cycle's mark is the print nearest before the loop on every way from the entry to
+        a turn (*before_loop*, the map's ``ExitKeep.before``) that no test of the map's is over (``tests``): every run
+        reaching the loop's section prints it, whether its selection returned rows or not -- copyArchive main's 1015
+        'timeout value : ...' (pin d), before the try holding the rebrokerage's selection and the loop under
+        ``resList != []``.  Its lines are asked over the window (*up*'s) on every machine; each must be followed on its
+        machine, before its next, by a turn on the row's combination.  Said: every cycle turned, from the first after
+        the window's start; or the cycles that printed no turn (the row not in their selection, or the cycle ended
+        before the loop: not told apart); or no line of the mark in the window.  An ask no record answers stops with
+        the asks.  None where no print is such a mark or it begins with no literal text to ask by."""
+        mark = next((x for x in reversed(before_loop) if x in statements
+                     and not getattr(statements[x], "tests", None)), None)
+        rows = list(getattr(statements.get(mark), "rows", None) or []) if mark is not None else []
+        text = _lead_text(rows[0]) if len(rows) == 1 else None
+        if mark is None or text is None or _lead_free(rows[0].capture or "") is None:
+            return None
+        names = self.logs.names(list(getattr(statements[mark], "log_files", None) or []))
+        if not names:
+            return None
+        start, end = up.window
+        got, missed = self._records_asked(names, W.Asking(up.window, None, T.Said("combination-cycles-asked", {
+            "where": where, "mark": mark}), strings=(text,)), text)
+        self._stop_unanswered(missed)
+        lo, hi = W.when(start), W.when(end)
+
+        def at(r: Any) -> tuple:
+            return W.when(r.stamp), r.offset
+
+        marks = sorted((r for r in got if lo <= W.when(r.stamp) <= hi
+                        and (_print_values(rows[0], r) or _print_values(rows[0], r, loose=True)) is not None), key=at)
+        base = {"caller": func, "mark": mark, "text": text.strip()}
+        if not marks:
+            return T.Said("combination-no-cycle-in-window", {**base, "start": start, "end": end})
+        by_machine: dict[str, list] = {}
+        for r in marks:
+            by_machine.setdefault(r.machine, []).append(r)
+        unturned = []
+        for machine, mine in by_machine.items():
+            turns = [at(h) for h in heads if h.machine == machine]
+            for i, r in enumerate(mine):
+                nxt = at(mine[i + 1]) if i + 1 < len(mine) else None
+                if not any(at(r) <= t and (nxt is None or t < nxt) for t in turns):
+                    unturned.append(r)
+        machines = sorted({r.machine.split(".")[0] for r in marks})
+        if unturned:
+            return T.Said("combination-cycles-unturned", {**base, "k": len(unturned), "n": len(marks),
+                                                          "at": [r.stamp[:19] for r in sorted(unturned, key=at)]})
+        return T.Said("combination-every-cycle-turned", {
+            **base, "n": len(marks), "machines": machines, "first": marks[0].stamp[:19], "last": marks[-1].stamp[:19],
+            "start": start, "after": _minutes(W.when(marks[0].stamp) - lo)})
 
     def _linked_caller_up(self, c: Caller, qual: str, value: str, machine: str, at: str) -> T.Said:
         """P74 (out/gm/qk-design.md, the section on P74, delegated design; the investigator's u15 MJ-assigned-late 1): after Q1

@@ -4815,6 +4815,19 @@ it stops on what of them is not read -- no one aggregate selection of the caller
 turns on pin d), the first turn not tied to that selection beginning to return the row, a turn's way out not read, or
 the turns going on to the call not the last alone (a stuck value: one going on at all) -- not on K55's "a pass of main
 on the row ... none found", which the same output's turns contradicted.
+*Changed (P182, 2026-11-30, MJ-starting-late 1.3, the investigator's walk-w42 3):* with no one aggregate selection
+of the caller in the map, when it began to return the row was not read, and the turns stopped there.  The caller's
+cycles anchor them instead (`Rerun._cycles_turned`): a cycle's mark is the print nearest before the loop on every way
+from the entry to a turn (the map's ExitKeep.before) that no test of the map's is over -- copyArchive main's 1015
+'timeout value : ...' on pin d, before the try holding the rebrokerage's selection and the loop under `resList != []`;
+every run reaching that section prints it, whatever its selection returned.  Its lines are asked over the window on
+every machine (an ask of its own: the turns' ask keeps its strings); each must be followed on its machine, before its
+next, by a turn on the row's combination.  Where every cycle did, the turns' END says so, with the first cycle's
+distance from the window's start; a cycle with no turn (the row not in its selection, or the cycle ended before the
+loop: not told apart -- the except's print is not asked) or no line of the mark stops, said.  A stuck stay reading the
+turns (P117) asks it too.  Measured (x104): p182b-mjsl (tree-QX104E = the map's x104 + 06f7a63 + this) against
+g5c-mjsl (06f7a63): MJ-starting-late's main branch stops on one ask of panda-copyArchive.log over the stay, every
+machine (round rr23, asked), in place of the no-one-selection stop.  No other case of x4m / g5m reaches that stop.
 
 *Changed (P117, 2026-11-25, the investigator's u29 walk B on NJ-defined-stuck 10, under P9):* a stuck stay never reached
 the reading above: killJob, which copyArchive main's 1172 hands rows to, had no pass on the row, S1 read 1172 as not

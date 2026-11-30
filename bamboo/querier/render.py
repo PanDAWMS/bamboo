@@ -1297,6 +1297,20 @@ TEMPLATES: dict[str, str] = {
                                                     "the selection at {line} returns the row from {turn}, and the first "
                                                     "turn on it came {after} after (P9)"),
     "combination-until-the-last": "until the one at {last}, which went on to it",
+    # P182: no one aggregate selection; the caller's cycles in the window, each begun by its mark, read instead
+    "combination-cycles-asked": "the lines of {where}'s cycle mark {mark} over the window, for its cycles (P182)",
+    "combination-every-cycle-turned": ("{caller}'s {n} cycle(s) in the window from {first} to {last} on "
+                                       "{machines:join=, }, each begun by {mark} '{text}' (on every way to a turn, under "
+                                       "no test), each turned on the row's combination before the next: every cycle "
+                                       "took the row, the first {after} after the window's start {start} (P182)"),
+    "combination-cycles-unturned": ("{k} of {caller}'s {n} cycle(s) begun by {mark} '{text}' in the window printed no "
+                                    "turn on the row's combination before the next ({at:join=, }): the row not in "
+                                    "their selection, or the cycle ended before the loop -- not told apart (P182)"),
+    "combination-no-cycle-in-window": ("no line of {caller}'s cycle mark {mark} '{text}' from {start} to {end}: no "
+                                       "cycle read (P182)"),
+    "combination-cycles-not-each": "{none}, and its cycles in the window do not each turn on it (said above)",
+    "combination-turns-each-cycle-turned": ("{turns}; each turn left before the call at {calls:join=, } {until}; "
+                                            "{cycles} (P9)"),
     # P89 (the investigator's u24 W20): turns read, the branch not ended by them
     "combination-turns-unanchored": ("{caller}'s {n} turn(s) on the row's combination from {first} to {last} are read "
                                      "(said above), and do not end the branch: {why} (P9)"),

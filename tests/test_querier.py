@@ -33755,3 +33755,76 @@ def test_g5b_a_caller_beyond_hop_1_goes_where_every_way_through_its_sites_betwee
     assert got["no way"] == ["update_job", "main"], got
     assert got["none between"] == ["update_job", "main"], got
     assert got["shared"] == ["main"], got
+
+
+def test_p182_with_no_one_aggregate_selection_every_cycle_of_the_caller_turning_on_the_row_anchors_its_turns(tmp_path):
+    """P182 (MJ-starting-late 1.3, the investigator's walk-w42 3): copyArchive main has no selection of aggregate rows
+    in the map, so when it began to return the row was not read, and P9's turns stopped.  A cycle's mark is the print
+    nearest before the loop on every way to a turn under no test (1015; not 1108, under ``resList != []``, nor 1009,
+    farther): asked over the window by its text, each of its lines must be followed on its machine, before the next, by
+    a turn on the row's combination.  Every cycle turned: said, with the first's distance from the window's start.  A
+    cycle with no turn: said with its time.  No line of the mark: said.  No such mark: None."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        T = RR.T
+        RR._lead_text = lambda row: row.text
+        RR._lead_free = lambda capture: capture or None
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith(row.text) else None
+
+        def st(line, text, tests=()):
+            return N(line=line, tests=list(tests), rows=[N(text=text, capture=text)], log_files=["copyArchive"])
+
+        statements = {1009: st(1009, "Rebrokerage start"), 1015: st(1015, "timeout value :"),
+                      1108: st(1108, "total combinations =", ["resList != []"])}
+
+        def rec(machine, stamp, offset, message):
+            return N(machine=machine, stamp=stamp, offset=offset, message=message, token="")
+
+        asked, records = [], []
+
+        def records_asked(names, asking, key):
+            asked.append(list(asking.strings))
+            return list(records), []
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.logs = N(names=lambda names: list(names))
+        r._records_asked = records_asked
+        r._stop_unanswered = lambda missed: None
+        up = N(window=("2026-10-29 08:28:00", "2026-10-29 13:15:37"))
+        heads = [rec("m1", "2026-10-29 08:53:59,100", 50, "rebro"), rec("m1", "2026-10-29 09:30:01,000", 90, "rebro"),
+                 rec("m2", "2026-10-29 10:05:00,000", 20, "rebro")]
+
+        def cycles(marks, before=(855, 1009, 1015, 1108)):
+            records[:] = [rec(m, s, o, "timeout value : 12h") for m, s, o in marks]
+            got = r._cycles_turned(up, statements, list(before), heads, "main's loop at 1109", "main")
+            return None if got is None else [got.kind, T.text(got)]
+
+        got = {"every": cycles([("m1", "2026-10-29 08:50:00,000", 10), ("m1", "2026-10-29 09:25:00,000", 60),
+                                ("m2", "2026-10-29 10:00:00,000", 5)])}
+        got["asked"] = asked[-1]
+        got["one without"] = cycles([("m1", "2026-10-29 08:50:00,000", 10), ("m1", "2026-10-29 09:00:00,000", 55),
+                                     ("m1", "2026-10-29 09:25:00,000", 60)])
+        got["none in the window"] = cycles([("m1", "2026-10-29 07:00:00,000", 1)])
+        got["no mark"] = cycles([("m1", "2026-10-29 08:50:00,000", 10)], before=(1108,))
+        got["end"] = T.text(T.Said("combination-turns-each-cycle-turned", {
+            "turns": "TURNS", "calls": [1197], "until": T.Said("combination-until-the-last", {"last": "L"}),
+            "cycles": "CYCLES"}))
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["every"] == ["combination-every-cycle-turned",
+                            "main's 3 cycle(s) in the window from 2026-10-29 08:50:00 to 2026-10-29 10:00:00 on m1, m2, "
+                            "each begun by 1015 'timeout value :' (on every way to a turn, under no test), each turned "
+                            "on the row's combination before the next: every cycle took the row, the first 22 min after "
+                            "the window's start 2026-10-29 08:28:00 (P182)"], got
+    assert got["asked"] == ["timeout value :"], got
+    assert got["one without"] == ["combination-cycles-unturned",
+                                  "1 of main's 3 cycle(s) begun by 1015 'timeout value :' in the window printed no turn "
+                                  "on the row's combination before the next (2026-10-29 09:00:00): the row not in their "
+                                  "selection, or the cycle ended before the loop -- not told apart (P182)"], got
+    assert got["none in the window"][0] == "combination-no-cycle-in-window", got
+    assert got["no mark"] is None, got
+    assert got["end"] == ("TURNS; each turn left before the call at 1197 until the one at L, which went on to it; "
+                          "CYCLES (P9)"), got
