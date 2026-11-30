@@ -2077,6 +2077,28 @@ Measured: qp101-ntu1 / -ntu2 (tree-QX101P2 = the map's x101 + this) against qx10
 whose output holds a P160 line (both NR-T userName): asks 2 -> 4 each (3913 "inserted new jediTaskID=<key>" in
 panda-DBProxy.log and panda-JediDBProxy.log, every machine, the window as before, role open); the copy's line said;
 the other writers 4 -> 3 + 3 (getTasksToRefine_JEDI, the copier, no longer among them); no END or STOP line moves.
+*Changed (P159 (c) with RKU, 2026-11-30, the investigator's u44 Q4, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
+design):* P159 (c) asked a span by the caller's mark holes tied to the selection's keys, every hole held to the
+row's value: "( id=7 ) label=... resource_type=MCORE".  The records show the global-share arm ran, where 264's queue
+hole prints the share's name with '_' and its id hole the share's id: the asked text matched no line.  The map's RKU
+(u44 ask 3) gives each hole's uses -- the read site and the name the value is held by there -- and a transformed
+hole's transformed_from / through; the read site's added_under keys entry gives the arm the term is added under.
+Now a hole restricts the row only where its term's arm holds on the run's printed values (:class:`Kind`): its
+uses' held names bound to the printed values (read back into values: "None" is None; a held split by line,
+"name@600", is not bound), the map's evaluator reading the tests.  Names no hole holds (target_tasks,
+work_queue.is_global_share) are read both ways; an assignment of them that makes every term's arm false (target_tasks:
+the call names its rows, P159's naming calls) is left out.  A line counts where under some kept assignment every
+restricting hole printed the row's value (through its transform): cloud=None restricts nothing.  The span is asked
+by one text per kept assignment: consecutive holes whose arms hold without the line's values, one naming an atom the
+assignments set both ways preferred ("queue=MC_Derivations ( id=", "( id=7 ) label="); where only holes turning on
+their own values are left, their candidates (the row's value, and the tests' constants on which the arm is false),
+at most 16.  A first cut took each hole's arm as an alternative path and asked "vo=atlas cloud="; another read the
+mover's own runs too (for P159 (d)), which asked getTasksToBeProcessed_JEDI's loose "vo=atlas queue=": both left.
+P159 (d) (NT-scouted-late 3) is not reached here: its stay (64 s) is no span this reading takes.
+Measured: qd3-mrs (pin d) / qd3-nrs (tree-QX101D3 = the map's x101 + this) against qx101d / qx101q (x101 +
+3ea19c8), the only cases whose output holds a P159 (c) line: no out.txt line moves; their span asks keep their logs
+and windows, the strings "( id=7 ) label=... resource_type=MCORE" becoming "( id=7 ) label=" and
+"queue=MC_Derivations ( id=" (1 ask in MT-ready-stuck, 2 in NT-ready-stuck).  What the lines show waits for a round.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

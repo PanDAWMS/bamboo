@@ -4596,6 +4596,215 @@ def selection_keys(owner: str, cls: str) -> set[str]:
     return out
 
 
+@dataclass(frozen=True)
+class Tie:
+    """P159 (c)+(d): a run hole's tie to a column its mover's selection keys on -- *tests*, the arm the selection adds
+    the term under (each must hold; none: every build), *held* the name the value has there (its use's
+    ``KeyUse.held``; "" for none or a transformed hole's), *through* the string methods the hole prints the value
+    through, and *value* the row's (the rows file's, as the hole prints it)."""
+    column: str
+    tests: tuple[str, ...] = ()
+    held: str = ""
+    through: str = ""
+    value: str = ""
+
+
+def _keys_tests(statement: str, column: str) -> list[tuple[str, ...]]:
+    """The arms a selection adds the term on *column* under: the read site named *statement* (``KeyUse.statement``),
+    its ``added_under`` entry of field ``keys`` for the column, each place's tests (an ``else`` place's test the map
+    writes negated already).  ``[()]`` (every build) where the site lists no entry for it, or no such site is found."""
+    for rs in getattr(mapdump.fragment(), "read_sites", None) or []:
+        if not str(rs.name).endswith(statement):
+            continue
+        for e in getattr(rs, "added_under", None) or []:
+            if getattr(e, "field", "") == "keys" and getattr(e, "term", "") == column:
+                arms = [tuple(str(getattr(x, "test", "")) for x in getattr(pl, "tests", None) or [])
+                        for pl in getattr(e, "places", None) or []]
+                return arms or [()]
+        return [()]
+    return [()]
+
+
+def hole_ties(k: Any, keyed: set[str]) -> list[Tie]:
+    """P159 (c)+(d) (the map's RKU, u44 ask 3): the columns of *keyed* a run's hole *k* is read to be, each with an arm
+    of its term and the name it is held by there (:class:`Tie`).  A column with a use of kind ``term``
+    (``RunKey.uses``) holds on the arms that use's read site adds the term under (:func:`_keys_tests`); a column with
+    none (a declaration's, a binding's, a dump without uses) on every build.  A hole made of another value by string
+    methods (``RunKey.transformed_from``) is read through them: JobGenerator.start's workqueue_name_nice, the queue's
+    name with '_' for ' ', JediTaskSpec.gshare where the queue is a global share."""
+    out: list[Tie] = []
+
+    def read(rk: Any, through: str) -> None:
+        uses = [u for u in getattr(rk, "uses", None) or [] if getattr(u, "kind", "") == "term"]
+        for c in getattr(rk, "columns", None) or []:
+            if c not in keyed:
+                continue
+            mine = [u for u in uses if getattr(u, "column", "") == c]
+            for u in mine:
+                # bound by held only where held names one binding (the map: "name@<line>" splits a name bound at
+                # several lines, and a test spelling the bare name may read another binding's value)
+                held = str(getattr(u, "held", "") or "")
+                for tests in _keys_tests(str(getattr(u, "statement", "")), c):
+                    out.append(Tie(c, tests, "" if through or "@" in held else held, through))
+            if not mine:
+                out.append(Tie(c, (), "", through))
+
+    read(k, "")
+    for tf in getattr(k, "transformed_from", None) or []:
+        if getattr(tf, "through", ""):
+            read(tf, str(tf.through))
+    return list(dict.fromkeys(out))
+
+
+def _through(through: str, value: str) -> str | None:
+    """The text a hole prints for a column's *value* through the string methods *through* (the map's
+    ``keycolumns.apply_through``); None where the map does not read the shape, or its tree has no such reader."""
+    from bamboo.codemap.panda import keycolumns as KC
+    apply = getattr(KC, "apply_through", None)
+    return apply(through, value) if apply is not None else None
+
+
+@dataclass
+class Kind:
+    """P159 (c)+(d): the runs of a mark that may take the row -- each hole restricts the row only where its tie's arm
+    holds on the run's printed values (a call printing vo=None adds no vo term: it can take a row of any vo), its
+    names bound by the ties' *held* names; names no hole holds (target_tasks, work_queue.is_global_share) are read
+    both ways, an assignment of them that alone makes every arm false (target_tasks: the call names its tasks, P159's
+    naming calls) left out."""
+    mark: str
+    ties: dict[int, list[Tie]]
+
+    def columns(self) -> list[str]:
+        return sorted({t.column for ts in self.ties.values() for t in ts})
+
+    def _parsed(self) -> dict[str, ast.AST]:
+        out: dict[str, ast.AST] = {}
+        for ts in self.ties.values():
+            for t in ts:
+                for test in t.tests:
+                    if test not in out:
+                        try:
+                            out[test] = ast.parse(E.strip_annotation(test), mode="eval").body
+                        except SyntaxError:
+                            out[test] = ast.Constant(value=None)
+        return out
+
+    def _env(self, values: dict[int, str] | None) -> Any:
+        env = E.Env()
+        for i, v in (values or {}).items():
+            for t in self.ties.get(i, []):
+                if t.held:
+                    env.put_printed(t.held, v, "P159")
+        return env
+
+    @staticmethod
+    def _arm(tie: Tie, tests: dict[str, ast.AST], fixed: dict[str, Any], env: Any) -> Any:
+        got = [E.truth(tests[x], fixed, env) for x in tie.tests]
+        if any(g is False for g in got):
+            return False
+        return True if all(g is True for g in got) else E.UNKNOWN
+
+    def _assignments(self, tests: dict[str, ast.AST]) -> list[dict[str, Any]]:
+        """The assignments of the tests' atoms no hole's value decides (every held name bound to the row's value, an
+        atom still unknown: target_tasks, work_queue.is_global_share), at most 4 atoms; one that alone makes every
+        arm false left out (target_tasks: the call names its rows)."""
+        env = E.Env()
+        for ts in self.ties.values():
+            for t in ts:
+                if t.held:
+                    env.put_printed(t.held, t.value, "P159")
+        unknown = sorted({ast.unparse(a) for node in tests.values() for a in E.atoms(node)
+                          if E.truth(a, {}, env) is E.UNKNOWN})[:4]
+        out: list[dict[str, Any]] = []
+        blank = E.Env()
+        for bits in itertools.product((True, False), repeat=len(unknown)):
+            fixed: dict[str, Any] = dict(zip(unknown, bits, strict=True))
+            armed = [t for ts in self.ties.values() for t in ts if t.tests]
+            if armed and all(self._arm(t, tests, fixed, blank) is False for t in armed):
+                continue
+            out.append(fixed)
+        return out or [{}]
+
+    def _shown(self, tie: Tie) -> str | None:
+        return _through(tie.through, tie.value) if tie.through else tie.value
+
+    def holds(self, values: list[str]) -> bool:
+        """Whether a line whose mark printed *values* may have taken the row: under some kept assignment, every hole
+        whose tie's arm holds printed the row's value (through its transform)."""
+        printed = {i: values[i] for i in self.ties if i < len(values)}
+        tests = self._parsed()
+        env = self._env(printed)
+        for fixed in self._assignments(tests):
+            ok = True
+            for i, ts in self.ties.items():
+                on = [t for t in ts if self._arm(t, tests, fixed, env) is True]
+                if on and (i not in printed or all(printed[i] != self._shown(t) for t in on)):
+                    ok = False
+                    break
+            if ok:
+                return True
+        return False
+
+    def strings(self, cap: int = 16) -> tuple[str, ...]:
+        """The texts to ask the runs by: per kept assignment, a run of consecutive holes whose ties' arms hold
+        without the line's values (preferring one holding a hole whose arm names an assigned name), filled with the
+        row's values; else holes whose arms turn on their own printed values, each tried with the row's value and
+        with the constants of its tests on which the arm is false (vo=None) -- at most *cap* texts."""
+        tests = self._parsed()
+        blank = E.Env()
+        out: list[str] = []
+        kept = self._assignments(tests)
+        # the atoms the kept assignments set both ways: an arm naming one tells the alternatives apart
+        apart = {a for a in (kept[0] if kept else {}) if len({f.get(a) for f in kept}) > 1}
+        for fixed in kept:
+            fixed_on: dict[int, str] = {}
+            flexible: dict[int, list[str]] = {}
+            named: set[int] = set()
+            for i, ts in self.ties.items():
+                for t in ts:
+                    arm = self._arm(t, tests, fixed, blank)
+                    shown = self._shown(t)
+                    if arm is True and shown is not None:
+                        fixed_on.setdefault(i, shown)
+                        if any(ast.unparse(a) in apart for x in t.tests for a in E.atoms(tests[x])):
+                            named.add(i)
+                    elif arm is E.UNKNOWN and t.held and shown is not None:
+                        cands = [shown]
+                        for x in t.tests:
+                            for c in (n.value for n in ast.walk(tests[x]) if isinstance(n, ast.Constant)):
+                                env = E.Env()
+                                env.put(t.held, c, "P159")
+                                if self._arm(t, tests, fixed, env) is False and str(c) not in cands:
+                                    cands.append(str(c))
+                        flexible.setdefault(i, cands)
+            texts: list[str] = []
+            if fixed_on:
+                runs = _consecutive(sorted(fixed_on))
+                best = max(runs, key=lambda r: (bool(named & set(r)), len(r)))
+                texts = [mark_text(self.mark, [(i, "", fixed_on[i]) for i in best])]
+            elif flexible:
+                runs = _consecutive(sorted(flexible))
+                for r in sorted(runs, key=lambda r: -len(r)):
+                    combos = list(itertools.islice(itertools.product(*(flexible[i] for i in r)), cap + 1))
+                    if len(combos) <= cap or len(r) == 1:
+                        texts = [mark_text(self.mark, list(zip(r, [""] * len(r), combo, strict=True)))
+                                 for combo in combos[:cap]]
+                        break
+            out += [x for x in texts if x and x not in out]
+        return tuple(out[:cap])
+
+
+def _consecutive(indexes: list[int]) -> list[list[int]]:
+    """*indexes* (sorted) cut into runs of consecutive ones."""
+    runs: list[list[int]] = []
+    for i in indexes:
+        if runs and runs[-1][-1] + 1 == i:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    return runs
+
+
 def mark_text(mark: str, held: list[tuple[int, str, str]]) -> str:
     """P159 (c): the text of a run *mark* (``pid={} vo={} ... resource_type={}``) over the longest run of consecutive
     holes *held* fills (``(index, column, value)``), each value in its hole, from the literal before the first to the
@@ -12572,10 +12781,10 @@ class Rerun:
         cls = str(getattr(q, "subject", "") or getattr(getattr(self, "args", None), "subject", "") or "").partition(".")[0]
         callers = self._keyed_callers(q.owner, cls) if gaps and cls else []
         said = []
-        for caller, found, run, held in callers:
-            text = mark_text(run.mark, held)
+        for caller, found, run, kind in callers:
+            texts = kind.strings()
             names = self.logs.names(self.files_of(caller, list(getattr(found, "log_files", None) or []), [run.line]))
-            if not text or not names:
+            if not texts or not names:
                 continue
             prints = [(st.line, rw) for st in getattr(found, "statements", None) or [] if run.line in (st.runs or [])
                       for rw in st.rows or []]
@@ -12583,7 +12792,7 @@ class Rerun:
             for lo_, hi_ in gaps:
                 span = (f"{lo_:%Y-%m-%d %H:%M:%S}", f"{hi_:%Y-%m-%d %H:%M:%S}")
                 asking = W.Asking(span, None, T.Said("caller-marks-in-span-asked", {
-                    "caller": caller.split("::")[-1], "line": run.line, "mover": callee}), strings=(text,))
+                    "caller": caller.split("::")[-1], "line": run.line, "mover": callee}), strings=texts)
                 got, missed = self._records_asked(names, asking, q.key)
                 if missed:
                     self._keep_unanswered(missed)
@@ -12591,8 +12800,7 @@ class Rerun:
                 # strictly inside the span: the span already stands CLOCKS_APART off each naming call, so a line at
                 # its edge is the naming call's own cycle (P159 counted the next naming call's start so)
                 mine = [r for r in got if lo_ <= W.when(r.stamp) <= hi_
-                        and (vs := mark_values(str(r.token), run.mark)) is not None
-                        and all(i < len(vs) and vs[i] == v for i, _, v in held)]
+                        and (vs := mark_values(str(r.token), run.mark)) is not None and kind.holds(vs)]
                 reached: Counter = Counter()
                 for r in mine:
                     line = next((ln for ln, rw in prints if _print_values(rw, r) is not None), None)
@@ -12605,18 +12813,19 @@ class Rerun:
                              if mine else T.Said("caller-runs-in-a-span-none", {"lo": span[0], "hi": span[1]}))
             if parts:
                 said.append(T.Said("caller-runs-in-spans", {
-                    "caller": caller.split("::")[-1], "line": run.line, "columns": sorted({c for _, c, _ in held}),
+                    "caller": caller.split("::")[-1], "line": run.line, "columns": kind.columns(),
                     "n": len(parts), "parts": parts}))
         if not said:
             return None
         return T.Said("calls-in-spans", {"mover": callee, "said": said})
 
-    def _keyed_callers(self, owner: str, cls: str) -> list[tuple[str, Any, Any, list[tuple[int, str, str]]]]:
+    def _keyed_callers(self, owner: str, cls: str) -> list[tuple[str, Any, Any, "Kind"]]:
         """P159 (c): the callers reaching *owner* within :attr:`CALLER_MARK_DEPTH` calls whose run marks hold holes the
         map ties to columns of *cls* that *owner*'s selections of its rows key on (:func:`selection_keys`), each with the row's
         value there as the rows file read it (:meth:`_rows_file_value`, a premise: the value held in the span):
-        ``[(caller, its prints, the run, [(hole index, column, value)])]``, a hole the row holds no value for left
-        out, a run with none such left out."""
+        ``[(caller, its prints, the run, its Kind)]``, a hole the row holds no value for left out, a run with none
+        such left out.  With the map's RKU, each hole's ties carry the arm their term is added under
+        (:func:`hole_ties`), read line by line (:class:`Kind`)."""
         keyed = selection_keys(owner, cls)
         record = MR.graph()
         if not keyed or record is None:
@@ -12628,13 +12837,14 @@ class Rerun:
             except (LookupError, ValueError, SyntaxError):
                 continue
             for run in getattr(found, "runs", None) or []:
-                held = []
+                ties: dict[int, list[Tie]] = {}
                 for i, k in enumerate(run.key or []):
-                    column = next((c for c in getattr(k, "columns", None) or [] if c in keyed), None)
-                    if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
-                        held.append((i, column, value))
-                if held:
-                    out.append((caller, found, run, held))
+                    for tie in hole_ties(k, keyed):
+                        value = self._rows_file_value(*tie.column.split(".", 1))
+                        if value is not None:
+                            ties.setdefault(i, []).append(replace(tie, value=str(value)))
+                if ties:
+                    out.append((caller, found, run, Kind(run.mark, ties)))
         return out
 
     def _cut_left_calls(self, q: Passes, runs: dict, start: str, end: str) -> T.Said | None:

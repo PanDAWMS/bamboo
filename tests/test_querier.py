@@ -21237,6 +21237,102 @@ def test_p159_c_a_span_with_no_naming_call_is_read_by_the_caller_s_marks(tmp_pat
     assert got["short"] is None and got["unanswered"] == [None, 1], got
 
 
+
+def test_p159_c_b_a_hole_restricts_only_where_its_term_s_arm_holds(tmp_path):
+    """P159 (c) with the map's RKU (u44 Q4, MT-ready-stuck 4 / NT-ready-stuck 7): a run's hole restricts the row only
+    where the arm its term is added under holds on the run's printed values (bound by the use's held name).  A name no
+    hole holds (target_tasks, wq.is_global_share) is read both ways, an assignment making every arm false alone left
+    out.  JobGenerator.start's queue hole is the row's gshare through its transform on the global-share arm, its id
+    hole the row's workQueue_ID on the other: the span is asked by one text per arm, and a line holding either arm's
+    values counts, another queue's not.  A hole whose arm turns on its own value (cloud under ``cloud not in [None,
+    'any']``) restricts nothing where it prints None; one with candidates only is asked by the row's value and the
+    constants on which its arm is false.  A versioned held (``name@600``) is not bound."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        OWN, CALLER, SITE = "p/t.py::M.getTasks", "p/g.py::G.start", "p/t.py::M._get@1872"
+        RR.MR.graph = lambda: object()
+        RR.MR.owners = lambda owner, record: {owner}
+        RR.MR.reaching = lambda o, depth: {CALLER}
+        RR.selection_keys = lambda owner, cls: {"T.vo", "T.gshare", "T.workQueue_ID", "T.prodSourceLabel",
+                                                "T.resource_type", "T.cloud"}
+        test = lambda kind, text: N(kind=kind, test=text)
+        entry = lambda column, *tests: N(field="keys", term=column, places=[N(tests=[test("if", "not target_tasks"),
+                                                                                      *tests])])
+        RR.mapdump.fragment = lambda *a, **k: N(read_sites=[N(name="m::" + SITE, added_under=[
+            entry("T.vo"), entry("T.gshare", test("if", "wq.is_global_share")),
+            entry("T.workQueue_ID", test("else", "not (wq.is_global_share)")),
+            entry("T.cloud", test("if", "cloud not in [None, 'any']"))])])
+        term = lambda column, held: N(column=column, kind="term", statement=SITE, held=held)
+        mark = "pid={} vo={} queue={} ( id={} ) label={} resource_type={} cloud={}"
+        key = [N(columns=["T.lockedBy"]), N(columns=["T.vo"], uses=[term("T.vo", "vo")]),
+               N(columns=[], uses=[], transformed_from=[N(columns=["T.gshare"],
+                                                          uses=[term("T.gshare", "wq.queue_name")],
+                                                          through="'_'.join(value.split(' '))")]),
+               N(columns=["T.workQueue_ID"], uses=[term("T.workQueue_ID", "wq.queue_id")]),
+               N(columns=["T.prodSourceLabel"]), N(columns=["T.resource_type"]),
+               N(columns=["T.cloud"], uses=[term("T.cloud", "cloud")])]
+        RR._through = lambda through, value: value.replace(" ", "_")
+        rows = {309: N(capture="throttled", holes=[]), 399: N(capture="got (.*) input tasks", holes=[N(group=1)])}
+        RR.R._prints_of = lambda owner, lines=None: N(runs=[N(line=264, mark=mark, key=key)], log_files=["g.log"],
+            statements=[N(line=ln, rows=[rw], runs=[264]) for ln, rw in rows.items()])
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith(row.capture.split(" ")[0]) else None
+        RR._lead_text = lambda row: row.capture.split(" ")[0]
+        def rec(stamp, machine, message, queue, qid, cloud="WORLD"):
+            return N(stamp=stamp, machine=machine, message=message,
+                     token=f"pid=h-1-gen vo=a queue={queue} ( id={qid} ) label=m resource_type=MCORE cloud={cloud}")
+        named = [N(token="getTasks <vo=a t1>", found_by=[1], first="2026-01-01 08:25:48,403",
+                   last="2026-01-01 08:25:50,000"),
+                 N(token="getTasks <vo=a t2>", found_by=[1], first="2026-01-01 12:31:27,177",
+                   last="2026-01-01 13:52:05,125")]
+        got_records = [rec("2026-01-01 08:40:00,000", "h1", "throttled", "MC_Derivations", "12", cloud="None"),
+                       rec("2026-01-01 09:10:00,000", "h2", "got 5 input tasks", "Other_Queue", "7"),
+                       rec("2026-01-01 09:20:00,000", "h3", "got 9 input tasks", "Other_Queue", "8"),
+                       rec("2026-01-01 09:30:00,000", "h4", "got 2 input tasks", "MC_Derivations", "12", cloud="CA")]
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "S2", [], N(key="7", subject="T.status")
+        r._rows_file_value = lambda cls, attr: {"vo": "a", "gshare": "MC Derivations", "workQueue_ID": "7",
+                                                "prodSourceLabel": "m", "resource_type": "MCORE",
+                                                "cloud": "WORLD"}.get(attr)
+        r.files_of = lambda caller, logs, lines: logs
+        r.logs = N(names=lambda names: names)
+        asked = []
+        def records_asked(names, asking, key):
+            asked.append(sorted(asking.strings))
+            return got_records, []
+        r._records_asked = records_asked
+        q = N(owner=OWN, logs=["j.log"], subject="T.status", key="7")
+        said = r._calls_before(q, {"j.log": named}, "2026-01-01 08:15:50", "2026-01-01 13:58:26")
+
+        # a mark whose holes turn on their own values only (getTasksToBeFinished_JEDI's): candidates
+        RR.mapdump.fragment = lambda *a, **k: N(read_sites=[N(name="m::" + SITE, added_under=[
+            N(field="keys", term="T.vo", places=[N(tests=[test("if", "vo not in [None, 'any']")])]),
+            N(field="keys", term="T.prodSourceLabel",
+              places=[N(tests=[test("if", "prodSourceLabel not in [None, 'any']")])])])])
+        ties = {0: [RR.Tie("T.vo", ("vo not in [None, 'any']",), "vo", "", "a")],
+                1: [RR.Tie("T.prodSourceLabel", ("prodSourceLabel not in [None, 'any']",), "prodSourceLabel", "", "m")]}
+        kind = RR.Kind("vo={} label={} pid={}", ties)
+        flexible = {"strings": sorted(kind.strings()), "vo None": kind.holds(["None", "m", "1"]),
+                    "label other": kind.holds(["None", "u", "1"]), "both None": kind.holds(["None", "None", "1"])}
+        versioned = RR.hole_ties(N(columns=["T.vo"], uses=[N(column="T.vo", kind="term", statement=SITE,
+                                                              held="vo@600")]), {"T.vo"})
+        print(json.dumps({"said": T.text(said), "asked": asked, "flexible": flexible,
+                          "versioned": [t.held for t in versioned]}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == [["( id=7 ) label=m resource_type=MCORE cloud=", "vo=a queue=MC_Derivations ( id="]], got
+    # the global-share line printing cloud=None counts (cloud restricts nothing there); the one printing another cloud
+    # (CA) does not; the other arm's line counts; another queue's does not
+    assert "3 line(s) on 3 machine(s)" not in got["said"] and "2 line(s) on 2 machine(s)" in got["said"], got
+    assert "309 'throttled' x1, 399 'got' x1 (P159 (c))" in got["said"], got
+    assert got["flexible"]["strings"] == sorted(f"vo={v} label={lb} pid=" for v in ("a", "None", "any")
+                                                for lb in ("m", "None", "any")), got
+    assert got["flexible"]["vo None"] is True and got["flexible"]["label other"] is False, got
+    assert got["flexible"]["both None"] is True and got["versioned"] == [""], got
+
 def test_p158_a_a_mover_whose_key_comes_by_a_request_is_read_at_the_sender_s_caller(tmp_path):
     """P158 (the investigator's u44 walk, NJ-pending-late 6): a mover with no run whose key comes by a request -- a
     function above it sending one (``how='sent'``) to an endpoint reaching it -- is read at the sender's callers whose
