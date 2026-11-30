@@ -291,6 +291,8 @@ TEMPLATES: dict[str, str] = {
     "stops-at-a-terminal": "{label}:{line} stops at {terminal} ({detail}){loose}",
     "loose-not-looked-up": "; the walk does not say what {loose} was looked up with",
     "a-mover-with-a-run-to-hand": "a mover with a run of the key in a log to hand{window}{unsearched}",
+    "every-mover-ruled-out": ("none of the {n} mover(s) moved it in the window: each is ruled out above "
+                              "({how:join=, }), for the reason said there"),
     "in-parens": " ({what})",
     "not-searched-all-the-window": "; not searched all the window for {unsearched}",
     "a-pass-in-the-window-that-holds-the-key": "a pass of {func} in the window that holds the key: none of its {unkeyed} there prints it",

@@ -1381,6 +1381,26 @@ def _history_held(entries: list) -> dict:
             for r in (e.get("reasons") or []) if r.get("code") == "history" and r.get("record") is not None}
 
 
+def _every_mover_ruled_out(entries: list, ran: list, unsearched: list) -> T.Said | None:
+    """Q4 (the 12 STOPs with every hand stage ok; NT-exhausted-stuck 3-5): S1's END where none of its movers ran and
+    every one is ruled out in the window by what S1 read -- its history (P1), its selection refusing the row, no read
+    reaching it (:data:`RULED_OUT`) -- and the search reached the whole window: none moved the row, each for the
+    reason said (kickExhaustedTasks_JEDI's term false then).  None where one ran, one is not ruled out (a run not
+    found, K19), or a log was not searched all the window."""
+    if ran or unsearched or not entries or any(e.get("verdict") not in RULED_OUT for e in entries):
+        return None
+    how = Counter(str(e.get("verdict")).replace("-", " ") for e in entries)
+    return T.Said("every-mover-ruled-out", {"n": len(entries), "how": [f"{v} {n}" for v, n in sorted(how.items())]})
+
+
+def _turns_asked(passes: bool, way: str, verdict: str, unwritten: Any) -> bool:
+    """P117's premise in S1 (the window known, the caller's): a mover with no pass on the row, handed rows by a
+    caller's selection, not seen run, its callers' turns are read.  C1 (P179, the investigator's u43 Q5): not where
+    P1 rules it out (*unwritten*, its history): it did not write the row in the stay, so its callers' turns are not this
+    question's."""
+    return not passes and way == "select" and verdict in ("did-not-run", "no-run-found") and unwritten is None
+
+
 def births_at_birth(rows: list, states: list, births: set[int]) -> tuple[list, int]:
     """P155 (walk w34 d, u40 NR-J gshare 1): H2's rows each writer can write (``AT.row_writers``' ``(state, arms)``),
     with the arms *births* names (by id: P43's :func:`birth_arm`, an arm writing the column as the row is made -- a value
@@ -4114,7 +4134,8 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
         # P170: for whether the row moved, a run-time value either is the held one (no move) or changes it
         moves = moves or (moved and held is not None and a.outcome is not None and a.outcome.startswith(SV.RUN_TIME))
         pairs: list[tuple[Any, str]] = [(p, "") for p in a.placed if p.order == HISTORY_AFTER and p.writes]
-        if taken and not any(_records_the_arm(p, moves, taken) is not None for p, _ in pairs):
+        own = [p for p, _ in pairs]
+        if taken and not any(_records_the_arm(p, moves, taken, own) is not None for p, _ in pairs):
             # P162 (the map's HR-c): an arm keeping its value on an object it was handed, or handing it to a call, has
             # no pair of its own that records it; the writes persisting the object do, each one the arm's value reaches
             # having to
@@ -4126,7 +4147,7 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
                 continue
             pairs = through
         for p, persisted in pairs:
-            read = _records_the_arm(p, moves, taken)
+            read = _records_the_arm(p, moves, taken, own)
             if read is None:
                 continue
             landed_only, changed_only, if_changed = read
@@ -4161,16 +4182,19 @@ def _writes_literal(outcome: str | None, held: str) -> bool:
             and outcome.strip("'\"") == held)
 
 
-def _records_the_arm(p: Any, moves: bool, taken: bool) -> tuple[bool, bool, bool] | None:
+def _records_the_arm(p: Any, moves: bool, taken: bool, others: list | tuple = ()) -> tuple[bool, bool, bool] | None:
     """For :func:`recorders`: how the history pair *p* records the arm -- ``(landed only, changed only, if changed)``
     -- or None where, read with *taken*, it does not record the arm's own row on every way it writes (*moves*: every
-    write of the arm changes the value)."""
+    write of the arm changes the value).  Q3 (P90's task half, the map's HR-f): a call that does not run on every way
+    the value changed alone, but does with the arm's other calls its ``taken_if_changed_with`` names, records it
+    where it changed, each of those among *others* (the arm's pairs) writing the row (:func:`_covered_with`)."""
     on_every = getattr(p, "taken", False) is True
     landed_only = not on_every and getattr(p, "taken_if_landed", False) is True
     # BL T2 (the map's taken_if_changed): the call is made where the arm's statement changed the value (tests on the
     # value fetched before it, ``taken_tests``) -- the arm's pass, where every write of it changes the value (*moves*),
     # as writes_taken_if_changed is read
-    changed_only = moves and not on_every and not landed_only and getattr(p, "taken_if_changed", False) is True
+    changed_only = moves and not on_every and not landed_only and (getattr(p, "taken_if_changed", False) is True
+                                                                   or _covered_with(p, others))
     # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the pass can
     # write, not the one it wrote: no recorder of the arm's row
     writes_every = getattr(p, "writes_taken", False) is True
@@ -4179,6 +4203,21 @@ def _records_the_arm(p: Any, moves: bool, taken: bool) -> tuple[bool, bool, bool
                       and (writes_every or if_changed)):
         return None
     return landed_only, changed_only, if_changed
+
+
+def _covered_with(p: Any, others: list | tuple) -> bool:
+    """Q3: whether the history pair *p*'s ``taken_if_changed_with`` (the map's: the arm's other calls with which *p*'s
+    covers every statement the value lands in, retryTask_JEDI's 5377 with [5391]) names calls each of which is a pair
+    of the arm's among *others* -- the same caller, its row the arm's own, writing it on every way through it or where
+    the value changed."""
+    lines = list(getattr(p, "taken_if_changed_with", None) or [])
+    if not lines:
+        return False
+    return all(any(getattr(q, "call", None) == line and getattr(q, "caller", None) == getattr(p, "caller", None)
+                   and q.row == HISTORY_ROW_SAME
+                   and (getattr(q, "writes_taken", False) is True
+                        or getattr(q, "writes_taken_if_changed", False) is True)
+                   for q in others) for line in lines)
 
 
 def _kept_recorders(subject: str, owner: str, arm: Any, records: Callable[[Any], bool]) -> list[tuple[Any, str]] | None:
@@ -12266,7 +12305,9 @@ class Rerun:
                                                                if asked in rs.selects and rs.owner == owner], writers):
                     self.say(f"  {owner.split('::')[-1]}: {T.text(took)}")
                     entry["reasons"].append({"code": "takes-by-value", "record": took})
-            if not passes and way == "select" and entry["verdict"] in ("did-not-run", "no-run-found") and asking.window:
+            # C1 (P179, the investigator's u43 Q5): a mover P1 rules out (its history) did not write the row in the
+            # stay: what its caller's turns did is not this question's
+            if asking.window and _turns_asked(bool(passes), way, entry["verdict"], unwritten):
                 # P117 (the investigator's u29, walk B): no pass of it, and the statement handing it rows not settled at
                 # the moment read: its caller's turns on the row's combination over the stay, where its loop prints them
                 start = rest.window[0] if rest is not None and rest.window else asking.window[0]
@@ -12291,6 +12332,10 @@ class Rerun:
                 entry["reasons"].append({"code": "K39", "record": woken_line})
         self.result["movers"] = entries
         self._stop_unanswered(unanswered)
+        if (ruled := _every_mover_ruled_out(entries, ran, unsearched)) is not None:
+            # Q4: none ran, and every mover is ruled out by what is read above
+            self.end(ruled)
+            return None
         # every mover that ran and left the value is part of the answer: each goes on alone (tmaeno, 2026-10-13)
         self.need(
             T.Said("a-mover-with-a-run-to-hand", {

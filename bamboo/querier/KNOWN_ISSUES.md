@@ -625,6 +625,17 @@ NT-throttled-late.
 "sqlEA took it at 13:54:18 (assessmentTime, the row's value), and that pass printed no key at 3766, so totFinished was
 0 then", which u22 scored ok.  Both are said now: the take in S1, what the main selection waits on in S2.
 
+*Changed (Q4, 2026-11-30, the 12 STOPs with every hand stage ok, NT-exhausted-stuck 3-5, delegated design):* S1
+stopped on "a mover with a run of the key in a log to hand" wherever no mover ran.  It did so even where every mover
+was ruled out by what S1 read, and the window was searched whole.  Each was ruled out by its history (P1), by its
+selection refusing the row, or because no read reaches it (`RULED_OUT`).  None moved the row then, each for the
+reason said: that answers why the value stayed.  Now S1 ends there (`_every_mover_ruled_out`: "none of the N
+mover(s) moved it in the window: each is ruled out above (...)").  One not ruled out (no run found, K19), one that
+ran, or a log not searched over the whole window keeps the stop.
+Measured (qgx against qq1, as Q3's): no case moves.  NT-exhausted-stuck has every mover ruled out but one,
+JobGenerator.runImpl (K19).  Its arms' recorders wait on the map's HP-5 part A (an arm on an object the function
+holds itself, persisted by a later call).
+
 ### K25. S1 does not follow a function that prints nothing of its own, and H2 stops where no writer has a log
 
 A function the map has no prints of its own for (`prints_nothing`) has no run of its own in a log, so S1 does not
@@ -1966,6 +1977,20 @@ beside a mover that ran (getTasksToExecCommand_JEDI, TaskCommando.runImpl), 'no 
 (NT-running-late's getTasksToExecCommand_JEDI, its not-ruled-out movers 9 -> 8), 'did not run' -> 'moved no row'
 (MT-paused-stuck's doBasicPostProcess, whose 77 has a branch writing the held value).  NR-T userName's two are
 P160 (r)'s.
+*Changed (Q3, 2026-11-30, the 12 STOPs with every hand stage ok, the map's HP-5 answer 2, delegated design):* P1's
+recorders read a history pair as recording an arm where its call runs on every way the arm writes (`taken`,
+`writes_taken`), or on every way the value changed (`taken_if_changed`).  retryTask_JEDI's 5349 and 5358 have two
+pairs, 5377 and 5391, neither of which runs on every way the value changed alone; the map says each covers the rest
+with the other (`taken_if_changed_with`, its HR-f).  P1 failed on them, and the mover stayed 'no run found' (K19) in
+every task case reaching it.  Now a pair whose `taken_if_changed_with` names calls each of which is a pair of the
+arm's own -- the same caller, the arm's row ('same'), writing it on every way through or where it changed -- records
+the arm where it changed, as `taken_if_changed` does (`_covered_with`).  A named call that is no pair of the arm's
+does not count; a branch writing the held value is left out as Q1 says.
+Measured: qgx (tree-QX101G = the map's x101 + this) against qq1 (x101 + fc7698b), 69 runs: retryTask_JEDI is ruled
+out by P1 ('moved no row') in 10 runs -- NT-finishing-late, NT-running-late, NT-scouting-late, NT-exhausted-late,
+NT-ready-late, NT-throttled-late, NT-ready-stuck, NT-exhausted-stuck, HT-pending-late, HT-scouting-late -- each with
+one mover fewer not ruled out (the HT pair's 'asks unanswered' too).  No END or STOP line moves; the asks are the
+same (one ask's reason in HT-scouting-late changes).
 *Changed (P160, 2026-11-29, the investigator's u40 Q10, NR-T userName 2, delegated design):* P58 said where a value's
 ways end -- the rows of a read site (getTaskParamsWithID_JEDI@1410, JEDI_TaskParams: the task's params) -- and read
 no further, while the hand asks whether the params' userName was the submitter's (insertTaskParamsPanda's mark
@@ -4747,6 +4772,16 @@ one ask (panda-copyArchive.log, every machine, the stay, by the leading texts of
 NJ-defined-stuck and NJ-assigned-stuck (pin s, the loop at 1091), MJ-defined-stuck, MJ-assigned-stuck and
 MJ-activated-stuck (pin d, 1109); the other branches as they were.  MJ-activated-stuck, where no mover had a run of the
 key, now stops on that ask, not on S1's "a mover with a run of the key" (its movers' lines stay).  No other case moves.
+*Changed (C1 = P179, 2026-11-30, the investigator's u43 Q5, the 12 STOPs with every hand stage ok, delegated
+design):* the turns were read for killJob even where S1 had ruled it out by its history (P1: every pass of its arms
+records a history row, and the stay holds none).  It did not write the row in the stay, so what its caller's turns
+did is not this question's.  Now P117 reads the turns only of a mover P1 does not rule out (`_turns_asked`).
+Measured (qgx against qq1, as Q3's): killJob's branch leaves the five cases above.  NJ-defined-stuck,
+NJ-assigned-stuck and MJ-defined-stuck each lose an END P9 branch; each case's last line is as before.
+MJ-assigned-stuck loses a STOP U2 branch and still stops on its others.  MJ-activated-stuck loses its one branch:
+STOP U2 -> STOP S1 "a mover with a run of the key in a log to hand" (pin d's movers with no run found, K19).  No
+hand stage of the five rests on the route.  NJ-defined-stuck's names killJob among the arms not holding the row.
+MJ-activated-stuck's stage 3, X before and after, ends on the site's side.  The asks are the same.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

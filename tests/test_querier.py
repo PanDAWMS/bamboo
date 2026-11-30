@@ -33194,3 +33194,53 @@ def test_e1_a_value_that_came_in_from_outside_ends_the_walk_outside(tmp_path):
     assert got["came in"] == ["outside", "END outside:", "end", "outside"], got
     assert got["by ways"] == ["outside", "END outside:", "end", "outside"], got
     assert got["held before"] == [None, "STOP", "stop", "rows"], got
+
+
+def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_p117(tmp_path):
+    """Q3 (P90's task half, the map's HR-f; retryTask_JEDI 5349 on pin s): a call that alone does not run on every way
+    the value changed, but does with the arm's other calls its taken_if_changed_with names (5377 with [5391], 5391
+    with [5377]), records the arm where it changed -- not where a named call is no pair of the arm's, nor for an arm
+    writing the held value.  Q4: S1 with none run and every mover ruled out (did not run, refused, ...) ends,
+    "none of the N mover(s) moved it"; one not ruled out (no run found, K19), one run, or a log not searched all the
+    window keeps the stop.  C1 (P179): a mover P1 rules out is not followed on to its callers' turns (P117)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        def pair(call, with_):
+            return N(order=RR.HISTORY_AFTER, writes=["p/t.py::T.record_task_status_change:9"], taken=False,
+                     taken_if_landed=False, taken_if_changed=False, taken_if_changed_with=with_, writes_taken=True,
+                     writes_taken_if_changed=False, row=RR.HISTORY_ROW_SAME, caller="p/t.py::T.retryTask_JEDI",
+                     call=call, point=5349, writes_given=[], taken_tests=["t.py:5390 x is True"], writes_if_changed=[])
+
+        RR.mapdump.fragment = lambda: None
+        got = {}
+        for name, placed, outcome in [("both", [pair(5377, [5391]), pair(5391, [5377])], "'ready'"),
+                                      ("one missing", [pair(5377, [5391])], "'ready'"),
+                                      ("no with", [pair(5377, []), pair(5391, [])], "'ready'"),
+                                      ("held value", [pair(5377, [5391]), pair(5391, [5377])], "'exhausted'")]:
+            RR.AT.arms = lambda frag, subject, ats, placed=placed, outcome=outcome, **kw: [
+                N(line=5349, outcome=outcome, placed=placed)]
+            got[name] = [r.call for r in RR.recorders("JediTaskSpec.status", "p/t.py::retryTask_JEDI", 5349,
+                                                      taken=True, held="exhausted", moved=True)]
+        ruled = [{"verdict": "did-not-run"}, {"verdict": "refused"}, {"verdict": "did-not-run"}]
+        said = RR._every_mover_ruled_out(ruled, [], [])
+        got["ruled"] = RR.T.text(said) if said is not None else None
+        got["one not ruled out"] = RR._every_mover_ruled_out([*ruled, {"verdict": "no-run-found"}], [], [])
+        got["one ran"] = RR._every_mover_ruled_out(ruled, [object()], [])
+        got["unsearched"] = RR._every_mover_ruled_out(ruled, [], ["x"])
+        got["none"] = RR._every_mover_ruled_out([], [], [])
+        got["turns"] = [RR._turns_asked(False, "select", "did-not-run", None),
+                        RR._turns_asked(False, "select", "did-not-run", "history"),
+                        RR._turns_asked(False, "select", "no-run-found", None),
+                        RR._turns_asked(True, "select", "no-run-found", None)]
+        print(json.dumps(got, default=str))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["both"] == [5377, 5391] and got["one missing"] == [] and got["no with"] == [], got
+    assert got["held value"] == [], got
+    assert got["ruled"] == ("none of the 3 mover(s) moved it in the window: each is ruled out above (did not run 2, "
+                            "refused 1), for the reason said there"), got
+    assert [got[k] for k in ("one not ruled out", "one ran", "unsearched", "none")] == [None] * 4, got
+    assert got["turns"] == [True, False, True, False], got
