@@ -1654,6 +1654,142 @@ def test_an_imported_in_list_is_read_with_the_values_its_module_builds_it_from(t
     ]
 
 
+#: MA1 (the querier's P159 (e)): _get_tasks_datasets_with_unprocessed_inputs' shape (pin s 1811-1822) -- three lists
+#: one prefix makes with value_as_suffix=True, one chosen through an alias by a test, another added under the same
+#: test; a function using one list alone; two numbered lists of one prefix.
+_TOLD_APART = {
+    "spec": (
+        "class DatasetSpec:\n"
+        "    @classmethod\n"
+        "    def input_types(cls):\n"
+        "        return ['input', 'pseudo_input']\n"
+        "\n"
+        "    @classmethod\n"
+        "    def process_types(cls):\n"
+        "        return cls.input_types() + ['trn_log']\n"
+        "\n"
+        "    @classmethod\n"
+        "    def merge_types(cls):\n"
+        "        return ['trn_log', 'trn_output']\n"
+        "\n"
+        "INPUT_var_str, INPUT_var_map = get_sql_IN_bind_variables(DatasetSpec.input_types(), prefix=':type_', "
+        "value_as_suffix=True)\n"
+        "PROCESS_var_str, PROCESS_var_map = get_sql_IN_bind_variables(DatasetSpec.process_types(), prefix=':type_', "
+        "value_as_suffix=True)\n"
+        "MERGE_var_str, MERGE_var_map = get_sql_IN_bind_variables(DatasetSpec.merge_types(), prefix=':type_', "
+        "value_as_suffix=True)\n"
+    ),
+    "db": (
+        "from pkg.spec import DatasetSpec, INPUT_var_map, INPUT_var_str, MERGE_var_map, MERGE_var_str, "
+        "PROCESS_var_map, PROCESS_var_str\n"
+        "\n"
+        "def get(cur, merge):\n"
+        "    var_map = {}\n"
+        "    sql = 'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE jediTaskID>0 AND (nFiles>0 '\n"
+        "    if merge is True:\n"
+        "        names = MERGE_var_str\n"
+        "        values = MERGE_var_map\n"
+        "    else:\n"
+        "        names = PROCESS_var_str\n"
+        "        values = PROCESS_var_map\n"
+        "    var_map.update(values)  # UPDATE\n"
+        "    sql += f'OR type IN ({names}) '\n"
+        "    if merge is True:\n"
+        "        sql += f'OR (nEvents>0 AND type IN ({INPUT_var_str})) '\n"
+        "        var_map.update(INPUT_var_map)  # JUMBO\n"
+        "    sql += ') '\n"
+        "    cur.execute(sql, var_map)\n"
+        "\n"
+        "def alone(cur):\n"
+        "    var_map = {}\n"
+        "    sql = f'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE type IN ({INPUT_var_str}) '\n"
+        "    var_map.update(INPUT_var_map)  # ALONE\n"
+        "    cur.execute(sql, var_map)\n"
+        "\n"
+        "def numbered(cur):\n"
+        "    var_map = {}\n"
+        "    first_str, first_map = get_sql_IN_bind_variables(DatasetSpec.input_types(), prefix=':n_')\n"
+        "    second_str, second_map = get_sql_IN_bind_variables(DatasetSpec.merge_types(), prefix=':n_')\n"
+        "    sql = f'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE type IN ({first_str}) '\n"
+        "    var_map.update(first_map)\n"
+        "    sql += f'AND status IN ({second_str}) '\n"
+        "    var_map.update(second_map)\n"
+        "    cur.execute(sql, var_map)\n"
+        "\n"
+        "def own(cur):\n"
+        "    var_map = {}\n"
+        "    a_str, a_map = get_sql_IN_bind_variables(DatasetSpec.input_types(), prefix=':t_', value_as_suffix=True)\n"
+        "    b_str, b_map = get_sql_IN_bind_variables(DatasetSpec.merge_types(), prefix=':t_', value_as_suffix=True)\n"
+        "    sql = f'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE type IN ({a_str}) AND status IN ({b_str}) '\n"
+        "    var_map.update(a_map)\n"
+        "    var_map.update(b_map)\n"
+        "    cur.execute(sql, var_map)\n"
+    ),
+    "main": (
+        "from pkg.db import alone, get, numbered, own\n"
+        "\n"
+        "def run(cur, merge):\n"
+        "    get(cur, merge)\n"
+        "    alone(cur)\n"
+        "    numbered(cur)\n"
+        "    own(cur)\n"
+    ),
+}
+
+
+def _in_terms(statement) -> dict[str, list[list[str]]]:
+    """``{term text: [its values, per way]}`` of each ``IN`` term in *statement*'s condition trees."""
+    found: dict[str, list[list[str]]] = {}
+
+    def walk(node) -> None:
+        if node.op == "IN":
+            values = sorted(one.constant or one.said for one in node.values)
+            if values not in found.setdefault(node.text, []):
+                found[node.text].append(values)
+        for one in node.items:
+            walk(one)
+
+    for reading in statement.condition_trees:
+        walk(reading.tree)
+    return found
+
+
+def test_lists_one_prefix_spells_alike_are_told_apart_where_a_function_uses_two(tmp_path):
+    """MA1: the merge way holds two terms whose lists one prefix spells ``:type___in``, MERGE's (through an alias,
+    filled by UPDATE) and INPUT's (filled by JUMBO); a value-suffixed list's placeholders are its values, so the two
+    never displace each other and each term compares with its own list -- where the map settled both with JUMBO's.
+    Each is spelled by its own name, and the alias's update is read: the other way's term holds PROCESS's.  A list a
+    function uses alone keeps its prefix's spelling, and so do numbered lists, which do share placeholders."""
+    side = _read_side(tmp_path, **_TOLD_APART)
+
+    def marked(marker: str) -> int:
+        (found,) = [n for n, held in enumerate(_TOLD_APART["db"].splitlines(), 1) if held.endswith(f"# {marker}")]
+        return found
+
+    update, jumbo, alone = marked("UPDATE"), marked("JUMBO"), marked("ALONE")
+    by_owner = {owner.rpartition("::")[2]: one for (owner, _number), one in side.statements.items()}
+
+    got = by_owner["get"]
+    assert _in_terms(got) == {
+        "type IN (:type_MERGE_var_str__in)": [["trn_log", "trn_output"]],
+        "type IN (:type_INPUT_var_str__in)": [["input", "pseudo_input"]],
+        "type IN (:type_PROCESS_var_str__in)": [["input", "pseudo_input", "trn_log"]],
+    }
+    assert any(
+        f":type_MERGE_var_str__in@{update})" in one and f":type_INPUT_var_str__in@{jumbo})" in one for one in got.conditions
+    )
+    assert any(f":type_PROCESS_var_str__in@{update})" in one for one in got.conditions)
+
+    assert _in_terms(by_owner["alone"]) == {"type IN (:type___in)": [["input", "pseudo_input"]]}
+    assert any(f":type___in@{alone}" in one for one in by_owner["alone"].conditions)
+    assert set(_in_terms(by_owner["numbered"])) == {"type IN (:n___in)", "status IN (:n___in)"}
+    # Two lists a function makes itself, one statement holding both.
+    assert _in_terms(by_owner["own"]) == {
+        "type IN (:t_a_str__in)": [["input", "pseudo_input"]],
+        "status IN (:t_b_str__in)": [["trn_log", "trn_output"]],
+    }
+
+
 _FLAGGED = {
     "db": (
         "class Proxy:\n"

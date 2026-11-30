@@ -2738,7 +2738,9 @@ class GuardRead(BaseModel):
             "arrives through unchanged -- what a call site's constants or a printed "
             "run settle -- or empty where it does not: another expression is "
             "handed on the way, or a function on the way reassigns the name "
-            "(``via`` says which)."
+            "(``via`` says which).  Its :class:`ParameterFrom` says what each "
+            "caller hands it, but a method's receiver's (``self``, read through "
+            "its fields)."
         ),
     )
     via: list[str] = Field(
@@ -9834,7 +9836,8 @@ class TurnPrints(BaseModel):
 class ParameterFrom(BaseModel):
     """What each call placed at a function hands one of its parameters, read in the caller as :class:`GuardFrom`
     reads a name -- once per function and parameter, so a way of a GuardFrom or another ParameterFrom ending at the
-    parameter (kind ``parameter``, *site_owner* and *site_line* the function's) points here.
+    parameter (kind ``parameter``, *site_owner* and *site_line* the function's) points here, as does a test a read
+    site's term is added under reading it (:attr:`GuardRead.at_site`).
 
     Each source's *route* ends with the caller's call (``setSplitRule`` is handed ``None`` at
     ``AtlasAnalTaskRefiner.py:249`` and the task's parameters at ``TaskRefinerBase.py:302``); a caller's parameter

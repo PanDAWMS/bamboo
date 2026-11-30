@@ -3449,6 +3449,79 @@ def test_a_value_s_need_is_owned_by_the_function_it_was_read_in_and_its_paramete
     assert amount.need_owners == {"unlockJobOutputReport.lock_offset": f"{NEEDS_PROXY}::unlockJobOutputReport"}
 
 
+#: MA2 (the querier's P159 (e)): _get_tasks_datasets_with_unprocessed_inputs' merge_un_throttled (pin s 1740, 1812),
+#: handed by position by getTasksToBeProcessed_JEDI (3259) from its own parameter, which JobGenerator hands a local
+#: bound None (306) or computed (324); a test on the receiver's field beside it.
+ADDED_PROXY = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+ADDED_MAIN = "pandajedi/jediorder/JobGenerator.py"
+ADDED_SOURCES = {
+    ADDED_PROXY: """\
+        from typing import Any
+
+
+        class TaskComplexModule:
+            def _select(self, comment: str, merge_un_throttled: bool | None, vo: str | None) -> list[Any]:
+                var_map: dict[str, Any] = {":vo": vo}
+                sql = "SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Datasets WHERE vo=:vo "
+                if merge_un_throttled is True:  # MERGE
+                    sql += "AND type=:merge "
+                    var_map[":merge"] = "trn_log"
+                if self.backend == "postgres":  # RECEIVER
+                    sql += "AND nFiles>0 "
+                self.cur.execute(sql + comment, var_map)
+                return self.cur.fetchall()
+
+            def getTasksToBeProcessed_JEDI(self, vo: str | None, mergeUnThrottled: bool | None = None) -> list[Any]:
+                return self._select(" /* x */", mergeUnThrottled, vo)  # FORWARD
+        """,
+    ADDED_MAIN: """\
+        from pandaserver.taskbuffer.db_proxy_mods.task_complex_module import TaskComplexModule
+
+
+        def run(proxy: TaskComplexModule, throttled: bool) -> None:
+            mergeUnThrottled = None  # UNSET
+            if throttled:
+                mergeUnThrottled = not throttled  # LEVELED
+            proxy.getTasksToBeProcessed_JEDI("atlas", mergeUnThrottled=mergeUnThrottled)
+        """,
+}
+
+
+def test_a_parameter_an_added_term_s_test_reads_has_its_parameter_from(tmp_path: Path) -> None:
+    """MA2: ``type=:merge`` is added under ``merge_un_throttled is True``, whose name the read site's function was
+    handed: its ParameterFrom says what the callers hand -- getTasksToBeProcessed_JEDI's own parameter, whose
+    ParameterFrom holds JobGenerator's None and its computed value.  The receiver a test reads a field of is read
+    through its fields: no ParameterFrom.  The gate asks it of every such parameter."""
+    from bamboo.codemap import gates
+
+    built = _build(tmp_path, sources=ADDED_SOURCES, arms=(), needed=True)
+    (site,) = [one for one in built.read_sites if one.owner.endswith("::_select")]
+    reads = {
+        (one.name, one.at_site)
+        for added in site.added_under or []
+        for place in added.places
+        for test in place.tests
+        for one in test.reads
+    }
+    assert reads == {("merge_un_throttled", "_select.merge_un_throttled"), ("self", "_select.self")}
+    held = {(one.owner.rpartition("::")[2], one.parameter): one for one in built.parameter_froms}
+    assert ("_select", "self") not in held
+    assert {(one.kind, one.name) for one in held[("_select", "merge_un_throttled")].sources} == {
+        ("parameter", "mergeUnThrottled")
+    }
+    handed = {(one.kind, one.name, tuple(one.at)) for one in held[("getTasksToBeProcessed_JEDI", "mergeUnThrottled")].sources}
+    assert handed == {
+        ("constant", "None", (f"{ADDED_MAIN}:{_line(ADDED_MAIN, 'UNSET', ADDED_SOURCES)}",)),
+        ("unknown", "not throttled", (f"{ADDED_MAIN}:{_line(ADDED_MAIN, 'LEVELED', ADDED_SOURCES)}",)),
+    }
+
+    assert gates.added_test_parameters_are_read(built).passed
+    kept = [one for one in built.parameter_froms if one.parameter != "merge_un_throttled"]
+    assert gates.added_test_parameters_are_read(built.model_copy(update={"parameter_froms": kept})).failures == [
+        f"{ADDED_PROXY}::_select merge_un_throttled"
+    ]
+
+
 #: insertFilesForDataset_JEDI's shape (pin s 1137-1146, 715-736): a run keyed by the dataset's jediTaskID / datasetID;
 #: the master's status read by a statement whose datasetID is the dataset's masterID; the dataset's own row read by its
 #: own datasetID; the object's status printed as held.

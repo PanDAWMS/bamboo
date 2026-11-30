@@ -10057,9 +10057,12 @@ def needed_parameters(
     need names the function bare -- ``lockJobOutputReport.time_limit`` -- and TaskBuffer's wrapper of that name is
     another function; the one meant is the function the value was read in, or one enclosing it: a read site's or a
     junction's own, and for a call reading the functions of its route, the outermost first, whose parameter the route
-    leaves unfixed (:class:`CallReading`).  Read with the guards' ways (:func:`heldfrom.guard_froms`' *parameters*),
-    so each ParameterFrom says what the callers hand: ``unlockJobOutputReport``'s ``lock_offset``, adder_gen's
-    ``self.lock_offset``.  A need whose function or parameter is not found is left without an owner."""
+    leaves unfixed (:class:`CallReading`).  So is each parameter a test a term is added under reads at the read
+    site (:attr:`GuardRead.at_site`): ``_get_tasks_datasets_with_unprocessed_inputs``' ``merge_un_throttled``, which
+    decides its ``type IN`` terms (1812, 1820, 1836) -- but a method's receiver, read through its fields.  Read with
+    the guards' ways (:func:`heldfrom.guard_froms`' *parameters*), so each ParameterFrom says what the callers hand:
+    ``unlockJobOutputReport``'s ``lock_offset``, adder_gen's ``self.lock_offset``.  A need whose function or parameter
+    is not found is left without an owner."""
     found: dict[tuple[str, int, str], tuple[str, ast.AST, str]] = {}
 
     def own(record_owner: str) -> list[tuple[str, ast.AST]]:
@@ -10070,6 +10073,13 @@ def needed_parameters(
 
     def read(holders: list[tuple[str, ast.AST]], held: object) -> None:
         for one in _needing(held):
+            if isinstance(one, GuardRead):
+                name, _, parameter = one.at_site.rpartition(".")
+                placed = _needed_function(holders, name, parameter)
+                if placed is not None and not _receiver(placed[1], parameter):
+                    file, func = placed
+                    found.setdefault((f"{file}::{def_name(func)}", func.lineno, parameter), (file, func, parameter))
+                continue
             if isinstance(one, PreconditionBind):
                 placed = _needed_function(own(one.owner), one.owner.partition("::")[2], one.parameter, named=False)
                 if placed is not None:
@@ -10103,12 +10113,17 @@ def needed_parameters(
     return list(found.values())
 
 
-def _needing(held: object) -> Iterator["ConditionValue | PreconditionBind"]:
-    """Every :class:`ConditionValue` with needs and every :class:`PreconditionBind` in *held*, a record's fields."""
+def _needing(held: object) -> Iterator["ConditionValue | PreconditionBind | GuardRead"]:
+    """Every :class:`ConditionValue` with needs, every :class:`PreconditionBind` and every :class:`GuardRead` with an
+    *at_site* in *held*, a record's fields."""
     if isinstance(held, ConditionValue) and held.needs:
         yield held
     if isinstance(held, PreconditionBind):
         yield held
+        return
+    if isinstance(held, GuardRead):
+        if held.at_site:
+            yield held
         return
     if isinstance(held, BaseModel):
         for name in type(held).model_fields:
@@ -10142,6 +10157,13 @@ def _needed_function(
             if not named:
                 break
     return None
+
+
+def _receiver(func: ast.FunctionDef | ast.AsyncFunctionDef, parameter: str) -> bool:
+    """Whether *parameter* is *func*'s receiver: its first positional parameter, ``self`` or ``cls``, as
+    :func:`_guard_read` counts a call's positions."""
+    positional = [*func.args.posonlyargs, *func.args.args]
+    return bool(positional) and positional[0].arg == parameter and parameter in ("self", "cls")
 
 
 def _holding(tree: ast.AST, line: int) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:

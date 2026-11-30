@@ -2034,6 +2034,33 @@ def guard_parameters_are_read(fragment: MapFragment) -> GateResult:
     )
 
 
+def added_test_parameters_are_read(fragment: MapFragment) -> GateResult:
+    """(i) Every parameter a test a read site's term is added under reads at the read site (:attr:`GuardRead.at_site`)
+    has the ParameterFrom of the read site's function and that parameter, but a method's receiver (``self`` / ``cls``,
+    read through its fields): what the callers hand it decides which of the terms a run holds --
+    ``_get_tasks_datasets_with_unprocessed_inputs``' ``merge_un_throttled``."""
+    read = {(one.owner, one.parameter) for one in fragment.parameter_froms}
+    asked: set[tuple[str, str]] = set()
+    for site in fragment.read_sites:
+        for added in site.added_under or []:
+            for place in added.places:
+                for test in place.tests:
+                    for one in test.reads:
+                        parameter = one.at_site.rpartition(".")[2]
+                        if one.at_site and parameter not in ("self", "cls"):
+                            asked.add((site.owner, parameter))
+    failures = [f"{owner} {parameter}" for owner, parameter in sorted(asked - read)]
+    return GateResult(
+        gate="added-test-parameters-are-read",
+        passed=not failures,
+        checked=len(asked),
+        unit="parameters an added term's test reads",
+        question="does a test a read site's term is added under read a parameter whose callers are not read?",
+        finding="a term's test reads a parameter with no record of what its callers hand it",
+        failures=failures,
+    )
+
+
 def guard_fields_are_read(fragment: MapFragment) -> GateResult:
     """(i) Every way of a record holding ways (:func:`_held_ways`) that ends at ``self.<field>``, or at ``self`` or
     an object a corpus class builds with a field as its first step, has the FieldFrom of that class and field: the
@@ -3118,6 +3145,8 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(object_records_resolve(fragment))
     if fragment.managers_read:
         results.append(with_exits_are_read(fragment))
+    if any(site.added_under for site in fragment.read_sites):
+        results.append(added_test_parameters_are_read(fragment))
     if fragment.guard_froms or fragment.parameter_froms or fragment.write_froms:
         results.append(guard_rows_are_read_sites(fragment))
         results.append(guard_parameters_are_read(fragment))
