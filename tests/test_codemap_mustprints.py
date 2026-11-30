@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Optional
+
+import pytest
 
 from bamboo.codemap import pathcond, trace
 from bamboo.codemap.gates import must_prints_resolve
@@ -11,9 +14,11 @@ from bamboo.codemap.models import (
     LOG_FILES_FOLLOWED,
     LOG_FILES_OF_MODULE,
     MUST_PART_BIND,
+    MUST_PART_ELEMENT,
     MUST_PART_MARK,
     MUST_PART_MESSAGE,
     MUST_ROW_WRITTEN,
+    MUST_VALUE_WRITTEN,
     Anchor,
     Branch,
     FunctionPrintsNode,
@@ -27,6 +32,7 @@ from bamboo.codemap.models import (
 )
 from bamboo.codemap.panda import mustprints
 from bamboo.codemap.panda.plugin import _merge_junctions
+from bamboo.codemap.panda.recognizers import sqlwrite
 
 PACKAGE = "pkg"
 FILE = f"{PACKAGE}/m"
@@ -60,10 +66,13 @@ def _build(
     others: tuple[str, ...] = (),
     key_froms: tuple[KeyFrom, ...] = (),
     declared: dict[str, set[str]] = DECLARED,
+    with_calls: bool = False,
+    outcomes: Optional[dict[str, str]] = None,
 ) -> MapFragment:
     """Read *text* as the build does and attach must prints to one junction per (owner, marker) of *arms*.
 
-    *others* are the markers of the writes the first arm's branch also stands for.
+    *others* are the markers of the writes the first arm's branch also stands for.  *with_calls*: with the corpus's
+    calls, as the build reads them.  *outcomes*: a branch's outcome by its marker (the marker itself by default).
     """
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
@@ -105,7 +114,7 @@ def _build(
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=_line(text, marker)),
             branches=[
                 Branch(
-                    outcome=marker,
+                    outcome=(outcomes or {}).get(marker, marker),
                     line=_line(text, marker),
                     other_lines=[_line(text, other) for other in others]
                     if index == 0
@@ -118,7 +127,11 @@ def _build(
     module = SourceModule(
         package=PACKAGE, rel_path=FILE, tree=ast.parse(text), source=text, blob_sha="0"
     )
-    mustprints.attach(junctions, nodes, [module], declared, key_froms, TABLES)
+    calls = None
+    if with_calls:
+        pathcond.attach_parents(module.tree)
+        calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    mustprints.attach(junctions, nodes, [module], declared, key_froms, TABLES, calls)
     return MapFragment(
         map_id="m", derived_from="v", junctions=junctions, function_prints=nodes
     )
@@ -1171,3 +1184,902 @@ def test_a_chain_is_asked_by_its_spelling_and_handed_a_copy() -> None:
     finally:
         for kept in mustprints._KEPT:
             kept.clear()
+
+
+#: MI: pin s' CoreUtils.create_shards (CoreUtils.py 645-667) and EntityModule.reassignShare (entity_module.py
+#: 431-541), whole; the markers are the lines pin s' records name.
+REASSIGN = r'''
+from typing import Any, Generator, TypeVar
+
+_ShardElement = TypeVar("_ShardElement")
+
+
+def create_shards(input_list: list[_ShardElement], size: int) -> Generator[list[_ShardElement], None, None]:
+    """
+    Partitions input into shards of a given size for bulk operations.
+    @author: Miguel Branco in DQ2 Site Services code
+
+    Args:
+        input_list (list): list to be partitioned
+        size (int): size of the shards
+
+    Returns:
+        list: list of shards
+
+    """
+    shard, i = [], 0
+    for element in input_list:
+        shard.append(element)
+        i += 1
+        if i == size:
+            yield shard
+            shard, i = [], 0
+
+    if i > 0:
+        yield shard
+
+
+class EntityModule:
+    def reassignShare(self, jedi_task_ids: list[int], gshare: str, reassign_running: bool) -> tuple[int, str | None]:
+        """
+        Will reassign all tasks and their jobs that have not yet completed to specified share
+        @param jedi_task_ids: task ids
+        @param gshare: dest share
+        @param reassign_running: whether to reassign running jobs
+        """
+
+        comment = " /* DBProxy.reassignShare */"
+        tmp_log = self.create_tagged_logger(comment)
+        tmp_log.debug(f"Start reassigning {jedi_task_ids} to gshare={gshare} and reassign_running={reassign_running}")  # MI_P
+
+        try:
+            if not self.is_valid_share(gshare):
+                error_msg = f"Share {gshare} is not a leave share "
+                tmp_log.debug(error_msg)
+                ret_val = 1, error_msg
+                tmp_log.debug(error_msg)
+                return ret_val
+
+            # begin transaction
+            self.conn.begin()
+
+            # update in shards of 100 task ids
+            for shard in create_shards(jedi_task_ids, 100):
+                # Prepare the bindings
+                var_map: dict[str, Any] = {}
+                shard_taskid_set = set()
+                i = 0
+                for _task_id in shard:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # MI_F1
+                    i += 1
+                    shard_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(shard_taskid_set)))
+
+                # select only tasks without lock
+                sql_tasks_not_locked = f"""
+                       SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks
+                       WHERE jediTaskID IN ({jtid_bindings}) AND lockedBy IS NULL
+                       """
+
+                self.cur.execute(sql_tasks_not_locked + comment, var_map)  # MI_S
+                res = self.cur.fetchall()
+
+                # Update the bindings and prepare var map
+                var_map = {":gshare": gshare}  # MI_A
+                good_taskid_set = set()
+                i = 0
+                for (_task_id,) in res:
+                    jedi_task_id = int(_task_id)
+                    var_map[f":jtid{i}"] = jedi_task_id  # MI_F2
+                    i += 1
+                    good_taskid_set.add(jedi_task_id)
+                jtid_bindings = ",".join(f":jtid{i}" for i in range(len(good_taskid_set)))
+                locked_taskid_set = shard_taskid_set - good_taskid_set
+                if locked_taskid_set:
+                    tmp_log.debug(f"skip locked tasks: {','.join([str(i) for i in locked_taskid_set])}")
+
+                # Skip if there are no tasks to update
+                if not jtid_bindings:
+                    continue
+
+                # update the task
+                sql_task = f"""
+                       UPDATE ATLAS_PANDA.jedi_tasks set gshare=:gshare
+                       WHERE jeditaskid IN ({jtid_bindings})
+                       """
+
+                self.cur.execute(sql_task + comment, var_map)  # MI_T
+                tmp_log.debug(f"""set tasks {",".join([str(i) for i in good_taskid_set])} to gshare={gshare}""")  # MI_D
+
+                var_map[":pending"] = "pending"
+                var_map[":defined"] = "defined"
+                var_map[":assigned"] = "assigned"
+                var_map[":waiting"] = "waiting"
+                var_map[":activated"] = "activated"
+                jobstatus = ":pending, :defined, :assigned, :waiting, :activated"
+
+                # add running status in case these jobs also need to be reassigned
+                if reassign_running:
+                    jobstatus = f"{jobstatus}, :running, :starting"
+                    var_map[":running"] = "running"
+                    var_map[":starting"] = "starting"
+
+                # update the jobs
+                sql_jobs = """
+                       UPDATE ATLAS_PANDA.{0} set gshare=:gshare
+                       WHERE jeditaskid IN ({1})
+                       AND jobstatus IN ({2})
+                       """
+
+                for table in ["jobsactive4", "jobsdefined4"]:
+                    self.cur.execute(  # MI_J
+                        sql_jobs.format(table, jtid_bindings, jobstatus) + comment,
+                        var_map,
+                    )
+
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+
+            tmp_log.debug("done")
+            return 0, None
+
+        except Exception:
+            # roll back
+            self._rollback()
+            # dump error
+            self.dump_error_message(tmp_log)
+            return -1, None
+'''
+#: As the build spells it: the module does not repeat the name, so the class is not spelled (calls.spells); the
+#: prints' owner spells it.
+MI_OWNER = "reassignShare"
+MI_DECLARED = {
+    **DECLARED,
+    "JediTaskSpec": {"jediTaskID", "gshare"},
+    "JobSpec": {"PandaID", "jediTaskID", "gshare"},
+}
+
+
+def _reassign_terms() -> tuple[KeyFrom, KeyFrom, KeyFrom]:
+    """reassignShare's IN lists as pin s' build records them (x57s): its SELECT's over the parameter's shards, and
+    the task and jobs UPDATEs' over the SELECT's rows."""
+    owner = f"{FILE}::{MI_OWNER}"
+    selected = _line(REASSIGN, "MI_S")
+    read = KeyFrom(
+        owner=owner,
+        file=FILE,
+        statement=selected,
+        table="JEDI_Tasks",
+        term="jediTaskID IN (:jtid__in)",
+        each_element=True,
+        reads=True,
+        sources=[KeySource(kind="parameter", line=_line(REASSIGN, "MI_F1"), name="jedi_task_ids", paths=["[*]"])],
+    )
+
+    def update(attr: str, table: str, ran: str, same: bool) -> KeyFrom:
+        return KeyFrom(
+            owner=owner,
+            file=FILE,
+            statement=_line(REASSIGN, ran),
+            table=table,
+            term="jeditaskid IN (:jtid__in)",
+            each_element=True,
+            writes={attr: [_line(REASSIGN, "MI_A")]},
+            sources=[
+                KeySource(
+                    kind="rows",
+                    line=_line(REASSIGN, "MI_F2"),
+                    name=f"panda:{owner}@{selected}",
+                    paths=["()"],
+                    column="jedi_tasks.jeditaskid",
+                    same_rows=same,
+                    site_line=selected,
+                    site_owner=owner,
+                )
+            ],
+        )
+
+    return (
+        read,
+        update("JediTaskSpec.gshare", "jedi_tasks", "MI_T", True),
+        update("JobSpec.gshare", "jobsactive4", "MI_J", False),
+    )
+
+
+def test_a_printed_list_whose_elements_fill_the_statement_s_in_list_names_its_rows(tmp_path: Path) -> None:
+    """reassignShare prints ``jedi_task_ids`` first (walk w18: on every route before the jobs UPDATE, and a written
+    job's task is always in it).  Its task and jobs UPDATEs' ``jeditaskid IN`` are filled from the rows of its
+    SELECT, whose ``jediTaskID IN`` is filled from the parameter's shards: the list the print holds, nothing between
+    changing it -- ``create_shards`` reads it -- names the rows, part ``element``.  Without the corpus's calls that
+    is not shown.  The arm's line fills both UPDATEs: each subject reads its own statement's term and run, so the
+    jobs' gshare has the print of the tasks set before the jobs UPDATE too."""
+    for subject, column, printed in (
+        ("JediTaskSpec.gshare", "JediTaskSpec.jediTaskID", ["MI_P"]),
+        ("JobSpec.gshare", "JobSpec.jediTaskID", ["MI_P", "MI_D"]),
+    ):
+        for with_calls, row, why in ((True, MUST_ROW_WRITTEN, ""), (False, "", mustprints.WHY_KEY_UNSHOWN)):
+            fragment = _build(
+                tmp_path,
+                REASSIGN,
+                (MI_OWNER, "MI_A"),
+                subject=subject,
+                key_froms=_reassign_terms(),
+                declared=MI_DECLARED,
+                with_calls=with_calls,
+            )
+            branch = _branch(fragment, "MI_A")
+            assert branch.must_prints == [_line(REASSIGN, marker) for marker in printed], branch.must_hole
+            assert [(n.line, n.expression, n.column, n.row, n.why, n.part) for n in branch.must_names or []] == [
+                (_line(REASSIGN, "MI_P"), "jedi_task_ids", column, row, why, MUST_PART_ELEMENT)
+            ], (subject, with_calls)
+
+
+IN_LISTS = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def ack(self, command_ids):
+    tmp_log = LogWrapper(_logger, "<ack>")
+    tmp_log.debug(f"ack {command_ids}")  # AP
+    var_map = {":acknowledged": "acknowledged"}  # AA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # AF
+    self.cur.execute(SQL, var_map)  # AX
+    tmp_log.debug(f"acked {command_ids}")  # AD
+
+
+def get(self, harvester_id):
+    tmp_log = LogWrapper(_logger, "<get>")
+    self.cur.execute(SQL, {":harvester_id": harvester_id})  # GS
+    entries = self.cur.fetchall()
+    command_ids = []
+    for entry in entries:
+        command_ids.append(entry[0])  # GH
+    tmp_log.debug(f"command_ids {command_ids}")  # GP
+    var_map = {":retrieved": "retrieved"}  # GA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # GF
+    self.cur.execute(SQL, var_map)  # GX
+
+
+def grown(self, command_ids, extra):
+    tmp_log = LogWrapper(_logger, "<grown>")
+    tmp_log.debug(f"ack {command_ids}")  # NP
+    command_ids.append(extra)
+    var_map = {":acknowledged": "acknowledged"}  # NA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # NF
+    self.cur.execute(SQL, var_map)  # NX
+
+
+def rebound(self, command_ids, others):
+    tmp_log = LogWrapper(_logger, "<rebound>")
+    tmp_log.debug(f"ack {command_ids}")  # RP
+    command_ids = others
+    var_map = {":acknowledged": "acknowledged"}  # RA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # RF
+    self.cur.execute(SQL, var_map)  # RX
+
+
+def other(self, names):
+    tmp_log = LogWrapper(_logger, "<other>")
+    tmp_log.debug(f"names {names}")  # OP
+    var_map = {}
+    for i, name in enumerate(names):
+        var_map[f":n{i}"] = name  # OF1
+    self.cur.execute(SQL, var_map)  # OS
+    res = self.cur.fetchall()
+    var_map = {":acknowledged": "acknowledged"}  # OA
+    for i, (command_id,) in enumerate(res):
+        var_map[f":command_id{i}"] = command_id  # OF2
+    self.cur.execute(SQL, var_map)  # OX
+
+
+def again(self, command_ids):
+    tmp_log = LogWrapper(_logger, "<again>")
+    tmp_log.debug(f"ids {command_ids}")  # QP
+    self.cur.execute(SQL, {})  # QS
+    res = self.cur.fetchall()
+    var_map = {":acknowledged": "acknowledged"}  # QA
+    for i, (command_id,) in enumerate(res):
+        var_map[f":command_id{i}"] = command_id  # QF
+    self.cur.execute(SQL, var_map)  # QX
+
+
+def marked(self, command_ids):
+    tmp_log = LogWrapper(_logger, f"<ids={command_ids}>")
+    tmp_log.debug("ack")  # MP
+    var_map = {":acknowledged": "acknowledged"}  # MA
+    for i, command_id in enumerate(command_ids):
+        var_map[f":command_id{i}"] = command_id  # MF
+    self.cur.execute(SQL, var_map)  # MX
+"""
+
+
+def _in_term(owner: str, ran: str, arm: str, source: KeySource, term: str = "command_id IN (:command_id__in)") -> KeyFrom:
+    """An IN list of HARVESTER_COMMANDS run by *owner* at *ran*: a write of the status at *arm*, or, with no arm, a
+    read."""
+    return KeyFrom(
+        owner=f"{FILE}::{owner}",
+        file=FILE,
+        statement=_line(IN_LISTS, ran),
+        table="HARVESTER_COMMANDS",
+        term=term,
+        each_element=True,
+        reads=not arm,
+        writes={"HARVESTER_COMMANDS.status": [_line(IN_LISTS, arm)]} if arm else {},
+        sources=[source],
+    )
+
+
+def test_an_in_list_s_key_is_the_list_its_elements_are_taken_from_unchanged_since_the_print(tmp_path: Path) -> None:
+    """ackCommands' and getCommands' shapes: a printed parameter whose elements fill the IN list, and a printed list
+    the rows' ids are appended to, name the rows (part ``element``).  Appended to or bound again between the print
+    and the fill, the list is said with why.  A read whose IN list is on another column, or is filled from its own
+    rows, gives the rows no list: no key.  A mark holding the list, and a print after the run, are not read for
+    it."""
+
+    def parameter(owner: str, filled: str, name: str = "command_ids") -> KeySource:
+        return KeySource(kind="parameter", line=_line(IN_LISTS, filled), name=name, paths=["()"])
+
+    def rows(owner: str, filled: str, read: str, **more) -> KeySource:
+        return KeySource(
+            kind="rows",
+            line=_line(IN_LISTS, filled),
+            name=f"panda:{FILE}::{owner}@{_line(IN_LISTS, read)}",
+            paths=["[*]"],
+            site_line=_line(IN_LISTS, read),
+            site_owner=f"{FILE}::{owner}",
+            **more,
+        )
+
+    key_froms = (
+        _in_term("ack", "AX", "AA", parameter("ack", "AF")),
+        _in_term("get", "GX", "GA", rows("get", "GF", "GS", column_unread="no item", through_hand_ons=[_line(IN_LISTS, "GH")])),
+        _in_term("grown", "NX", "NA", parameter("grown", "NF")),
+        _in_term("rebound", "RX", "RA", parameter("rebound", "RF")),
+        _in_term("other", "OS", "", parameter("other", "OF1", "names"), term="name IN (:n__in)"),
+        _in_term("other", "OX", "OA", rows("other", "OF2", "OS", column="harvester_commands.command_id")),
+        # A read whose own rows fill its IN list: met again on the way.
+        _in_term("again", "QS", "", rows("again", "QF", "QS", column="harvester_commands.command_id")),
+        _in_term("again", "QX", "QA", rows("again", "QF", "QS", column="harvester_commands.command_id")),
+        _in_term("marked", "MX", "MA", parameter("marked", "MF")),
+    )
+    fragment = _build(
+        tmp_path,
+        IN_LISTS,
+        ("ack", "AA"),
+        ("get", "GA"),
+        ("grown", "NA"),
+        ("rebound", "RA"),
+        ("other", "OA"),
+        ("again", "QA"),
+        ("marked", "MA"),
+        subject="HARVESTER_COMMANDS.status",
+        key_froms=key_froms,
+        with_calls=True,
+    )
+    column = "HARVESTER_COMMANDS.command_id"
+    said = {
+        marker: [(n.line, n.expression, n.column, n.row, n.why, n.part) for n in branch.must_names]
+        for marker in ("AA", "GA", "NA", "RA", "MA")
+        for branch in [_branch(fragment, marker)]
+        if branch.must_names is not None
+    }
+    unshown = ("", mustprints.WHY_KEY_UNSHOWN, MUST_PART_ELEMENT)
+    assert said == {
+        "AA": [(_line(IN_LISTS, "AP"), "command_ids", column, MUST_ROW_WRITTEN, "", MUST_PART_ELEMENT)],
+        "GA": [(_line(IN_LISTS, "GP"), "command_ids", column, MUST_ROW_WRITTEN, "", MUST_PART_ELEMENT)],
+        "NA": [(_line(IN_LISTS, "NP"), "command_ids", column, *unshown)],
+        "RA": [(_line(IN_LISTS, "RP"), "command_ids", column, *unshown)],
+        "MA": [],
+    }
+    assert _branch(fragment, "OA").must_hole == _branch(fragment, "QA").must_hole == mustprints.NAMES_NO_KEY
+    after = _branch(fragment, "AA").after_prints
+    assert after is not None and [one.line for one in after] == [_line(IN_LISTS, "AD")]
+    assert after[0].names == []
+
+
+#: MW: pin s' MiscStandaloneModule.changeTaskPriorityPanda (misc_standalone_module.py), whole, with the logger it
+#: makes (base_module.py BaseModule.create_tagged_logger, whole): one bind map fills the JEDI task's UPDATE, the jobs'
+#: and DEFT's T_TASK's.
+PRIORITY = r'''
+from typing import Any
+
+
+class BaseModule:
+    # create logger with tag
+    def create_tagged_logger(self, comment: str, tag: str | None = None) -> LogWrapper:
+        """
+        Create logger from function comment and tag
+
+        param comment: comment of the function
+        param tag: tag to add to the method name
+        return: logger
+        """
+        method_name = comment.split(" ")[-2].split(".")[-1]
+        if tag is None:
+            tag = naive_utcnow().strftime("%Y-%m-%d/%H:%M:%S.%f")
+        method_name += f" < {tag} >"
+        tmp_log = LogWrapper(self._log_stream, method_name)
+        return tmp_log
+
+
+class MiscStandaloneModule(BaseModule):
+    def changeTaskPriorityPanda(self, jediTaskID: int, newPriority: int) -> int | None:
+        comment = " /* DBProxy.changeTaskPriorityPanda */"
+        tmp_log = self.create_tagged_logger(comment, f"<jediTaskID={jediTaskID}>")  # CP_L
+        tmp_log.debug(f"newPrio={newPriority}")
+        try:
+            # sql to update JEDI task table
+            sqlT = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+            # sql to update DEFT task table
+            schemaDEFT = panda_config.schemaDEFT
+            sqlD = f"UPDATE {schemaDEFT}.T_TASK SET current_priority=:newPriority,timestamp=CURRENT_DATE WHERE taskid=:jediTaskID "
+            # update job priorities
+            sqlJ = "UPDATE ATLAS_PANDA.{0} SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+            # start transaction
+            self.conn.begin()
+            # select
+            self.cur.arraysize = 10
+            varMap: dict[str, Any] = {}
+            varMap[":jediTaskID"] = jediTaskID  # CP_K
+            varMap[":newPriority"] = newPriority  # CP_A
+            # update JEDI
+            self.cur.execute(sqlT + comment, varMap)  # CP_T
+            nRow: int = self.cur.rowcount
+            if nRow == 1:
+                # update jobs
+                for tableName in ["jobsActive4", "jobsDefined4"]:
+                    self.cur.execute(sqlJ.format(tableName) + comment, varMap)  # CP_J
+            # update DEFT
+            self.cur.execute(sqlD + comment, varMap)  # CP_D
+            # commit
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            tmp_log.debug(f"done with {nRow}")
+            return nRow
+        except Exception:
+            # roll back
+            self._rollback()
+            # error
+            self.dump_error_message(tmp_log)
+            return None
+'''
+
+
+def _priority_terms() -> tuple[KeyFrom, ...]:
+    """The three UPDATEs' row terms as pin s' build keeps them: each filled at CP_K from the parameter, each writing
+    its subject at the arm CP_A."""
+    owner = f"{FILE}::changeTaskPriorityPanda"
+
+    def term(ran: str, table: str, text: str, subject: str) -> KeyFrom:
+        return KeyFrom(
+            owner=owner,
+            file=FILE,
+            statement=_line(PRIORITY, ran),
+            table=table,
+            term=text,
+            writes={subject: [_line(PRIORITY, "CP_A")]},
+            sources=[KeySource(kind="parameter", line=_line(PRIORITY, "CP_K"), name="jediTaskID", paths=["()"])],
+        )
+
+    return (
+        term("CP_T", "JEDI_Tasks", "jediTaskID=:jediTaskID", "JediTaskSpec.currentPriority"),
+        term("CP_J", "jobsActive4", "jediTaskID=:jediTaskID", "JobSpec.currentPriority"),
+        term("CP_D", "T_TASK", "taskid=:jediTaskID", "T_TASK.current_priority"),
+    )
+
+
+def test_an_sql_arm_reads_the_terms_of_the_statements_writing_its_subject(tmp_path: Path) -> None:
+    """changeTaskPriorityPanda's arm fills one bind map for three UPDATEs.  The jobs' currentPriority is named by the
+    jobs UPDATE's ``jediTaskID`` term alone: DEFT's ``taskid=:jediTaskID`` names a T_TASK row, and JobSpec's own
+    ``taskID`` attribute is no column that statement keys."""
+    fragment = _build(
+        tmp_path,
+        PRIORITY,
+        ("changeTaskPriorityPanda", "CP_A"),
+        subject="JobSpec.currentPriority",
+        key_froms=_priority_terms(),
+        declared={**DECLARED, "JobSpec": {"PandaID", "jediTaskID", "taskID", "currentPriority"}},
+    )
+    branch = _branch(fragment, "CP_A")
+    assert sorted({(n.expression, n.column, n.row, n.part) for n in branch.must_names or []}) == [
+        ("jediTaskID", "JobSpec.jediTaskID", MUST_ROW_WRITTEN, MUST_PART_MARK)
+    ], branch.must_hole
+
+
+#: MiscStandaloneModule.changeTaskPriorityPanda as pin s writes it (120-140), cut: the logger marked with the task, the
+#: new priority printed, the key bind and the priority bind filled from the parameters, the JEDI_Tasks UPDATE run.
+SV_PRIORITY = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def changeTaskPriorityPanda(self, jediTaskID, newPriority):
+    comment = " /* DBProxy.changeTaskPriorityPanda */"
+    tmp_log = self.create_tagged_logger(comment, f"<jediTaskID={jediTaskID}>")
+    tmp_log.debug(f"newPrio={newPriority}")  # P
+    sqlT = "UPDATE ATLAS_PANDA.JEDI_Tasks SET currentPriority=:newPriority WHERE jediTaskID=:jediTaskID "
+    self.conn.begin()
+    varMap = {}
+    varMap[":jediTaskID"] = jediTaskID  # K
+    varMap[":newPriority"] = newPriority  # W
+    self.cur.execute(sqlT + comment, varMap)  # X
+"""
+
+#: JobComplexModule.archiveJob as pin s writes it (1495-1509), cut: the HS06 seconds and the gCO2 values computed,
+#: printed, and set on the job where not None.
+SV_ARCHIVE = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def archiveJob(self, job, fromJobsDefined):
+    tmp_log = self.create_tagged_logger(" /* DBProxy.archiveJob */", f"PandaID={job.PandaID}")
+    hs06sec = self.calculate_hs06sec(job)
+    tmp_log.debug(f"calculated hs06sec {hs06sec}")  # P
+    if hs06sec is not None:
+        job.hs06sec = hs06sec  # A
+    gco2_regional, gco2_global = get_entity_module(self).set_co2_emissions(job.PandaID, in_active=True)
+    tmp_log.debug(f"calculated gCO2 regional {gco2_regional} and global {gco2_global}")  # Q
+    if gco2_regional is not None:
+        job.gco2_regional = gco2_regional  # B
+"""
+
+
+def _sv_priority_term(text: str) -> KeyFrom:
+    """``jediTaskID=:jediTaskID`` of the UPDATE at X, writing the priority at W, its bind filled at K."""
+    return KeyFrom(
+        owner=f"{FILE}::changeTaskPriorityPanda",
+        file=FILE,
+        statement=_line(text, "X"),
+        table="JEDI_Tasks",
+        term="jediTaskID=:jediTaskID",
+        writes={"JediTaskSpec.currentPriority": [_line(text, "W")]},
+        sources=[KeySource(kind="parameter", line=_line(text, "K"), name="jediTaskID", paths=["()"])],
+    )
+
+
+def _sv_values(fragment: MapFragment) -> list[tuple[str, str, str, str, str]]:
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert branch.must_names is not None, branch.must_hole
+    return sorted(
+        (one.expression, one.column, one.row, one.why, one.value) for one in branch.must_names if one.value
+    )
+
+
+def test_a_print_of_the_value_an_sql_arm_binds_names_the_value_written(tmp_path: Path) -> None:
+    """``newPrio={newPriority}`` before ``varMap[":newPriority"] = newPriority``: the line says the priority the run
+    set.  It names no row."""
+    fragment = _build(
+        tmp_path,
+        SV_PRIORITY,
+        ("changeTaskPriorityPanda", "W"),
+        subject="JediTaskSpec.currentPriority",
+        key_froms=(_sv_priority_term(SV_PRIORITY),),
+        declared={**DECLARED, "JediTaskSpec": {"jediTaskID", "currentPriority"}},
+        outcomes={"W": "runtime(newPriority)"},
+    )
+    assert _sv_values(fragment) == [("newPriority", "JediTaskSpec.currentPriority", "", "", MUST_VALUE_WRITTEN)]
+
+
+@pytest.mark.parametrize(
+    ("label", "old", "new"),
+    [
+        (
+            "the value bound again between",
+            '    self.conn.begin()\n',
+            '    self.conn.begin()\n    newPriority = min(newPriority, 1000)\n',
+        ),
+        (
+            "a bind map's literal",
+            '    varMap = {}\n    varMap[":jediTaskID"] = jediTaskID  # K\n    varMap[":newPriority"] = newPriority  # W\n',
+            '    varMap = {":jediTaskID": jediTaskID, ":newPriority": newPriority}  # W\n',
+        ),
+    ],
+)
+def test_a_value_bound_again_after_its_print_is_said_with_why(label: str, old: str, new: str, tmp_path: Path) -> None:
+    """Bound again between the print and the bind, the printed priority may not be the one written: said with why.
+    Filled in the bind map's literal (reassignShare's ``var_map = {":gshare": gshare}``), it is the same value."""
+    text = SV_PRIORITY.replace(old, new)
+    assert text != SV_PRIORITY
+    key = "W" if label == "a bind map's literal" else "K"
+    fragment = _build(
+        tmp_path,
+        text,
+        ("changeTaskPriorityPanda", "W"),
+        subject="JediTaskSpec.currentPriority",
+        key_froms=(
+            KeyFrom(
+                owner=f"{FILE}::changeTaskPriorityPanda",
+                file=FILE,
+                statement=_line(text, "X"),
+                table="JEDI_Tasks",
+                term="jediTaskID=:jediTaskID",
+                writes={"JediTaskSpec.currentPriority": [_line(text, "W")]},
+                sources=[KeySource(kind="parameter", line=_line(text, key), name="jediTaskID", paths=["()"])],
+            ),
+        ),
+        declared={**DECLARED, "JediTaskSpec": {"jediTaskID", "currentPriority"}},
+        outcomes={"W": "runtime(newPriority)"},
+    )
+    why = mustprints.WHY_VALUE_UNSHOWN if label == "the value bound again between" else ""
+    assert _sv_values(fragment) == [("newPriority", "JediTaskSpec.currentPriority", "", why, MUST_VALUE_WRITTEN)]
+
+
+@pytest.mark.parametrize(("arm", "subject", "value", "print_"), [("A", "JobSpec.hs06sec", "hs06sec", "P"), ("B", "JobSpec.gco2_regional", "gco2_regional", "Q")])
+def test_a_print_of_the_value_an_attribute_arm_sets_names_the_value_written(
+    arm: str, subject: str, value: str, print_: str, tmp_path: Path
+) -> None:
+    """``calculated hs06sec {hs06sec}`` before ``job.hs06sec = hs06sec``; the gCO2 line before ``job.gco2_regional =
+    gco2_regional``.  A literal outcome has no such name."""
+    fragment = _build(
+        tmp_path,
+        SV_ARCHIVE,
+        ("archiveJob", arm),
+        subject=subject,
+        declared={"JobSpec": {"PandaID", "hs06sec", "gco2_regional"}},
+        outcomes={arm: f"runtime({value})"},
+    )
+    assert _sv_values(fragment) == [(value, subject, "", "", MUST_VALUE_WRITTEN)]
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert _line(SV_ARCHIVE, print_) in (branch.must_prints or [])
+    literal = _build(
+        tmp_path,
+        SV_ARCHIVE,
+        ("archiveJob", arm),
+        subject=subject,
+        declared={"JobSpec": {"PandaID", "hs06sec", "gco2_regional"}},
+    )
+    assert _sv_values(literal) == []
+
+
+#: JediDBProxy insertFilesForDataset_JEDI's dataset status as pin s writes it (1136-1145, 1209-1217), cut: the master
+#: dataset's status read where the dataset is not the master, printed, and bound to the status bind where it is known.
+SV_MASTER = """\
+import logging
+
+logger = logging.getLogger("m")
+
+
+def insertFilesForDataset_JEDI(self, datasetSpec, jediTaskID):
+    tmpLog = MsgWrapper(logger, f"<jediTaskID={jediTaskID}>")
+    masterStatus = None
+    if not datasetSpec.isMaster():
+        self.cur.execute(sqlMS + comment, {":datasetID": datasetSpec.masterID})
+        resMS = self.cur.fetchone()
+        (masterStatus,) = resMS
+    tmpLog.debug(f"masterStatus={masterStatus}")  # P
+    varMap = {}
+    varMap[":jediTaskID"] = jediTaskID  # K
+    if datasetSpec.isMaster() or masterStatus is None:
+        tmpLog.debug(f"using datasetSpec.status={datasetSpec.status}")
+        varMap[":status"] = datasetSpec.status
+    else:
+        tmpLog.debug(f"using masterStatus={masterStatus}")  # Q
+        varMap[":status"] = masterStatus  # W
+    self.cur.execute(sqlU + comment, varMap)  # X
+"""
+
+
+def test_a_print_row_read_with_a_literal_names_no_value(tmp_path: Path) -> None:
+    """``masterStatus={masterStatus}`` is also read as the row ``masterStatus={None}``, for the binding to ``None``:
+    that hole holds the literal, not the status the arm binds.  The two prints name the value written."""
+    fragment = _build(
+        tmp_path,
+        SV_MASTER,
+        ("insertFilesForDataset_JEDI", "W"),
+        subject="JediDatasetSpec.status",
+        key_froms=(
+            KeyFrom(
+                owner=f"{FILE}::insertFilesForDataset_JEDI",
+                file=FILE,
+                statement=_line(SV_MASTER, "X"),
+                table="JEDI_Datasets",
+                term="jediTaskID=:jediTaskID",
+                writes={"JediDatasetSpec.status": [_line(SV_MASTER, "W")]},
+                sources=[KeySource(kind="parameter", line=_line(SV_MASTER, "K"), name="jediTaskID", paths=["()"])],
+            ),
+        ),
+        declared={**DECLARED, "JediDatasetSpec": {"jediTaskID", "status"}},
+        outcomes={"W": "runtime(masterStatus)"},
+    )
+    (branch,) = [b for j in fragment.junctions for b in j.branches]
+    assert sorted(set(branch.must_prints or []) & {_line(SV_MASTER, "P"), _line(SV_MASTER, "Q")}) == [
+        _line(SV_MASTER, "P"),
+        _line(SV_MASTER, "Q"),
+    ]
+    assert _sv_values(fragment) == [
+        ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
+        ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
+    ]
+
+
+RETURNED = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+class Proxy:
+    def getvalue_corrector(self, value):
+        if isinstance(value, list):
+            return value[0]
+        return value
+
+    def insert(self, status):
+        tmpLog = LogWrapper(_logger, "insert")
+        sql = "INSERT INTO ATLAS_DEFT.T_TASK (TASKID,STATUS) VALUES (ATLAS_DEFT.PRODSYS2_TASK_ID_SEQ.nextval,:status) "  # T
+        sql += "RETURNING TASKID INTO :jediTaskID"
+        varMap = {}
+        varMap[":status"] = status  # S
+        varMap[":jediTaskID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # X
+        tmpLog.debug("ran")  # M
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"]))
+        jediTaskID = int(val)
+        tmpLog.debug(f"inserted new jediTaskID={jediTaskID}")  # A
+        other = self.getvalue_corrector(self.cur.getvalue(varMap[":other"]))
+        jediTaskID = int(other)
+        tmpLog.debug(f"later jediTaskID={jediTaskID}")  # L
+
+    def step(self):
+        tmpLog = LogWrapper(_logger, "step")
+        sql = "INSERT INTO ATLAS_DEFT.T_TASK (TASKID) VALUES (ATLAS_DEFT.PRODSYS2_TASK_ID_SEQ.nextval) "  # U
+        sql += "RETURNING TASKID INTO :jediTaskID"
+        varMap = {}
+        varMap[":jediTaskID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # Z
+        jedi_task_id = int(self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"])))
+        tmpLog.debug(f"queued jediTaskID={jedi_task_id}")  # Q
+
+    def fake(self, jobSpec, fileSpec):
+        tmpLog = LogWrapper(_logger, "fake")
+        jobSpec.jobStatus = "activated"  # J
+        sql = "INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (ATLAS_PANDA.SEQ.nextval,:jobStatus) "
+        sql += "RETURNING PandaID INTO :newPandaID"
+        varMap = {}
+        varMap[":jobStatus"] = jobSpec.jobStatus
+        varMap[":newPandaID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # Y
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":newPandaID"]))
+        jobSpec.PandaID = int(val)
+        tmpLog.debug(f"new PandaID={jobSpec.PandaID}")  # C
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":newRowID"]))
+        fileSpec.row_ID = int(val)
+        tmpLog.debug(f"row={fileSpec.row_ID}")  # D
+"""
+
+
+def _names_after(fragment: MapFragment, marker: str, text: str) -> dict[str, list[tuple[str, str, str, str]]]:
+    """The arm's after prints by marker: names as (expression, column, row, why)."""
+    branch = _branch(fragment, marker)
+    assert branch.after_prints is not None, branch.must_hole
+    markers = {number: held.rsplit("# ", 1)[-1] for number, held in enumerate(text.splitlines(), 1) if "  # " in held}
+    return {
+        markers.get(one.line, str(one.line)): [(name.expression, name.column, name.row, name.why) for name in one.names]
+        for one in branch.after_prints
+    }
+
+
+def test_a_print_after_an_insert_names_the_key_its_returning_bind_hands_back(tmp_path: Path) -> None:
+    """RI (the querier's u44 ask 2): insertTaskParamsPanda's ``RETURNING TASKID INTO :jediTaskID`` hands the new
+    row's key back; ``val = self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"]))`` and ``jediTaskID =
+    int(val)`` hold it, so ``inserted new jediTaskID={jediTaskID}`` after the run names T_TASK.taskid of the written
+    row -- not the print before the read-back, nor one after the name holds another bind's value.  The branch keeps
+    no must names (no term names its row by a bind).  makeFakeCoJumbo's ``jobSpec.PandaID = int(val)`` after
+    ``RETURNING PandaID INTO :newPandaID`` makes ``new PandaID={jobSpec.PandaID}`` the written row's key, not the
+    key the arm's own reading cannot show, its statement an object's insert.  Another column's arm of a "taskid
+    RETURNING" statement names the key as the term spells it, and a hole spelling the read-back itself holds it."""
+    insert = KeyFrom(
+        owner=f"{FILE}::insert",
+        file=FILE,
+        statement=_line(RETURNED, "X"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "T")], "T_TASK.status": [_line(RETURNED, "S")]},
+    )
+    step = KeyFrom(
+        owner=f"{FILE}::step",
+        file=FILE,
+        statement=_line(RETURNED, "Z"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "U")]},
+    )
+    fake = KeyFrom(
+        owner=f"{FILE}::fake",
+        file=FILE,
+        statement=_line(RETURNED, "Y"),
+        table="jobsDefined4",
+        term="PandaID=jobSpec.PandaID",
+        object="jobSpec",
+        writes={"JobSpec.jobStatus": [_line(RETURNED, "J")]},
+    )
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "T"), subject="T_TASK.taskid", key_froms=(insert,), with_calls=True
+    )
+    assert _branch(fragment, "T").must_names is None
+    assert _branch(fragment, "T").must_hole == mustprints.NAMES_NO_KEY
+    assert _names_after(fragment, "T", RETURNED) == {
+        "M": [],
+        "A": [("int(val)", "T_TASK.taskid", MUST_ROW_WRITTEN, "")],
+        "L": [],
+    }
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "S"), subject="T_TASK.status", key_froms=(insert,), with_calls=True
+    )
+    # Another column's arm of the same statement: the key named as the statement's term spells it.
+    assert _names_after(fragment, "S", RETURNED) == {
+        "M": [],
+        "A": [("int(val)", "T_TASK.taskid", MUST_ROW_WRITTEN, "")],
+        "L": [],
+    }
+    fragment = _build(tmp_path, RETURNED, ("step", "U"), subject="T_TASK.taskid", key_froms=(step,), with_calls=True)
+    # The hole spells what the key is bound to, the read-back itself (insert_step_task's jedi_task_id).
+    assert _names_after(fragment, "U", RETURNED) == {
+        "Q": [
+            (
+                "int(self.getvalue_corrector(self.cur.getvalue(varMap[':jediTaskID'])))",
+                "T_TASK.taskid",
+                MUST_ROW_WRITTEN,
+                "",
+            )
+        ]
+    }
+    fragment = _build(tmp_path, RETURNED, ("fake", "J"), key_froms=(fake,), with_calls=True)
+    assert _names_after(fragment, "J", RETURNED) == {
+        "C": [("jobSpec.PandaID", "JobSpec.PandaID", MUST_ROW_WRITTEN, "")],
+        "D": [],
+    }
+
+
+def test_the_handed_back_reading_asks_the_calls_of_no_node_parsed_from_a_hole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hole's expression is parsed from its text: a node with no parents that lives only while it is read.  The
+    corpus's calls keep their answers by the call node's id (:meth:`Calls.callees`), so such a node asked there can
+    be answered for another that once had its id -- the same print, hole and key read differently by branch and by
+    build (RI's first commit: insert_step_task's 858).  Every node the handed-back reading asks about is one of the
+    function's tree."""
+    from bamboo.codemap.calls import Calls
+
+    asked: list[str] = []
+    callees = Calls.callees
+
+    def guarded(self, file, func, call, *args, **kwargs):
+        if getattr(call, "parent", None) is None:
+            asked.append(ast.unparse(call))
+        return callees(self, file, func, call, *args, **kwargs)
+
+    monkeypatch.setattr(Calls, "callees", guarded)
+    insert = KeyFrom(
+        owner=f"{FILE}::insert",
+        file=FILE,
+        statement=_line(RETURNED, "X"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "T")]},
+    )
+    step = KeyFrom(
+        owner=f"{FILE}::step",
+        file=FILE,
+        statement=_line(RETURNED, "Z"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "U")]},
+    )
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "T"), ("step", "U"), subject="T_TASK.taskid", key_froms=(insert, step),
+        with_calls=True,
+    )
+    assert _names_after(fragment, "U", RETURNED)["Q"][0][2] == MUST_ROW_WRITTEN
+    assert asked == []

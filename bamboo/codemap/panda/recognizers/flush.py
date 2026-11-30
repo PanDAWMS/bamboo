@@ -63,6 +63,9 @@ from bamboo.codemap.calls import own_nodes
 from bamboo.codemap.models import (
     KEY_IN_CALLEE,
     KEY_NO_BIND,
+    TAKES_ALL,
+    TAKES_CHANGED,
+    TAKES_EITHER,
     Branch,
     ConditionalGuard,
     Emit,
@@ -124,6 +127,10 @@ class Flush(NamedTuple):
     method: Optional[ast.AST] = None
     #: the parameters the method tests and never binds again: the ones what a call hands decides
     flags: frozenset[str] = frozenset()
+    #: ``(class, the execute call, the flush calls its SET came from)`` of each statement flushing a spec of the class:
+    #: the method's own assignments a flush call takes write the row only where the statement's guards hold
+    #: (:func:`_own_arms`)
+    made_at: tuple[tuple[str, ast.Call, tuple[ast.Call, ...]], ...] = ()
 
 
 def _parameters(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
@@ -323,6 +330,7 @@ def flush_methods(
             guards: dict[tuple[str, str], tuple[str, tuple[tuple[ast.stmt, tuple[ast.stmt, ...]], ...]]] = {}
             guard_binds: dict[tuple[str, str], tuple] = {}
             flushed: set[tuple[str, int, str]] = set()
+            made_at: list[tuple[str, ast.Call, tuple[ast.Call, ...]]] = []
             criteria = ""
             dicts = sqlwrite._dict_names(func)
             for run in sql.executions(func):
@@ -334,6 +342,9 @@ def flush_methods(
                     table = match.group(1).split(".")[-1]
                     here = _flushed_classes(run, match, func, owner, attributor)
                     flushed |= {(spec, run.call.lineno, table) for spec in here}
+                    made_at.extend(
+                        (spec, run.call, calls) for spec, calls in _made_calls(run, match, func, owner, attributor).items()
+                    )
                     criteria = criteria or _criteria(run, match, parameters, dicts)
                     for column, (raw, spans) in sorted(_where_terms(run, match).items()):
                         ways = _ways(func, run, spans)
@@ -382,8 +393,46 @@ def flush_methods(
                 guard_binds=guard_binds,
                 method=func,
                 flags=frozenset(sqlwrite._flag_parameters(func)),
+                made_at=tuple(made_at),
             )
     return found
+
+
+def _made_calls(
+    run: sql.Execution,
+    match: re.Match,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner: Optional[str],
+    attributor: SpecAttributor,
+) -> dict[str, tuple[ast.Call, ...]]:
+    """By class, the ``bindUpdateChangesExpression()`` calls of *func* the ``SET`` of *match* came from: on the way of
+    a piece the run gave it, or, where the run left a hole for the call, the call of *func* spelled as the hole, before
+    the statement -- keepJob's ``job.bindUpdateChangesExpression()`` at 172 for its ``UPDATE`` run at 189."""
+    start = run.sql.upper().rfind("SET", match.start(), match.start(2))
+    end = match.end(2)
+    made: list[ast.Call] = [
+        node
+        for begin, finish, way in run.pieces
+        if begin < end and start < finish
+        for node in way
+        if _is_flush_call(node) and isinstance(node, ast.Call)
+    ]
+    spelled = {hole.source for at, hole in run.holes if start <= at < end and _names_flush_call(hole.source)}
+    if spelled:
+        made += [
+            node
+            for node in walk(func)
+            if _is_flush_call(node)
+            and isinstance(node, ast.Call)
+            and ast.unparse(node) in spelled
+            and node.lineno <= run.call.lineno
+        ]
+    found: dict[str, list[ast.Call]] = {}
+    for call in dict.fromkeys(made):
+        spec = attributor.class_of(cast(ast.Attribute, call.func).value, func, owner)
+        if spec:
+            found.setdefault(spec, []).append(call)
+    return {spec: tuple(calls) for spec, calls in found.items()}
 
 
 class _Built:
@@ -562,6 +611,9 @@ def attach(
                 if flush is not None:
                     called[id(call)] = _call_key_froms(call, func, owner, module.rel_path, flush, owned, attributor)
                     key_froms.extend(called[id(call)])  # type: ignore[union-attr]
+    # Each call's records of the whole writes of what it hands, in the function it lands at (P57R (A)).
+    if key_froms is not None:
+        key_froms.extend(handed_whole_key_froms(modules, attributor, key_froms))
 
     # A guard's binds as the SQL slice settles its own (values.bind_settler), read at each call.
     settle = values.bind_settler(sql._CALLS)
@@ -571,6 +623,10 @@ def attach(
             here = by_owner.get(f"{module.rel_path}::{calls_mod.def_name(func)}")
             if not here:
                 continue
+            # The flush method's own arms first: what it assigns and flushes itself is guarded as a caller's is.
+            own = next((one for one in flushes.values() if one.method is func), None)
+            if own is not None:
+                annotated += _own_arms(own, func, owner, here, attributor)
             uses = []
             for node in walk(func):
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -684,6 +740,95 @@ def attach(
                     )
                     if unchanged is not None:
                         branch.unchanged = unchanged
+    return annotated
+
+
+def _own_arms(
+    flush: Flush,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner: Optional[str],
+    here: list[JunctionNode],
+    attributor: SpecAttributor,
+) -> int:
+    """Give a flush method's own arms the guards of the statement flushing what they assign, as a caller's arms are
+    given them.  keepJob sets ``job.jobStatus = "waiting"`` (171) and flushes it by ``UPDATE jobsDefined4 SET
+    {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR
+    jobStatus=:oldJobStatus2)`` (189): the arm writes the row only where it holds 'assigned' or 'defined'.  An
+    assignment counts where the statement's ``SET`` takes it (:func:`sqlwrite._fields_at` from the flush call making
+    the clause, :attr:`Flush.made_at`); a guard whose text is written under a test the statement is not run under,
+    and the arm is not either, holds when that test does (:attr:`Branch.row_precondition_when`).  An arm whose
+    assignment also reaches another write of the object -- ``updateWorkers`` inserts a worker it has not found and
+    flushes one it has -- gets none: on that way nothing was asked of the row.  Returns the branches given any."""
+    statements: dict[int, ast.stmt] = {}
+    for node in walk(func):
+        if isinstance(node, ast.stmt) and node is not func:
+            statements.setdefault(node.lineno, node)
+    flushing = {id(call) for _one, call, _calls in flush.made_at}
+    others = [
+        (run.call, obj, made)
+        for run in sql.executions(func)
+        if id(run.call) not in flushing
+        for obj, made in sqlwrite._objects_of(run, func)
+    ]
+    annotated = 0
+    for junction in here:
+        spec, _, column = junction.subject.rpartition(".")
+        held = flush.guards.get((spec, column))
+        if held is None or column in flush.excluded:
+            continue
+        term, ways = held
+        for branch in junction.branches:
+            statement = statements.get(branch.line or 0)
+            target = (
+                next((one for one in targets_of(statement) if isinstance(one, ast.Attribute) and one.attr == column), None)
+                if statement is not None
+                else None
+            )
+            if target is None or attributor.class_of(target.value, func, owner) != spec:
+                continue
+            if any(
+                statement in sqlwrite._fields_at(func, obj, column, [call, made], spec)
+                for call, obj, made in others
+                if attributor.class_of(obj, func, owner) == spec
+            ):
+                continue
+            open_tests: list[list[str]] = []
+            for execute, way in ways:
+                # Read as a call handing the flushed object to the write: the execute, the object as the flush call
+                # spells it -- the build's records place the object on the execute's line, not on the clause's.
+                takes = any(
+                    statement
+                    in sqlwrite._fields_at(func, cast(ast.Attribute, made.func).value, column, [call], spec)
+                    for one, call, calls in flush.made_at
+                    if one == spec and site_of(call) is execute
+                    for made in calls
+                )
+                if not takes:
+                    continue
+                running = set(path_condition(execute))
+                open_tests.append(
+                    [
+                        test
+                        for test in sqlwrite._tests_on_way(func, way) or []
+                        if test not in running and test not in branch.path_condition
+                    ]
+                )
+            if not open_tests:
+                continue
+            told = False
+            if any(not tests for tests in open_tests):
+                if term not in branch.row_precondition:
+                    branch.row_precondition = sorted([*branch.row_precondition, term])
+                    told = True
+            elif term not in branch.row_precondition:
+                for tests in open_tests:
+                    guard = ConditionalGuard(term=term, when=tests)
+                    if guard not in branch.row_precondition_when:
+                        branch.row_precondition_when = sorted(
+                            [*branch.row_precondition_when, guard], key=lambda one: (one.term, one.when)
+                        )
+                        told = True
+            annotated += told
     return annotated
 
 
@@ -899,6 +1044,9 @@ def _call_key_froms(
                 table=table,
                 term=term,
                 object=spelled,
+                # A flush writes what changed (``bindUpdateChangesExpression``), less what the method resets.
+                takes=TAKES_CHANGED,
+                drops=sorted(flush.excluded),
                 flushed_in=flush.owner,
                 each_element=each,
             )
@@ -998,6 +1146,160 @@ def _call_key_froms(
                     unread = KEY_IN_CALLEE if own else record.unread or KEY_NO_BIND
                     put(record.table, record.term, spelled, spec, binds, unread, line, record.each_element and not split)
     return list(found.values())
+
+
+#: How many calls up a callee's whole write of the object it is handed is named: a function handing its parameter on
+#: is read as the writer is, a round later.
+HANDED_DEPTH = 3
+
+
+def handed_whole_key_froms(
+    modules: list[SourceModule], attributor: SpecAttributor, key_froms: list[KeyFrom]
+) -> list[KeyFrom]:
+    """The :class:`KeyFrom` s a call gets of a callee's writes of the whole object it is handed.
+
+    ``activateJobs`` hands each job to ``activateJob``, whose ``INSERT`` into ``jobsActive4`` takes
+    ``job.valuesMap()``: the call's flush records name only the method's changed flush, and ``TaskBuffer.updateJobs``
+    handing a job to ``archiveJob`` (whose ``INSERT`` into ``jobsArchived4`` takes it whole) had no record at all.
+    Each call placed at a function (:meth:`Calls.callees`) gets, of each record of that function whose object is one
+    of its parameters as the record spells it and that takes the object whole (``all`` / ``either``), one record as a
+    flush call's (:func:`_call_key_froms`): the callee's table, term, takes and drops; the object the argument as the
+    call spells it, of the record's class; each bind of a part of a parameter read as the same part of what the call
+    hands it (:func:`_rerooted`), a bind of anything else :data:`KEY_IN_CALLEE`; *flushed_in* / *flushed_lines* the
+    function and lines the statement is in.  None where the call's constants rule out every place the callee runs
+    the statement from (:func:`pathcond.ruled_out_by` over its flag parameters).  A record made so is no
+    ``INSERT``'s at the call: *new_row* stays the callee's.  One whose object is the caller's own parameter is read
+    again at the caller's callers, :data:`HANDED_DEPTH` rounds.  Left for later: a write of an element of a list
+    parameter (``registerTaskInOneShot_JEDI``'s file loop), where the call hands the list."""
+    calls = sql._CALLS
+    if calls is None:
+        return []
+    functions: dict[int, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Optional[str], str, str]] = {}
+    for module in modules:
+        for func, owner in functions_with_owner(module.tree):
+            functions[id(func)] = (func, owner, module.rel_path, f"{module.rel_path}::{calls_mod.def_name(func)}")
+    existing = {
+        (record.owner, record.statement, record.table.lower(), record.term, record.object): record
+        for record in key_froms
+        if record.flushed_in
+    }
+    fresh: dict[str, list[KeyFrom]] = {}
+    for record in key_froms:
+        if _whole_of_a_parameter(record):
+            fresh.setdefault(record.owner, []).append(record)
+    made: list[KeyFrom] = []
+    for _round in range(HANDED_DEPTH):
+        added: dict[str, list[KeyFrom]] = {}
+        for func, owner, rel_path, name in functions.values():
+            for call in sqlwrite._own_calls(func):
+                try:
+                    where = calls.callees(rel_path, func, call)
+                except Exception:  # noqa: BLE001 -- a call not placed hands nothing on
+                    continue
+                if where is None or where.forwarded or where.built:
+                    continue
+                for target in where.targets:
+                    callee = functions.get(id(target.func))
+                    records = fresh.get(callee[3], []) if callee is not None else []
+                    if callee is None or not records:
+                        continue
+                    handed = calls_mod.bind(call, target, on_class=where.on_class)
+                    at = cast(ast.stmt, site_of(call))
+                    for record in records:
+                        one = _handed_whole(call, at, func, owner, rel_path, name, callee, handed, record, attributor)
+                        if one is None:
+                            continue
+                        key = (name, call.lineno, one.table.lower(), one.term, one.object)
+                        before = existing.get(key)
+                        if before is not None:
+                            # Already said at this call (a flush's changed record, or a record of another statement):
+                            # one record, taking what each takes.
+                            if before.takes != one.takes:
+                                before.takes = TAKES_EITHER
+                            before.flushed_lines = sorted({*before.flushed_lines, *one.flushed_lines})
+                            continue
+                        existing[key] = one
+                        made.append(one)
+                        if _whole_of_a_parameter(one):
+                            added.setdefault(name, []).append(one)
+        if not added:
+            break
+        fresh = added
+    return made
+
+
+def _whole_of_a_parameter(record: KeyFrom) -> bool:
+    """Whether *record* is a write taking the whole of one of its function's parameters, as the record spells it."""
+    if record.reads or record.takes not in (TAKES_ALL, TAKES_EITHER) or record._object is None or not record._runs:
+        return False
+    func = record._runs[0]
+    args = func.args
+    return record.object in {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)} - {"self", "cls"}
+
+
+def _handed_whole(
+    call: ast.Call,
+    at: ast.stmt,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner: Optional[str],
+    rel_path: str,
+    name: str,
+    callee: tuple[ast.FunctionDef | ast.AsyncFunctionDef, Optional[str], str, str],
+    handed: dict[str, Optional[ast.expr]],
+    record: KeyFrom,
+    attributor: SpecAttributor,
+) -> Optional[KeyFrom]:
+    """The record *call* gets of the callee's *record* (:func:`handed_whole_key_froms`), or ``None``."""
+    argument = handed.get(record.object)
+    spec = cast(tuple, record._object)[1]
+    if argument is None or isinstance(argument, ast.Starred) or not spec:
+        return None
+    if attributor.class_of(argument, func, owner) != spec:
+        return None
+    callee_func, places = cast(tuple, record._runs)
+    constants: dict[str, object] = {
+        flag: given.value
+        for flag in sqlwrite._flag_parameters(callee_func)
+        if isinstance(given := handed.get(flag), ast.Constant)
+    }
+    if constants and places:
+        sites = [site_of(place) or place for place in places]
+        if all(pathcond.ruled_out_by(site, callee_func, constants) for site in sites):
+            return None
+    binds: list[sql.Bind] = []
+    own, split = False, False
+    parameters = set(handed)
+    for bind in (record._binds or (None, None, []))[2]:
+        root = sqlwrite._root(bind.value)
+        given = handed.get(root.id) if root is not None and root.id in parameters else None
+        moved = _rerooted(bind.value, root.id, given) if root is not None and given is not None else None
+        if moved is None:
+            own = True
+            continue
+        values = moved.elts if isinstance(moved, (ast.List, ast.Tuple, ast.Set)) else [moved]
+        split = split or isinstance(moved, (ast.List, ast.Tuple, ast.Set))
+        binds.extend(sql.Bind(value, at) for value in values if not isinstance(value, ast.Starred))
+    spelled = ast.unparse(argument)
+    made = KeyFrom(
+        owner=name,
+        file=rel_path,
+        statement=call.lineno,
+        table=record.table,
+        term=record.term,
+        object=spelled,
+        takes=record.takes,
+        drops=list(record.drops),
+        flushed_in=record.flushed_in or callee[3],
+        flushed_lines=list(record.flushed_lines) or [record.statement],
+        each_element=record.each_element and not split,
+    )
+    made._binds = (func, rel_path, binds)
+    made._object = (spelled, spec, [call], frozenset(record.drops))
+    made._runs = (func, [call])
+    # Nothing of what the call hands fills the key: the callee fills it (a sequence's, a bind of its own), unless the
+    # callee's own record says why it is not read.
+    made.unread = "" if binds else (KEY_IN_CALLEE if own or not record.unread else record.unread)
+    return made
 
 
 def _row_key_source(

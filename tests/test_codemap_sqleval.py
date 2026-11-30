@@ -1996,3 +1996,57 @@ def test_a_build_that_sets_nothing_beside_builds_that_read_the_columns_is_not_sa
     assert len(runs) == 3
     assert [sqltext.unread_columns(run.reading) for run in runs].count([("JEDI_Datasets", sqltext.COLUMNS_NOT_READ)]) == 1
     assert all(run.unread_columns == () for run in runs)
+
+
+def test_a_module_constant_and_a_nested_one_expression_def_are_read_into_the_statement():
+    """``get_task_job_rows`` selects ``",".join(TASK_JOB_ROW_COLUMNS)`` -- a tuple its module binds once -- from
+    ``union(columns, page)``, a def nested in it that joins one SELECT per table of a local list.  The constant is read
+    where the function binds nothing of that name, and the nested def's one expression is read at each call with the
+    call's values, its other names as the function holds them there (the local list, which only the nested def reads,
+    is kept until the call).  So the FROM is the union's tables, not a hole.  Not read: a constant its module binds
+    twice, a nested def of more than one statement, and a constant whose value reaches no text -- one that only decides
+    a test or counts a loop would multiply the paths (get_jobs_db's ``range(MAX_ARCHITECTURE_MATCHING_TRIES)``), so
+    both ways of ``h``'s test are read."""
+    src = """
+        COLUMNS = ("PandaID", "jobStatus")
+        TWICE = ("a",)
+        TWICE = ("b",)
+        MODE = "x"
+
+        def f(cur, after):
+            tables = [("t1", ""), ("t2", "AND y=:y ")]
+
+            def union(columns, page=""):
+                return "UNION ".join(f"SELECT {columns} FROM {table} WHERE id=:id {condition}{page}" for table, condition in tables)
+
+            page = ""
+            if after is not None:
+                page = "AND PandaID>:after "
+            columns = ",".join(COLUMNS)
+            cur.execute(f"SELECT {columns} FROM ({union(columns, page)}) u ORDER BY PandaID ", {})
+            cur.execute(f"SELECT jobStatus,COUNT(*) FROM ({union('PandaID,jobStatus')}) u GROUP BY jobStatus ", {})
+
+        def g(cur):
+            def two(columns):
+                text = f"SELECT {columns} FROM t1 "
+                return text
+            cur.execute("SELECT " + two(",".join(TWICE)) + " FROM t1 ", {})
+            cur.execute("SELECT " + ",".join(TWICE) + " FROM t1 ", {})
+
+        def h(cur):
+            sql = "SELECT a FROM t1 "
+            if MODE == "y":
+                sql = "SELECT b FROM t1 "
+            cur.execute(sql, {})
+    """
+    read = _run_sql(src)
+    rows = "SELECT PandaID,jobStatus FROM (SELECT PandaID,jobStatus FROM t1 WHERE id=:id {}UNION SELECT PandaID,jobStatus FROM t2 WHERE id=:id AND y=:y {}) u ORDER BY PandaID "
+    assert sorted(read) == sorted(
+        [
+            rows.format("", ""),
+            rows.format("AND PandaID>:after ", "AND PandaID>:after "),
+            "SELECT jobStatus,COUNT(*) FROM (SELECT PandaID,jobStatus FROM t1 WHERE id=:id UNION SELECT PandaID,jobStatus FROM t2 WHERE id=:id AND y=:y ) u GROUP BY jobStatus ",
+        ]
+    )
+    assert _run_sql(src, "g") == ["SELECT {} FROM t1 ", "SELECT {} FROM t1 "]
+    assert sorted(_run_sql(src, "h")) == ["SELECT a FROM t1 ", "SELECT b FROM t1 "]

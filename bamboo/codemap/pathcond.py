@@ -87,6 +87,96 @@ def enclosing_function(node: ast.AST) -> Optional[ast.FunctionDef | ast.AsyncFun
     return None
 
 
+#: The attribute :func:`attach_end_positions` marks a negative index with: the position it names from the start.
+END_POSITION = "end_position"
+
+
+def attach_end_positions(tree: ast.AST) -> None:
+    """Mark each ``x[-k]`` whose length its function knows with the position it names from the start.
+
+    ``x`` is a loop name over a container -- a name bound once in the function -- whose elements the function
+    unpacks to one fixed length *n* (a ``for`` or comprehension target tuple over it, or ``a, b = x`` of a loop name
+    over it), and ``1 <= k <= n``: position ``n - k``.  getJobs' ``{tmpRes[-1] for tmpRes in resIDs}`` beside ``for
+    (tmpPandaID, ..., tmpTaskID) in resIDs`` is position 3, the row's last column -- not "a position not known",
+    which matched the row's PandaID at 0.  Elsewhere a negative index names no position (``path.split("/")[-1]``).
+    """
+    for func in walk(tree):
+        if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _end_positions(func)
+
+
+def literal_position(key: Optional[ast.AST]) -> Optional[int]:
+    """The position a subscript's index names from the start: a non-negative int constant, or a negative index
+    :func:`attach_end_positions` marked; ``None`` for any other."""
+    if isinstance(key, ast.Constant) and type(key.value) is int and key.value >= 0:
+        return key.value
+    return cast(Optional[int], getattr(key, END_POSITION, None))
+
+
+def _own_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """*func*'s nodes, not those of a function, lambda or class inside it."""
+    found: list[ast.AST] = []
+    todo: list[ast.AST] = list(ast.iter_child_nodes(func))
+    while todo:
+        node = todo.pop()
+        found.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            todo.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _negative_index(key: ast.AST) -> Optional[int]:
+    """*k* of a literal ``-k`` index, k >= 1; ``None`` for any other."""
+    if (
+        isinstance(key, ast.UnaryOp)
+        and isinstance(key.op, ast.USub)
+        and isinstance(key.operand, ast.Constant)
+        and type(key.operand.value) is int
+        and key.operand.value >= 1
+    ):
+        return key.operand.value
+    return None
+
+
+def _end_positions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    own = _own_nodes(func)
+    containers: dict[str, set[str]] = {}
+    lengths: dict[str, set[int]] = {}
+    for node in own:
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and isinstance(node.iter, ast.Name):
+            target = node.target
+            if isinstance(target, ast.Name):
+                containers.setdefault(target.id, set()).add(node.iter.id)
+            elif isinstance(target, (ast.Tuple, ast.List)) and not any(isinstance(one, ast.Starred) for one in target.elts):
+                lengths.setdefault(node.iter.id, set()).add(len(target.elts))
+    loop_of = {name: next(iter(over)) for name, over in containers.items() if len(over) == 1}
+    for node in own:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], (ast.Tuple, ast.List))
+            and isinstance(node.value, ast.Name)
+            and node.value.id in loop_of
+            and not any(isinstance(one, ast.Starred) for one in node.targets[0].elts)
+        ):
+            lengths.setdefault(loop_of[node.value.id], set()).add(len(node.targets[0].elts))
+    given = {one.arg for one in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]}
+    once: dict[str, bool] = {}
+    for node in own:
+        if not (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name)):
+            continue
+        k = _negative_index(node.slice)
+        container = loop_of.get(node.value.id)
+        if k is None or container is None or len(lengths.get(container, ())) != 1:
+            continue
+        if container not in once:
+            bound = [one for one in bindings(func, container) if not one.nested]
+            once[container] = len(bound) + (container in given) == 1
+        (n,) = lengths[container]
+        if once[container] and k <= n:
+            setattr(node.slice, END_POSITION, n - k)
+
+
 def declared_names(scope: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
     """The names *scope*'s own statements declare ``global``, and those they declare ``nonlocal`` -- not a nested
     function's or class's.  Held on *scope* (:func:`astwalk.derived`): a name read in a nested function asks it of
@@ -909,20 +999,30 @@ def _unannotated(condition: str) -> str:
 UNDECIDED = object()
 
 
-def decided(test: ast.expr, values: dict[str, object]) -> object:
+def decided(test: ast.expr, values: dict[str, object], fixed: Optional[dict[str, bool]] = None) -> object:
     """``True`` or ``False`` where *values* settle *test*, else :data:`UNDECIDED`.
 
     The test read by the one evaluator a run's reader reads it by
     (:func:`bamboo.codemap.evaluate.truth`), its names holding *values*
-    -- the constants a caller hands a flag parameter, by its bare name.
+    -- the constants a caller hands a flag parameter, by its bare name --
+    and the comparisons spelled in *fixed* holding what it says (by their
+    text: ``newTaskStatus != taskOldStatus`` False after ``newTaskStatus =
+    taskOldStatus``).
 
     A test that reads none of those names is decided by its literals alone,
     the same for any values, and that answer is kept on the test: a caller
     asks of every test on a statement's way, most of them not on its flags.
     """
+    if fixed:
+        return _decided(test, values, fixed)
     names = getattr(test, "_decided_names", None)
     if names is None:
-        names = frozenset(node.id for node in walk(test) if isinstance(node, ast.Name))
+        # An attribute chain of a name is held by its text, as the evaluator looks it up (``job.jobStatus``).
+        names = frozenset(
+            node.id if isinstance(node, ast.Name) else ast.unparse(node)
+            for node in walk(test)
+            if isinstance(node, ast.Name) or (isinstance(node, ast.Attribute) and _named_chain(node))
+        )
         test._decided_names = names  # type: ignore[attr-defined]
     if not names.isdisjoint(values):
         return _decided(test, values)
@@ -933,11 +1033,19 @@ def decided(test: ast.expr, values: dict[str, object]) -> object:
     return alone
 
 
-def _decided(test: ast.expr, values: dict[str, object]) -> object:
+def _named_chain(node: ast.Attribute) -> bool:
+    """Whether *node* is an attribute chain of a name, with no call or subscript in it."""
+    value = node.value
+    while isinstance(value, ast.Attribute):
+        value = value.value
+    return isinstance(value, ast.Name)
+
+
+def _decided(test: ast.expr, values: dict[str, object], fixed: Optional[dict[str, bool]] = None) -> object:
     env = evaluate.Env()
     for name, value in values.items():
         env.put(name, value, "handed")
-    result = evaluate.truth(test, {}, env)
+    result = evaluate.truth(test, fixed or {}, env)
     return UNDECIDED if result is evaluate.UNKNOWN else result
 
 
@@ -991,6 +1099,106 @@ def ruled_out_at(node: ast.AST, func: ast.AST, name: str, value: object) -> bool
             continue
         return True
     return False
+
+
+#: The name a chain is read as in a copy of a test (:func:`ruled_out_on`); no Python name is spelled so.
+_CHAIN = "_ruled_on_"
+
+
+def chain_root(expression: ast.expr) -> Optional[str]:
+    """The name an attribute chain hangs from -- ``jobSpec`` for ``jobSpec.jobStatus`` --, the name itself for a name,
+    ``None`` for any other expression."""
+    while isinstance(expression, ast.Attribute):
+        expression = expression.value
+    return expression.id if isinstance(expression, ast.Name) else None
+
+
+def chain_writes(func: ast.AST, chain: str) -> list[ast.stmt]:
+    """The statements of *func* assigning *chain* (``jobSpec.jobStatus = ...``, ``+=`` too) -- not its nested
+    functions'."""
+    found: list[ast.stmt] = []
+    for node in _own_body(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target] if isinstance(node, ast.AugAssign) else targets_of(node)
+            if any(ast.unparse(one) == chain for target in targets for one in walk(target)):
+                found.append(node)
+    return found
+
+
+def ruled_out_on(
+    node: ast.AST,
+    func: ast.AST,
+    expression: ast.expr,
+    value: object,
+    known: Optional[dict[str, object]] = None,
+    writers: Sequence[ast.AST] = (),
+) -> bool:
+    """:func:`ruled_out_at` for *expression*, a name or an attribute chain on one: whether *func* never runs *node*
+    with it holding *value* there.
+
+    A chain is read through a copy of each test with the chain put as one name: ``if jobSpec.jobStatus in
+    ["defined", "assigned", "pending", "waiting"]`` rules out those four on its ``else``.  What binds it again
+    between the test and *node* is what binds its root, an assignment to the chain itself, and *writers* -- the
+    statements the caller says may set it another way (a method setting the attribute on its object).  *known* holds
+    the values of other names the tests read: a module's constant list (``VALID_JOB_STATES``).
+    """
+    root = chain_root(expression)
+    if root is None:
+        return False
+    statement = node if isinstance(node, ast.stmt) else None
+    if statement is None:
+        statement = next((one for one in ancestors(node) if isinstance(one, ast.stmt)), None)
+    if statement is None:
+        return False
+    chain = ast.unparse(expression)
+    named = isinstance(expression, ast.Name)
+    sites: list[ast.AST] = [one.site for one in bindings(func, root) if not one.nested]
+    if not named:
+        sites += [*chain_writes(func, chain), *writers]
+    values = {**(known or {}), (root if named else _CHAIN): value}
+    for test, keeps in _tests_on(node, func):
+        probe = test if named else _with_chain(test, chain)
+        if probe is None:
+            continue
+        result = decided(probe, values)
+        if result is UNDECIDED or result is keeps:
+            continue
+        held = getattr(test, "parent", None)
+        if held is None or any(_leads_to(held, site) and _leads_to(site, statement, (held,)) for site in sites):
+            continue
+        return True
+    return False
+
+
+def leads_to(start: ast.AST, target: ast.AST, through: Sequence[ast.AST] = ()) -> bool:
+    """Whether a pass can go from *start* to *target* without running any of *through* -- the reading
+    :func:`ruled_out_at` asks of a binding between a test and its node, for a reader outside this module."""
+    return _leads_to(start, target, through)
+
+
+def _with_chain(test: ast.expr, chain: str) -> Optional[ast.expr]:
+    """A copy of *test* with each occurrence of *chain* as the name :data:`_CHAIN`; ``None`` where it has none.  Kept on
+    the test, one copy per chain."""
+    held = getattr(test, "_with_chain", None)
+    if held is None:
+        held = {}
+        test._with_chain = held  # type: ignore[attr-defined]
+    if chain not in held:
+        found = False
+
+        class _Put(ast.NodeTransformer):
+            def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+                nonlocal found
+                if ast.unparse(node) == chain:
+                    found = True
+                    return ast.copy_location(ast.Name(id=_CHAIN, ctx=ast.Load()), node)
+                return self.generic_visit(node)
+
+        # Parsed again from its text: the test's nodes carry ``parent`` up to the whole module, which a deep copy
+        # would copy too; the copy is only evaluated (:func:`decided`), never walked up.
+        copied = _Put().visit(ast.parse(ast.unparse(test), mode="eval").body)
+        held[chain] = copied if found else None
+    return cast(Optional[ast.expr], held[chain])
 
 
 #: The builtin types a test of a value's type narrows it to (:func:`narrowed`).
@@ -3175,3 +3383,467 @@ def enclosing_class(node: ast.AST) -> Optional[str]:
         if isinstance(ancestor, ast.ClassDef):
             return ancestor.name
     return None
+
+
+# ---------------------------------------------------------------------------
+# What a function's flags hold at its tests, by a walk from one statement
+# ---------------------------------------------------------------------------
+#
+# A test of a flag set under a test of a value -- ``goForward = False`` under
+# ``if tmpStat != Interaction.SC_SUCCEEDED:``, ``if readyToSubmitJob:`` above
+# the read -- is decided by the value only through the flag.  Reaching
+# definitions cannot give the flag's value: they take the arm the value rules
+# out (779's ``else``).  This walks the function forward from one statement
+# with the value known, taking only the arms the tests leave.
+
+#: A name's value :func:`flag_values` does not know.
+FLAG_UNKNOWN: object = object()
+
+
+class _Built:
+    """A new object: what a name holds where :func:`flag_values` is told its binding makes one -- not ``None``,
+    true, and nothing more."""
+
+
+#: What a name holds after a binding :func:`flag_values` is told makes a new object (resetDefinedJob's ``job =
+#: JobSpec()``): ``job is not None`` is true there.
+FLAG_BUILT: object = _Built()
+#: How many states :func:`flag_values` keeps apart at one statement before it joins them.
+_FLAG_STATES = 32
+_FLAG_RAISED = ("raised", None)
+_FLAG_END = object()
+
+
+def flags_of(func: ast.AST) -> frozenset[str]:
+    """The names *func* binds only by an ``=`` (or an annotated ``=``) of the name alone to a literal, and reads in a
+    test of its own -- a flag: ``goForward = True`` / ``goForward = False``, ``if goForward:``.  Not one it declares
+    ``global`` or ``nonlocal``, one a function nested in it binds (``nonlocal`` there would change it across a call),
+    nor one a ``case`` pattern binds."""
+    held: Optional[frozenset[str]] = getattr(func, "_flags_of", None)
+    if held is not None:
+        return held
+    tested = {
+        one.id
+        for node in _own_statements(func)
+        if isinstance(node, (ast.If, ast.While))
+        for one in walk(node.test)
+        if isinstance(one, ast.Name)
+    }
+    declared = set().union(*declared_names(func))
+    declared |= {
+        name for node in _own_statements(func) if isinstance(node, ast.Match) for case in node.cases
+        for name in _captured_names(case.pattern)
+    }
+    found = frozenset(
+        name
+        for name in tested - declared
+        if (sites := bindings(func, name))
+        and all(
+            not one.nested
+            and one.kind in (BIND_ASSIGN, BIND_ANNOTATED)
+            and not one.unpacked
+            and isinstance(one.value, ast.Constant)
+            for one in sites
+        )
+    )
+    try:
+        func._flags_of = found  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+    return found
+
+
+def _stored_names(body: Sequence[ast.AST]) -> frozenset[str]:
+    """The names *body*'s statements store to, its nested statements' included."""
+    return frozenset(
+        one.id
+        for statement in body
+        for one in walk(statement)
+        if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)
+    )
+
+
+def _captured_names(pattern: ast.AST) -> frozenset[str]:
+    """The names a ``case`` pattern binds (``case x:``, ``case [*rest]``, ``case {"k": v}``)."""
+    return frozenset(
+        name
+        for one in walk(pattern)
+        for name in (getattr(one, "name", None), getattr(one, "rest", None))
+        if isinstance(one, (ast.MatchAs, ast.MatchStar, ast.MatchMapping)) and isinstance(name, str)
+    )
+
+
+class _FlagGraph:
+    """*func*'s own statements as a flow: each statement's next ones, an ``if`` / ``while``'s two arms labelled by its
+    test and the arm, each ``case`` of a ``match`` and the way past them all (a pattern is not decided), and each
+    statement of a ``try`` body to each of its handlers (:data:`_FLAG_RAISED`).  A ``break`` / ``continue`` leaving
+    a ``try`` whose ``finally`` binds names goes to its target with those names unknown (a label holding them), as
+    does a ``case`` with the names its pattern binds: the ``finally`` is not walked on that way."""
+
+    def __init__(self, func: ast.AST):
+        self.next: dict[int, list[tuple[object, object]]] = {}
+        self._block(func.body, _FLAG_END, None, ())  # type: ignore[attr-defined]
+
+    def _edge(self, node: ast.AST, target: object, label: object = None) -> None:
+        self.next.setdefault(id(node), []).append((target, label))
+
+    def _block(
+        self, body: list[ast.stmt], after: object, loop: Optional[tuple[object, object, frozenset]], handlers: tuple
+    ) -> object:
+        entry = after
+        for statement in reversed(body):
+            entry = self._statement(statement, entry, loop, handlers)
+        return entry
+
+    def _statement(
+        self, node: ast.stmt, after: object, loop: Optional[tuple[object, object, frozenset]], handlers: tuple
+    ) -> object:
+        for handler in handlers:
+            self._edge(node, handler, _FLAG_RAISED)
+        if isinstance(node, ast.If):
+            self._edge(node, self._block(node.body, after, loop, handlers), (node.test, True))
+            self._edge(node, self._block(node.orelse, after, loop, handlers), (node.test, False))
+        elif isinstance(node, ast.While):
+            self._edge(node, self._block(node.body, node, (node, after, frozenset()), handlers), (node.test, True))
+            self._edge(node, self._block(node.orelse, after, loop, handlers), (node.test, False))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            self._edge(node, self._block(node.body, node, (node, after, frozenset()), handlers))
+            self._edge(node, self._block(node.orelse, after, loop, handlers))
+        elif isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
+            final = self._block(node.finalbody, after, loop, handlers) if node.finalbody else after  # type: ignore[attr-defined]
+            inner = loop
+            if loop is not None and node.finalbody:  # type: ignore[attr-defined]
+                inner = (loop[0], loop[1], loop[2] | _stored_names(node.finalbody))  # type: ignore[attr-defined]
+            entries = []
+            for handler in node.handlers:  # type: ignore[attr-defined]
+                self._edge(handler, self._block(handler.body, final, inner, handlers))
+                entries.append(handler)
+            rest = self._block(node.orelse, final, inner, handlers)  # type: ignore[attr-defined]
+            self._edge(node, self._block(node.body, rest, inner, handlers + tuple(entries)))  # type: ignore[attr-defined]
+        elif isinstance(node, ast.Match):
+            for case in node.cases:
+                captured = _captured_names(case.pattern)
+                self._edge(node, self._block(case.body, after, loop, handlers), captured or None)
+            self._edge(node, after)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            self._edge(node, self._block(node.body, after, loop, handlers))
+        elif isinstance(node, ast.Break):
+            self._edge(node, loop[1] if loop is not None else _FLAG_END, (loop[2] or None) if loop is not None else None)
+        elif isinstance(node, ast.Continue):
+            self._edge(node, loop[0] if loop is not None else _FLAG_END, (loop[2] or None) if loop is not None else None)
+        elif not isinstance(node, (ast.Return, ast.Raise)):
+            self._edge(node, after)
+        return node
+
+
+#: :func:`_looked_up`'s answer where an assignment takes no constant out of a mapping the walk holds.
+_NOT_LOOKED: object = object()
+
+
+def _looked_up(node: ast.AST, held: dict[str, object]) -> object:
+    """The constant an assignment of one name takes out of a mapping the walk's names hold, by keys that are literals
+    or names holding one: getTasksToExecCommand_JEDI's ``newTaskStatus = commandStatusMap[commandStr]["doing"]`` (4446,
+    pin s) is ``"dummy"`` where ``commandStatusMap`` holds JediTaskSpec.commandStatusMap()'s mapping and ``commandStr``
+    ``"resume"``.  :data:`_NOT_LOOKED` where any key is not held, is not in the mapping (the read raises), or the value
+    is no constant."""
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)) or len(targets_of(node)) != 1:
+        return _NOT_LOOKED
+    value = node.value
+    keys: list[ast.expr] = []
+    while isinstance(value, ast.Subscript):
+        keys.append(value.slice)
+        value = value.value
+    if not keys or not isinstance(value, ast.Name):
+        return _NOT_LOOKED
+    found = held.get(value.id)
+    for key in reversed(keys):
+        index: object
+        if isinstance(key, ast.Constant):
+            index = key.value
+        elif isinstance(key, ast.Name) and isinstance(held.get(key.id), (str, int, bool)):
+            index = held[key.id]
+        else:
+            return _NOT_LOOKED
+        if not isinstance(found, dict) or index not in found:
+            return _NOT_LOOKED
+        found = found[index]
+    return found if found is None or isinstance(found, (str, int, float, bool)) else _NOT_LOOKED
+
+
+def _flag_join(one: dict[str, object], other: dict[str, object]) -> dict[str, object]:
+    return {name: value if other.get(name, FLAG_UNKNOWN) == value else FLAG_UNKNOWN for name, value in one.items()}
+
+
+def flag_values(
+    func: ast.AST,
+    start: ast.stmt,
+    values: dict[str, object],
+    known: Optional[dict[str, object]] = None,
+    stops: Sequence[ast.AST] = (),
+    tracked: Sequence[str] = (),
+    built: frozenset[int] = frozenset(),
+) -> dict[int, dict[str, object]]:
+    """Each test of *func* a walk from *start* reaches, by the ``id`` of the test, with what the names of *values*
+    and *tracked* and *func*'s flags (:func:`flags_of`) hold there, joined over every way in (:data:`FLAG_UNKNOWN`
+    where they differ or it is not known).
+
+    The names of *values* start with their values -- what holds once *start* ran: a run that raised in *start*
+    is none of the walk's --, each flag and each of *tracked* with what its bindings reaching *start* agree on.  An
+    ``=`` of a flag or of one of *tracked* to a literal sets it to the literal, a binding whose statement's ``id`` is
+    in *built* (one making a new object: resetDefinedJob's ``job = JobSpec()``) to :data:`FLAG_BUILT`; any other
+    binding of one of the names makes it unknown.  A test decided by the state and
+    *known* (constants by their texts, as :func:`ruled_out_on` reads them) walks its arm alone, another both.  A loop
+    is walked to a fixpoint; each statement of a ``try`` body may go to its handlers; ``return`` and ``raise`` end a
+    way, and so do *start* reached again and *stops* -- what binds again the value the walk is asked for.  Ways are
+    kept apart up to :data:`_FLAG_STATES` at a statement, then joined: a test decided in each way but not in their
+    join is still decided."""
+    return _flag_walk(func, start, values, known, stops, tracked, built)[0]
+
+
+def flag_reaches(
+    func: ast.AST,
+    start: ast.stmt,
+    place: ast.AST,
+    stops: Sequence[ast.AST] = (),
+    values: Optional[dict[str, object]] = None,
+    tracked: Sequence[str] = (),
+) -> bool:
+    """Whether :func:`flag_values`' walk from *start* comes to *place*, with *stops* ending the ways through them: a
+    test *func*'s flags decide walks its arm alone, a loop may run no turn, and *start* reached again ends a way --
+    one turn, *start* a loop body's first statement.  :func:`bamboo.codemap.panda.flow.passes_before` with the tests the
+    flags decide shut: getTasksToExecCommand_JEDI's put at 4529 is reached from its turn's start on no way with 4487's
+    ``UPDATE`` a stop, as the way around the ``UPDATE`` (``release``) sets ``sync_action_only = True``, and 4528's
+    ``not sync_action_only`` takes the other arm.  *values*: names held from *start* on (a key, a mapping:
+    :func:`_looked_up`); *tracked*: names followed beside the flags."""
+    return id(place) in _flag_walk(func, start, dict(values or {}), None, stops, tracked, frozenset())[2]
+
+
+def flag_arrival(
+    func: ast.AST, start: ast.stmt, place: ast.AST, values: dict[str, object], tracked: Sequence[str] = ()
+) -> Optional[dict[str, object]]:
+    """The names' values every way of :func:`flag_reaches`' walk from *start* comes to *place* with -- a name ways
+    come with different values, or none, :data:`FLAG_UNKNOWN` --; None where no way comes to it.  Release comes to
+    getTasksToExecCommand_JEDI's 4446 (pin s) with ``sync_action_only = True`` from 4418, whatever else it went by."""
+    arrivals: list[dict[str, object]] = []
+    _flag_walk(func, start, dict(values), None, (), tracked, frozenset(), watch=place, arrivals=arrivals)
+    if not arrivals:
+        return None
+    joined = arrivals[0]
+    for one in arrivals[1:]:
+        joined = _flag_join(joined, one)
+    return joined
+
+
+def flag_shut(func: ast.AST, start: ast.stmt, place: ast.AST, stops: Sequence[ast.AST] = ()) -> list[ast.If]:
+    """The ``if``s holding *place* that :func:`flag_reaches`' walk from *start* comes to and goes on from by the other
+    arm alone, the flags deciding it: getTasksToExecCommand_JEDI's 4528 ``commandStr not in ["pause", "resume"] and
+    not sync_action_only`` from 4434, which ``sync_action_only = True`` follows -- the put at 4529 is shut there.
+    Outermost first."""
+    _tests, taken, nodes = _flag_walk(func, start, {}, None, stops, (), frozenset())
+    found = []
+    for test in reversed([up for up in ancestors(place) if isinstance(up, ast.If)]):
+        if id(test) not in nodes:
+            continue
+        inside = test.body if _holds(test.body, place) else test.orelse
+        if inside and id(inside[0]) not in taken.get(id(test), set()):
+            found.append(test)
+    return found
+
+
+def _holds(block: Sequence[ast.AST], node: ast.AST) -> bool:
+    return any(node is one or any(up is one for up in ancestors(node)) for one in block)
+
+
+def _flag_walk(
+    func: ast.AST,
+    start: ast.stmt,
+    values: dict[str, object],
+    known: Optional[dict[str, object]],
+    stops: Sequence[ast.AST],
+    tracked: Sequence[str],
+    built: frozenset[int],
+    watch: Optional[ast.AST] = None,
+    arrivals: Optional[list[dict[str, object]]] = None,
+) -> tuple[dict[int, dict[str, object]], dict[int, set[int]], dict[int, ast.AST]]:
+    """:func:`flag_values`' walk: its tests, and the ways it took -- each statement's next ones it went on to (by
+    ``id``; :data:`_FLAG_END`'s for the function's end), and the statements by ``id``.  Each state the walk comes to
+    *watch* with, before *watch* runs, appended to *arrivals*."""
+    flags = flags_of(func)
+    followed = set(flags) | set(tracked)
+    names = set(values) | followed
+    binders: dict[int, set[str]] = {}
+    for name in names:
+        for one in bindings(func, name):
+            if one.nested:
+                continue
+            site = one.site
+            if isinstance(site, ast.NamedExpr):
+                site = next((up for up in ancestors(site) if isinstance(up, ast.stmt)), site)
+            binders.setdefault(id(site), set()).add(name)
+
+    def after(node: ast.AST, held: dict[str, object], skip: Sequence[str] = ()) -> dict[str, object]:
+        bound = binders.get(id(node), set()) - set(skip)
+        if not bound:
+            return held
+        out = dict(held)
+        literal = (
+            node.value
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+            and len(targets_of(node)) == 1
+            and isinstance(node.value, ast.Constant)
+            else None
+        )
+        looked = _looked_up(node, held) if literal is None else _NOT_LOOKED
+        for name in bound:
+            if name not in followed:
+                out[name] = FLAG_UNKNOWN
+            elif literal is not None:
+                out[name] = literal.value
+            elif looked is not _NOT_LOOKED:
+                out[name] = looked
+            else:
+                out[name] = FLAG_BUILT if id(node) in built else FLAG_UNKNOWN
+        return out
+
+    state: dict[str, object] = dict.fromkeys(names, FLAG_UNKNOWN)
+    for name in followed:
+        reaching = {
+            ("literal", site.value.value)
+            if isinstance(site, (ast.Assign, ast.AnnAssign)) and isinstance(site.value, ast.Constant)
+            else ("built", None)
+            if id(site) in built
+            else ("other", id(site))
+            for site in held_at(func, name, start).sites  # type: ignore[arg-type]
+        }
+        if len(reaching) == 1:
+            kind, value = next(iter(reaching))
+            if kind == "literal":
+                state[name] = value
+            elif kind == "built":
+                state[name] = FLAG_BUILT
+    state.update(values)
+    graph = _FlagGraph(func)
+    arrived: dict[int, list[dict[str, object]]] = {}
+    joined: set[int] = set()
+    tests: dict[int, dict[str, object]] = {}
+    work: list[tuple[ast.AST, dict[str, object]]] = []
+    taken: dict[int, set[int]] = {}
+    nodes: dict[int, ast.AST] = {id(start): start}
+
+    def reach(node: object, held: dict[str, object]) -> None:
+        if node is _FLAG_END:
+            return
+        key = id(node)
+        states = arrived.setdefault(key, [])
+        if key in joined:
+            wider = _flag_join(states[0], held)
+            if wider != states[0]:
+                states[0] = wider
+                work.append((node, wider))  # type: ignore[arg-type]
+            return
+        if any(one == held for one in states):
+            return
+        if len(states) >= _FLAG_STATES:
+            wider = held
+            for one in states:
+                wider = _flag_join(wider, one)
+            states[:] = [wider]
+            joined.add(key)
+            work.append((node, wider))  # type: ignore[arg-type]
+            return
+        states.append(held)
+        work.append((node, held))  # type: ignore[arg-type]
+
+    ended = {id(start), *(id(one) for one in stops)}
+    if watch is start and arrivals is not None:
+        arrivals.append(dict(state))
+    for target, label in graph.next.get(id(start), []):
+        if label is not _FLAG_RAISED:
+            taken.setdefault(id(start), set()).add(id(target))
+            reach(target, after(start, state, skip=list(values)))
+    while work:
+        node, held = work.pop()
+        nodes[id(node)] = node
+        if node is watch and arrivals is not None:
+            arrivals.append(dict(held))
+        if isinstance(node, (ast.If, ast.While)):
+            seen = tests.get(id(node.test))
+            tests[id(node.test)] = dict(held) if seen is None else _flag_join(seen, held)
+        if id(node) in ended:
+            continue
+        out = after(node, held)
+        for target, label in graph.next.get(id(node), []):
+            if isinstance(label, frozenset):
+                # Names bound on the way that are not walked: a ``finally`` a jump leaves through, a ``case``'s pattern.
+                taken.setdefault(id(node), set()).add(id(target))
+                reach(target, {name: FLAG_UNKNOWN if name in label else value for name, value in out.items()})
+                continue
+            if isinstance(label, tuple) and label is not _FLAG_RAISED:
+                test: ast.expr = label[0]
+                arm: bool = label[1]
+                facts = {name: value for name, value in out.items() if value is not FLAG_UNKNOWN}
+                facts.update(known or {})
+                result = decided(test, facts) if facts else UNDECIDED
+                if result is not UNDECIDED and bool(result) is not arm:
+                    continue
+            taken.setdefault(id(node), set()).add(id(target))
+            reach(target, out)
+    return tests, taken, nodes
+
+
+def passed_on_every_way(
+    func: ast.AST,
+    start: ast.stmt,
+    values: dict[str, object],
+    ends: Sequence[ast.AST] = (),
+    stops: Sequence[ast.AST] = (),
+    known: Optional[dict[str, object]] = None,
+    tracked: Sequence[str] = (),
+    built: frozenset[int] = frozenset(),
+) -> list[ast.AST]:
+    """The statements of *func* every way from *start* passes before it is over, on :func:`flag_values`' walk --
+    the same state, each ``if`` / ``while`` the names' values and *known* decide taking its arm alone: from the end
+    of ContentsFeeder 457's handler arm that binds ``taskBroken = True``, 740's ``if taskBroken or taskToFinish:``
+    has no way past its body, and 746 is on every way to the turn's end.  In the order the statements were reached.
+
+    A way is over at one of *ends* -- the caller's reading of what ends one: a ``return``, a ``raise`` the function
+    does not catch, a ``continue`` / ``break`` leaving the walk's scope, the head of a loop whose turn it is (not
+    passed) --, at one of *stops* (as :func:`flag_values` stops), at a ``return`` or ``raise`` the walk goes nowhere
+    from, or at the function's end; *start* reached again goes on as from *start*.  A statement raises only where the
+    walk's graph says so: a ``raise``, and each statement of a ``try`` body into its handlers -- a walk where any call
+    may raise out of the function would pass nothing on every way.  Empty where no way is over."""
+    _tests, taken, nodes = _flag_walk(func, start, values, known, (*stops, *ends), tracked, built)
+    over = {id(one) for one in (*ends, *stops) if id(one) in nodes and id(one) != id(start)}
+    end = id(_FLAG_END)
+    for key, node in nodes.items():
+        if key != id(start) and not taken.get(key) and isinstance(node, (ast.Return, ast.Raise)):
+            over.add(key)
+    if any(end in targets for targets in taken.values()):
+        over.add(end)
+    # What every way to a way's end passes: the dominators of one exit after all of them, from *start*.
+    exit_ = -1
+    preds: dict[int, set[int]] = {}
+    for key, targets in taken.items():
+        if key in over:
+            continue
+        for target in targets:
+            preds.setdefault(target, set()).add(key)
+    for key in over:
+        preds.setdefault(exit_, set()).add(key)
+    if exit_ not in preds:
+        return []
+    order = [id(start), *(key for key in nodes if key != id(start)), end, exit_]
+    everything = set(order)
+    dominators: dict[int, set[int]] = {key: set(everything) for key in order}
+    dominators[id(start)] = {id(start)}
+    changed = True
+    while changed:
+        changed = False
+        for key in order[1:]:
+            ins = [dominators[one] for one in preds.get(key, ()) if one in dominators]
+            held = ({key} | set.intersection(*ins)) if ins else {key}
+            if held != dominators[key]:
+                dominators[key] = held
+                changed = True
+    passed = dominators[exit_] - {id(start), end, exit_} - over
+    return [nodes[key] for key in nodes if key in passed]

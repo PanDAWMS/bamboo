@@ -32,7 +32,7 @@ from bamboo.codemap.models import (
     ParameterFrom,
     SourceModule,
 )
-from bamboo.codemap.panda import attribution, heldfrom, sql, sqltext
+from bamboo.codemap.panda import attribution, endpoints, heldfrom, sql, sqltext
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -146,8 +146,10 @@ def _build(
         ("setSplitRule", "S1"),
     ),
     base: str = BASE,
+    needed: bool = False,
 ) -> MapFragment:
-    """Read the sources as the build does, with a junction for each arm marked in the refiner's base."""
+    """Read the sources as the build does, with a junction for each arm marked in the refiner's base; with *needed*,
+    the parameters the read sites' values wait for read too, as the plugin passes them."""
     modules = []
     for rel, text in sources.items():
         path = tmp_path / rel
@@ -195,12 +197,14 @@ def _build(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
         record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        trees = {module.rel_path: module.tree for module in modules}
         guards, parameters, _writes, _written, fields = heldfrom.guard_froms(
             junctions,
             sites,
-            {module.rel_path: module.tree for module in modules},
+            trees,
             calls,
             record,
+            parameters=sqlwrite.needed_parameters(sites, junctions, trees) if needed else (),
         )
     return MapFragment(
         map_id="m",
@@ -398,7 +402,8 @@ def test_a_part_the_carry_places_a_source_at_is_not_the_source_but_a_part_the_re
     job = heldfrom._Way("parameter", "job", paths=(".Files[*]", ".extra"))
     files = heldfrom._Way("parameter", "j", steps=(".Files",))
     assert heldfrom._onto(job, files, (), ()) == [job._replace(paths=("[*]",))]
-    # A container made empty and filled: what was put, cut by the steps after the element's.
+    # A container made empty and filled: what was put, cut by the steps after the element's -- with the put's place,
+    # where a call's constants rule on the way (``_Way.put_at``).
     put = heldfrom._Change(
         "x.py:3",
         heldfrom.CHANGE_METHOD,
@@ -410,7 +415,7 @@ def test_a_part_the_carry_places_a_source_at_is_not_the_source_but_a_part_the_re
     rows = heldfrom._Way(
         "unknown", "[]", made_empty="collection", steps=("[0]", "[0]"), changes=(put,)
     )
-    assert heldfrom._joined(rows) == [site]
+    assert heldfrom._joined(rows) == [site._replace(put_at=("x.py:3",))]
 
 
 PLACED = {
@@ -574,9 +579,9 @@ def test_a_loop_over_a_value_known_as_a_dict_takes_its_keys_not_what_its_values_
     """``get_sites_with_data``'s shape: ``replica_availability_info[tmp_rse] = {...}`` puts a dict under a key that is
     not a constant, so its value sits at ``[*]``, where a list's element sits too; ``for tmp_rse in
     replica_availability_info`` read the dict put as ``tmp_rse`` -- its ``False`` / ``True`` and its key ``'flag'``.
-    A loop over a value known as a dict (the path carry's ``_is_dict``) takes its keys alone: a put's key is kept as
-    its spelling only, so ``rse`` is the empty dict's element, a value no way reaches; a dict literal's keys are
-    ``'x'`` and ``'y'``, not its values too; a list's elements are as before."""
+    A loop over a value known as a dict (the path carry's ``_is_dict``) takes its keys alone: a key of the dict made
+    empty is what its put was keyed by -- ``rse``, each pair's first of what ``listDatasetReplicas`` returns, a call
+    outside --; a dict literal's keys are ``'x'`` and ``'y'``, not its values too; a list's elements are as before."""
     arms = tuple(("extractCommon", f"R{n}") for n in (1, 2, 3))
     fragment = _build(tmp_path, DICT_KEYS, arms)
 
@@ -591,7 +596,7 @@ def test_a_loop_over_a_value_known_as_a_dict_takes_its_keys_not_what_its_values_
             for one in guard.sources
         }
 
-    assert held("T1", "rse") == {("unknown", "{}", ("[*]",), ())}
+    assert held("T1", "rse") == {("unknown", "ddm_if.listDatasetReplicas[*][0]", (), ())}
     assert held("T2", "name") == {
         ("constant", "'x'", (), ()),
         ("constant", "'y'", (), ()),
@@ -997,6 +1002,49 @@ def test_an_endpoint_s_parameter_is_also_what_the_corpus_s_client_sends_its_rout
         (one.kind, one.name, one.sent)
         for one in record(f"{CLIENT}::kill_jobs", "code").sources
     } == {("constant", "10", False)}
+
+
+def test_a_send_of_the_corpus_s_client_is_a_way_into_its_route_s_handler(tmp_path: Path) -> None:
+    """``Client.kill_jobs`` posts to ``f"{api_url_ssl_v1}/job/kill"`` and returns the reply: the server's
+    ``job_api.kill`` runs within its pass.  No call of the corpus names the handler -- the server's routing table runs
+    it --, so copyArchive's ``main``, which kills jobs through the client, reached nothing the kill writes (walk w14,
+    W14-a's third).  The send is an edge into the handler (``sent``, its callee the route), beside the call into
+    ``HttpClient.post`` at the same line, and a closure from ``main`` goes on into the handler.  Placed once: the same
+    sends again add nothing."""
+    modules = []
+    for rel, text in SENT.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package=rel.split("/", 1)[0],
+                rel_path=rel,
+                tree=parsed[1],
+                source=textwrap.dedent(text),
+                blob_sha=blob_sha(text),
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    rows = reach.graph(calls, "m", "v", _DatabaseLeaves())
+    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 1
+    (client,) = [row for row in rows if row.owner == f"{CLIENT}::kill_jobs"]
+    send = _line(CLIENT, "P1", SENT)
+    assert [
+        (one.how, one.callee, one.to, one.lines, one.conditions)
+        for one in client.calls
+        if one.line == send
+    ] == [
+        ("call", "http_client.post", "pandaserver/api/v1/http_client.py::HttpClient.post", [send], []),
+        (reach.HOW_SENT, "v1 job/kill", f"{API}::kill", [send], []),
+    ]
+    came = reach.ReachGraph(rows).closure(["pandaserver/daemons/scripts/copyArchive.py::main"])
+    assert (f"{API}::kill", "") in came
+    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 0
 
 
 CHOSEN = {
@@ -1804,6 +1852,63 @@ def test_a_way_through_a_call_s_return_names_the_callee_s_prints_holding_the_val
     assert [held for *_way, held in printed("T4", "part")] == [()]
 
 
+WRAPPED = {
+    BASE: """\
+        from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+
+
+        class TaskRefinerBase:
+            def __init__(self):
+                self.a = None
+
+            def extractCommon(self, pandaID):
+                isValid, tmpMsg = JobModule().isValidMergeJob(pandaID)  # C1
+                if isValid is False:  # T1
+                    self.a = 1  # R1
+        """,
+    MERGE: """\
+        import logging
+
+        _logger = logging.getLogger("x")
+
+
+        class JobModule:
+            def isValidMergeJob(self, pandaID):
+                ret = self.checkMergeJob(pandaID)  # W1
+                return ret
+
+            def checkMergeJob(self, pandaID):
+                retVal = True  # V1
+                retMsg = ""
+                if not pandaID:
+                    retVal = False  # V2
+                    retMsg = "gone"
+                _logger.debug(f"ret={retVal}")  # P1
+                return retVal, retMsg
+        """,
+}
+
+
+def test_a_way_through_a_wrapper_returning_a_call_s_value_keeps_the_callee_s_prints_of_its_element(
+    tmp_path: Path,
+) -> None:
+    """``copyArchive``'s ``isValid, tmpMsg = taskBuffer.isValidMergeJob(...)``: TaskBuffer binds ``ret =
+    proxy.isValidMergeJob(...)`` and returns it, and the proxy prints ``ret={retVal}`` before ``return retVal,
+    retMsg``.  The element the caller takes is the inner call's element, so each way of ``isValid`` names the print
+    holding it -- not the tuple read whole and stepped, whose element ways sit at parts and name none."""
+    fragment = _build(tmp_path, WRAPPED, (("extractCommon", "R1"),))
+    (guard,) = [one for one in fragment.guard_froms if one.test_line == _line(BASE, "T1", WRAPPED) and one.name == "isValid"]
+    said = sorted(
+        (one.name, tuple(one.at), tuple((held.statement, held.hole, held.expression) for held in one.printed))
+        for one in guard.sources
+    )
+    statement = f"{MERGE}:{_line(MERGE, 'P1', WRAPPED)}"
+    assert said == [
+        ("False", (f"{MERGE}:{_line(MERGE, 'V2', WRAPPED)}",), ((statement, 0, "retVal"),)),
+        ("True", (f"{MERGE}:{_line(MERGE, 'V1', WRAPPED)}",), ((statement, 0, "retVal"),)),
+    ]
+
+
 def test_a_print_of_a_call_s_value_is_a_hole_every_row_of_the_print_has(tmp_path: Path) -> None:
     """``printed-holes-are-rows``: the holes the ways name are where the map's rows of the print put them -- a row a
     binding wrote spells ``scoutSucceeded`` as ``True`` there --, and a hole no row has fails."""
@@ -2609,6 +2714,16 @@ FIELDS = {
             def hold_called(self, holder: Holder, values):
                 holder.items.append(self.names_of(values))  # PUT_CALLED
 
+            def found(self, key):
+                if key is None:
+                    return None
+                return JediDatasetSpec()
+
+            def hold_found(self, holder: Holder, key, values):
+                spec = self.found(key)
+                spec.pack(values)  # FOUND_FILL
+                holder.items.append(spec)  # PUT_FOUND
+
 
         class Holder(object):
             def __init__(self):
@@ -2723,8 +2838,8 @@ def test_a_value_put_by_a_change_keeps_what_changed_it_before(
 ) -> None:
     """The object 1712 appends to ``taskSpec.datasetSpecList`` was filled at 1711 by ``datasetSpec.pack(res)``: the
     change's value keeps that row read, which names the rows that filled this object -- not every caller's of
-    ``pack``.  One level: the row it was filled from does not carry its own change (PAD) here, and a stop says
-    so."""
+    ``pack``.  One level: the row it was filled from carries its own change (PAD) by where and how only -- what it
+    put not read, a stop ``uncarried`` on the change saying so --, and the fill no stop of its own."""
     ((put,),) = [one.value for one in spec_fields["datasetSpecList"].changes]
     fill = f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, 'FILL', FIELDS)}"
     assert [(one.at, one.kind, one.key, one.what) for one in put.changes] == [
@@ -2732,40 +2847,54 @@ def test_a_value_put_by_a_change_keeps_what_changed_it_before(
     ]
     assert [one.value_text for one in put.changes] == ["row"]
     ((row,),) = [one.value for one in put.changes]
-    assert (row.name, row.changes) == ("rows", [])
     pad = f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, 'PAD', FIELDS)}"
-    assert [(one.kind, one.what) for one in put.changes[0].value_stops] == [
-        ("uncarried", pad)
+    assert row.name == "rows"
+    assert [(one.at, one.kind, one.key, one.what, one.via, one.value_text, one.value) for one in row.changes] == [
+        (pad, "method", "*", "append", [], "0", [])
     ]
+    assert [(one.kind, one.name, one.what) for one in row.changes[0].value_stops] == [("uncarried", "rows", pad)]
+    assert put.changes[0].value_stops == []
 
 
-def test_only_an_object_a_change_stores_carries_its_own_changes(
+def test_a_stored_object_carries_its_changes_another_value_theirs_by_identity_and_a_fixed_value_none(
     spec_fields: dict[str, FieldFrom],
 ) -> None:
-    """A list a change stores (PUT_NAMES) carries no changes of its own: where they may have changed it (NAMES), a
-    stop says so.  An object a corpus class builds (PUT_SPEC) carries its own (SPEC_FILL)."""
+    """An object a corpus class builds (PUT_SPEC) carries its own changes with what they store (SPEC_FILL).  A list a
+    change stores (PUT_NAMES) carries its own (NAMES) by where and how only, each with a stop ``uncarried`` and
+    nothing read for its value; the put has no stop of its own.  A value nothing changes in place by itself -- the
+    ``None`` ``found`` may give (PUT_FOUND), on the way the object it may give is changed through (FOUND_FILL) --
+    carries none."""
 
     def at(marker: str) -> str:
         return f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, marker, FIELDS)}"
 
     stored = {one.at: one for one in spec_fields["items"].changes}
-    names, spec = stored[at("PUT_NAMES")], stored[at("PUT_SPEC")]
-    assert [one.changes for one in names.value] == [[]]
-    assert [(one.kind, one.what) for one in names.value_stops] == [
-        ("uncarried", at("NAMES"))
+    names, spec, found = stored[at("PUT_NAMES")], stored[at("PUT_SPEC")], stored[at("PUT_FOUND")]
+    assert [[(change.at, change.what, change.value) for change in one.changes] for one in names.value] == [
+        [(at("NAMES"), "append", [])]
     ]
-    assert [[change.at for change in one.changes] for one in spec.value] == [
-        [at("SPEC_FILL")]
+    assert [[stop.kind for stop in change.value_stops] for one in names.value for change in one.changes] == [
+        ["uncarried"]
     ]
+    assert names.value_stops == []
+    assert [[change.at for change in one.changes] for one in spec.value] == [[at("SPEC_FILL")]]
+    assert [bool(change.value) and change.value_stops == [] for one in spec.value for change in one.changes] == [True]
     assert spec.value_stops == []
+    ways = {one.kind: one for one in found.value}
+    assert sorted(ways) == ["constant", "object"]
+    assert ways["constant"].changes == []
+    assert {tuple(change.via) for change in ways["object"].changes} == {(at("FOUND_FILL"),)}
+    assert all(change.value and not change.value_stops for change in ways["object"].changes)
+    assert found.value_stops == []
 
 
-def test_the_stop_for_what_a_value_drops_keeps_the_calls_it_came_back_through(
+def test_a_stored_value_s_changes_ride_on_its_way_with_the_calls_it_came_back_through(
     spec_fields: dict[str, FieldFrom],
 ) -> None:
-    """``names_of`` returns a list it changed (CALLED_NAMES), stored at PUT_CALLED: the value carries none of its
-    own changes, and the stop saying so keeps the call the value came back through, as the value's way does -- a
-    reader that rules that call out rules the stop out with it."""
+    """``names_of`` returns a list it changed (CALLED_NAMES), stored at PUT_CALLED: the value's way keeps the call it
+    came back through (its route) and carries the change by where and how, so a reader that rules that call out rules
+    the change out with the way; the put has no stop of its own.  The change's *via* counts from ``names_of``, where
+    it was read: the call is the way's, not the change's."""
 
     def at(marker: str) -> str:
         return f"{FIELDS_PROXY}:{_line(FIELDS_PROXY, marker, FIELDS)}"
@@ -2773,9 +2902,12 @@ def test_the_stop_for_what_a_value_drops_keeps_the_calls_it_came_back_through(
     stored = {one.at: one for one in spec_fields["items"].changes}
     called = stored[at("PUT_CALLED")]
     assert [one.route for one in called.value] == [[at("PUT_CALLED")]]
-    assert [(one.kind, one.what, one.at) for one in called.value_stops] == [
-        ("uncarried", at("CALLED_NAMES"), [at("PUT_CALLED")])
-    ]
+    ((names,),) = [called.value]
+    assert [
+        (one.at, one.kind, one.what, one.via, one.value, [(stop.kind, stop.what) for stop in one.value_stops])
+        for one in names.changes
+    ] == [(at("CALLED_NAMES"), "method", "append", [], [], [("uncarried", at("CALLED_NAMES"))])]
+    assert called.value_stops == []
 
 
 def test_a_column_a_row_read_fills_holds_its_value_nothing_changes_in_place(
@@ -3143,3 +3275,847 @@ def test_a_name_a_nested_function_reads_from_its_enclosing_function_is_read_ther
     assert not [one for one in fragment.guard_froms if one.test_line == _line(BASE, "T4", CLOSURE)]
     (parameter,) = [one for one in fragment.parameter_froms if one.owner == f"{BASE}::main"]
     assert parameter.parameter == "tbuf"
+
+
+SEVERAL_RETURNS = {
+    BASE: """\
+        class TaskRefinerBase:
+            def __init__(self):
+                self.a = None
+                self.SC_WAITING = 2
+                self.SC_FAILED = 1
+
+            def broker(self, load):
+                waiting = self.SC_WAITING
+                failed = self.SC_FAILED
+                if load > 90:  # T1
+                    return waiting  # E1
+                if load < 0:  # T2
+                    return failed  # E2
+                return failed  # E3
+
+            def single(self, load):
+                return self.SC_FAILED
+
+            def extractCommon(self, load):
+                status = self.broker(load)
+                if status != 0:  # T3
+                    self.a = 1  # R1
+                other = self.single(load)
+                if other != 0:  # T4
+                    self.a = 2  # R2
+        """,
+}
+
+
+def test_a_way_out_of_one_of_several_returns_chose_it_and_the_tests_on_the_way_to_it_have_guard_froms(
+    tmp_path: Path,
+) -> None:
+    """A call's value left its callee by one of the callee's returns: where the callee has several, the way keeps the
+    return among its *chosen*, as it keeps one of several bindings, and the tests on the way to that return have
+    GuardFroms holding its line (``load > 90`` above ``return waiting``).  Two returns giving the same way are one
+    way choosing both.  A callee with one return chooses nothing."""
+    fragment = _build(tmp_path, SEVERAL_RETURNS, (("extractCommon", "R1"), ("extractCommon", "R2")))
+
+    def place(marker: str) -> str:
+        return f"{BASE}:{_line(BASE, marker, SEVERAL_RETURNS)}"
+
+    def guard(marker: str, name: str) -> GuardFrom:
+        (found,) = [
+            one
+            for one in fragment.guard_froms
+            if one.test_line == _line(BASE, marker, SEVERAL_RETURNS) and one.name == name
+        ]
+        return found
+
+    returned = {place(marker) for marker in ("E1", "E2", "E3")}
+    by_return = {
+        (tuple(one.steps), tuple(sorted(set(one.chosen) & returned))) for one in guard("T3", "status").sources
+    }
+    assert by_return == {((".SC_WAITING",), (place("E1"),)), ((".SC_FAILED",), (place("E2"), place("E3")))}
+    assert not any(set(one.chosen) & returned for one in guard("T4", "other").sources)
+    assert _line(BASE, "E1", SEVERAL_RETURNS) in guard("T1", "load").calls
+    assert _line(BASE, "E2", SEVERAL_RETURNS) in guard("T2", "load").calls
+
+
+NEEDS_PROXY = "pandaserver/taskbuffer/db_proxy_mods/job_standalone_module.py"
+NEEDS_BUFFER = "pandaserver/taskbuffer/TaskBuffer.py"
+NEEDS_MAIN = "pandaserver/daemons/scripts/add_main.py"
+NEEDS_SOURCES = {
+    NEEDS_PROXY: """\
+        import datetime
+        from typing import Any
+
+
+        class JobStandaloneModule:
+            def lockJobOutputReport(self, panda_id: int, attempt_nr: int, pid: str, time_limit: int, take_over_from: str | None = None) -> list[Any] | bool:
+                comment = " /* DBProxy.lockJobOutputReport */"
+                sqlGL = (
+                    "SELECT PandaID,attemptNr "
+                    "FROM ATLAS_PANDA.Job_Output_Report "
+                    "WHERE PandaID=:PandaID AND attemptNr=:attemptNr "
+                    "AND (lockedBy IS NULL OR lockedBy=:lockedBy OR lockedTime<:lockedTime) "
+                    "FOR UPDATE NOWAIT "
+                )
+                varMap: dict[str, Any] = {}
+                varMap[":PandaID"] = panda_id
+                varMap[":attemptNr"] = attempt_nr
+                varMap[":lockedBy"] = pid
+                varMap[":lockedTime"] = naive_utcnow() - datetime.timedelta(minutes=time_limit)
+                self.cur.execute(sqlGL + comment, varMap)
+                return self.cur.fetchall()
+
+            def unlockJobOutputReport(self, panda_id: int, attempt_nr: int | None, pid: str | None, lock_offset: int) -> list[Any] | bool:
+                comment = " /* DBProxy.unlockJobOutputReport */"
+                sqlUL = "UPDATE ATLAS_PANDA.Job_Output_Report SET lockedTime=:lockedTime WHERE PandaID=:PandaID AND attemptNr=:attemptNr "
+                varMap: dict[str, Any] = {}
+                varMap[":PandaID"] = panda_id
+                varMap[":attemptNr"] = attempt_nr
+                varMap[":lockedTime"] = naive_utcnow() - datetime.timedelta(minutes=lock_offset)  # UNLOCK
+                self.cur.execute(sqlUL + comment, varMap)
+                return True
+        """,
+    NEEDS_BUFFER: """\
+        class TaskBuffer:
+            def lockJobOutputReport(self, panda_id, attempt_nr, pid, time_limit, take_over_from=None):
+                with self.proxyPool.get() as proxy:
+                    return proxy.lockJobOutputReport(panda_id, attempt_nr, pid, time_limit, take_over_from)
+        """,
+    NEEDS_MAIN: """\
+        from pandaserver.taskbuffer.db_proxy_mods.job_standalone_module import JobStandaloneModule
+
+
+        def main(proxy: JobStandaloneModule) -> None:
+            lock_interval = 10  # INTERVAL
+            proxy.lockJobOutputReport(panda_id=1, attempt_nr=0, pid="me", time_limit=lock_interval)
+
+
+        def periodic(proxy: JobStandaloneModule, interval: int) -> None:
+            proxy.lockJobOutputReport(panda_id=1, attempt_nr=0, pid="me", time_limit=interval)  # PERIODIC
+        """,
+}
+
+
+def test_a_value_s_need_is_owned_by_the_function_it_was_read_in_and_its_parameter_from_is_read(
+    tmp_path: Path,
+) -> None:
+    """``lockedTime<:lockedTime`` waits for ``lockJobOutputReport.time_limit``, a bare name TaskBuffer's wrapper
+    shares: the need is the proxy's, where the statement was read, and its ParameterFrom says what the callers hand
+    (add_main's ``lock_interval`` 10, the parameter of a function no call names).  A call reading's need is the
+    route's outermost function's (``periodic.interval``).  A junction's amount and a branch's kept bind name the
+    junction's function: ``unlockJobOutputReport``'s ``lock_offset`` (AZ-2's Job_Output_Report.lockedTime at
+    2348)."""
+    from bamboo.codemap.models import ConditionValue, PreconditionBind
+
+    built = _build(tmp_path, sources=NEEDS_SOURCES, arms=(), needed=True)
+    (site,) = [one for one in built.read_sites if one.owner.endswith("::lockJobOutputReport")]
+    (value,) = [one for reading in site.condition_trees for one in sqlwrite._needing(reading)]
+    assert value.need_owners == {"lockJobOutputReport.time_limit": f"{NEEDS_PROXY}::lockJobOutputReport"}
+    (routed,) = [one for route in site.call_readings for reading in route.condition_trees for one in sqlwrite._needing(reading)]
+    assert routed.need_owners == {"periodic.interval": f"{NEEDS_MAIN}::periodic"}
+    (limit,) = [one for one in built.parameter_froms if one.parameter == "time_limit"]
+    assert limit.owner == f"{NEEDS_PROXY}::lockJobOutputReport"
+    assert {(one.kind, one.name, tuple(one.at)) for one in limit.sources} == {
+        ("constant", "10", (f"{NEEDS_MAIN}:{_line(NEEDS_MAIN, 'INTERVAL', NEEDS_SOURCES)}",)),
+        ("parameter", "interval", ()),
+    }
+    (interval,) = [one for one in built.parameter_froms if one.parameter == "interval"]
+    assert interval.owner == f"{NEEDS_MAIN}::periodic"
+    # Without them, no record reads either parameter.
+    unread = _build(tmp_path / "unread", sources=NEEDS_SOURCES, arms=())
+    assert not [one for one in unread.parameter_froms if one.parameter in ("time_limit", "interval")]
+
+    # A junction's amount and a branch's kept bind: the junction's own function.
+    amount = ConditionValue(kind="bind", text=":lockedTime", base="naive_utcnow", needs=["unlockJobOutputReport.lock_offset"])
+    kept = PreconditionBind(
+        term="PandaID=:PandaID", bind=":PandaID", owner=f"{NEEDS_PROXY}::unlockJobOutputReport", parameter="panda_id"
+    )
+    line = _line(NEEDS_PROXY, "UNLOCK", NEEDS_SOURCES)
+    junction = JunctionNode(
+        name="m:unlock",
+        map_id="m",
+        derived_from="v",
+        subject="Job_Output_Report.lockedTime",
+        owner=f"{NEEDS_PROXY}::unlockJobOutputReport",
+        anchor=Anchor(package="pandaserver", file=NEEDS_PROXY, line_start=line),
+        branches=[Branch(outcome="unlocked", line=line, amount=amount, row_precondition_binds=[kept])],
+    )
+    tree = ast.parse(textwrap.dedent(NEEDS_SOURCES[NEEDS_PROXY]))
+    needed = sqlwrite.needed_parameters([], [junction], {NEEDS_PROXY: tree})
+    assert sorted((file, func.name, parameter) for file, func, parameter in needed) == [
+        (NEEDS_PROXY, "unlockJobOutputReport", "lock_offset"),
+        (NEEDS_PROXY, "unlockJobOutputReport", "panda_id"),
+    ]
+    assert amount.need_owners == {"unlockJobOutputReport.lock_offset": f"{NEEDS_PROXY}::unlockJobOutputReport"}
+
+
+#: insertFilesForDataset_JEDI's shape (pin s 1137-1146, 715-736): a run keyed by the dataset's jediTaskID / datasetID;
+#: the master's status read by a statement whose datasetID is the dataset's masterID; the dataset's own row read by its
+#: own datasetID; the object's status printed as held.
+HOLES_PROXY = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+HOLES_SOURCES = {
+    "pandaserver/taskbuffer/JediDatasetSpec.py": """
+class JediDatasetSpec(object):
+    _attributes = ("jediTaskID", "datasetID", "masterID", "status")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def isMaster(self):
+        return self.masterID is None
+""",
+    HOLES_PROXY: """
+from pandaserver.taskbuffer.JediDatasetSpec import JediDatasetSpec
+
+
+class TaskComplexModule:
+    def insertFilesForDataset_JEDI(self, datasetSpec: JediDatasetSpec):
+        comment = " /* JediDBProxy.insertFilesForDataset_JEDI */"
+        tmpLog = LogWrapper(_logger, f"<jediTaskID={datasetSpec.jediTaskID} datasetID={datasetSpec.datasetID}>")  # RUN
+        sqlDs = "SELECT status FROM ATLAS_PANDA.JEDI_Datasets WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+        sqlMS = "SELECT status FROM ATLAS_PANDA.JEDI_Datasets WHERE jediTaskID=:jediTaskID AND datasetID=:datasetID "
+        masterStatus = None
+        if not datasetSpec.isMaster():
+            varMap = {}
+            varMap[":jediTaskID"] = datasetSpec.jediTaskID
+            varMap[":datasetID"] = datasetSpec.masterID
+            self.cur.execute(sqlMS + comment, varMap)  # MASTER
+            resMS = self.cur.fetchone()
+            (masterStatus,) = resMS
+        tmpLog.debug(f"masterStatus={masterStatus}")  # PRINT_MS
+        varMap = {}
+        varMap[":jediTaskID"] = datasetSpec.jediTaskID
+        varMap[":datasetID"] = datasetSpec.datasetID
+        self.cur.execute(sqlDs + comment, varMap)  # OWN
+        resDs = self.cur.fetchone()
+        oldDsStatus = resDs[0]
+        tmpLog.debug(f"oldDsStatus={oldDsStatus} status={datasetSpec.status}")  # PRINT_DS
+""",
+}
+
+
+def test_a_print_hole_says_whether_its_value_is_the_run_s_own_row_or_another_s(tmp_path):
+    """BH: insertFilesForDataset_JEDI's run is keyed by the dataset's jediTaskID / datasetID.  ``masterStatus`` is the
+    status of the rows a statement picks by ``datasetID`` = the dataset's masterID -- another row, as read (or None
+    from the master's own branch); ``oldDsStatus`` is its own row's, as read; ``datasetSpec.status`` its own row's
+    field, as held.  The key terms are KeyFrom records as the build writes them (owner spelled without the class)."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+
+    modules = []
+    for rel, text in HOLES_SOURCES.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    line = {
+        marker: _line(HOLES_PROXY, marker, HOLES_SOURCES) for marker in ("RUN", "MASTER", "PRINT_MS", "OWN", "PRINT_DS")
+    }
+    owner = f"{HOLES_PROXY}::TaskComplexModule.insertFilesForDataset_JEDI"
+    bare = f"{HOLES_PROXY}::insertFilesForDataset_JEDI"
+
+    def term(at: str, column: str, attr: str) -> KeyFrom:
+        return KeyFrom(
+            owner=bare,
+            file=HOLES_PROXY,
+            statement=line[at],
+            table="JEDI_Datasets",
+            term=f"{column}=:{column}",
+            reads=True,
+            attr=f"JediDatasetSpec.{column}",
+            sources=[KeySource(kind="parameter", line=line[at] - 1, name="datasetSpec", attr=attr)],
+        )
+
+    run = RunStart(
+        line=line["RUN"],
+        at=owner,
+        logger="tmpLog",
+        builder="LogWrapper",
+        mark="<jediTaskID={} datasetID={}>",
+        key=[
+            RunKey(expression="datasetSpec.jediTaskID", columns=["JediDatasetSpec.jediTaskID"]),
+            RunKey(expression="datasetSpec.datasetID", columns=["JediDatasetSpec.datasetID"]),
+        ],
+    )
+    holes = {
+        "masterStatus": SkeletonHole(expression="masterStatus", prints="x", columns=["JediDatasetSpec.status"]),
+        "oldDsStatus": SkeletonHole(expression="oldDsStatus", prints="x", columns=["JediDatasetSpec.status"]),
+        "datasetSpec.status": SkeletonHole(expression="datasetSpec.status", prints="x", columns=["JediDatasetSpec.status"]),
+    }
+    statements = [
+        SimpleNamespace(line=line["PRINT_MS"], runs=[run.line], handed_runs=[], rows=[SimpleNamespace(holes=[holes["masterStatus"]])]),
+        SimpleNamespace(
+            line=line["PRINT_DS"],
+            runs=[run.line],
+            handed_runs=[],
+            rows=[SimpleNamespace(holes=[holes["oldDsStatus"], holes["datasetSpec.status"]])],
+        ),
+    ]
+    fragment = SimpleNamespace(
+        function_prints=[SimpleNamespace(owner=owner, runs=[run], statements=statements)],
+        key_froms=[
+            term("MASTER", "jediTaskID", "JediDatasetSpec.jediTaskID"),
+            term("MASTER", "datasetID", "JediDatasetSpec.masterID"),
+            term("OWN", "jediTaskID", "JediDatasetSpec.jediTaskID"),
+            term("OWN", "datasetID", "JediDatasetSpec.datasetID"),
+        ],
+        entities=[SimpleNamespace(name="panda:JEDI_Datasets", tables=["ATLAS_PANDA.JEDI_Datasets"], spec_class="JediDatasetSpec")],
+    )
+    schema = {"jedi_datasets": frozenset({"jeditaskid", "datasetid", "masterid", "status"})}
+    with (
+        sql.across_calls(calls),
+        sqltext.with_schema(schema, {"jedi_datasets": frozenset({"jeditaskid", "datasetid"})}, {}),
+    ):
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        attributor.learn_table_classes(modules)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
+
+    master = holes["masterStatus"]
+    assert {(one.kind, one.column, one.site_line) for one in master.sources} >= {
+        ("rows", "jedi_datasets.status", line["MASTER"])
+    }
+    assert "constant" in {one.kind for one in master.sources}
+    assert [(one.row, one.by, one.value, one.site) for one in master.rows] == [
+        ("another", ["datasetID <- JediDatasetSpec.masterID"], "read", line["MASTER"])
+    ]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["oldDsStatus"].rows] == [
+        ("own", [], "read", line["OWN"])
+    ]
+    assert [(one.row, one.value, one.column) for one in holes["datasetSpec.status"].rows] == [
+        ("own", "held", "JediDatasetSpec.status")
+    ]
+    assert said == {"another": 1, "own": 2}
+
+
+RETRY_TASKS = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+RETRY_JOBS = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
+RETRY_SOURCES = {
+    "pandaserver/taskbuffer/JediTaskSpec.py": """
+class JediTaskSpec(object):
+    _attributes = ("jediTaskID", "parent_tid", "vo", "prodSourceLabel", "status", "oldStatus")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+""",
+    "pandaserver/taskbuffer/JobSpec.py": """
+class JobSpec(object):
+    _attributes = ("PandaID", "jobStatus", "attemptNr")
+
+    def __init__(self):
+        for attr in self._attributes:
+            object.__setattr__(self, attr, None)
+
+    def pack(self, values):
+        for i in range(len(self._attributes)):
+            attr = self._attributes[i]
+            val = values[i]
+            object.__setattr__(self, attr, val)
+
+    @classmethod
+    def columnNames(cls):
+        ret = ""
+        for attr in cls._attributes:
+            if ret != "":
+                ret += ","
+            ret += attr
+        return ret
+""",
+    RETRY_TASKS: """
+from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+
+class TaskComplexModule:
+    def getTasksToBeFinished_JEDI(self, vo, prodSourceLabel, pid):
+        comment = " /* JediDBProxy.getTasksToBeFinished_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"vo={vo} label={prodSourceLabel} pid={pid}")  # RUN_F
+        sqlRT = "SELECT jediTaskID,status FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:vo AND prodSourceLabel=:prodSourceLabel "
+        varMap = {}
+        varMap[":vo"] = vo
+        varMap[":prodSourceLabel"] = prodSourceLabel
+        self.cur.execute(sqlRT + comment, varMap)  # SELECT_F
+        resList = self.cur.fetchall()
+        for jediTaskID, taskStatus in resList:
+            tmpLog.debug(f"skip locked jediTaskID={jediTaskID}")  # PRINT_F
+
+    def retryTask_JEDI(self, jediTaskID, commStr):
+        comment = " /* JediDBProxy.retryTask_JEDI */"
+        tmpLog = self.create_tagged_logger(comment, f"jediTaskID={jediTaskID}")  # RUN_T
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        sqlTK = "SELECT status,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID FOR UPDATE "
+        self.cur.execute(sqlTK + comment, varMap)  # SELECT_T
+        resTK = self.cur.fetchone()
+        taskStatus, taskOldStatus = resTK
+        tmpLog.debug(f"oldStatus={taskOldStatus}")  # PRINT_T
+""",
+    RETRY_JOBS: """
+from pandaserver.taskbuffer.JobSpec import JobSpec
+
+
+class JobComplexModule:
+    def retryJob(self, pandaID, param):
+        comment = " /* DBProxy.retryJob */"
+        tmp_log = self.create_tagged_logger(comment, f"PandaID={pandaID}")  # RUN_J
+        sql1 = f"SELECT {JobSpec.columnNames()} FROM ATLAS_PANDA.jobsActive4 "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = {}
+        varMap[":PandaID"] = pandaID
+        self.cur.execute(sql1 + comment, varMap)  # SELECT_J
+        res = self.cur.fetchall()
+        job = JobSpec()
+        job.pack(res[0])
+        tmp_log.debug(f"bad attemptNr job.{job.attemptNr}")  # PRINT_J
+""",
+}
+
+
+def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_columns_naming_the_rows(tmp_path):
+    """BH v3, the records as the build writes them on pins s and d.  retryTask_JEDI's run key ``jediTaskID`` is
+    compared with JediTaskSpec.parent_tid too, a column naming a task's children: its select by
+    ``jediTaskID=:jediTaskID`` is the run's own row -- of the key's columns of JEDI_Tasks, the one its key holds is
+    read -- and the bind's source through calls (retryChildTasks_JEDI's rows handing ``jediTaskID``) is the caller's,
+    not another value here.  retryJob's select at its key carries an object record at its line (``job``, packed from
+    it and persisted later: ``PandaID=job.PandaID``, no source), not a term of the read.  getTasksToBeFinished_JEDI's
+    run is keyed by what selects its rows (vo, prodSourceLabel): every column of it is read."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+
+    modules = []
+    for rel, text in RETRY_SOURCES.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        parsed = calls_mod.parsed(path)
+        assert parsed is not None
+        modules.append(
+            SourceModule(
+                package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
+            )
+        )
+    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    assert calls is not None
+    trees = {module.rel_path: module.tree for module in modules}
+    line = {
+        marker: _line(RETRY_TASKS, marker, RETRY_SOURCES)
+        for marker in ("RUN_F", "SELECT_F", "PRINT_F", "RUN_T", "SELECT_T", "PRINT_T")
+    } | {marker: _line(RETRY_JOBS, marker, RETRY_SOURCES) for marker in ("RUN_J", "SELECT_J", "PRINT_J")}
+    finished = f"{RETRY_TASKS}::TaskComplexModule.getTasksToBeFinished_JEDI"
+    task = f"{RETRY_TASKS}::TaskComplexModule.retryTask_JEDI"
+    job = f"{RETRY_JOBS}::JobComplexModule.retryJob"
+
+    def parameter(file: str, function: str, assigned: int, name: str, defined: int) -> KeySource:
+        return KeySource(
+            kind="parameter", line=assigned, name=name, site_owner=f"{file}::{function}", site_line=defined, paths=["()"]
+        )
+
+    runs = {
+        "F": RunStart(
+            line=line["RUN_F"],
+            at=finished,
+            logger="tmpLog",
+            builder="create_tagged_logger",
+            mark="vo={} label={} pid={}",
+            key=[
+                RunKey(expression="vo", parameter="getTasksToBeFinished_JEDI.vo", columns=["JediTaskSpec.vo"]),
+                RunKey(
+                    expression="prodSourceLabel",
+                    parameter="getTasksToBeFinished_JEDI.prodSourceLabel",
+                    columns=["JediTaskSpec.prodSourceLabel"],
+                ),
+                RunKey(expression="pid", parameter="getTasksToBeFinished_JEDI.pid", columns=["PostProcessor.pid"]),
+            ],
+        ),
+        "T": RunStart(
+            line=line["RUN_T"],
+            at=task,
+            logger="tmpLog",
+            builder="create_tagged_logger",
+            mark="jediTaskID={}",
+            key=[
+                RunKey(
+                    expression="jediTaskID",
+                    parameter="retryTask_JEDI.jediTaskID",
+                    columns=[
+                        "JediDatasetSpec.jediTaskID",
+                        "JediFileSpec.jediTaskID",
+                        "JediTaskSpec.jediTaskID",
+                        "JediTaskSpec.parent_tid",
+                        "JobSpec.jediTaskID",
+                    ],
+                )
+            ],
+        ),
+        "J": RunStart(
+            line=line["RUN_J"],
+            at=job,
+            logger="tmp_log",
+            builder="create_tagged_logger",
+            mark="PandaID={}",
+            key=[
+                RunKey(
+                    expression="pandaID",
+                    parameter="retryJob.pandaID",
+                    columns=["FileSpec.PandaID", "JediFileSpec.PandaID", "JobSpec.PandaID"],
+                )
+            ],
+        ),
+    }
+    holes = {
+        "F": SkeletonHole(expression="jediTaskID", prints="x", columns=["JediTaskSpec.jediTaskID"]),
+        "T": SkeletonHole(expression="taskOldStatus", prints="x", columns=["JediTaskSpec.oldStatus"]),
+        "J": SkeletonHole(expression="job.attemptNr", prints="x", columns=["JobSpec.attemptNr"]),
+    }
+    nodes = [
+        SimpleNamespace(
+            owner=owner,
+            runs=[runs[one]],
+            statements=[
+                SimpleNamespace(line=line[f"PRINT_{one}"], runs=[runs[one].line], handed_runs=[], rows=[SimpleNamespace(holes=[holes[one]])])
+            ],
+        )
+        for one, owner in (("F", finished), ("T", task), ("J", job))
+    ]
+    key_froms = [
+        KeyFrom(
+            owner=f"{RETRY_TASKS}::getTasksToBeFinished_JEDI",
+            file=RETRY_TASKS,
+            statement=line["SELECT_F"],
+            table="JEDI_Tasks",
+            term=f"{column}=:{column}",
+            reads=True,
+            attr=f"JediTaskSpec.{column}",
+            sources=[parameter(RETRY_TASKS, "getTasksToBeFinished_JEDI", line["SELECT_F"] - back, column, line["RUN_F"] - 2)],
+        )
+        for column, back in (("vo", 2), ("prodSourceLabel", 1))
+    ] + [
+        KeyFrom(
+            owner=f"{RETRY_TASKS}::retryTask_JEDI",
+            file=RETRY_TASKS,
+            statement=line["SELECT_T"],
+            table="JEDI_Tasks",
+            term="jediTaskID=:jediTaskID",
+            reads=True,
+            attr="JediTaskSpec.jediTaskID",
+            sources=[
+                parameter(RETRY_TASKS, "retryTask_JEDI", line["SELECT_T"] - 2, "jediTaskID", line["RUN_T"] - 2),
+                KeySource(
+                    kind="rows",
+                    line=line["SELECT_T"] - 2,
+                    name=f"panda:{RETRY_TASKS}::retryChildTasks_JEDI@5471",
+                    site_owner=f"{RETRY_TASKS}::retryChildTasks_JEDI",
+                    site_line=5471,
+                    paths=["()"],
+                    column="jedi_tasks.jeditaskid",
+                    attr="JediTaskSpec.jediTaskID",
+                    via=[f"{RETRY_TASKS}:5508"],
+                ),
+            ],
+        ),
+        KeyFrom(
+            owner=f"{RETRY_JOBS}::retryJob",
+            file=RETRY_JOBS,
+            statement=line["SELECT_J"],
+            table="jobsActive4",
+            term="PandaID=job.PandaID",
+            attr="JobSpec.PandaID",
+            object="job",
+            takes="all",
+            new_row=True,
+            new_row_by="sequence",
+            new_row_line=line["SELECT_J"],
+        ),
+        KeyFrom(
+            owner=f"{RETRY_JOBS}::retryJob",
+            file=RETRY_JOBS,
+            statement=line["SELECT_J"],
+            table="jobsActive4",
+            term="PandaID=:PandaID",
+            reads=True,
+            attr="JobSpec.PandaID",
+            sources=[
+                parameter(RETRY_JOBS, "retryJob", line["SELECT_J"] - 1, "pandaID", line["RUN_J"] - 2),
+                KeySource(
+                    kind="rows",
+                    line=line["SELECT_J"] - 1,
+                    name="panda:pandaserver/daemons/scripts/copyArchive.py::main@696",
+                    site_owner="pandaserver/daemons/scripts/copyArchive.py::main",
+                    site_line=696,
+                    paths=["()"],
+                    column="jobsactive4.pandaid",
+                    attr="JobSpec.PandaID",
+                    via=["pandaserver/daemons/scripts/copyArchive.py:704", "pandaserver/taskbuffer/TaskBuffer.py:823"],
+                ),
+            ],
+        ),
+    ]
+    fragment = SimpleNamespace(
+        function_prints=nodes,
+        key_froms=key_froms,
+        entities=[
+            SimpleNamespace(name="panda:JEDI_Tasks", tables=["ATLAS_PANDA.JEDI_Tasks"], spec_class="JediTaskSpec"),
+            SimpleNamespace(name="panda:jobsActive4", tables=["ATLAS_PANDA.jobsActive4"], spec_class="JobSpec"),
+        ],
+    )
+    schema = {
+        "jedi_tasks": frozenset({"jeditaskid", "parent_tid", "vo", "prodsourcelabel", "status", "oldstatus"}),
+        "jobsactive4": frozenset({"pandaid", "jobstatus", "attemptnr"}),
+    }
+    with (
+        sql.across_calls(calls),
+        sqltext.with_schema(schema, {"jedi_tasks": frozenset({"jeditaskid"}), "jobsactive4": frozenset({"pandaid"})}, {}),
+    ):
+        attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+        attributor.learn_table_classes(modules)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
+
+    assert [(one.row, one.by, one.value, one.site) for one in holes["F"].rows] == [("own", [], "read", line["SELECT_F"])]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["T"].rows] == [("own", [], "read", line["SELECT_T"])]
+    assert [(one.row, one.by, one.value, one.site) for one in holes["J"].rows] == [("own", [], "read", line["SELECT_J"])]
+    assert said == {"own": 3}
+
+
+DN_TCM = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+DN = {
+    "pandaserver/taskbuffer/JediTaskSpec.py": """\
+        class JediTaskSpec(object):
+            _attributes = ("jediTaskID", "status", "userName")
+
+            def __init__(self):
+                for attr in self._attributes:
+                    object.__setattr__(self, attr, None)
+
+            def pack(self, values):
+                for i in range(len(self._attributes)):
+                    object.__setattr__(self, self._attributes[i], values[i])
+        """,
+    DN_TCM: """\
+        from pandaserver.taskbuffer.JediTaskSpec import JediTaskSpec
+
+
+        class TaskComplexModule:
+            def _check_task_with_unprocessed_inputs(self, original_task_spec):
+                sql_dn = "SELECT dn FROM ATLAS_PANDAMETA.users WHERE name=:name "
+                var_map = {}
+                var_map[":name"] = original_task_spec.userName
+                self.cur.execute(sql_dn, var_map)  # DN_READ
+                tmp_res = self.cur.fetchone()
+                if tmp_res is None:
+                    return False
+                original_task_spec.origUserName = original_task_spec.userName
+                (original_task_spec.userName,) = tmp_res  # DN
+                return True
+
+            def getTasksToBeProcessed_JEDI(self, res):
+                orig_task_spec = JediTaskSpec()
+                orig_task_spec.pack(res)
+                self._check_task_with_unprocessed_inputs(orig_task_spec)  # CHECK
+                if orig_task_spec.userName is None:  # T1
+                    orig_task_spec.status = "broken"  # R1
+                return orig_task_spec
+        """,
+}
+
+
+def test_a_store_into_a_tuple_target_holds_its_element_s_value_and_column(tmp_path: Path) -> None:
+    """BB-1: _check_task_with_unprocessed_inputs (TaskComplexModule 2272 on pin s) stores the user's DN into the spec
+    by unpacking a fetched row, ``(original_task_spec.userName,) = tmp_res``: the change the guard of
+    getTasksToBeProcessed_JEDI on ``orig_task_spec.userName`` reads holds that element -- item 0 of the select at
+    DN_READ, users.dn -- not no value."""
+    fragment = _build(tmp_path, DN, (("getTasksToBeProcessed_JEDI", "R1"),), base=DN_TCM)
+    stored = {
+        (change.at, one.kind, one.site_line, one.column)
+        for guard in fragment.guard_froms
+        for source in guard.sources
+        for change in source.changes
+        if change.key == ".userName"
+        for one in change.value
+    }
+    assert stored == {(f"{DN_TCM}:{_line(DN_TCM, 'DN', DN)}", "rows", _line(DN_TCM, "DN_READ", DN), "users.dn")}
+
+
+#: AC (E1 (1), P134): pin s JobGenerator 938-955 handing setOldModTime to JediTaskBuffer.updateTask_JEDI 197-208,
+#: which hands it on to TaskComplexModule.updateTask_JEDI, whose 1440 tests it before the arm at 1441.
+AC_TCM = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
+AC_GENERATOR = "pandajedi/jediorder/JobGenerator.py"
+AC_SET_OLD = {
+    AC_TCM: """\
+        import datetime
+
+
+        class TaskComplexModule:
+            def updateTask_JEDI(self, taskSpec, criteria, oldStatus=None, updateDEFT=True, insertUnknown=None, setFrozenTime=True, setOldModTime=False):
+                try:
+                    # set attributes
+                    timeNow = naive_utcnow()
+                    taskSpec.resetChangedAttr("jediTaskID")
+                    if setOldModTime:  # T1
+                        taskSpec.modificationTime = timeNow - datetime.timedelta(hours=1)  # R1
+                    else:
+                        taskSpec.modificationTime = timeNow
+                except Exception:
+                    return False, None
+        """,
+    "pandaserver/taskbuffer/OraDBProxy.py": """\
+        from pandaserver.taskbuffer.db_proxy_mods.task_complex_module import TaskComplexModule
+
+        class DBProxy(TaskComplexModule):
+            pass
+        """,
+    BUFFER: """\
+        from pandaserver.taskbuffer.OraDBProxy import DBProxy
+
+        class JediTaskBuffer:
+            def __init__(self):
+                self.proxy = DBProxy()
+
+            def updateTask_JEDI(self, taskSpec, criteria, oldStatus=None, updateDEFT=False, insertUnknown=None, setFrozenTime=True, setOldModTime=False):
+                return self.proxy.updateTask_JEDI(taskSpec, criteria, oldStatus, updateDEFT, insertUnknown, setFrozenTime, setOldModTime)
+        """,
+    AC_GENERATOR: """\
+        from pandajedi.jedicore.JediTaskBuffer import JediTaskBuffer
+
+        class JobGeneratorThread:
+            def __init__(self, taskBufferIF: JediTaskBuffer):
+                self.taskBufferIF = taskBufferIF
+
+            def runImpl(self, taskSpec, inputList, idxInputList, noFrozenTime):
+                # unset lockedBy when all inputs are done for a task
+                setOldModTime = False  # S0
+                if idxInputList + 1 == len(inputList):
+                    taskSpec.lockedBy = None
+                    taskSpec.lockedTime = None
+                    if taskSpec.status in ["running", "scouting"]:
+                        setOldModTime = True  # S1
+                else:
+                    taskSpec.lockedBy = self.pid
+                    taskSpec.lockedTime = naive_utcnow()
+                # update task
+                retDB = self.taskBufferIF.updateTask_JEDI(
+                    taskSpec,
+                    {"jediTaskID": taskSpec.jediTaskID},
+                    oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"],
+                    setOldModTime=setOldModTime,
+                    setFrozenTime=not noFrozenTime,
+                )
+        """,
+}
+
+
+def test_a_parameter_s_constant_says_the_tests_its_assignment_runs_under(tmp_path: Path) -> None:
+    """AC (E1 (1)): updateTask_JEDI's ``if setOldModTime:`` reads a parameter, whose JobGenerator constants are set at
+    939 under no test and at 944 under 940's and 943's: the ParameterFrom says them as a guard says its own
+    constants' (GuardFrom.at_conditions), so a reader of the guard learns which way of the caller handed True."""
+    fragment = _build(tmp_path, AC_SET_OLD, (("updateTask_JEDI", "R1"),), base=AC_TCM)
+    (record,) = [
+        one
+        for one in fragment.parameter_froms
+        if one.owner == f"{BUFFER}::updateTask_JEDI" and one.parameter == "setOldModTime"
+    ]
+    said = {at: conditions for at, conditions in record.at_conditions.items() if at.startswith(AC_GENERATOR)}
+    assert said == {
+        f"{AC_GENERATOR}:{_line(AC_GENERATOR, 'S0', AC_SET_OLD)}": [],
+        f"{AC_GENERATOR}:{_line(AC_GENERATOR, 'S1', AC_SET_OLD)}": [
+            "idxInputList + 1 == len(inputList)",
+            "taskSpec.status in ['running', 'scouting']",
+        ],
+    }
+
+
+#: AC (F1', P138): pin s GlobalShares.Node.get_leaves 23-38 and EntityModule's leave_shares -- bound at 68 and, from
+#: tree.get_leaves(), at 262 -- read by get_share_for_task's loop 794-795 into compare_share_task's tests.
+AC_SHARES = "pandaserver/taskbuffer/GlobalShares.py"
+AC_ENTITY = "pandaserver/taskbuffer/db_proxy_mods/entity_module.py"
+AC_LEAVES = {
+    AC_SHARES: """\
+        class Node(object):
+            def __init__(self) -> None:
+                self.children: list["Share"] = []
+
+            def add_child(self, node: "Share") -> None:
+                self.children.append(node)
+
+            def get_leaves(self, leaves: list["Share"] | None = None) -> list["Share"]:
+                if leaves is None:
+                    leaves = []
+                # If the node has no leaves, return the node in a list
+                if not self.children:
+                    # nothing instantiates Node and Share is its only subclass, so this states the
+                    # invariant the tree and its consumers already depend on rather than widening them
+                    assert isinstance(self, Share)
+                    leaves.append(self)  # P1
+                    return leaves
+
+                # Recursively get to the bottom
+                for child in self.children:
+                    child.get_leaves(leaves)
+
+                return leaves
+
+
+        class Share(Node):
+            def __init__(self, name, value, prodsourcelabel):
+                Node.__init__(self)
+                self.name = name
+                self.value = value
+                self.prodsourcelabel = prodsourcelabel
+        """,
+    AC_ENTITY: """\
+        from pandaserver.taskbuffer import GlobalShares
+
+
+        class EntityModule:
+            def __init__(self, log_stream):
+                self.tree = None
+                self.leave_shares = None  # B0
+
+            def reload_shares(self):
+                tree = GlobalShares.Share("root", 100, None)
+                # get the leave shares (the ones not having more children)
+                leave_shares = tree.get_leaves()
+                self.leave_shares = leave_shares  # B1
+
+            def get_share_for_task(self, task):
+                self.reload_shares()
+                selected_share_name = "Undefined"
+                for share in self.leave_shares:
+                    if self.compare_share_task(share, task):
+                        selected_share_name = share.name
+                        break
+                return selected_share_name
+
+            def compare_share_task(self, share: GlobalShares.Share, task) -> bool:
+                if share.prodsourcelabel is not None and task.prodSourceLabel is not None:  # T1
+                    self.matched = share.name  # R1
+                return True
+        """,
+}
+
+
+def test_a_field_s_container_says_the_tests_its_puts_run_under(tmp_path: Path) -> None:
+    """AC (F1'): compare_share_task's guard reads its parameter, handed an element of ``self.leave_shares``, which
+    262 binds to the list get_leaves made empty and appended to at 31 under ``if not self.children:``: the FieldFrom
+    says that test at the put, as a guard says a container's -- a leaf is a share with no children.  The constant
+    ``None`` of 68 runs under no test."""
+    fragment = _build(tmp_path, AC_LEAVES, (("compare_share_task", "R1"),), base=AC_ENTITY)
+    (record,) = [one for one in fragment.field_froms if one.owner == f"{AC_ENTITY}::EntityModule" and one.field == "leave_shares"]
+    assert record.at_conditions == {
+        f"{AC_SHARES}:{_line(AC_SHARES, 'P1', AC_LEAVES)}": ["not self.children"],
+        f"{AC_ENTITY}:{_line(AC_ENTITY, 'B0', AC_LEAVES)}": [],
+    }

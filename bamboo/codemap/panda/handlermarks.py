@@ -365,6 +365,41 @@ class _Reader:
                         reached for reached in reaching_each(raises, [mine], marks)
                     ),
                     prints_on_every_way=covered,
+                    raised_by=_raised_by(getattr(handler, "parent", None)),
                 )
             )
         return out
+
+
+def _raised_by(guarded: object) -> list[int]:
+    """The lines of the statements of the ``try`` *guarded*'s body that may raise into its handlers -- a call that may
+    raise (:func:`exitkeeps.may_raise`) or an explicit ``raise`` -- not one an inner ``try`` holds in its body with a
+    handler catching every exception, which catches it first; a ``case`` body's statements too.  AdderGen.run's
+    ``self.process_job_report()`` at 114, caught at 126."""
+    from bamboo.codemap.panda.exitkeeps import may_raise
+
+    body = getattr(guarded, "body", None)
+    if not isinstance(body, list):
+        return []
+    found: set[int] = set()
+    stack: list[tuple[ast.AST, bool]] = [(one, False) for one in body]
+    while stack:
+        node, caught = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.stmt) and not caught and (isinstance(node, ast.Raise) or may_raise(node)):
+            found.add(node.lineno)
+        if isinstance(node, ast.Match):
+            stack += [(one, caught) for case in node.cases for one in case.body]
+            continue
+        if isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
+            inner = any(catches_all(one) for one in node.handlers)  # type: ignore[attr-defined]
+            stack += [(one, caught or inner) for one in node.body]  # type: ignore[attr-defined]
+            stack += [
+                (one, caught)
+                for part in (node.orelse, node.finalbody, *(h.body for h in node.handlers))  # type: ignore[attr-defined]
+                for one in part
+            ]
+            continue
+        stack += [(one, caught) for one in ast.iter_child_nodes(node) if isinstance(one, ast.stmt)]
+    return sorted(found)

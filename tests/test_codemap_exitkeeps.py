@@ -99,6 +99,7 @@ def _said(fragment: MapFragment) -> dict[str, tuple[str, list[str], list[str]]]:
             [markers[line] for line in one.prints],
         )
         for one in fragment.exit_keeps
+        if not one.exit.startswith("uncaught@")
     }
 
 
@@ -115,7 +116,7 @@ def test_every_exit_of_a_function_holding_arms_or_prints_says_what_it_keeps_a_ru
         "X4": (finished, [], []),
         "X5": (noisy, [], ["P4"]),
     }
-    assert [one.exit for one in fragment.exit_keeps] == [
+    assert [one.exit for one in fragment.exit_keeps if not one.exit.startswith("uncaught@")] == [
         f"raise@{LINES['X1']}",
         f"continue@{LINES['X2']}",
         f"return@{LINES['X3']}",

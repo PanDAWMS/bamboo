@@ -47,6 +47,7 @@ from bamboo.codemap.lowlink import Lowlink
 from bamboo.codemap.models import (
     Anchor,
     Branch,
+    CallWay,
     JunctionNode,
     Reach,
     ReachCall,
@@ -172,6 +173,9 @@ HOW_SETATTR = "setattr"
 HOW_OPERATOR = "operator"
 #: How a reach edge says a ``with`` runs its manager's ``__enter__`` or ``__exit__`` (:func:`_withs_in`).
 HOW_WITH = "with"
+#: How a reach edge says a request the corpus's HTTP client sends runs the server's handler of its route
+#: (:func:`add_sent`): the client waits for the reply, so the handler runs within the sender's pass.
+HOW_SENT = "sent"
 #: The operators' dunders, whose edges the record reads: one no edge enters is run by no operation.
 OPERATOR_DUNDER_NAMES = frozenset(name for names in _OPERATORS.values() for name in names)
 
@@ -314,6 +318,10 @@ class _Receivers:
         return _joined(kinds) if kinds else (_BUILTIN, "NoneType")
 
     def _annotated(self, file: str, part: ast.expr) -> tuple[str, str]:
+        # ``SubChunk``, a module's alias of ``list[...]``: what it names, read where it is bound.
+        aliased = self.types.alias_value(file, part)
+        if aliased is not None:
+            return self.annotation(*aliased)
         head = part.value if isinstance(part, ast.Subscript) else part
         named = (
             head.attr if isinstance(head, ast.Attribute) else getattr(head, "id", "")
@@ -605,10 +613,13 @@ class _Receivers:
             declared = self.types._annotation_of(file, func, container)
         except Exception:  # noqa: BLE001 -- a reading that fails says nothing
             return None
-        element = C._element_annotation(declared[1]) if declared is not None else None
-        if declared is None or element is None:
+        if declared is None:
             return None
-        said = self.annotation(declared[0], element)
+        where, container = self.types.expanded(*declared)
+        element = C._element_annotation(container)
+        if element is None:
+            return None
+        said = self.annotation(where, element)
         return said if said[0] in (_BUILTIN, _OUTSIDE, _QUEUE) else None
 
     def _constant_dict(self, module: ast.Module, func: ast.AST, name: str) -> Optional[ast.Dict]:
@@ -2634,6 +2645,14 @@ def _reads_self(value: ast.expr) -> bool:
     )
 
 
+def _call_condition(call: ast.AST) -> list[str]:
+    """The tests *call*'s statement runs under (:func:`pathcond.arm_condition`); none where it is in no statement."""
+    statement = call if isinstance(call, ast.stmt) else next(
+        (one for one in pathcond.ancestors(call) if isinstance(one, ast.stmt)), None
+    )
+    return pathcond.arm_condition(statement) if statement is not None else []
+
+
 class _Row:
     """One function's record while it is read: one row per way a call goes, with every line; holes deduplicated, assumptions per call."""
 
@@ -2657,7 +2676,7 @@ class _Row:
         held = self.calls.get(key)
         line = cast("ast.stmt | ast.expr", call).lineno  # a call, a store or a with: each has its line
         if held is None:
-            self.calls[key] = ReachCall(
+            held = self.calls[key] = ReachCall(
                 line=line,
                 lines=[line],
                 callee=_cut(callee),
@@ -2670,6 +2689,12 @@ class _Row:
         elif line not in held.lines:
             held.lines.append(line)
             held.lines.sort()
+        else:
+            return
+        tests = _call_condition(call)
+        if tests:
+            held.conditions.append(CallWay(line=line, path_condition=tests))
+            held.conditions.sort(key=lambda one: one.line)
 
     def hole(self, call: ast.Call, why: str, for_classes: list[str]) -> None:
         key = (call.lineno, _cut(call.func), why, tuple(for_classes))
@@ -2856,6 +2881,34 @@ def graph(
             )
         )
     return nodes
+
+
+def add_sent(rows: list[ReachNode], sends: Iterable[tuple[str, int, str, str]]) -> int:
+    """Add to *rows* an edge (:data:`HOW_SENT`) for each send ``(sender, line, route, handler)``, the functions
+    spelled as :attr:`ReachNode.named_as`: the request the corpus's HTTP client sends at *line* of *sender* runs
+    *handler*, the server's function of *route* (``v1 job/kill``, the edge's callee).  ``Client.kill_jobs`` posts
+    to ``job/kill`` at 273, and ``job_api.kill`` runs, which kills the jobs through ``TaskBuffer.killJobs``.  The
+    call into the client's method stays as it is, and the edge takes its tests at the line.  A send whose sender or
+    handler is no row adds nothing.  Returns the sends placed."""
+    by_name = {row.named_as: row for row in rows}
+    placed = 0
+    for sender, line, route, handler in sends:
+        row, entered = by_name.get(sender), by_name.get(handler)
+        if row is None or entered is None:
+            continue
+        held = next((one for one in row.calls if one.how == HOW_SENT and one.to == entered.owner), None)
+        if held is None:
+            held = ReachCall(line=line, lines=[], callee=route, to=entered.owner, how=HOW_SENT)
+            row.calls.append(held)
+        if line in held.lines:
+            continue
+        placed += 1
+        held.lines = sorted({*held.lines, line})
+        tests = next((way for one in row.calls for way in one.conditions if way.line == line and one is not held), None)
+        if tests is not None:
+            held.conditions = sorted([*held.conditions, tests], key=lambda one: one.line)
+        row.calls.sort(key=lambda one: (one.line, one.to, one.how, one.for_classes))
+    return placed
 
 
 def _anchor(file: str, func: ast.AST, shas: Optional[dict[str, str]]) -> Anchor:

@@ -1289,6 +1289,146 @@ def test_a_call_handing_a_flag_says_what_the_statement_refuses_and_requires_ther
     ]
 
 
+def test_a_route_handing_a_value_not_known_names_no_value_of_the_bind_it_fills(tmp_path):
+    """``prepareTasksToBeFinished_JEDI`` fills ``:prodSourceLabel`` with the label handed, or ``'managed'`` where none
+    is.  A route handing a label read at run time -- PostProcessor's loop over its configured labels -- holds any
+    label: it restricts the rows to no value, as the statement's own reading says, and not to the literal alone.  A
+    route handing a constant does restrict them to it."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def prepare(cur, label):\n"
+        "    varMap = {}\n"
+        "    if label:\n"
+        "        varMap[':label'] = label\n"
+        "    else:\n"
+        "        varMap[':label'] = 'managed'\n"
+        "    sql = 'SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE prodSourceLabel=:label'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    main = (
+        "from pkg.db import prepare\n\n"
+        "def run(cur, labels):\n"
+        "    for label in labels:\n"
+        "        prepare(cur, label)\n"
+        "    prepare(cur, 'user')\n"
+    )
+    roots = _tree(tmp_path, db=db, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", db), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    (statement,) = side.statements.values()
+    assert [pair for pair in statement.restricts if pair[0].endswith(".prodSourceLabel")] == []
+    by_chain = {tuple(one.chain): one for one in statement.call_readings}
+    looped, constant = by_chain[("pkg/main.py:5",)], by_chain[("pkg/main.py:6",)]
+    assert looped.as_statement
+    assert (looped.restricts, looped.selects) == ([], [])
+    assert not constant.as_statement
+    assert constant.restricts == ["JEDI_Tasks.prodSourceLabel=user"]
+
+
+def test_a_bind_written_again_with_a_value_not_settled_restricts_the_rows_to_no_value(tmp_path):
+    """``getOutputFiles_JEDI`` binds ``:type1`` to ``'output'``, then under its flags to ``'trn_' + varMap[':type1']``
+    and the like: the rows are not ``output`` ones alone, and the literal is not every value of the bind.  A bind
+    written again with another literal restricts the rows to both."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def outputs(cur, merging):\n"
+        "    varMap = {}\n"
+        "    varMap[':type'] = 'output'\n"
+        "    if merging:\n"
+        "        varMap[':type'] = 'trn_' + varMap[':type']\n"
+        "    sql = 'SELECT datasetID FROM ATLAS_PANDA.JEDI_Datasets WHERE type=:type'\n"
+        "    cur.execute(sql, varMap)\n"
+        "\n"
+        "def statuses(cur, late):\n"
+        "    varMap = {}\n"
+        "    varMap[':status'] = 'ready'\n"
+        "    if late:\n"
+        "        varMap[':status'] = 'pending'\n"
+        "    sql = 'SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:status'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    roots = _tree(tmp_path, db=db)
+    modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    by_owner = {owner.rsplit("::", 1)[-1]: statement for (owner, _line), statement in side.statements.items()}
+    assert sorted(by_owner["outputs"].restricts) == []
+    assert sorted(by_owner["statuses"].restricts) == [("JEDI_Tasks.status", "pending"), ("JEDI_Tasks.status", "ready")]
+
+
+def test_a_call_placed_nowhere_is_on_no_route_naming_a_placed_call_past_it(tmp_path):
+    """``getConfigValue`` is reached through ``TaskBuffer.getConfigValue``, and calls by either name on an object of no
+    known class are placed nowhere: neither function's calls are all known.  Those calls are not the route through a
+    placed call: ``AtlasAnalJobBroker``'s handing ``'analy_eval'`` restricts the rows to it.  The run-time vo it hands
+    is no value on its route, and the statement's own reading, every run any call makes, names none."""
+    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.panda import attribution, sql
+    from bamboo.codemap.panda.recognizers import progress, sqlwrite
+
+    db = (
+        "def get(cur, component, key, app, vo):\n"
+        "    varMap = {':component': component, ':key': key, ':app': app}\n"
+        "    sql = 'SELECT value FROM ATLAS_PANDA.CONFIG WHERE component=:component AND key=:key AND app=:app'\n"
+        "    if vo:\n"
+        "        varMap[':vo'] = vo\n"
+        "        sql += ' AND (vo=:vo or vo IS NULL)'\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    fwd = (
+        "from pkg.db import get\n\n"
+        "def get_value(cur, component, key, app='pandaserver', vo=None):\n"
+        "    return get(cur, component, key, app, vo)\n"
+    )
+    main = (
+        "from pkg.fwd import get_value\n\n"
+        "def run(cur, spec):\n"
+        "    get_value(cur, 'analy_eval', 'THRESHOLD', 'pandaserver', spec.vo)\n"
+        "    get_value(cur, 'jobbroker', 'LIMIT', 'jedi', 'atlas')\n\n"
+        "def other(cur, thing):\n"
+        "    thing.get_value(cur, 'misc', 'K')\n"
+        "    thing.get(cur, 'misc', 'K', 'jedi', None)\n"
+    )
+    roots = _tree(tmp_path, db=db, fwd=fwd, main=main)
+    modules = [
+        SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=ast.parse(text), source=text, blob_sha=blob_sha(text))
+        for name, text in (("db", db), ("fwd", fwd), ("main", main))
+    ]
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    calls = sqlwrite.corpus_calls(modules, roots)
+
+    with sql.across_calls(calls):
+        side = sqlwrite.read_side(modules, attributor, calls)
+
+    (statement,) = side.statements.values()
+    assert statement.restricts == frozenset()
+    by_chain = {tuple(one.chain): one for one in statement.call_readings}
+    analysis, broker = by_chain[("pkg/fwd.py:4", "pkg/main.py:4")], by_chain[("pkg/fwd.py:4", "pkg/main.py:5")]
+    assert analysis.restricts == ["CONFIG.app=pandaserver", "CONFIG.component=analy_eval", "CONFIG.key=THRESHOLD"]
+    assert analysis.selects == analysis.restricts
+    assert broker.selects == ["CONFIG.app=jedi", "CONFIG.component=jobbroker", "CONFIG.key=LIMIT", "CONFIG.vo=atlas"]
+
+
 def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not(tmp_path):
     """Each route is read in full and compared with the statement, field by field off the model.
 
@@ -1345,7 +1485,7 @@ def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not
     # added later is compared without anyone listing it.
     compared = {name for name in CallReading.model_fields if name not in CALL_READING_ROUTE}
     assert compared == {"tables", "selects", "excludes", "consults", "refuses", "restricts", "condition_trees"}
-    assert CALL_READING_ROUTE == {"chain", "constants", "not_run", "as_statement", "open"}
+    assert CALL_READING_ROUTE == {"chain", "constants", "stamped", "not_run", "ruled_out_at", "as_statement", "open", "keys"}
 
 
 def test_a_call_requiring_several_conditions_reads_each_as_a_tree_of_its_own(tmp_path):
@@ -1437,6 +1577,36 @@ def test_a_local_name_settles_only_where_every_binding_of_it_does(tmp_path):
         "activated",
         "throttled",
     ]
+
+
+def test_a_local_name_a_loop_also_binds_settles_where_only_literals_reach_the_read(tmp_path):
+    """``prepareTasksToBeFinished_JEDI``: a loop takes ``taskstatus`` from the rows, and later ``taskstatus =
+    "scouting"`` sits just above ``varMap[":taskstatus"] = taskstatus``.  The name as a whole does not settle, but the
+    one write reaching the bind does.  Inside the loop the loop's own binding reaches: nothing settles there."""
+    from bamboo.codemap import values
+
+    roots = _tree(
+        tmp_path,
+        db=(
+            "def prepare(cur, rows):\n"
+            "    for jediTaskID, taskstatus in rows:\n"
+            "        inLoop = {':s': taskstatus}\n"
+            "    taskstatus = 'scouting'\n"
+            "    varMap = {}\n"
+            "    varMap[':taskstatus'] = taskstatus\n"
+            "    return varMap, inLoop\n"
+        ),
+    )
+    calls = _calls(roots)
+    func = _function(calls, "db", "prepare")
+    settle = values.handed(values.resolver(), calls)
+    after, inside = (
+        next(node.value for node in ast.walk(func) if isinstance(node, ast.Assign) and node.lineno == 6),
+        next(node.value.values[0] for node in ast.walk(func) if isinstance(node, ast.Assign) and node.lineno == 3),
+    )
+    assert [one.value for one in settle(after, func, "pkg/db.py")] == ["scouting"]
+    assert settle(inside, func, "pkg/db.py") == []
+    assert settle(ast.Name(id="taskstatus"), func, "pkg/db.py") == []
 
 
 def test_an_imported_in_list_is_read_with_the_values_its_module_builds_it_from(tmp_path):
@@ -2604,6 +2774,143 @@ def f(tb: BufferLike, other: NotAnAlias):
     assert _placed(calls, "m", "f", "other.getTask").targets == ()
 
 
+#: InputChunk.py's alias of a generic, its names imported under TYPE_CHECKING, and JobSplitter.py's TypedDict of it
+#: (panda-server's sub-chunk annotations, AH-2's trial A).
+_SUB_CHUNK = {
+    "specs": '''\
+class JediDatasetSpec:
+    def isMaster(self):
+        return True
+
+
+class JediFileSpec:
+    def convertToJobFileSpec(self, datasetSpec):
+        return None
+''',
+    "chunk": '''\
+from typing import TYPE_CHECKING, TypeAlias
+
+if TYPE_CHECKING:
+    from pkg.specs import JediDatasetSpec, JediFileSpec
+
+SubChunk: TypeAlias = "list[tuple[JediDatasetSpec, list[JediFileSpec]]]"
+NotAnAlias = "list[tuple[JediDatasetSpec, list[JediFileSpec]]]"
+''',
+    "splitter": '''\
+from typing import Any, TypedDict
+
+from pkg.chunk import SubChunk
+
+
+class SiteChunks(TypedDict):
+    siteName: str
+    subChunks: list[SubChunk]
+    siteCandidate: Any
+''',
+}
+
+
+def test_a_parameter_declared_a_modules_alias_of_a_generic_is_read_as_what_it_names(tmp_path):
+    """makeJobParameters' ``inSubChunk: SubChunk``: the alias's list of (dataset, files) pairs, its names read in
+    InputChunk.py -- the loop's dataset is a JediDatasetSpec, and each of its files, the pair's list unpacked, a
+    JediFileSpec.  A string bound without TypeAlias is a string, as for a class's alias."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.chunk import NotAnAlias, SubChunk
+
+
+def makeJobParameters(inSubChunk: SubChunk, other: NotAnAlias):
+    for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+        tmpDatasetSpec.isMaster()
+        for tmpFileSpec in tmpFileSpecList:
+            tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+    for otherDatasetSpec, otherFiles in other:
+        otherDatasetSpec.isMaster()
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "makeJobParameters", "tmpDatasetSpec.isMaster")) == [
+        ("JediDatasetSpec", "isMaster")
+    ]
+    assert _where(_placed(calls, "gen", "makeJobParameters", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "makeJobParameters", "otherDatasetSpec.isMaster").targets == ()
+
+
+def test_a_typed_dicts_field_read_by_its_key_is_declared_as_the_class_declares_it(tmp_path):
+    """doGenerate's ``inSubChunkList: list[SiteChunks]``, iterated by two loops as doGenerate does:
+    ``tmpInChunk["subChunks"]`` is the TypedDict's ``list[SubChunk]``, each of it a SubChunk, down to the files'
+    JediFileSpec.  A key the class does not declare says nothing, and neither does a name two loops bind over two
+    declarations."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.splitter import SiteChunks
+
+
+def doGenerate(inSubChunkList: list[SiteChunks], other: list[str]):
+    for tmpInChunk in inSubChunkList:
+        tmpInChunk["siteName"]
+    for tmpInChunk in inSubChunkList:
+        inSubChunks = tmpInChunk["subChunks"]
+        for inSubChunk in inSubChunks:
+            for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+                tmpDatasetSpec.isMaster()
+                for tmpFileSpec in tmpFileSpecList:
+                    tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+        tmpInChunk["notDeclared"].isMaster()
+    for twice in inSubChunkList:
+        twice["subChunks"][0][0][0].isMaster()
+    for twice in other:
+        pass
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "doGenerate", "tmpDatasetSpec.isMaster")) == [("JediDatasetSpec", "isMaster")]
+    assert _where(_placed(calls, "gen", "doGenerate", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "doGenerate", "tmpInChunk['notDeclared'].isMaster").targets == ()
+    assert _placed(calls, "gen", "doGenerate", "twice['subChunks'][0][0][0].isMaster").targets == ()
+
+
+def test_a_loop_target_is_declared_as_the_element_its_iterable_is_declared_with(tmp_path):
+    """getLargestAttemptNr as written before the alias, ``inSubChunk: list[tuple[JediDatasetSpec,
+    list[JediFileSpec]]]``: the files' loop is over a name the outer loop unpacked, declared as the pair's second
+    member.  A name bound by the loop and by an assignment too is not read so."""
+    roots = _tree(
+        tmp_path,
+        **_SUB_CHUNK,
+        gen='''\
+from pkg.specs import JediDatasetSpec, JediFileSpec
+
+
+def getLargestAttemptNr(inSubChunk: list[tuple[JediDatasetSpec, list[JediFileSpec]]], other):
+    for tmpDatasetSpec, tmpFileSpecList in inSubChunk:
+        for tmpFileSpec in tmpFileSpecList:
+            tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)
+    for files in other:
+        pass
+    for pair in inSubChunk:
+        files = pair[1]
+        for fileSpec in files:
+            fileSpec.convertToJobFileSpec(None)
+''',
+    )
+    calls = _calls(roots)
+
+    assert _where(_placed(calls, "gen", "getLargestAttemptNr", "tmpFileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
+    assert _placed(calls, "gen", "getLargestAttemptNr", "fileSpec.convertToJobFileSpec").targets == ()
+
+
 def test_a_name_bound_to_two_corpus_classes_names_neither(tmp_path):
     roots = _tree(
         tmp_path,
@@ -3071,6 +3378,64 @@ def test_a_fragment_under_a_test_no_pass_of_its_loop_decides_is_added_under_it_n
         "a loop at 12 runs", "tableName.startswith(panda_config.schemaPANDAARCH)"
     ]
     assert all(route.condition_trees == [] for route in got.call_readings)
+
+
+def test_a_key_term_appended_under_a_test_is_added_under_it(tmp_path):
+    """AK (the querier's u44 asks 4 and 3): getTasksToBeFinished_JEDI appends ``AND tabT.vo=:vo`` only where ``vo not
+    in [None, "any"]``, and _get_tasks_datasets_with_unprocessed_inputs ``AND gshare=:wq_name`` where the queue is a
+    global share, else ``AND workQueue_ID=:wq_id``.  Each such key is in added_under, field ``keys``, with the test
+    adding it, so that a run whose value is None is read as not picking rows by it.  A key every build holds is not,
+    nor one an excluding term (``vo<>:other``) names in every build beside it, nor a key of a ``WHERE {key}=:{key}``
+    built over a mapping, which no build is read for."""
+    db = (
+        "def get(cur, vo, wq, is_share, task, other):\n"
+        "    sql = 'SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:task AND vo<>:other '\n"
+        "    varMap = {':task': task, ':other': other}\n"
+        "    if vo not in [None, 'any']:\n"
+        "        varMap[':vo'] = vo\n"
+        "        sql += 'AND vo=:vo '\n"
+        "    if is_share:\n"
+        "        sql += 'AND gshare=:wq_name '\n"
+        "        varMap[':wq_name'] = wq\n"
+        "    else:\n"
+        "        sql += 'AND workQueue_ID=:wq_id '\n"
+        "        varMap[':wq_id'] = wq\n"
+        "    cur.execute(sql, varMap)\n"
+        "\n"
+        "\n"
+        "def by_map(cur, criteria):\n"
+        "    sql = 'SELECT status FROM ATLAS_PANDA.JEDI_Tasks WHERE '\n"
+        "    varMap = {}\n"
+        "    for key in criteria:\n"
+        "        sql += f'{key}=:{key} AND '\n"
+        "        varMap[f':{key}'] = criteria[key]\n"
+        "    sql = sql[:-4]\n"
+        "    cur.execute(sql, varMap)\n"
+    )
+    main = (
+        "from pkg.db import by_map, get\n\n"
+        "def run(cur, vo, wq, share, task, other):\n"
+        "    get(cur, vo, wq, share, task, other)\n"
+        "    by_map(cur, {'taskName': 'x', 'status': 'y'})\n"
+    )
+    side = _read_side(tmp_path, db=db, main=main)
+
+    read = {
+        tuple(sorted(got.keys)): {
+            one.term: [[(test.kind, test.test) for test in place.tests] for place in one.places] or one.unplaced
+            for one in got.added_under
+            if one.field == "keys"
+        }
+        for got in side.statements.values()
+    }
+    assert read == {
+        ("JEDI_Tasks.gshare", "JEDI_Tasks.jediTaskID", "JEDI_Tasks.vo", "JEDI_Tasks.workQueue_ID"): {
+            "JEDI_Tasks.gshare": [[("if", "is_share")]],
+            "JEDI_Tasks.vo": [[("if", "vo not in [None, 'any']")]],
+            "JEDI_Tasks.workQueue_ID": [[("else", "not (is_share)")]],
+        },
+        ("JEDI_Tasks.status", "JEDI_Tasks.taskName"): {},
+    }
 
 
 def test_a_route_constant_is_handed_through_a_forwarder_only_as_it_came(tmp_path):
@@ -4319,3 +4684,36 @@ def test_an_owner_names_a_function_bare_where_its_module_defines_the_name_once_e
         "value",
         "solo",
     ]
+
+
+def test_a_spread_mapping_hands_the_constant_it_certainly_holds_under_a_name():
+    """``bulk_insert_new_jobs`` calls ``insertNewJob(*args, **kwargs)`` right after ``kwargs.update(new_kwargs)``,
+    ``new_kwargs`` a display holding ``"no_late_bulk_exec": False`` and stored into at another key: the spread hands
+    that ``False``.  A store at the key decides too; a statement touching the mapping otherwise says nothing."""
+    from bamboo.codemap import calls as C
+    from bamboo.codemap.pathcond import attach_parents
+
+    text = (
+        "def bulk(self, args, kwargs, more):\n"
+        "    new_kwargs = {'no_late_bulk_exec': False, 'extracted': {}}\n"
+        "    if more:\n"
+        "        new_kwargs['new_jobset_id'] = 1\n"
+        "    kwargs.update(new_kwargs)\n"
+        "    self.insert(*args, **kwargs)\n"
+        "    kwargs['flag'] = True\n"
+        "    self.insert(**kwargs)\n"
+        "    kwargs.pop('flag')\n"
+        "    self.insert(**kwargs)\n"
+    )
+    tree = ast.parse(text)
+    attach_parents(tree)
+    func = tree.body[0]
+    first, second, third = [node for node in ast.walk(func) if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "insert"]
+    held = C.spread_constant(func, first, "kwargs", "no_late_bulk_exec")
+    assert isinstance(held, ast.Constant) and held.value is False
+    assert C.spread_constant(func, first, "kwargs", "new_jobset_id") is None
+    assert C.spread_constant(func, first, "kwargs", "absent") is None
+    flag = C.spread_constant(func, second, "kwargs", "flag")
+    assert isinstance(flag, ast.Constant) and flag.value is True
+    assert C.spread_constant(func, second, "kwargs", "no_late_bulk_exec").value is False
+    assert C.spread_constant(func, third, "kwargs", "no_late_bulk_exec") is None

@@ -758,3 +758,413 @@ def main():
     group = [marked["M1"], marked["M2"]]
     assert flow.logger_groups(group) == [group]
     assert flow.entry_print(group, raised=[]) is marked["M1"]
+
+
+#: JobGeneratorThread.runImpl's daemon shape as pin s writes it (579-612, 690-705, 838-845, 940-950, 963-964), cut:
+#: ``while True`` around a try, its one ``return`` at the pass's top (605), the tasks' and inputs' loops, the
+#: brokerage's failure setting ``goForward = False``, the jobs stored under ``if goForward:`` and the task updated at
+#: every input's end.  No end of the function is reachable from inside the loops once they go round once.
+TE_DAEMON = """\
+import logging
+
+logger = logging.getLogger("x")
+
+
+class JobGeneratorThread:
+    def runImpl(self):
+        while True:  # WHILE
+            try:
+                taskInputList = self.inputList.get(1)
+                if len(taskInputList) == 0:
+                    return  # RETURN
+                for tmpJediTaskID, inputList in taskInputList:  # TASKS
+                    nSubmitSucceeded = 0
+                    for idxInputList, tmpInputItem in enumerate(inputList):  # INPUTS
+                        taskSpec, cloudName, inputChunk = tmpInputItem
+                        goForward = True
+                        tmpStat = self.broker(taskSpec)
+                        if tmpStat != 0:
+                            taskSpec.setOnHold()  # HOLD
+                            goForward = False  # STOP
+                        if goForward:
+                            self.taskBufferIF.storeJobs(inputChunk)  # STORE
+                            logger.debug("stored")  # STORED
+                            nSubmitSucceeded += 1
+                        retDB = self.taskBufferIF.updateTask_JEDI(taskSpec)  # UPDATE
+                        logger.info("done")  # DONE
+                    if nSubmitSucceeded > 0:
+                        self.notify(tmpJediTaskID)  # NOTIFY
+            except Exception as e:
+                logger.error(f"failed with {str(e)}")  # FAILED
+"""
+
+
+def _te_function(source: str) -> tuple[ast.FunctionDef, dict[str, ast.stmt]]:
+    marked = _marked(source)
+    func = next(one for one in pathcond.ancestors(marked["HOLD"]) if isinstance(one, ast.FunctionDef))
+    return func, marked
+
+
+def test_in_a_daemon_a_call_some_way_of_the_turn_skips_is_not_passed_on_every_way() -> None:
+    """No end of runImpl is reachable from inside its loops gone round once, so every statement used to be "passed".
+    The turn's own end is an end: the stored jobs under ``if goForward:`` are skipped by a way round the inputs' turn,
+    the task's update is not; from the inputs' loop, the notify under its test is skipped in the task's turn."""
+    from bamboo.codemap.panda import runs
+
+    func, marked = _te_function(TE_DAEMON)
+    assert not flow.passes_after(marked["HOLD"], marked["STORE"])
+    assert flow.passes_after(marked["HOLD"], marked["UPDATE"])
+    assert flow.passes_after(marked["HOLD"], marked["STOP"])
+    assert not runs._every_way(func, marked["HOLD"], marked["STORE"])
+    assert runs._every_way(func, marked["HOLD"], marked["UPDATE"])
+    assert not runs._every_way(func, marked["HOLD"], marked["NOTIFY"])
+
+
+def test_in_a_daemon_a_place_s_after_holds_only_the_prints_every_way_of_its_turn_passes() -> None:
+    """``goForward = False``'s prints after it in the inputs' turn: 'done', not 'stored' (under ``if goForward:``)."""
+    from bamboo.codemap.panda import mustprints
+
+    tree = ast.parse(TE_DAEMON)
+    pathcond.attach_parents(tree)
+    lines = {text.rsplit("# ", 1)[1]: n for n, text in enumerate(TE_DAEMON.splitlines(), 1) if "  # " in text}
+    file = "pandajedi/jediorder/JobGenerator.py"
+    printed = {file: {lines["STORED"], lines["DONE"], lines["FAILED"]}}
+    (turn,) = [one for one in mustprints._at_prints(f"{file}:{lines['STOP']}", "goForward", {file: tree}, printed) if one.turn == lines["INPUTS"]]
+    assert turn.after == [lines["DONE"]]
+
+
+def test_a_function_that_ends_reads_as_before() -> None:
+    """Without ``while True`` the function ends after the tasks' loop: the same answers as ever."""
+    from bamboo.codemap.panda import runs
+
+    source = TE_DAEMON.replace("        while True:  # WHILE\n", "        if True:  # WHILE\n", 1)
+    assert source != TE_DAEMON
+    func, marked = _te_function(source)
+    assert not flow.passes_after(marked["HOLD"], marked["STORE"])
+    assert flow.passes_after(marked["HOLD"], marked["UPDATE"])
+    assert not runs._every_way(func, marked["HOLD"], marked["NOTIFY"])
+
+
+#: TaskRefinerThread.runImpl's refine handler as pin s writes it (124-135, 281-345, 656-657), cut: the daemon's
+#: ``while True`` and its ``try`` round the task loop, the refine call in a ``try`` and its ``except`` -- on hold (or
+#: finishing) and the task updated where the parent's state says wait, finishing in the ``elif``, the error said in the
+#: ``else`` --, the 'refined' print after the ``try``, and the outer handler saying the pass crashed.  A run at a
+#: statement of the inner handler entered it, and no other: the outer handler's ``try`` holds the inner one.
+TE2_REFINE = """\
+import logging
+
+logger = logging.getLogger("x")
+
+
+class TaskRefinerThread:
+    def runImpl(self):
+        while True:
+            try:
+                taskList = self.taskList.get(10)
+                if len(taskList) == 0:
+                    return
+                for jediTaskID, taskStatus, parentState in taskList:  # TASKS
+                    tmpLog = MsgWrapper(self.logger, f"< jediTaskID={jediTaskID} >")
+                    impl = self.instantiate(jediTaskID)
+                    try:
+                        tmpStat = impl.doRefine(jediTaskID)  # REFINE
+                    except Exception as e:
+                        errtype = type(e)  # ERRTYPE
+                        toFinish = False
+                        if errtype == JediException.UnknownDatasetError or parentState == "running":
+                            if impl.taskSpec.allowEmptyInput():
+                                tmpErrStr = f"finishing due to missing input while parent is {parentState}"
+                                toFinish = True
+                            else:
+                                tmpErrStr = f"pending until parent produces input. parent is {parentState}"
+                            if toFinish:
+                                impl.taskSpec.status = "finishing"  # FINISHING
+                            else:
+                                impl.taskSpec.status = taskStatus
+                                impl.taskSpec.setOnHold()  # HOLD
+                            impl.taskSpec.setErrDiag(tmpErrStr)
+                            tmpLog.info(tmpErrStr)  # SAID
+                            self.taskBufferIF.updateTask_JEDI(impl.taskSpec, oldStatus=[taskStatus])  # UPDATE
+                            continue
+                        elif errtype == JediException.UnknownDatasetError and impl.taskSpec.allowEmptyInput():
+                            impl.taskSpec.status = "finishing"
+                            self.taskBufferIF.updateTask_JEDI(impl.taskSpec, oldStatus=[taskStatus])  # UPDATE2
+                            continue
+                        else:
+                            tmpLog.error(f"failed to refine task with {errtype.__name__}:{e}")  # FAILED
+                            tmpStat = Interaction.SC_FAILED
+                    tmpLog.info("refined")  # REFINED
+            except Exception as e:
+                logger.error(f"{self.__class__.__name__} failed in runImpl() with {type(e).__name__}:{e}")  # CRASHED
+"""
+
+#: AtlasDDMClient.getLatestDBRelease as pin s writes it (866-951), cut: the loop over the DBR datasets, a ``try``
+#: whose body goes on to the next turn on every way (a four-part version is skipped) and its handler passing, the
+#: comparison, the replica check and the bindings of the latest after it; the prints after the loop.  No run that
+#: entered no handler comes past the ``try``.
+TE2_DBR = """\
+import logging
+import re
+
+logger = logging.getLogger("x")
+
+
+class AtlasDDMClient:
+    def getLatestDBRelease(self):
+        methodName = "getLatestDBRelease"
+        tmpLog = MsgWrapper(logger, methodName)
+        tmpStat, ddoDatasets = self.listDatasets("ddo.*")
+        latestVerMajor = 0
+        latestVerRev = 0
+        latestDBR = ""
+        for tmpName in ddoDatasets:  # NAMES
+            match = re.search(r"\\.v(\\d+)(_*[^\\.]*)$", tmpName)
+            if match is None:
+                tmpLog.warning(f"cannot extract version number from {tmpName}")  # NOVERSION
+                continue
+            tmpVerStr = match.group(1)
+            tmpVerMajor = 0
+            tmpVerRev = 0
+            try:
+                tmpVerMajor = int(tmpVerStr[0:2])
+            except Exception:
+                pass
+            try:
+                tmpVerRev = int(tmpVerStr[6:])
+                continue
+            except Exception:
+                pass  # THREE
+            if latestVerMajor > tmpVerMajor:  # COMPARE
+                continue
+            tmpStat, ddoReplicas = self.listDatasetReplicas(tmpName)  # REPLICAS
+            if ddoReplicas == []:
+                continue
+            latestVerMajor = tmpVerMajor  # MAJOR
+            latestVerRev = tmpVerRev
+            latestDBR = tmpName  # LATEST
+        if latestDBR == "":
+            tmpLog.error("failed to get the latest version of DBRelease dataset from DDM")  # FAILED
+            return self.SC_FAILED, None
+        tmpLog.debug(f"use {latestDBR}")  # USE
+        return self.SC_SUCCEEDED, latestDBR
+"""
+
+
+def test_an_arm_in_a_handler_is_read_with_the_handler_entered() -> None:
+    """A run at a statement of an ``except`` entered it.  Read as a run that entered no handler, no way went on from
+    one, and every statement was "passed": the type test's three arms, two of which skip the hold's update.  It
+    entered no other: with the outer handler entered too, a raise of the statements between would skip the update
+    after the hold."""
+    from bamboo.codemap.panda import runs
+
+    marked = _marked(TE2_REFINE)
+    func = next(one for one in pathcond.ancestors(marked["HOLD"]) if isinstance(one, ast.FunctionDef))
+    assert flow.passes_after(marked["HOLD"], marked["UPDATE"])
+    assert flow.passes_after(marked["FINISHING"], marked["UPDATE"])
+    assert not flow.passes_after(marked["ERRTYPE"], marked["UPDATE"])
+    assert not flow.passes_after(marked["ERRTYPE"], marked["FAILED"])
+    assert runs._every_way(func, marked["HOLD"], marked["UPDATE"])
+    assert not runs._every_way(func, marked["ERRTYPE"], marked["UPDATE"])
+    assert not runs._every_way(func, marked["ERRTYPE"], marked["REFINED"])
+
+
+def test_a_statement_reached_only_through_a_handler_is_read_with_the_handlers_entered() -> None:
+    """The latest's bindings after a ``try`` whose body goes on to the next turn: only a run that entered its handler
+    comes to them.  Read as a run that entered no handler, no way went on from them and every statement was
+    "passed" -- the replica check above them in the turn, the 'use' print past the loop.  Read with the handler
+    entered, the next binding follows on every way and those do not."""
+    from bamboo.codemap.panda import runs
+
+    marked = _marked(TE2_DBR)
+    func = next(one for one in pathcond.ancestors(marked["MAJOR"]) if isinstance(one, ast.FunctionDef))
+    assert flow.passes_after(marked["MAJOR"], marked["LATEST"])
+    assert flow.passes_after(marked["THREE"], marked["COMPARE"])
+    assert not flow.passes_after(marked["MAJOR"], marked["REPLICAS"])
+    assert not flow.passes_after(marked["COMPARE"], marked["LATEST"])
+    assert runs._every_way(func, marked["MAJOR"], marked["LATEST"])
+    assert not runs._every_way(func, marked["MAJOR"], marked["USE"])
+    assert not runs._every_way(func, marked["THREE"], marked["FAILED"])
+
+
+def test_a_place_reached_only_through_a_handler_has_no_print_after_it_that_some_way_skips() -> None:
+    """``latestDBR = tmpName``: past the loop the 'failed' print and the 'use' print are each skipped by a way; read
+    as a run that entered no handler, both were after it."""
+    from bamboo.codemap.panda import mustprints
+
+    tree = ast.parse(TE2_DBR)
+    pathcond.attach_parents(tree)
+    lines = {text.rsplit("# ", 1)[1]: n for n, text in enumerate(TE2_DBR.splitlines(), 1) if "  # " in text}
+    file = "pandajedi/jediddm/AtlasDDMClient.py"
+    printed = {file: {lines["NOVERSION"], lines["FAILED"], lines["USE"]}}
+    turns = mustprints._at_prints(f"{file}:{lines['LATEST']}", "latestDBR", {file: tree}, printed)
+    assert turns
+    assert all(turn.after == [] for turn in turns)
+
+
+#: TaskRefiner.start as pin s writes it (47-87), cut: the agent's set-up, then ``while True`` round a ``try`` running
+#: the workers for each label, its handler saying the pass failed.  No run that entered no handler leaves the loop or
+#: comes into the handler.
+TE2_START = """\
+import logging
+
+logger = logging.getLogger("x")
+
+
+class TaskRefiner:
+    def start(self):
+        JediKnight.start(self)  # SETUP
+        data_carousel_interface = DataCarouselInterface(self.taskBufferIF)
+        while True:
+            startTime = naive_utcnow()  # STARTED
+            try:
+                tmpLog = MsgWrapper(logger)
+                for vo in self.vos:
+                    tmpList = self.taskBufferIF.getTasksToRefine_JEDI(vo)
+                    if tmpList is None:
+                        tmpLog.error("failed to get the list of tasks to refine")  # NOLIST
+                    else:
+                        tmpLog.debug(f"got {len(tmpList)} tasks")
+            except Exception as e:
+                tmpLog.error(f"failed in {self.__class__.__name__}.start() with {type(e).__name__} {e}")  # CRASHED
+            self.sleep(startTime)
+"""
+
+
+def test_a_statement_no_way_comes_to_is_not_passed_where_no_end_is_either() -> None:
+    """From the agent's set-up no end is reachable: the daemon's loop never ends.  The handler's print is reached by
+    no way of a run that entered no handler, and is not passed on every way; the loop's first statement is."""
+    marked = _marked(TE2_START)
+    assert not flow.passes_after(marked["SETUP"], marked["CRASHED"])
+    assert flow.passes_after(marked["SETUP"], marked["STARTED"])
+
+
+#: TaskStandaloneModule.getTasksToRefine_JEDI as pin s writes it (1121-1388), cut: the catch-all ``try`` round the
+#: function, the task loop, the insert in a ``try`` whose handler says it failed, sets ``isOK = False`` and tries to
+#: delete the task in a ``try`` of its own -- going on to the next task where both rows went -- with a handler saying
+#: that failed; then the parameter check and the task registered where ``isOK`` held.
+TE2_NESTED = """\
+import sys
+
+
+class TaskStandaloneModule:
+    def getTasksToRefine_JEDI(self, vo=None, prodSourceLabel=None):
+        comment = " /* JediDBProxy.getTasksToRefine_JEDI */"
+        tmpLog = self.create_tagged_logger(comment)
+        retTaskIDs = []
+        try:
+            self.conn.begin()
+            self.cur.execute(sqlRT + comment, {})
+            resList = self.cur.fetchall()
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            for jediTaskID, parent_tid in resList:  # TASKS
+                self.conn.begin()
+                isOK = True
+                varMap = {":jediTaskID": jediTaskID}
+                try:
+                    self.cur.execute(sqlIT + comment, varMap)  # INSERT
+                except Exception:
+                    errtype, errvalue = sys.exc_info()[:2]
+                    tmpLog.error(f"failed to insert jediTaskID={jediTaskID} with {errtype} {errvalue}")  # NOINSERT
+                    isOK = False  # NOTOK
+                    try:
+                        tmpLog.debug(f"trying to delete jediTaskID={jediTaskID}")
+                        self.cur.execute(sqlDelJT + comment, varMap)
+                        nRowT = self.cur.rowcount
+                        if nRowT == 1:
+                            if not self._commit():
+                                raise RuntimeError("Commit error")
+                            continue
+                    except Exception:
+                        errtype, errvalue = sys.exc_info()[:2]
+                        tmpLog.error(f"failed to delete jediTaskID={jediTaskID} with {errtype} {errvalue}")  # NODELETE
+                if isOK:  # CHECK
+                    self.cur.execute(sqlTC + comment, varMap)
+                    resTC = self.cur.fetchone()
+                    if resTC is None or resTC[0] is None:
+                        tmpLog.error("task parameters not found in T_TASK")
+                        isOK = False
+                if isOK:
+                    retTaskIDs.append((jediTaskID, None, "registered", parent_tid))  # REGISTERED
+                else:
+                    self._rollback()
+            if not self._commit():
+                raise RuntimeError("Commit error")
+            tmpLog.debug(f"got {len(retTaskIDs)} tasks")
+            return retTaskIDs
+        except Exception:
+            self._rollback()
+            self.dump_error_message(tmpLog)
+            return None
+"""
+
+
+def test_a_statement_in_a_handler_inside_a_handler_is_read_with_both_entered() -> None:
+    """The failed delete's print is in the handler of a ``try`` in the failed insert's handler: a run there entered
+    both, and goes on to the parameter check on every way -- not to the registration, which ``if isOK:`` holds.  The
+    failed insert's ``isOK = False`` is followed by the check on no way that went on to the next task."""
+    marked = _marked(TE2_NESTED)
+    assert flow.passes_after(marked["NODELETE"], marked["CHECK"])
+    assert not flow.passes_after(marked["NODELETE"], marked["REGISTERED"])
+    assert not flow.passes_after(marked["NOTOK"], marked["CHECK"])
+    assert flow.passes_after(marked["NOINSERT"], marked["NOTOK"])
+
+
+#: AtlasDDMClient.getFilesInDataset as pin s writes it (66-157), cut: a ``try`` whose body returns on every way, two
+#: ``except ... as e`` handlers falling through to the error read and printed after the ``try``.
+TE2_FILES = """\
+import logging
+
+logger = logging.getLogger("x")
+
+
+class AtlasDDMClient:
+    def getFilesInDataset(self, datasetName, ignoreUnknown=False, lfn_only=False):
+        methodName = "getFilesInDataset"
+        tmpLog = MsgWrapper(logger, methodName)
+        tmpLog.debug("start")
+        try:
+            client = RucioClient()
+            scope, dsn = self.extract_scope(datasetName)
+            tmpMeta = client.get_metadata(scope, dsn)
+            fileMap = {}
+            for x in client.list_files(scope, dsn):
+                fileMap[str(x["guid"])] = {"lfn": str(x["name"])}
+            tmpLog.debug(f"done len={len(fileMap)} meta={tmpMeta['length']}")  # DONE
+            if tmpMeta["length"] and tmpMeta["length"] > len(fileMap):
+                errMsg = f"file list length mismatch len={len(fileMap)} != meta={tmpMeta['length']}"  # MISMATCH
+                tmpLog.error(errMsg)
+                return self.SC_FAILED, errMsg  # SHORT
+            return self.SC_SUCCEEDED, fileMap  # SUCCEEDED
+        except DataIdentifierNotFound as e:
+            if ignoreUnknown:
+                return self.SC_SUCCEEDED, {}
+            errType = e
+        except Exception as e:
+            errType = e
+        errCode, errMsg = self.checkError(errType)  # CHECKED
+        tmpLog.error(errMsg)  # ERROR
+        return errCode, f"{methodName} : {errMsg}"  # FAILED
+"""
+
+
+def test_a_statement_reached_through_handlers_naming_the_exception_is_read_with_them() -> None:
+    """The error read after the ``try`` is reached only through the two ``except ... as e`` handlers: read with them
+    entered, the error print follows it on every way, and the 'done' print in the ``try`` body on none."""
+    from bamboo.codemap.panda import runs
+
+    marked = _marked(TE2_FILES)
+    func = next(one for one in pathcond.ancestors(marked["CHECKED"]) if isinstance(one, ast.FunctionDef))
+    assert flow.passes_after(marked["CHECKED"], marked["ERROR"])
+    assert runs._every_way(func, marked["CHECKED"], marked["ERROR"])
+    assert not flow.passes_after(marked["CHECKED"], marked["DONE"])
+
+
+def test_a_return_is_passed_by_coming_to_it() -> None:
+    """The error print is followed by the ``return`` after it on every way: coming to an end that is the statement
+    asked of passes it.  From the 'done' print, the mismatch's ``return`` ends some ways short of the last one."""
+    marked = _marked(TE2_FILES)
+    assert flow.passes_after(marked["MISMATCH"], marked["SHORT"])
+    assert flow.passes_after(marked["ERROR"], marked["FAILED"])
+    assert flow.passes_after(marked["CHECKED"], marked["FAILED"])
+    assert not flow.passes_after(marked["DONE"], marked["SUCCEEDED"])

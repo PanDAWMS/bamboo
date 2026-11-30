@@ -82,6 +82,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from bamboo.codemap import store
 from bamboo.scripts.panda.fieldtest.fetch import (
     FILES,
     TASK_DATASET_ROWS,
@@ -129,7 +130,7 @@ def column_spellings(
     source lists no columns as string constants (``attributes_with_types``' calls), is not in it.
     """
     declared = {}
-    for name in json.loads(dump.read_text())["declaration_yields"]:
+    for name in store.resolve_puts(json.loads(dump.read_text()))["declaration_yields"]:
         if m := DECLARED.match(name):
             declared[m["cls"]] = m["path"]
     out = {}

@@ -514,8 +514,9 @@ def _statement_exit(text: str, falls: Optional[dict[int, RowFall]] = None) -> St
     )
 
 
-def _statement_reading(site: ReadSiteNode) -> StatementReading:
-    """What the answer carries of one read site -- every field it was stored with."""
+def statement_reading(site: ReadSiteNode) -> StatementReading:
+    """What the answer carries of one read site -- every field it was stored with.  A reader asking a value with no
+    follow reads a read site so too."""
     return StatementReading(
         owner=site.owner,
         file=site.anchor.file,
@@ -553,6 +554,10 @@ def _statement_reading(site: ReadSiteNode) -> StatementReading:
     )
 
 
+#: The name a reader called it by first; :func:`statement_reading` is the one to call.
+_statement_reading = statement_reading
+
+
 def _reader_statements(
     read_statements: dict[str, list[ReadSiteNode]], observed: str
 ) -> tuple[list[StatementReading], dict[str, int]]:
@@ -587,7 +592,7 @@ def _reader_statements(
             if any(pair.endswith(f"={observed}") for pair in site.selects)
         ]
         shown = asking or sites
-        readings.extend(_statement_reading(site) for site in shown)
+        readings.extend(statement_reading(site) for site in shown)
         if asking and len(asking) < len(sites):
             elsewhere[owner] = len(sites) - len(asking)
     return readings, elsewhere
@@ -758,8 +763,8 @@ def _follow_up(
     value no arm assembles keeps the whole block.
     """
     selected = observed in selected_values
-    returned = [_statement_reading(site) for site in excluding]
-    refused = [_statement_reading(site) for site in refusing]
+    returned = [statement_reading(site) for site in excluding]
+    refused = [statement_reading(site) for site in refusing]
     # Junctions first, so that an owner which both settles a value and reads
     # one is answered from the node that carries the rest of its story.  Two
     # thirds of the readers the map names settle nothing, and looking only
@@ -944,7 +949,7 @@ def _follow_up(
         guarded_by=list(guarded),
         returned_by_exclusion=returned,
         refused_by=refused,
-        consulted_by=[_statement_reading(site) for site in consulting],
+        consulted_by=[statement_reading(site) for site in consulting],
         selection_gates=list(selection_gates),
         triggers=triggers,
         self_repairing=repairing,

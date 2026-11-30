@@ -104,6 +104,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         # entry whose text stays the same is a change only this shows.
         "condition_trees",
         "printed_by",
+        "timed_by",
         "order_holes",
         # What the statement was read only in part on.  Listed for the same
         # reason ``conditions`` is: a term moving out of ``conditions`` and
@@ -111,6 +112,9 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         # with the field unlisted the two builds would compare as identical.
         "unresolved",
         "region",
+        # Where the statement's rows land past its region, after an ``if`` whose other arm runs another statement:
+        # its exits and crossings are read there too, so a tail moving moves them.
+        "tail",
         "rows_handled",
         "exits",
         "falls",
@@ -189,6 +193,7 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     # ``statements`` holds each call's line: a line added above the function
     # moves every one of them, which between two builds of one tree is nothing.
+    # ``loops`` holds lines the same way.
     NodeType.FUNCTION_PRINTS.value: (
         "cls",
         "function",
@@ -196,10 +201,11 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "statements",
         "log_files",
         "runs",
+        "loops",
     ),
-    # ``calls``, ``database``, ``holes``, ``history`` and the object records
-    # hold lines, as ``statements`` does above: between two builds of one tree
-    # they do not move.
+    # ``calls``, ``database``, ``runs_stored``, ``stored_run_by``, ``holes``,
+    # ``history`` and the object records hold lines, as ``statements`` does
+    # above: between two builds of one tree they do not move.
     NodeType.REACH.value: (
         "named_as",
         "cls",
@@ -207,6 +213,8 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "classes",
         "calls",
         "database",
+        "runs_stored",
+        "stored_run_by",
         "holes",
         "settled",
         "history",
@@ -278,7 +286,7 @@ NOT_COMPARED: dict[str, dict[str, str]] = {
 #: so a reworded message is a branch a reader can no longer name from a log.
 #: ``value_frames`` is what an observed value rules the branch out by, and
 #: ``value_cuts`` which lengths of it are read as a frame's head,
-#: ``off_row`` and ``unchanged`` whether a reader of the row's value skips the branch,
+#: ``off_row``, ``unchanged`` and ``read_back`` whether a reader of the row's value skips the branch,
 #: ``after_made`` whether it can change a row made before it, and
 #: ``same_pass`` and ``rewrites`` what else the row can hold beside the arm's,
 #: ``copied_from`` which writes of the same pass a copy takes its value from.
@@ -286,6 +294,8 @@ BRANCH_FIELDS: tuple[str, ...] = (
     "path_condition",
     "row_precondition",
     "row_precondition_when",
+    "row_precondition_binds",
+    "row_filter",
     "tier",
     "emits",
     "log_level",
@@ -307,6 +317,7 @@ BRANCH_FIELDS: tuple[str, ...] = (
     "history_hole",
     "off_row",
     "unchanged",
+    "read_back",
     "after_made",
     "same_pass",
     "rewrites",
@@ -408,7 +419,15 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: where each function holding arms is entered from, under what tests -- "
         "see EnteredFrom; a dump's section compare reads them"
     ),
+    "transactions": (
+        "records beside the nodes, not nodes: where each function begins and ends its transactions and the locks "
+        "its statements take -- see FunctionTransactions; a dump's section compare reads them"
+    ),
     "print_calls": "the second reading prints-are-counted checks the stored rows against",
+    "spread_sets": (
+        "records beside the nodes, not nodes: where a method sets attributes of self by a computed name -- see "
+        "SpreadSet; a dump's section compare reads them"
+    ),
     "tables": (
         "records beside the nodes, not nodes: what the schema and the corpus say of each table named -- see "
         "TableRecord; a dump's section compare reads them"
@@ -440,6 +459,38 @@ NOT_COMPARED_PARTS: dict[str, str] = {
     "print_loops": (
         "records beside the nodes, not nodes: the loops holding each print statement of a function exit_keeps reads -- "
         "see PrintLoops; a dump's section compare reads them"
+    ),
+    "fall_offs": (
+        "records beside the nodes, not nodes: each way a run falls off a function's or a loop's body, of a function "
+        "exit_keeps reads -- see FallOff; a dump's section compare reads them"
+    ),
+    "loop_targets": (
+        "records beside the nodes, not nodes: each loop of a function exit_keeps reads and the names it binds -- see "
+        "LoopTarget; a dump's section compare reads them"
+    ),
+    "order_draws": (
+        "records beside the nodes, not nodes: each container a function builds whose order a random draw decides -- "
+        "see OrderDraw; a dump's section compare reads them"
+    ),
+    "put_writes": (
+        "records beside the nodes, not nodes: each put of a turn's key into a container a function returns, or call "
+        "handed it, and the writes of the key's rows before it -- see PutWrites; a dump's section compare reads them"
+    ),
+    "job_files": (
+        "records beside the nodes, not nodes: each file a function adds to a job it makes, with its type and name "
+        "there -- see JobFile; a dump's section compare reads them"
+    ),
+    "call_returns": (
+        "records beside the nodes, not nodes: the returns of each function a test's call reads, with their values and "
+        "the tests holding them -- see CallReturns; a dump's section compare reads them"
+    ),
+    "change_points": (
+        "records beside the nodes, not nodes: where each change a guard's ways list runs, read as a point -- see "
+        "ChangePoint; a dump's section compare reads them"
+    ),
+    "fields_given": (
+        "records beside the nodes, not nodes: the fields a function gives one object from one other object under "
+        "the same tests -- see FieldsGiven; a dump's section compare reads them"
     ),
     "declaration_yields": _REPORT,
     "annotation_readings": _REPORT,

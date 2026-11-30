@@ -200,6 +200,13 @@ class ObjectChange(NamedTuple):
     func: Optional[ast.AST] = None
     value: Optional[ast.expr] = None
     element: str = ""
+    #: The key as the source spells it where *key* is :data:`EVERY` for one not a literal: ``userName`` for
+    #: ``d.setdefault(userName, set())``, ``k`` for ``d[k] = v``.
+    key_text: str = ""
+    #: The key a put puts under, as an expression for a reader to read there: ``uid`` of ``d.setdefault(uid, {})``,
+    #: ``k`` of ``d[k] = v``, a dict literal's key handed to ``update``; on a change inside a part, the key of an item
+    #: stored right inside the part (``idx`` of ``m[d][idx] = []``).  ``None`` where none is spelled.
+    key_value: Optional[ast.expr] = None
 
 
 class _Follow(NamedTuple):
@@ -1065,19 +1072,19 @@ class _Reading:
                     if isinstance(node, (ast.Assign, ast.Delete))
                     else [node.target]
                 )
-                for target, alone in _flat_targets(direct):
-                    change = _target_change(file, func, node, target, alone, holding)
-                    if change is not None:
-                        add(node, change)
                 value = (
                     None
                     if isinstance(node, ast.AugAssign)
                     else getattr(node, "value", None)
                 )
+                for target, given, step in _flat_targets(direct, value):
+                    change = _target_change(file, func, node, target, given, step, holding)
+                    if change is not None:
+                        add(node, change)
                 if value is None:
                     continue
                 if _is_object(value, holding):
-                    for target, _alone in _flat_targets(direct):
+                    for target, _given, _step in _flat_targets(direct):
                         if (
                             isinstance(target, ast.Name)
                             or holding(target)
@@ -1118,6 +1125,36 @@ class _Reading:
                 and any(holding(one) or _as_part(one, holding) is not None for one in ast.walk(inner))
             ):
                 escaped(inner, f"read in {inner.name}")
+        for name in self._copies(file, func, nodes, holds, held):
+            for statement, change in self.own_changes(file, func, frozenset({name}), None, bound):
+                if change.kind == CHANGE_INNER:
+                    found.append((statement, change))
+                elif change.kind in (CHANGE_METHOD, CHANGE_ESCAPED, CHANGE_UNREAD):
+                    found.append(
+                        (statement, change._replace(kind=CHANGE_INNER, key=EVERY, what=f"through the copy {name}: {change.what}"))
+                    )
+        return found
+
+    def _copies(self, file: str, func: ast.AST, nodes: list[ast.AST], holds, held: set[str]) -> list[str]:
+        """The names *func* binds to a shallow copy of the object -- ``tmpBuildFileSpec = copy.copy(buildFileSpec)``
+        (JobGenerator 1800, pin s), every binding of the name a ``copy.copy`` of a name held (:data:`callfacts.COPIES`).
+        A copy is no alias (:meth:`_aliases`): a store into it, or a row it is filled from, rebinds a field of the copy
+        alone.  It shares its fields' values with the object, so what changes one of them in place changes the
+        object's -- an inner change of the copy; a method run on it, a call it is handed to and a place it is kept,
+        any of them (an inner change of every field).  A deep copy shares nothing: none of its changes is the
+        object's."""
+        found: list[str] = []
+        named = {
+            one.targets[0].id
+            for one in nodes
+            if isinstance(one, ast.Assign)
+            and isinstance(one.targets[0], ast.Name)
+            and _copy_of(self, file, one, holds, held) is not None
+        }
+        for name in sorted(named):
+            sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+            if sites and all(_copy_of(self, file, site, holds, held) == "copy" for site in sites):
+                found.append(name)
         return found
 
     def _aliases(
@@ -1154,6 +1191,12 @@ class _Reading:
                     and len(value.args) > default
                     and any(value.args[default] is one for one in handed)
                 )
+            if (
+                isinstance(value.func, (ast.Name, ast.Attribute))
+                and self.calls.types.library_class(file, value.func) in callfacts.COPIES
+            ):
+                # The copy module's functions make a new object (:meth:`_copies`), not the one handed.
+                return False
             try:
                 placed = self.calls.callees(file, func, value, bound)
             except Exception:  # noqa: BLE001
@@ -1580,6 +1623,7 @@ class _Reading:
                 call,
                 None if on_object else _first_step(called.value, holds),
                 callfacts.library_method(library, called.attr),
+                deep=not on_object and not _one_below(called.value, holds),
             )
         if not (handed and isinstance(called, ast.Attribute) and not on_object):
             return found
@@ -1806,16 +1850,65 @@ def _statement(node: ast.AST) -> Optional[ast.stmt]:
     return here
 
 
-def _flat_targets(targets: list[ast.expr]) -> list[tuple[ast.expr, bool]]:
-    """Each target, and whether it is written alone -- not one of a tuple's."""
-    found: list[tuple[ast.expr, bool]] = []
+def _copy_of(reading: "_Reading", file: str, node: ast.AST, holds, held: set[str]) -> Optional[str]:
+    """``copy`` / ``deepcopy`` where *node* binds one name to that copy-module function's copy of the object (an
+    argument *holds* or a name in *held*); None otherwise."""
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, (ast.Name, ast.Attribute))
+        and len(node.value.args) == 1
+    ):
+        return None
+    library = reading.calls.types.library_class(file, node.value.func)
+    if library not in callfacts.COPIES:
+        return None
+    handed = node.value.args[0]
+    if not (holds(handed) or (isinstance(handed, ast.Name) and handed.id in held)):
+        return None
+    return library[1] if library is not None else None
+
+
+def _flat_targets(
+    targets: list[ast.expr], value: Optional[ast.expr] = None
+) -> list[tuple[ast.expr, Optional[ast.expr], str]]:
+    """Each target, with what it is given where that is said: *value* and the step from it to the target's part.  A
+    target written alone takes *value* itself; one of a tuple's the element at its place -- a literal's own element,
+    else *value* stepped by its index: ``(original_task_spec.userName,) = tmp_res`` stores ``tmp_res`` ``[0]``, the
+    first column of the row fetched (task_complex_module.py 2272), counted from the end after a starred target.  A
+    starred target, which takes a list of several, is given nothing said."""
+    found: list[tuple[ast.expr, Optional[ast.expr], str]] = []
     for target in targets:
-        if isinstance(target, (ast.Tuple, ast.List)):
-            found += [(one, False) for one, _alone in _flat_targets(list(target.elts))]
-        elif isinstance(target, ast.Starred):
-            found.append((target.value, False))
+        found += _given(target, value, "")
+    return found
+
+
+def _given(target: ast.expr, value: Optional[ast.expr], step: str) -> list[tuple[ast.expr, Optional[ast.expr], str]]:
+    """:func:`_flat_targets` of one target given *value* stepped by *step*."""
+    if isinstance(target, ast.Starred):
+        return [(one, None, "") for one, _value, _step in _given(target.value, None, "")]
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return [(target, value, step)]
+    parts = list(target.elts)
+    starred = next((index for index, one in enumerate(parts) if isinstance(one, ast.Starred)), None)
+    literal = (
+        isinstance(value, (ast.Tuple, ast.List))
+        and not step
+        and starred is None
+        and len(value.elts) == len(parts)
+        and not any(isinstance(one, ast.Starred) for one in value.elts)
+    )
+    found: list[tuple[ast.expr, Optional[ast.expr], str]] = []
+    for index, one in enumerate(parts):
+        if literal:
+            found += _given(one, cast("ast.Tuple", value).elts[index], "")
+        elif value is None or isinstance(one, ast.Starred):
+            found += _given(one, None, "")
         else:
-            found.append((target, True))
+            place = index - len(parts) if starred is not None and index > starred else index
+            found += _given(one, value, f"{step}[{place}]")
     return found
 
 
@@ -1829,9 +1922,16 @@ def _step(node: ast.AST) -> str:
 
 
 def _target_change(
-    file: str, func: ast.AST, statement: ast.stmt, target: ast.expr, alone: bool, holds
+    file: str,
+    func: ast.AST,
+    statement: ast.stmt,
+    target: ast.expr,
+    given: Optional[ast.expr],
+    step: str,
+    holds,
 ) -> Optional[ObjectChange]:
-    """A store or delete of *target* on the object or on a part of it."""
+    """A store or delete of *target* on the object or on a part of it; a store's value *given* stepped by *step*
+    (:func:`_flat_targets`)."""
     here: ast.expr = target
     while (
         isinstance(here, (ast.Subscript, ast.Attribute))
@@ -1844,20 +1944,57 @@ def _target_change(
     part = _as_part(here.value, holds)
     if part is not None:
         # Through a name bound to a part: inside that part, as ``impl.taskSpec.status = ...`` is.
+        under = _item_under(statement, target, here.value) if _one_below(here.value, holds) else None
         return ObjectChange(
-            file, statement.lineno, CHANGE_INNER, _part_step(part, holds), ast.unparse(target), func=func
+            file,
+            statement.lineno,
+            CHANGE_INNER,
+            _part_step(part, holds),
+            ast.unparse(target),
+            func=func,
+            key_value=under,
         )
     key, line = _step(here), statement.lineno
     if here is not target:
         return ObjectChange(
-            file, line, CHANGE_INNER, key, ast.unparse(target), func=func
+            file, line, CHANGE_INNER, key, ast.unparse(target), func=func, key_value=_item_under(statement, target, here)
         )
+    spelled = _key_text(here)
     if isinstance(statement, ast.Delete):
-        return ObjectChange(file, line, CHANGE_DELETE, key, func=func)
+        return ObjectChange(file, line, CHANGE_DELETE, key, func=func, key_text=spelled)
+    under = here.slice if isinstance(here, ast.Subscript) and not isinstance(here.slice, ast.Slice) else None
     if isinstance(statement, ast.AugAssign):
-        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func)
-    value = getattr(statement, "value", None) if alone else None
-    return ObjectChange(file, line, CHANGE_STORE, key, func=func, value=value)
+        return ObjectChange(file, line, CHANGE_STORE, key, "computed", func=func, key_text=spelled, key_value=under)
+    return ObjectChange(
+        file, line, CHANGE_STORE, key, func=func, value=given, key_text=spelled, key_value=under, element=step
+    )
+
+
+def _item_under(statement: ast.stmt, target: ast.expr, part: ast.expr) -> Optional[ast.expr]:
+    """The key of the item *statement* stores right inside *part*, a part of the object: ``idx`` of
+    ``lfnMap[datasetID][idx] = []`` inside ``lfnMap[datasetID]`` -- a key put into the part, read as a put's
+    (:attr:`ObjectChange.key_value`).  ``None`` for a delete, a slice, an attribute, a store deeper inside."""
+    if isinstance(statement, ast.Delete) or not isinstance(target, ast.Subscript) or target.value is not part:
+        return None
+    return None if isinstance(target.slice, ast.Slice) else target.slice
+
+
+def _one_below(value: ast.AST, holds) -> bool:
+    """Whether *value* is a part of the object one step down -- ``m[k]``, ``m.x``, a name bound to one --, not a part
+    of a part (``m[k][j]``)."""
+    part = _as_part(value, holds)
+    if part is not None:
+        named = _named_read(part)
+        if named is not None and named[1] is not None and holds(named[0]):
+            return True
+        value = part
+    return isinstance(value, (ast.Subscript, ast.Attribute)) and bool(holds(value.value))
+
+
+def _key_text(node: ast.expr) -> str:
+    """A subscript's key as spelled where it is not a literal (:attr:`ObjectChange.key_text`); empty otherwise."""
+    index = getattr(node, "slice", None) if isinstance(node, ast.Subscript) else None
+    return "" if index is None or isinstance(index, ast.Constant) else ast.unparse(index)
 
 
 def _is_object(value: Optional[ast.AST], holds) -> bool:
@@ -2053,21 +2190,26 @@ def _container_changes(
     call: ast.Call,
     inner: Optional[str],
     library: Optional[callfacts.Method] = None,
+    deep: bool = False,
 ) -> list[ObjectChange]:
     """A container's method changing its receiver: a builtin's (:data:`callfacts.BUILTIN_METHODS`, by its name), or
     one outside the corpus *library* says (:data:`callfacts.LIBRARY_METHODS`).  By the key where it names one --
     ``pop`` and ``setdefault`` of a literal, ``update`` of a dict literal and keywords -- else of any key; with what
     it puts where one argument is put as an element or as its elements (``append(v)``, ``extend(vs)``,
-    ``WeightedLists.add(weight, list_data)``); on a part of the object (*inner*, its step), a change inside it.
-    Another method changes nothing."""
+    ``WeightedLists.add(weight, list_data)``); on a part of the object (*inner*, its step), a change inside it, with
+    what it puts there where it puts one argument so -- but on a part of a part (*deep*: ``lfnMap[d][idx].append(x)``
+    puts x into ``lfnMap[d][idx]``, not into ``lfnMap[d]``), no value.  Another method changes nothing."""
     method = call.func.attr  # type: ignore[attr-defined]
     said = library or callfacts.by_name(method)
     if said is None or not said.changes:
         return []
     line = call.lineno
-    if inner is not None:
-        return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func)]
     put = _put_value(said, call)
+    if inner is not None:
+        # What a part's method puts is read as a put's is: ``return_map[k].append(x)`` puts x into the part.
+        if put is not None and not deep:
+            return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func, value=put[0], element=put[1])]
+        return [ObjectChange(file, line, CHANGE_INNER, inner, method, func=func)]
     if put is not None:
         return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, value=put[0], element=put[1])]
     first = call.args[0] if call.args else None
@@ -2086,6 +2228,7 @@ def _container_changes(
                 method,
                 func=func,
                 value=value,
+                key_value=first if method == "setdefault" else None,
             )
         ]
     if (
@@ -2107,6 +2250,7 @@ def _container_changes(
                 method,
                 func=func,
                 value=item,
+                key_value=key,
             )
             for key, item in pairs
         ]
@@ -2126,7 +2270,9 @@ def _container_changes(
         return found or [
             ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func)
         ]
-    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func)]
+    spelled = ast.unparse(first) if method in ("pop", "setdefault") and first is not None else ""
+    under = first if method == "setdefault" else None
+    return [ObjectChange(file, line, CHANGE_METHOD, EVERY, method, func=func, key_text=spelled, key_value=under)]
 
 
 def _put_value(said: callfacts.Method, call: ast.Call) -> Optional[tuple[ast.expr, str]]:

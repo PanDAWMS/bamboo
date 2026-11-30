@@ -67,6 +67,14 @@ UNPLACED_NO_INIT = "the class it builds has no __init__ in the corpus"
 #: on its own like the others -- :attr:`TraceStep.open` holds nothing else --
 #: and not as a clause that reads only after the targets are named.
 UNPLACED_OPEN = "the call may also land somewhere this reading cannot name"
+#: A call of a function of the module its function imports by its parameter's name (:meth:`Calls.by_module`): read
+#: at each call of that function instead, as a call of the module the call names (:meth:`Calls.module_calls`).
+UNPLACED_BY_MODULE = "a module its function's parameter names: read at each call of the function"
+#: The attribute a call :meth:`Calls.launched` or :meth:`Calls.module_calls` makes holds the construction starting it
+#: (``None`` for a module's call made by a call in the same thread); and the one a module's call holds its definition
+#: in (a :class:`Target`).
+LAUNCHED_BY = "_launched_by"
+MODULE_TARGET = "_module_target"
 #: What a class says of a name it supplies only by forwarding, the reason
 #: that says more first.
 _FORWARDING = (UNPLACED_FORWARDED, UNPLACED_GETATTRIBUTE)
@@ -180,6 +188,7 @@ def parsed(path: Path) -> Optional[tuple[str, ast.Module]]:
             _PARSED[key] = None
         else:
             pathcond.attach_parents(tree)
+            pathcond.attach_end_positions(tree)
             _PARSED[key] = (source, tree)
     return _PARSED[key]
 
@@ -252,28 +261,50 @@ UNSET = object()
 
 class Displayed(list):
     """What :meth:`Calls.route_constant` answers for a list, tuple or set display a route hands: as many items as it
-    spells, none of them read.
+    spells, none of them read, and its *kind* (``list``, ``tuple`` or ``set``).
 
     Not ``None``, and true exactly when it spells an item -- what a test on a flag parameter asks of
     ``simTasks=[tmpTaskItem]`` (TaskBroker 259) under ``if simTasks is not None``.  An item read as a value is
-    unknown (:func:`~bamboo.codemap.panda.sqleval.from_py` reads one so).  Equal to no string, number or ``None``;
-    against a container its items would decide, so it raises the ``TypeError``
-    :func:`~bamboo.codemap.pathcond.decided` reads as undecided.  Spelled as a list of as many ``...``: a
-    route's constants are kept as their reprs, a record, not words.
+    unknown (:func:`~bamboo.codemap.panda.sqleval.from_py` reads one so).  Equal to no string, number or ``None``.
+    Against a container it decides what lengths decide, never what its items would; the evaluator reads every
+    display as a list, so the other's kind is not known.  A list or tuple display is unequal to a container of
+    another length (``lockJobsForReassign``'s ``if labels != []:`` on ``copyArchive`` 718's ``["managed",
+    "test"]``), to a dict and to a set display; a set display -- one item at least, as many as it spells at most --
+    to an empty container and to a dict.  It holds nothing where it spells no item.  What its items decide raises
+    the ``TypeError`` :func:`~bamboo.codemap.pathcond.decided` reads as undecided.  Spelled as a list of as many
+    ``...``, whatever its kind: a route's constants are kept as their reprs, a record, not words.
     """
 
-    def __init__(self, items: int) -> None:
+    #: Read by :func:`~bamboo.codemap.panda.sqleval.from_py`: its length is known though its items are not.
+    spelled = True
+
+    def __init__(self, items: int, kind: type = list) -> None:
         super().__init__(object() for _ in range(items))
+        self.kind = kind
 
     def __eq__(self, other: object) -> bool:
         if self is other:
             return True
-        if isinstance(other, (list, tuple, set, frozenset, dict)):
-            raise TypeError("a display's items are not read")
-        return False
+        container = _container_shape(other)
+        if container is None:
+            return False
+        theirs, held = container
+        if theirs is dict:
+            return False
+        if self.kind is set:
+            if not held:
+                return False
+        elif theirs is set or held != len(self):
+            return False
+        raise TypeError("a display's items are not read")
 
     def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
+
+    def __contains__(self, item: object) -> bool:
+        if not self:
+            return False
+        raise TypeError("a display's items are not read")
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -365,6 +396,11 @@ _OUTSIDE = "no call in the corpus names it -- reached from outside"
 _LANDS_OUTSIDE = "no call this reading places lands at it"
 #: ... and that its class is held as a value something may build from -- :meth:`Calls.read_as_value`.
 _READ_AS_VALUE = "no call in the corpus names it; the class is read as a value at {}, and a call of that value may build one"
+
+#: :meth:`Calls.hands_on`: a call handing its callee one of its own function's parameters whole, and one handing only a
+#: part of one.
+HANDS_WHOLE = "whole"
+HANDS_PART = "part"
 #: How many of those reads it names before it counts the rest.
 _READS = 5
 
@@ -891,6 +927,12 @@ class Calls:
         #: :meth:`stored` by the store, each call kept for as long as this reading is.
         self._stores: dict[int, ast.Call] = {}
         self._operations: dict[tuple[int, int, str], ast.Call] = {}
+        #: :meth:`launched` by the construction, :meth:`_starts_its_target` by the class, :meth:`by_module` by the
+        #: function.
+        self._launches: dict[int, Optional[ast.Call]] = {}
+        self._starting: dict[tuple[str, int], bool] = {}
+        self._by_module: dict[int, Optional[tuple[str, ast.Call]]] = {}
+        self._module_made: dict[tuple[int, str], Optional[CallSite]] = {}
         types.handed_to = self.handed_classes
 
     # -- where a call lands -------------------------------------------------
@@ -912,7 +954,11 @@ class Calls:
         reads = bool(bound) and (_reads_self(call) or self._generic_self(file, func))
         key: object = (id(call), _bound_key(bound)) if reads else id(call)
         if key not in self._placed:
-            self._placed[key] = self._place(file, func, call, bound if reads else ())
+            placed = self._place(file, func, call, bound if reads else ())
+            if getattr(call, LAUNCHED_BY, None) is not None:
+                # A call a starter makes runs on its new thread or process (:meth:`launched`).
+                placed = placed._replace(thread=True)
+            self._placed[key] = placed
         return self._placed[key]
 
     def _generic_self(self, file: str, func: ast.AST) -> bool:
@@ -1016,9 +1062,29 @@ class Calls:
         """
         return [declared, *self.subclasses(*declared)]
 
+    def constructions(self, declared: tuple[str, ast.ClassDef]) -> Optional[list[CallSite]]:
+        """The calls that build an object of *declared* itself -- ``AtlasProdJobBroker(...)`` -- placed at the
+        ``__init__`` its class runs (:attr:`Placed.built`); not a subclass's ``super().__init__()``, which builds
+        an object of the subclass.  ``None`` where no ``__init__`` is found for it, so its constructions cannot be
+        listed."""
+        placed = self._method_of(declared, "__init__")
+        if not placed.targets:
+            return None
+        return [
+            site
+            for target in placed.targets
+            for site in self.callers(target)
+            if self.callees(site.file, site.func, site.call).built
+        ]
+
     def _place(
         self, file: str, func: ast.AST, call: ast.Call, bound: tuple[tuple[str, ast.ClassDef], ...] = ()
     ) -> Placed:
+        named_module = getattr(call, MODULE_TARGET, None)
+        if named_module is not None:
+            return Placed((named_module,))
+        if func is not None and (held := self.by_module(file, func)) is not None and held[1] is call:
+            return Placed((), UNPLACED_BY_MODULE)
         called = call.func
         if isinstance(called, ast.Name):
             named = self._named(file, func, called.id)
@@ -1241,6 +1307,248 @@ class Calls:
                 if self.types.library_class(where, base) in _STARTERS:
                     return True
         return False
+
+    # -- a call a starter makes, and one a launcher by a module's name makes ---
+
+    def launched(self, file: str, func: ast.AST, call: ast.Call) -> Optional[ast.Call]:
+        """The call a construction of a starter makes on the thread or process it starts, made in *func* of *file*:
+        ``multiprocessing.Process(target=self.launcher, args=("pandajedi.jediorder.TaskRefiner", child_conn, ...))``
+        calls ``self.launcher("pandajedi.jediorder.TaskRefiner", child_conn, ...)`` there (``Process.run`` calls
+        ``target(*args, **kwargs)``).
+
+        A ``threading.Thread`` or ``multiprocessing.Process`` (:data:`_STARTERS`) built with ``target=`` naming a
+        definition (:meth:`named_callables`), or an object of a class that starts what it is handed so
+        (:meth:`_starts_its_target`: ``ProcessWrapper(target=self.launcher, args=(...))``).  ``args=`` a display
+        hands its items by position, any other value as a ``*`` spread (:func:`spread_items`: positions only where
+        it is a display the function spells); ``kwargs=`` a display with string keys hands them by name, any other
+        as a ``**`` spread.  No positional argument is read.  The call is made here, not in the corpus: one per
+        construction, kept, its place the construction's and :data:`LAUNCHED_BY` naming it; :meth:`callees` places
+        it as any call of the target and says it runs on another thread or process (:attr:`Placed.thread`).
+        ``None`` for any other call.
+        """
+        if id(call) in self._launches:
+            return self._launches[id(call)]
+        made = self._launch(file, func, call)
+        self._launches[id(call)] = made
+        return made
+
+    def _launch(self, file: str, func: ast.AST, call: ast.Call) -> Optional[ast.Call]:
+        called = call.func
+        if call.args or (isinstance(called, ast.Attribute) and called.attr == "__init__"):
+            return None
+        keywords = {one.arg: one.value for one in call.keywords if one.arg is not None}
+        target = keywords.get("target")
+        if target is None or len(keywords) != len(call.keywords):
+            return None
+        if self.types.library_class(file, called) not in _STARTERS and not self._starts_its_target(file, called):
+            return None
+        if not self.named_callables(file, func, target):
+            return None
+        handed, mapping = keywords.get("args"), keywords.get("kwargs")
+        args: list[ast.expr] = (
+            list(handed.elts)
+            if isinstance(handed, (ast.Tuple, ast.List))
+            else [ast.copy_location(ast.Starred(value=handed, ctx=ast.Load()), handed)] if handed is not None else []
+        )
+        named: list[ast.keyword] = []
+        if isinstance(mapping, ast.Dict) and all(
+            isinstance(key, ast.Constant) and isinstance(key.value, str) for key in mapping.keys
+        ):
+            named = [
+                ast.keyword(arg=key.value, value=value)  # type: ignore[union-attr]
+                for key, value in zip(mapping.keys, mapping.values, strict=True)
+            ]
+        elif mapping is not None:
+            named = [ast.keyword(arg=None, value=mapping)]
+        made = ast.Call(func=target, args=args, keywords=named)
+        ast.copy_location(made, call)
+        made.parent = getattr(call, "parent", None)  # type: ignore[attr-defined]
+        setattr(made, LAUNCHED_BY, call)
+        return made
+
+    def _starts_its_target(self, file: str, called: ast.expr) -> bool:
+        """Whether *called* names a class built on a starter that runs what it is handed as ``target=`` with ``args=``
+        as a starter does -- ``ProcessWrapper``: its ``__init__`` keeps its parameters ``target`` and ``args`` in
+        fields, reading them nowhere else, and one of its methods builds a starter with ``target=self.<field>,
+        args=self.<field>``, the fields read nowhere else and bound nowhere else.  Python's rules, read where every
+        step is said, as :meth:`forwarding` reads a wrapper's."""
+        declared = self.types.class_named(file, called)
+        if declared is None:
+            return False
+        key = (declared[0], declared[1].lineno)
+        if key not in self._starting:
+            self._starting[key] = self.starts_run(declared) and self._keeps_target(declared)
+        return self._starting[key]
+
+    def _keeps_target(self, declared: tuple[str, ast.ClassDef]) -> bool:
+        init = [
+            node
+            for node in declared[1].body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__init__"
+        ]
+        if len(init) != 1:
+            return False
+        parameters = {one.arg for one in (*init[0].args.args[1:], *init[0].args.kwonlyargs)}
+        if not {"target", "args"} <= parameters:
+            return False
+        fields: dict[str, str] = {}
+        for statement in init[0].body:
+            if (
+                isinstance(statement, ast.Assign)
+                and len(statement.targets) == 1
+                and _self_field(statement.targets[0])
+                and isinstance(statement.value, ast.Name)
+                and statement.value.id in ("target", "args")
+            ):
+                fields[statement.value.id] = _self_field(statement.targets[0])
+        if set(fields) != {"target", "args"} or len(set(fields.values())) != 2:
+            return False
+        if any(
+            sum(isinstance(node, ast.Name) and node.id == name for node in walk(init[0])) != 1 for name in fields
+        ):
+            return False
+        starts = [
+            node
+            for node in walk(declared[1])
+            if isinstance(node, ast.Call)
+            and self.types.library_class(declared[0], node.func) in _STARTERS
+            and {one.arg: _self_field(one.value) for one in node.keywords if one.arg in ("target", "args")}
+            == {"target": fields["target"], "args": fields["args"]}
+        ]
+        if len(starts) != 1:
+            return False
+        handed = {id(one.value) for one in starts[0].keywords if one.arg in ("target", "args")}
+        stores = {id(statement.targets[0]) for statement in init[0].body if isinstance(statement, ast.Assign)}
+        return not any(
+            isinstance(node, ast.Attribute)
+            and _self_field(node) in fields.values()
+            and id(node) not in handed
+            and id(node) not in stores
+            for node in walk(declared[1])
+        )
+
+    def by_module(self, file: str, func: ast.AST) -> Optional[tuple[str, ast.Call]]:
+        """``(parameter, call)`` where *func* imports a module by the name its first parameter (after a method's
+        object) holds -- ``mod = __import__(moduleName)`` and ``for sub in moduleName.split(".")[1:]: mod =
+        getattr(mod, sub)``, or ``mod = importlib.import_module(moduleName)`` -- and calls a function of it with its
+        own ``*args`` (and ``**kwargs``), *call*: ``JediMaster.launcher``'s ``mod.launcher(*args, **kwargs)``.  Each
+        call of *func* naming a module of the corpus calls that module's function (:meth:`module_calls`).  The
+        parameter and the module's name bound nowhere else, the module read nowhere else; ``None`` otherwise."""
+        if id(func) in self._by_module:
+            return self._by_module[id(func)]
+        found = self._module_launch(func)
+        self._by_module[id(func)] = found
+        return found
+
+    def _module_launch(self, func: ast.AST) -> Optional[tuple[str, ast.Call]]:
+        args = getattr(func, "args", None)
+        if args is None or args.vararg is None:
+            return None
+        positional = [*args.posonlyargs, *args.args][1 if _own_object(func) else 0 :]
+        if not positional:
+            return None
+        parameter, var = positional[0].arg, args.vararg.arg
+        kw = args.kwarg.arg if args.kwarg is not None else None
+        if _rebinds(func, parameter):
+            return None
+        imported = [
+            one
+            for one in own_nodes(func)
+            if isinstance(one, ast.Assign)
+            and len(one.targets) == 1
+            and isinstance(one.targets[0], ast.Name)
+            and _imports_named(one.value, parameter)
+        ]
+        if len(imported) != 1:
+            return None
+        name = imported[0].targets[0].id  # type: ignore[attr-defined]
+        steps = [
+            one
+            for one in own_nodes(func)
+            if isinstance(one, ast.For) and _steps_into(one, name, parameter)
+        ]
+        sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+        if any(site is not imported[0] and not any(site is step.body[0] for step in steps) for site in sites):
+            return None
+        calls = [
+            node
+            for node in own_nodes(func)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == name
+        ]
+        if len(calls) != 1 or not _hands_on(calls[0], var, kw):
+            return None
+        allowed = {id(calls[0].func.value)} | {  # type: ignore[attr-defined]
+            id(node) for step in steps for node in walk(step.body[0].value)  # type: ignore[attr-defined]
+        }
+        if any(
+            isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load) and id(node) not in allowed
+            for node in own_nodes(func)
+        ):
+            return None
+        return parameter, calls[0]
+
+    def module_calls(self, file: str, func: ast.AST) -> list[CallSite]:
+        """For a launcher by a module's name (:meth:`by_module`), the call each of its calls makes: ``self.launcher(
+        "pandajedi.jediorder.JobGenerator", child_conn, ...)`` calls ``pandajedi.jediorder.JobGenerator``'s
+        ``launcher(child_conn, ...)``.  Made at each call of *func* handing the parameter a string constant naming a
+        module of the corpus that defines the function at its top level, by position as the first argument, with
+        the call's arguments after it and its keywords; placed there (:data:`MODULE_TARGET`), on another thread or
+        process where the call is (:data:`LAUNCHED_BY`).  Not one of the corpus's calls, as :meth:`launched`'s."""
+        held = self.by_module(file, func)
+        if held is None:
+            return []
+        owned = self.types.method_class(file, func)
+        target = Target(file, func, owned[1] if owned else None)
+        return [made for site in self.callers(target) if (made := self._module_call(site, target, held)) is not None]
+
+    def _module_call(self, site: CallSite, target: Target, held: tuple[str, ast.Call]) -> Optional[CallSite]:
+        key = (id(site.call), "module")
+        if key in self._module_made:
+            return self._module_made[key]
+        made = None
+        parameter, inner = held
+        value = self.handed(site, target).get(parameter)
+        call = site.call
+        index = next((at for at, one in enumerate(call.args) if one is value), None)
+        dotted = value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+        module = self.types.module_file(dotted) if dotted is not None and index is not None else None
+        tree = self.types.tree(module) if module is not None else None
+        name = inner.func.attr  # type: ignore[attr-defined]
+        defined = next(
+            (
+                one
+                for one in (tree.body if tree is not None else [])
+                if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) and one.name == name
+            ),
+            None,
+        )
+        if defined is not None and module is not None and index is not None:
+            held_call = ast.Call(
+                func=ast.Name(id=name, ctx=ast.Load()),
+                args=list(call.args[index + 1 :]),
+                keywords=[one for one in call.keywords if one.arg != parameter],
+            )
+            ast.copy_location(held_call, call)
+            ast.copy_location(held_call.func, call)
+            held_call.parent = getattr(call, "parent", None)  # type: ignore[attr-defined]
+            setattr(held_call, MODULE_TARGET, Target(module, defined, None))
+            setattr(held_call, LAUNCHED_BY, getattr(call, LAUNCHED_BY, None))
+            made = CallSite(site.file, site.func, held_call)
+        self._module_made[key] = made
+        return made
+
+    def _module_calls_whole(self, file: str, func: ast.AST) -> bool:
+        """Whether every call of the launcher by a module's name *func* is placed (:meth:`missed`) and names a module
+        of the corpus its call is read at (:meth:`module_calls`): its own call of the module is then no stop."""
+        owned = self.types.method_class(file, func)
+        target = Target(file, func, owned[1] if owned else None)
+        if self.missed(target):
+            return False
+        held = self.by_module(file, func)
+        return held is not None and all(self._module_call(site, target, held) is not None for site in self.callers(target))
 
     # -- a call a wrapper hands on -------------------------------------------
 
@@ -1710,13 +2018,14 @@ class Calls:
             for node in own_nodes(scope):
                 if not isinstance(node, ast.Call):
                     continue
-                called = node.func
-                name = (
-                    called.attr if isinstance(called, ast.Attribute)
-                    else called.id if isinstance(called, ast.Name) else ""
-                )
-                if name:
-                    found.setdefault(name, []).append(CallSite(file, scope, node))
+                for one in (node, self.launched(file, scope, node)):
+                    called = one.func if one is not None else None
+                    name = (
+                        called.attr if isinstance(called, ast.Attribute)
+                        else called.id if isinstance(called, ast.Name) else ""
+                    )
+                    if one is not None and name:
+                        found.setdefault(name, []).append(CallSite(file, scope, one))
 
         trees = [(file, tree) for file in self.types.corpus_files() if (tree := self.types.tree(file)) is not None]
         for file, tree in trees:
@@ -1727,6 +2036,17 @@ class Calls:
             add(file, tree)
         self._by_name = found
         _INDEXES[_roots_key(self.types.roots)] = found
+        # The calls a launcher by a module's name makes, read at each call of it -- found through the calls above, so
+        # added once they are all in.
+        made = [
+            site
+            for file, tree in trees
+            for func in walk(tree)
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and self.by_module(file, func) is not None
+            for site in self.module_calls(file, func)
+        ]
+        for site in made:
+            found.setdefault(site.call.func.id, []).append(site)  # type: ignore[attr-defined]
         return found
 
     def callers(self, target: Target) -> list[CallSite]:
@@ -1781,8 +2101,21 @@ class Calls:
         return kept
 
     def handed(self, site: CallSite, target: Target) -> dict[str, Optional[ast.expr]]:
-        """:func:`bind` for *site*, its method read off a class where :meth:`callees` placed it so."""
-        return bind(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        """:func:`bind` for *site*, its method read off a class where :meth:`callees` placed it so; a parameter a
+        ``**`` spread may fill holds the constant the spread mapping certainly holds under its name
+        (:func:`spread_constant`), and else what the spread hands it (:func:`spread_items`)."""
+        on_class = self.callees(site.file, site.func, site.call).on_class
+        bound = bind(site.call, target, on_class)
+        spreads = [keyword.value for keyword in site.call.keywords if keyword.arg is None]
+        if len(spreads) == 1 and isinstance(spreads[0], ast.Name):
+            for name, value in bound.items():
+                if value is None and (constant := spread_constant(site.func, site.call, spreads[0].id, name)) is not None:
+                    bound[name] = constant
+        if any(value is None for value in bound.values()):
+            for name, item in spread_items(site.func, site.call, target, on_class).items():
+                if name in bound and bound[name] is None:
+                    bound[name] = item
+        return bound
 
     def handed_classes(self, file: str, func: ast.AST, name: str, depth: int) -> Optional[Classes]:
         """The classes every call of *func* hands its parameter *name*, declared ``Any``; ``None`` where one is not declared.
@@ -1869,8 +2202,13 @@ class Calls:
             self._handing_callables.discard(key)
 
     def filled(self, site: CallSite, target: Target) -> set[str]:
-        """:func:`said` for *site*, as :meth:`handed`."""
-        return said(site.call, target, self.callees(site.file, site.func, site.call).on_class)
+        """:func:`said` for *site*, as :meth:`handed`, and each parameter a spread at the call fills
+        (:func:`spread_items`) -- not one it leaves to its default."""
+        on_class = self.callees(site.file, site.func, site.call).on_class
+        defaults = {id(one) for one in _defaults_of(target.func)}
+        return said(site.call, target, on_class) | {
+            name for name, item in spread_items(site.func, site.call, target, on_class).items() if id(item) not in defaults
+        }
 
     def spellings(self, target: Target) -> list[str]:
         """Every name a call that lands at *target* can be spelled with, its own name first.
@@ -2234,7 +2572,7 @@ class Calls:
     #: How many calls out a route goes, the call into the function counted.
     ROUTE_HOPS = 4
 
-    def routes(self, target: Target, depth: int = 0) -> tuple[list["Route"], list[str]]:
+    def routes(self, target: Target, depth: int = 0, parts: bool = False) -> tuple[list["Route"], list[str]]:
         """Every route of calls into *target*, and why the list may miss some (:meth:`missed`).
 
         A route starts at a call placed at *target* and goes on outward while
@@ -2244,23 +2582,24 @@ class Calls:
         where the values are written down, or where the caller's own callers
         are unknown.  Up to :data:`ROUTE_HOPS` calls out, from every call
         placed at *target*, however many there are.
+
+        With *parts*, also while it hands *target* a part of one
+        (:func:`_part_of_parameter`): ``bulk_insert_new_jobs``'
+        ``insertNewJob(*args, **kwargs)`` over its ``arg_list``, out to
+        ``TaskBuffer.storeJobs`` and the callers handing it its ``jobs``.  A
+        part hands no constant on: :meth:`route_constant` follows a parameter
+        handed whole only.  For the readers asking which way a call is made
+        (:class:`~bamboo.codemap.models.CallReading`, ``KeyFrom.out_on``), not
+        those asking a route's constants alone.
         """
         sites = self.callers(target)
         stops = list(self.missed(target))
         found: list[Route] = []
         for site in sites:
-            handed = self.handed(site, target)
-            filled = self.filled(site, target)
-            forwards = any(
-                isinstance(value, ast.Name)
-                and name in filled
-                and value.id in _parameter_names(site.func)
-                and not _rebinds(site.func, value.id)
-                for name, value in handed.items()
-            )
+            forwards = self.hands_on(site, target, parts)
             if forwards and depth + 1 < self.ROUTE_HOPS:
                 owned = self.types.method_class(site.file, site.func)
-                outer, more = self.routes(Target(site.file, site.func, owned[1] if owned else None), depth + 1)
+                outer, more = self.routes(Target(site.file, site.func, owned[1] if owned else None), depth + 1, parts)
                 if not outer:
                     # The forwarder is the route's outermost function: what
                     # it hands on is its parameters' values, unfixed, and no
@@ -2272,6 +2611,24 @@ class Calls:
                     continue
             found.append(Route((site,)))
         return found, stops
+
+    def hands_on(self, site: CallSite, target: Target, parts: bool = False) -> str:
+        """How the call *site* hands *target* a parameter of its own function: :data:`HANDS_WHOLE` where it hands one
+        unchanged, never bound again; with *parts*, :data:`HANDS_PART` where it hands only a part of one
+        (:func:`_part_of_parameter`); else empty -- the call is where a route of :meth:`routes` ends."""
+        handed = self.handed(site, target)
+        filled = self.filled(site, target)
+        if any(
+            isinstance(value, ast.Name)
+            and name in filled
+            and value.id in _parameter_names(site.func)
+            and not _rebinds(site.func, value.id)
+            for name, value in handed.items()
+        ):
+            return HANDS_WHOLE
+        if parts and any(value is not None and _part_of_parameter(value, site.func) for value in handed.values()):
+            return HANDS_PART
+        return ""
 
     def missed(self, target: Target) -> list[str]:
         """Why the calls placed at *target* may not be every call reaching it; empty where they are.
@@ -2314,6 +2671,8 @@ class Calls:
                 continue
             landed = self.callees(site.file, site.func, site.call)
             if landed.targets and (not landed.unplaced or any(one.func is target.func for one in landed.targets)):
+                continue
+            if landed.unplaced == UNPLACED_BY_MODULE and self._module_calls_whole(site.file, site.func):
                 continue
             called = site.call.func
             if isinstance(called, ast.Attribute) and called.attr == "__init__" and not self._in_subclass(site, target):
@@ -2450,6 +2809,279 @@ def _on(receivers: dict[str, int]) -> str:
     return said + (f", … {len(ranked) - _RECEIVERS} more" if len(ranked) > _RECEIVERS else "")
 
 
+def spread_constant(func: ast.AST, call: ast.Call, mapping: str, key: str) -> Optional[ast.Constant]:
+    """The constant *call*'s ``**mapping`` certainly hands its callee's parameter *key*; ``None`` where unknown.
+
+    ``bulk_insert_new_jobs`` calls ``self.insertNewJob(*args, **kwargs)`` right after ``kwargs.update(new_kwargs)``,
+    ``new_kwargs`` a dict display holding ``"no_late_bulk_exec": False``: whatever ``kwargs`` held before, the
+    parameter is given ``False`` -- a ``*args`` filling it too would be a ``TypeError``.  Read back from *call*
+    through the statements before it in its block: the nearest one touching *mapping* other than by spreading it
+    into a call decides -- an ``update`` with a dict display, or a name bound once to one, holding *key* (a constant,
+    else unknown) or not holding it (read on), or a store at a literal key (*key*: its constant; another: read on);
+    anything else, or none, is unknown.
+    A display's name stored into at another literal key keeps *key*; any other change to it is unknown.
+    """
+    statement: Optional[ast.AST] = call
+    while not isinstance(statement, ast.stmt):
+        statement = getattr(statement, "parent", None)
+        if statement is None:
+            return None
+    block = next(
+        (
+            held
+            for field in ("body", "orelse", "finalbody")
+            if isinstance(held := getattr(getattr(statement, "parent", None), field, None), list)
+            and any(one is statement for one in held)
+        ),
+        None,
+    )
+    if block is None:
+        return None
+    index = next(at for at, one in enumerate(block) if one is statement)
+    for before in reversed(block[:index]):
+        touched = [node for node in walk(before) if isinstance(node, ast.Name) and node.id == mapping]
+        spread = {
+            id(keyword.value)
+            for node in walk(before)
+            if isinstance(node, ast.Call)
+            for keyword in node.keywords
+            if keyword.arg is None
+        }
+        if all(id(node) in spread for node in touched):
+            continue  # untouched, or only spread into a call: the callee gets a new mapping
+        if (
+            isinstance(before, ast.Expr)
+            and isinstance(before.value, ast.Call)
+            and isinstance(before.value.func, ast.Attribute)
+            and before.value.func.attr == "update"
+            and isinstance(before.value.func.value, ast.Name)
+            and before.value.func.value.id == mapping
+            and len(before.value.args) == 1
+            and not before.value.keywords
+            and len(touched) == 1
+        ):
+            held = _display_item(func, before.value.args[0], key)
+            if held is _ABSENT:
+                continue
+            return held if isinstance(held, ast.Constant) else None
+        if (
+            isinstance(before, ast.Assign)
+            and len(before.targets) == 1
+            and isinstance(target := before.targets[0], ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == mapping
+            and isinstance(target.slice, ast.Constant)
+            and len(touched) == 1
+        ):
+            if target.slice.value != key:
+                continue
+            return before.value if isinstance(before.value, ast.Constant) else None
+        return None
+    return None
+
+
+#: :func:`_display_item`'s answer where the display holds no item under the key.
+_ABSENT = object()
+
+
+def spread_items(func: ast.AST, call: ast.Call, target: Target, on_class: bool) -> dict[str, ast.expr]:
+    """What a ``*X`` or ``**K`` at *call* hands each parameter of *target* it may fill (:func:`bind` leaves them
+    ``None``): an item read where the spread value is a display *func* spells (:func:`_display_item`,
+    :func:`_listed_item`), the parameter's default where that display holds none, and else the spread's item as the
+    reading takes it -- an ``ast.Subscript`` not in the tree, ``spread_item`` set, its value the spread's own node,
+    its place the ``*X`` or ``**K`` -- or that item or what else fills the parameter (``X[i] if len(X) > i else
+    K["name"]``, the default) where something does, the spread holding it or not.
+
+    ``bulk_insert_new_jobs``' ``self.insertNewJob(*args, **kwargs)``: user is ``args[1]``, userVO ``args[5]``, args an
+    element's ``[0]`` of ``params_for_bulk_insert``, the list display TaskBuffer appends.  Only a single ``*X`` that is
+    the last positional argument places parameters: after another argument or a second ``*``, which one a parameter
+    takes depends on lengths no reading says, and it is left unknown.  Made once per call and target, so readers
+    keyed by node meet the same one."""
+    held = getattr(call, "_spread_items", None)
+    if held is None:
+        held = {}
+        try:
+            call._spread_items = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    key = (id(target.func), on_class)
+    if key in held:
+        return dict(held[key])
+    args = target.func.args  # type: ignore[attr-defined]
+    positional = _positional(target, on_class)
+    defaults = dict(
+        zip([p.arg for p in positional][len(positional) - len(args.defaults) :], args.defaults, strict=True)
+    )
+    defaults.update(
+        {p.arg: d for p, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is not None}
+    )
+    named = {keyword.arg for keyword in call.keywords if keyword.arg}
+    # What a ``**K`` hands each parameter it may fill: a display's item, the default where it holds none, else
+    # ``K["name"]``.  Also what a ``*X`` too short to fill it leaves (``X[i] if len(X) > i else K["name"]``).
+    keyed: dict[str, Optional[ast.expr]] = {}
+    spreads = [keyword for keyword in call.keywords if keyword.arg is None]
+    if len(spreads) == 1:
+        for parameter in [*positional, *args.kwonlyargs]:
+            if parameter.arg not in named:
+                item = _display_item(func, spreads[0].value, parameter.arg)
+                keyed[parameter.arg] = _spread_item(
+                    call, spreads[0], spreads[0].value, parameter.arg, item, defaults.get(parameter.arg)
+                )
+    found: dict[str, Optional[ast.expr]] = {}
+    starred = [index for index, one in enumerate(call.args) if isinstance(one, ast.Starred)]
+    if (
+        len(starred) == 1
+        and starred[0] == len(call.args) - 1
+        and not _mapping_display(func, call.args[starred[0]])
+        and not _sliced(func, call.args[starred[0]])
+    ):
+        start = starred[0]
+        spread = cast(ast.Starred, call.args[start])
+        for place in range(start, len(positional)):
+            name = positional[place].arg
+            if name in named:
+                continue
+            item = _listed_item(func, spread.value, place - start)
+            if item is _ABSENT:
+                found[name] = keyed.get(name, defaults.get(name))
+            elif isinstance(item, ast.expr):
+                found[name] = item
+            else:
+                other = keyed.get(name)
+                if other is not None and any(other is one for one in _defaults_of(target.func)):
+                    other = None  # the callee's default, read in the callee: not beside a caller's node
+                found[name] = _either(call, spread, _spread_subscript(call, spread, spread.value, place - start), other)
+    for name, value in keyed.items():
+        found.setdefault(name, value)
+    placed = {name: one for name, one in found.items() if one is not None}
+    held[key] = placed
+    return dict(placed)
+
+
+def _listed_item(func: ast.AST, node: ast.expr, index: int) -> object:
+    """The item a list or tuple display -- *node*, or the one display a name of *func* is bound to and never changed
+    -- holds at *index*; :data:`_ABSENT` where it is shorter; ``None`` where that is not known."""
+    display: Optional[ast.expr] = node
+    if isinstance(node, ast.Name):
+        display = pathcond.single_definition(func, node.id)
+        if any(
+            (isinstance(one, ast.Subscript) and isinstance(one.value, ast.Name) and one.value.id == node.id
+             and not isinstance(one.ctx, ast.Load))
+            or (isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == node.id)
+            for one in walk(func)
+        ):
+            return None
+    if not isinstance(display, (ast.List, ast.Tuple)) or any(isinstance(one, ast.Starred) for one in display.elts):
+        return None
+    return display.elts[index] if index < len(display.elts) else _ABSENT
+
+
+def _spread_item(
+    call: ast.Call, place: ast.AST, spread: ast.expr, key: str, item: object, default: Optional[ast.expr]
+) -> Optional[ast.expr]:
+    """What a ``**K`` at *call* hands one parameter: *item* where a display says it, *default* where the display holds
+    none (``None`` without one: the call does not run), and else ``K["key"]`` as the reading takes it.  The default
+    is not set beside an item the reading cannot place: it is the callee's, read in the callee
+    (:func:`_defaults_of`), and a node the call holds would be read in the caller."""
+    if item is _ABSENT:
+        return default
+    if isinstance(item, ast.expr):
+        return item
+    return _spread_subscript(call, place, spread, key)
+
+
+def _spread_subscript(call: ast.Call, place: ast.AST, spread: ast.expr, key: int | str) -> ast.Subscript:
+    """``X[i]`` / ``K["name"]``: an ``ast.Subscript`` not in the tree (``spread_item`` set), its value the spread's
+    own node, its place the ``*X`` or ``**K``, its parent the call."""
+    taken = ast.Subscript(value=spread, slice=ast.Constant(value=key), ctx=ast.Load())
+    taken.spread_item = True  # type: ignore[attr-defined]
+    ast.copy_location(taken, place)
+    ast.copy_location(taken.slice, place)
+    taken.parent = call  # type: ignore[attr-defined]
+    taken.slice.parent = taken  # type: ignore[attr-defined]
+    return taken
+
+
+def _either(call: ast.Call, place: ast.AST, item: ast.Subscript, other: Optional[ast.expr]) -> ast.expr:
+    """*item* (``X[i]``), or -- where a ``**K`` may fill the parameter too (*other*, a node of the caller) -- ``X[i]
+    if len(X) > i else K["name"]``: both read in the caller, either the value (an ``if`` expression's two sides,
+    :meth:`heldfrom._Reader._placed`)."""
+    if other is None:
+        return item
+    length = ast.Call(func=ast.Name(id="len", ctx=ast.Load()), args=[item.value], keywords=[])
+    test = ast.Compare(left=length, ops=[ast.Gt()], comparators=[ast.Constant(value=cast(ast.Constant, item.slice).value)])
+    either = ast.IfExp(test=test, body=item, orelse=other)
+    for node in (test, length, length.func, *test.comparators, either):
+        ast.copy_location(node, place)
+    either.parent = call  # type: ignore[attr-defined]
+    # Only the nodes made here: a display's item the call spells keeps its own parents, read in the caller as written.
+    for child in (item, test, *([other] if getattr(other, "spread_item", False) else [])):
+        child.parent = either  # type: ignore[attr-defined]
+    return either
+
+
+def _defaults_of(func: ast.AST) -> list[ast.expr]:
+    """The default nodes *func*'s signature states."""
+    args = getattr(func, "args", None)
+    if args is None:
+        return []
+    return [*args.defaults, *(one for one in args.kw_defaults if one is not None)]
+
+
+def _sliced(func: ast.AST, starred: ast.expr) -> bool:
+    """Whether a ``*X`` spreads a slice, or a name bound once to one: the reading takes a slice for the value it is cut
+    from, so a position in it is not the item's (``core_exec(*sys.argv[1:])``)."""
+    value = getattr(starred, "value", None)
+    if isinstance(value, ast.Name):
+        value = pathcond.single_definition(func, value.id)
+    return isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice)
+
+
+def _mapping_display(func: ast.AST, starred: ast.expr) -> bool:
+    """Whether a ``*X`` spreads a dict display, or a name bound once to one: its items are keys, not values."""
+    value = getattr(starred, "value", None)
+    if isinstance(value, ast.Name):
+        value = pathcond.single_definition(func, value.id)
+    return isinstance(value, ast.Dict)
+
+
+def _display_item(func: ast.AST, node: ast.expr, key: str) -> object:
+    """The value a dict display -- *node*, or the one display a name of *func* is bound to -- holds under *key*;
+    :data:`_ABSENT` where it holds none; ``None`` where that is not known."""
+    display: Optional[ast.expr] = node
+    if isinstance(node, ast.Name):
+        display = pathcond.single_definition(func, node.id)
+        changes = [
+            one
+            for one in walk(func)
+            if isinstance(one, ast.Subscript)
+            and isinstance(one.value, ast.Name)
+            and one.value.id == node.id
+            and not isinstance(one.ctx, ast.Load)
+        ]
+        if any(not (isinstance(one.slice, ast.Constant) and one.slice.value != key) for one in changes):
+            return None
+        if any(
+            isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == node.id
+            and one.attr in ("update", "setdefault", "pop", "popitem", "clear")
+            for one in walk(func)
+        ):
+            return None
+    if not isinstance(display, ast.Dict) or any(one is None for one in display.keys):
+        return None
+    for item, value in zip(display.keys, display.values, strict=True):
+        if isinstance(item, ast.Constant) and item.value == key:
+            return value
+        if not isinstance(item, ast.Constant):
+            return None
+    return _ABSENT
+
+
+def parameter_names(func: ast.AST) -> set[str]:
+    """*func*'s parameters that a call names or places: positional-only, positional and keyword-only."""
+    return _parameter_names(func)
+
+
 def _parameter_names(func: ast.AST) -> set[str]:
     args = getattr(func, "args", None)
     if args is None:
@@ -2460,7 +3092,23 @@ def _parameter_names(func: ast.AST) -> set[str]:
 def _displayed(node: Optional[ast.AST]) -> Optional[Displayed]:
     """*node* as :class:`Displayed` where it is a list, tuple or set display that spells each item; else ``None``."""
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not any(isinstance(one, ast.Starred) for one in node.elts):
-        return Displayed(len(node.elts))
+        return Displayed(len(node.elts), _DISPLAY_KINDS[type(node)])
+    return None
+
+
+#: The kind of container each display makes.
+_DISPLAY_KINDS: dict[type, type] = {ast.List: list, ast.Tuple: tuple, ast.Set: set}
+
+
+def _container_shape(value: object) -> Optional[tuple[type, int]]:
+    """``(kind, length)`` of *value* where it is a container, its kind as equality reads it -- a
+    :class:`Displayed`'s own, ``list``, ``tuple``, ``set`` (a ``frozenset`` too) or ``dict``; ``None`` for anything
+    else."""
+    if isinstance(value, Displayed):
+        return value.kind, len(value)
+    for kind, types in ((list, list), (tuple, tuple), (set, (set, frozenset)), (dict, dict)):
+        if isinstance(value, types):
+            return kind, len(cast(Sequence, value))
     return None
 
 
@@ -2473,6 +3121,79 @@ def _held_by_ifs(node: ast.AST, func: ast.AST) -> bool:
             return False
         parent = getattr(parent, "parent", None)
     return parent is func
+
+
+def tested_parameters(statement: ast.AST, func: ast.AST) -> list[str]:
+    """The parameters of *func* the tests deciding whether it runs *statement* read (:func:`pathcond.tests_on`), and
+    that *func* never binds again (:func:`_rebinds`): what a call hands one is what the test reads, so the constants
+    a route hands it (:meth:`Calls.route_constant`) can rule *statement* out (:func:`pathcond.ruled_out_by`)."""
+    arguments = getattr(func, "args", None)
+    if arguments is None:
+        return []
+    parameters = {
+        one.arg
+        for one in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg)
+        if one is not None
+    }
+    return sorted(
+        {
+            name.id
+            for test in pathcond.tests_on(statement, func)
+            for name in walk(test)
+            if isinstance(name, ast.Name) and name.id in parameters and not _rebinds(func, name.id)
+        }
+    )
+
+
+def _part_of_parameter(value: ast.AST, func: ast.AST) -> bool:
+    """Whether *value*, handed at a call in *func*, is a part of one of *func*'s own parameters it never binds again:
+    an item or a field of it (``jobs[0].jediTaskID``), a loop's target over it or a part of that (``for args, kwargs,
+    extra_params in arg_list``, then ``args[0]``), or a spread's item of those (:func:`spread_items`' ``args[0] if
+    len(args) > 0 else kwargs["job"]``).  A method's own ``self`` or ``cls`` is no such parameter (:func:`_own_object`):
+    its fields are the object's state, which :class:`~bamboo.codemap.models.FieldFrom` reads, not what the caller's
+    arguments hand in."""
+    if isinstance(value, ast.IfExp):
+        return _part_of_parameter(value.body, func) or _part_of_parameter(value.orelse, func)
+    node, stepped = value, False
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node, stepped = node.value, True
+    if not isinstance(node, ast.Name):
+        return False
+    parameters = _parameter_names(func) - _own_object(func)
+    if node.id in parameters:
+        return stepped and not _rebinds(func, node.id)
+    return node.id in _loop_targets_over(func, parameters)
+
+
+def _own_object(func: ast.AST) -> set[str]:
+    """The name a method's own ``self`` or ``cls`` takes -- the first positional parameter of a function defined in a
+    class body, no ``staticmethod`` --, as a set; empty for any other function."""
+    args = getattr(func, "args", None)
+    if args is None or not isinstance(getattr(func, "parent", None), ast.ClassDef) or _is_static(func):
+        return set()
+    first = (*args.posonlyargs, *args.args)[:1]
+    return {first[0].arg} if first else set()
+
+
+def _loop_targets_over(func: ast.AST, parameters: set[str]) -> set[str]:
+    """The names *func*'s own loops bind to the elements of one of *parameters* (or a part of one, a method's value
+    of one: ``arg_list.items()``) that *func* never binds again."""
+    held = getattr(func, "_loop_targets_over", None)
+    if held is None:
+        held = set()
+        for node in own_nodes(func):
+            if not isinstance(node, (ast.For, ast.AsyncFor)):
+                continue
+            root = node.iter
+            while isinstance(root, (ast.Subscript, ast.Attribute, ast.Call)):
+                root = root.func if isinstance(root, ast.Call) else root.value
+            if isinstance(root, ast.Name) and root.id in parameters and not _rebinds(func, root.id):
+                held |= {one.id for one in ast.walk(node.target) if isinstance(one, ast.Name)}
+        try:
+            func._loop_targets_over = held  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return held
 
 
 def _rebinds(func: ast.AST, name: str) -> bool:
@@ -2650,6 +3371,48 @@ def _hands_on(call: ast.Call, var: str, kw: Optional[str]) -> bool:
         and isinstance(star.value, ast.Name)
         and star.value.id == var
         and [(one.arg, getattr(one.value, "id", None)) for one in call.keywords] == ([(None, kw)] if kw else [])
+    )
+
+
+def _imports_named(value: Optional[ast.expr], parameter: str) -> bool:
+    """Whether *value* imports the module the name *parameter* holds: ``__import__(parameter)``,
+    ``importlib.import_module(parameter)`` or ``import_module(parameter)``."""
+    if not (isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords):
+        return False
+    called, handed = value.func, value.args[0]
+    return isinstance(handed, ast.Name) and handed.id == parameter and (
+        (isinstance(called, ast.Name) and called.id in ("__import__", "import_module"))
+        or (isinstance(called, ast.Attribute) and called.attr == "import_module")
+    )
+
+
+def _steps_into(loop: ast.For, name: str, parameter: str) -> bool:
+    """Whether *loop* is ``for sub in parameter.split(".")[1:]: name = getattr(name, sub)`` -- ``__import__``'s
+    package walked down to the module the dotted name names."""
+    iterable = loop.iter
+    split = iterable.value if isinstance(iterable, ast.Subscript) else None
+    body = loop.body[0] if len(loop.body) == 1 and not loop.orelse else None
+    return (
+        isinstance(loop.target, ast.Name)
+        and isinstance(iterable, ast.Subscript)
+        and isinstance(iterable.slice, ast.Slice)
+        and isinstance(iterable.slice.lower, ast.Constant)
+        and iterable.slice.lower.value == 1
+        and iterable.slice.upper is None
+        and isinstance(split, ast.Call)
+        and isinstance(split.func, ast.Attribute)
+        and split.func.attr == "split"
+        and isinstance(split.func.value, ast.Name)
+        and split.func.value.id == parameter
+        and [getattr(one, "value", None) for one in split.args] == ["."]
+        and isinstance(body, ast.Assign)
+        and len(body.targets) == 1
+        and isinstance(body.targets[0], ast.Name)
+        and body.targets[0].id == name
+        and isinstance(body.value, ast.Call)
+        and isinstance(body.value.func, ast.Name)
+        and body.value.func.id == "getattr"
+        and [getattr(one, "id", None) for one in body.value.args] == [name, loop.target.id]
     )
 
 
@@ -3516,9 +4279,70 @@ class Types:
                 return self.states_immutable(found[0], found[1], binds, depth + 1)
         return callfacts.immutable_annotation(annotation)
 
+    def alias_value(self, file: str, annotation: ast.expr) -> Optional[tuple[str, ast.expr]]:
+        """``(file, value)`` where *annotation* is a name its module binds -- itself or by an import -- to a generic, a
+        subscript or a union, quoted or not: ``SubChunk: TypeAlias = "list[tuple[JediDatasetSpec,
+        list[JediFileSpec]]]"`` in ``InputChunk.py`` is that list, read in ``InputChunk.py``, where its names are
+        imported.  ``None`` for any other annotation: a name of a class is :meth:`class_named`'s, a binding to
+        anything else (a ``TypeVar``, a call) is no annotation's value, and a string is one only where ``TypeAlias``
+        says so -- ``NotAnAlias = "list[X]"`` is a string."""
+        if not isinstance(annotation, ast.Name) or self.class_named(file, annotation) is not None:
+            return None
+        found = self._module_binding(file, annotation.id)
+        if found is None or found[1].value is None:
+            return None
+        where, statement = found
+        value = statement.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            if not (isinstance(statement, ast.AnnAssign) and _head_name(statement.annotation) == "TypeAlias"):
+                return None
+            value = _unquoted(value)
+        return (where, value) if isinstance(value, (ast.Subscript, ast.BinOp)) else None
+
+    def expanded(self, file: str, annotation: ast.expr, depth: int = 0) -> tuple[str, ast.expr]:
+        """*annotation* as a container's reader takes it apart (:func:`_container`: quotes off, ``None`` left out of a
+        union of one other member), a module's alias of a generic followed to its value in the module binding it
+        (:meth:`alias_value`): a parameter declared ``SubChunk`` is iterated as the list it names."""
+        annotation = _container(annotation)
+        aliased = self.alias_value(file, annotation) if depth < 4 else None
+        return self.expanded(aliased[0], aliased[1], depth + 1) if aliased is not None else (file, annotation)
+
+    def _subscripted(self, container: tuple[str, ast.expr], key: ast.expr) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` of ``x[key]`` where ``x`` is declared *container*: the element its declaration
+        states (:func:`_element_annotation`), through a module's alias (:meth:`expanded`) -- or, for a ``TypedDict``
+        of the corpus and a key spelled as a string, the annotation its class declares that key with:
+        ``tmpInChunk["subChunks"]`` on a ``SiteChunks`` is ``list[SubChunk]``, read in ``JobSplitter.py``."""
+        where, annotation = self.expanded(*container)
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(annotation, (ast.Name, ast.Attribute)):
+            named = self.class_named(where, annotation)
+            if named is not None:
+                return self._typed_dict_field(named, key.value)
+        element = _element_annotation(annotation)
+        return (where, element) if element is not None else None
+
+    def _typed_dict_field(self, named: tuple[str, ast.ClassDef], key: str) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` the ``TypedDict`` class *named*, or a class it derives from, declares *key* with;
+        ``None`` where it is no ``TypedDict`` or declares no such key."""
+        lineage = self.lineage(*named)
+        if not any(_head_name(base) == "TypedDict" for _where, cls in lineage for base in cls.bases):
+            return None
+        for where, cls in lineage:
+            for node in cls.body:
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == key:
+                    return where, node.annotation
+        return None
+
     def _module_alias(self, file: str, name: str) -> Optional[tuple[str, ast.expr]]:
         """What a module-level name of *file* is bound to, followed through an import: ``Null = Literal["NULL"]`` in
         ``spec_column.py``, ``TaskBufferLike: TypeAlias = Any``; ``None`` where the module binds it to nothing."""
+        found = self._module_binding(file, name)
+        if found is None or found[1].value is None:
+            return None
+        return found[0], found[1].value
+
+    def _module_binding(self, file: str, name: str) -> Optional[tuple[str, ast.Assign | ast.AnnAssign]]:
+        """``(file, statement)`` of the first module-level statement binding *name* of *file*, followed through an
+        import (:meth:`_module_alias`)."""
         held = self.imports(file).get(name)
         where, alias = file, name
         if held is not None:
@@ -3526,9 +4350,9 @@ class Types:
         tree = self.tree(where) if where else None
         for node in tree.body if tree is not None else ():
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == alias:
-                return (where, node.value) if node.value is not None else None
+                return where, node
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == alias for t in node.targets):
-                return where, node.value
+                return where, node
         return None
 
     def lineage(self, file: str, cls: ast.ClassDef) -> list[tuple[str, ast.ClassDef]]:
@@ -3823,10 +4647,7 @@ class Types:
             # ``voImplMap = self.implMap[vo]`` and ``srcImplMap = voImplMap[sourceLabel]`` in
             # ``FactoryBase.getImpl``: an alias of an element is declared as the element.
             container = self._annotation_of(file, func, expression.value, seen)
-            if container is None:
-                return None
-            element = _element_annotation(container[1])
-            return (container[0], element) if element is not None else None
+            return self._subscripted(container, expression.slice) if container is not None else None
         if (
             isinstance(expression, ast.Attribute)
             and isinstance(expression.value, ast.Name)
@@ -3852,6 +4673,23 @@ class Types:
             for node in walk(func):
                 if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == expression.id:
                     return file, node.annotation
+            # ``for tmpDatasetSpec, tmpFileSpecList in inSubChunk``: a name only loops bind is declared as the element
+            # its iterables' declarations state, at its slot where it is unpacked -- where every loop binding it says
+            # the same, as an alias below carries what every value it is bound to says (doGenerate binds tmpInChunk
+            # by two loops over inSubChunkList).
+            if expression.id not in seen:
+                bound_by = [one for one in pathcond.bindings(func, expression.id) if not one.nested]
+                if bound_by and all(
+                    one.kind == pathcond.BIND_FOR and (one.slot is not None or not one.unpacked) for one in bound_by
+                ):
+                    said = [
+                        self._iterated_annotation(
+                            file, func, cast(ast.For, one.site).iter, one.slot, one.unpacked, 0, seen | {expression.id}
+                        )
+                        for one in bound_by
+                    ]
+                    if all(one is not None for one in said) and len({(one[0], ast.unparse(one[1])) for one in said if one}) == 1:
+                        return said[0]
             # ``target = self.nuclei`` or ``target = self.satellites``: an
             # alias carries what every value it is bound to was declared as.
             bound = self.bound(func).get(expression.id, [])
@@ -4083,14 +4921,40 @@ class Types:
             receiver = called.value
             if isinstance(receiver, ast.Name) and receiver.id == "self":
                 owner = self.method_class(file, func)
+                found = self.method(owner[0], owner[1], called.attr) if owner is not None else None
             else:
-                owner = self.of_expression(file, func, receiver, depth + 1)
-            found = self.method(owner[0], owner[1], called.attr) if owner is not None else None
+                owners = self.declared(file, func, receiver, depth + 1)
+                owner = _one(owners)
+                if owner is not None:
+                    found = self.method(owner[0], owner[1], called.attr)
+                else:
+                    shared = self._shared_method(owners, called.attr)
+                    found = (shared[0], shared[2]) if shared is not None else None
             where, definition = found if found is not None else (file, None)
         else:
             return None
         returns = getattr(definition, "returns", None)
         return (where, returns) if returns is not None else None
+
+    def _shared_method(
+        self, owners: Optional[Classes], name: str
+    ) -> Optional[tuple[str, ast.ClassDef, ast.FunctionDef | ast.AsyncFunctionDef]]:
+        """The method *name* of a receiver declared as several classes *owners*, where each of them finds it at one
+        definition (:meth:`_method_in`), so that what the call returns is what that definition declares.
+
+        ``ContentsFeederThread`` declares ``taskbufferIF: "JediTaskBufferInterface | JediTaskBuffer"``: the
+        interface forwards what it does not define to ``JediTaskBuffer`` (:meth:`forwarded`), so
+        ``self.taskBufferIF.getTaskWithID_JEDI(...)`` runs ``JediTaskBuffer.getTaskWithID_JEDI`` either way, and
+        156's ``tmpStat, taskSpec = ...`` holds its ``JediTaskSpec | None`` -- unread, every method called on
+        ``taskSpec`` there (``setOnHold`` at 763) was placed nowhere.  Where the classes find the method apart,
+        each may return otherwise, and nothing is read."""
+        if owners is None or len(owners) < 2:
+            return None
+        found = [self._method_in(where, cls, name) for where, cls in sorted(owners, key=_class_key)]
+        held = [one for one in found if one is not None]
+        if len(held) != len(found) or len({(where, id(method)) for where, _holder, method in held}) != 1:
+            return None
+        return held[0]
 
     def _caught(self, file: str, handler: ast.AST) -> Optional[Classes]:
         """The corpus classes ``except X as e`` binds ``e`` to; ``None`` where one is not the corpus's."""
@@ -4112,11 +4976,26 @@ class Types:
         ``V`` and ``K``; a container is its element, a mapping its key; ``None``
         is left out of a union (:func:`_container`).
         """
+        held = self._iterated_annotation(file, func, iterable, slot, unpacked, depth)
+        return self.annotated_all(*held) if held is not None else None
+
+    def _iterated_annotation(
+        self,
+        file: str,
+        func: ast.AST,
+        iterable: ast.expr,
+        slot: Optional[int],
+        unpacked: bool,
+        depth: int,
+        seen: frozenset = frozenset(),
+    ) -> Optional[tuple[str, ast.expr]]:
+        """``(file, annotation)`` a loop's target is declared as, as :meth:`_iterated` reads it -- a module's alias of
+        a generic followed to its value (:meth:`expanded`), the container's and the element's before its slot."""
         if isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name) and len(iterable.args) == 1:
             if iterable.func.id in ("list", "sorted", "reversed", "tuple", "set", "frozenset") and not unpacked:
-                return self._iterated(file, func, iterable.args[0], None, False, depth)
+                return self._iterated_annotation(file, func, iterable.args[0], None, False, depth, seen)
             if iterable.func.id == "enumerate" and unpacked and slot == 1:
-                return self._iterated(file, func, iterable.args[0], None, False, depth)
+                return self._iterated_annotation(file, func, iterable.args[0], None, False, depth, seen)
             return None
         view = ""
         source: ast.expr = iterable
@@ -4127,7 +5006,7 @@ class Types:
             and not iterable.args
         ):
             view, source = iterable.func.attr, iterable.func.value
-        declared = self._annotation_of(file, func, source)
+        declared = self._annotation_of(file, func, source, seen)
         if declared is None and isinstance(source, ast.Attribute):
             # ``job.Files``, on a ``job`` declared a ``JobSpec``.
             owner = self.of_expression(file, func, source.value, depth + 1)
@@ -4138,8 +5017,7 @@ class Types:
             declared = self._bound_to_calls(file, func, source.id, depth)
         if declared is None:
             return None
-        where, annotation = declared
-        annotation = _container(annotation)
+        where, annotation = self.expanded(*declared)
         if not isinstance(annotation, ast.Subscript):
             return None
         wrapper = annotation.value
@@ -4156,10 +5034,13 @@ class Types:
                 element = None if unpacked else element
         elif kind in _COLLECTIONS and not view:
             first = _first_argument(inner)
+            if unpacked:
+                # ``list[SubChunk]``'s element, unpacked: the alias's tuple, read where it is bound.
+                where, first = self.expanded(where, first)
             element = first if not unpacked else _slot_of(first, slot)
         else:
             element = None
-        return self.annotated_all(where, element) if element is not None else None
+        return (where, element) if element is not None else None
 
     def _bound_to_calls(self, file: str, func: ast.AST, name: str, depth: int) -> Optional[tuple[str, ast.expr]]:
         """What the calls a local *name* is bound to are declared to return, where every binding of it is one and they
@@ -4187,7 +5068,8 @@ class Types:
 
         The walk's typer asks this, and so does the owner of a method whose
         return annotation is read: a call on an object declared as two
-        classes returns what either method does, and that is not read.
+        classes returns what either method does, and that is not read --
+        unless both find the method at one definition (:meth:`_shared_method`).
         """
         return _one(self.declared(file, func, expression, depth))
 
@@ -4241,12 +5123,8 @@ class Types:
         if isinstance(expression, ast.Subscript):
             # ``self.nuclei[name]``, where ``self.nuclei: dict[str, NucleusSpec]``.
             container = self._annotation_of(file, func, expression.value)
-            if container is not None:
-                where, annotation = container
-                element = _element_annotation(annotation)
-                if element is not None:
-                    return self._annotated_in(file, func, bound, where, element)
-            return None
+            element_of = self._subscripted(container, expression.slice) if container is not None else None
+            return self._annotated_in(file, func, bound, *element_of) if element_of is not None else None
         if isinstance(expression, ast.Call):
             called = expression.func
             constructed = self.class_named(file, called) if isinstance(called, (ast.Name, ast.Attribute)) else None
@@ -4267,12 +5145,18 @@ class Types:
                 return None
             if isinstance(called, ast.Attribute):
                 receiver = called.value
+                owners: Optional[Classes] = None
                 if isinstance(receiver, ast.Name) and receiver.id == "self":
                     owner = self.method_class(file, func)
                 else:
-                    owner = self.of_expression(file, func, receiver, depth + 1)
+                    owners = self.declared(file, func, receiver, depth + 1)
+                    owner = _one(owners)
                 if owner is None:
-                    return None
+                    # A receiver declared as several classes that find the method at one definition.
+                    shared = self._shared_method(owners, called.attr)
+                    if shared is None or self.type_parameters(shared[0], shared[1]):
+                        return None
+                    return self.annotated_all(shared[0], shared[2].returns)
                 held = self._method_in(owner[0], owner[1], called.attr)
                 if held is None:
                     return None

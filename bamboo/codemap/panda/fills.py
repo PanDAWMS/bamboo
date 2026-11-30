@@ -747,13 +747,17 @@ class _Reader:
         return self._runs, self._regions
 
     def reads(self, origin: _Origin, attribute: Optional[str]) -> tuple[RowRead, ...]:
-        """Each text of the run whose region holds *origin*'s fetch, with its row tests and the value's column."""
+        """Each text of the run whose region holds *origin*'s fetch -- or whose tail does, its rows landing after an
+        ``if`` (:func:`sql.tails`) -- with its row tests and the value's column."""
         runs, regions = self.runs()
         line = origin.fetch.lineno
         found = []
         for run in runs:
             region = regions.get(run.call.lineno)
-            if region is None or not region[0] <= line <= region[1]:
+            tail = sql.tail_of(self.func, run.call.lineno)  # type: ignore[arg-type]
+            if region is None or not (
+                region[0] <= line <= region[1] or (tail is not None and tail[0] <= line <= tail[1])
+            ):
                 continue
             if attribute is not None:
                 column = attribute

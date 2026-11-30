@@ -2755,6 +2755,46 @@ def _rows_at(roots, line, **kwargs):
     return [row for row in rows if row.line == line]
 
 
+def test_a_value_bound_alike_at_two_lines_keeps_one_row_naming_both(tmp_path):
+    """``isValidMergeJob``'s ``tmp_log.debug(f"ret={retVal}")``: ``retVal`` is ``True`` at 1917 and ``False`` at 1979
+    and 1985.  Each value is a row of its own; the two ``False`` bindings print the same text, one row, whose hole
+    names both lines -- a reader matching ``ret=False`` reads either binding."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+def f(job, a, b):
+    job.status = "x"
+    retVal = True
+    if a:
+        retVal = False
+    elif b:
+        retVal = False
+    logger.debug(f"ret={retVal}")
+''',
+    )
+    said = {row.text: [(hole.line, hole.lines) for hole in row.holes] for row in _rows_at(roots, 8)}
+    assert said == {"f'ret={True}'": [(3, [])], "f'ret={False}'": [(5, [5, 7])]}
+
+
+def test_a_container_made_empty_and_filled_before_its_print_keeps_its_name_in_the_hole(tmp_path):
+    """worker_module's ``getCommands``: ``command_ids = []``, appended to in a loop, then printed as
+    ``f"command_ids {command_ids}"``.  The literal is not what prints; the hole keeps the name, so a reader of the
+    name reads what was put into it.  A constant still writes out: ``retVal = True`` prints ``ret={True}``."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+def f(job, rows):
+    job.status = "x"
+    command_ids = []
+    for row in rows:
+        command_ids.append(row[0])
+    logger.debug(f"command_ids {command_ids}")
+''',
+    )
+    said = [(row.text, [hole.expression for hole in row.holes]) for row in _rows_at(roots, 6)]
+    assert said == [("f'command_ids {command_ids}'", ["command_ids"])]
+
+
 def test_a_message_built_with_plus_is_written_out(tmp_path):
     """154 lines of the corpus print ``a + b``, and every one was refused."""
     roots = _tree(
@@ -3829,6 +3869,35 @@ def h(self, job):
     assert unread.prefix == "" and unread.prefix_hole
     assert trace_mod.reads_whole(unread, "start", "") is None
 
+
+
+def test_a_print_starting_with_blanks_reads_whole_as_a_reader_splits_it(tmp_path):
+    """copyArchive's ``"    -> skip due to recent activity {} to {}"`` and ``" rebro: {}"``, a logger writing no
+    mark: a reader's split drops the blanks the text starts with and takes its first word, ``->``, as the token.  The
+    capture keeps the blanks; read whole, they are the split's, as those after a mark are."""
+    roots = _tree(
+        tmp_path,
+        m='''\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def f(job, a, b):
+    _logger.debug(f"    -> skip due to recent activity {a} to {b}")
+    _logger.debug(f" rebro: {a}")
+    job.status = "done"
+''',
+    )
+
+    skip, rebro = _printed(roots, file="m", owner="f", lines=[9])
+
+    assert skip.pattern.startswith("\\ \\ \\ \\ ") and rebro.pattern.startswith("\\ rebro:")
+    assert trace_mod.reads_whole(skip, "->", "skip due to recent activity x to y")
+    assert trace_mod.hole_values(skip, "skip due to recent activity x to y", "->", whole=True) == (["x", "y"], [])
+    assert trace_mod.reads_whole(skip, "->", "skip due to other activity x to y") is False
+    assert trace_mod.reads_whole(rebro, "rebro:", "z")
+    assert trace_mod.reads_literally(rebro, "rebro:", "two words")
 
 
 def test_a_record_only_its_literals_read_whole_is_said_neither_way(tmp_path):

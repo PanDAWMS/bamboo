@@ -45,10 +45,11 @@ import ast
 import builtins
 import re
 import weakref
-from typing import Callable, Iterable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Optional
 
 from bamboo.codemap import callfacts
-from bamboo.codemap.calls import Calls, Target, def_name, own_nodes, spells
+from bamboo.codemap.calls import Calls, Target, bind, def_name, own_nodes, spells
+from bamboo.codemap.lowlink import Lowlink
 from bamboo.codemap.models import (
     CALL_CHANGES,
     CALL_CORPUS,
@@ -77,6 +78,7 @@ from bamboo.codemap.models import (
     RUN_LIBRARY,
     RUN_OUTSIDE,
     RUN_UNPLACED,
+    AskedCall,
     EnteredFrom,
     GuardFrom,
     HeldSource,
@@ -86,6 +88,10 @@ from bamboo.codemap.models import (
     RunStop,
 )
 from bamboo.codemap.panda import changes as changes_mod
+from bamboo.codemap.pathcond import functions_with_owner
+
+if TYPE_CHECKING:
+    from bamboo.codemap.panda.attribution import SpecAttributor
 
 _CHANGING = (CHANGE_STORE, CHANGE_DELETE, CHANGE_INNER, CHANGE_METHOD)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -128,11 +134,12 @@ class Verdict(NamedTuple):
 
 class _Own(NamedTuple):
     """What one definition's own statements say: its stops but the callees', its reads, and the definitions it calls,
-    each with the call's place."""
+    each with the call's place -- and each call with the definitions it lands at."""
 
     stops: tuple[Stop, ...]
     reads: tuple[str, ...]
     callees: tuple[tuple[str, Target], ...]
+    calls: tuple[tuple[ast.Call, tuple[Target, ...]], ...] = ()
 
 
 def _key(target: Target) -> tuple:
@@ -141,6 +148,32 @@ def _key(target: Target) -> tuple:
 
 def _owner(target: Target) -> str:
     return f"{target.file}::{def_name(target.func) or '<lambda>'}"
+
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _is_static(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(ast.unparse(one) == "staticmethod" for one in func.decorator_list)
+
+
+def _spelled_read(value: ast.expr, rest: str, handed: set[str]) -> list[str]:
+    """A read of *rest* off what *value* is, in the terms of the definition it is written in (handed *handed*): a
+    chain on a handed name, that chain and *rest* -- ``self.sub`` and ``status``, ``self.sub.status``; a constant,
+    nothing; any other value, each handed name it spells, whole."""
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "super":
+        value = ast.Name(id="self", ctx=ast.Load())
+    if isinstance(value, ast.Constant):
+        return []
+    root: ast.expr = value
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    if isinstance(root, ast.Name):
+        if root.id not in handed:
+            return []
+        text = ast.unparse(value)
+        return [f"{text}.{rest}" if rest else text]
+    return sorted({one.id for one in ast.walk(value) if isinstance(one, ast.Name) and one.id in handed})
 
 
 class CallRead(NamedTuple):
@@ -227,6 +260,10 @@ class _Judge:
         self._own: dict[tuple, _Own] = {}
         self._clean: dict[tuple, bool] = {}
         self._constants: dict[tuple, bool] = {}
+        #: Each definition's reads with its runnable callees' carried in (:meth:`reads`), cut where a definition is
+        #: reached again on its own way.
+        self._reads: dict[tuple, tuple[str, ...]] = {}
+        self._lowlink = Lowlink()
 
     def of(self, target: Target) -> Verdict:
         own = self.own(target)
@@ -234,7 +271,61 @@ class _Judge:
         for at, callee in own.callees:
             if not self.clean(callee):
                 stops.append(Stop(RUN_CALLEE, at, _owner(callee)))
-        return Verdict(_owner(target), getattr(target.func, "lineno", 0), tuple(dict.fromkeys(stops)), own.reads)
+        line = getattr(target.func, "lineno", 0)
+        return Verdict(_owner(target), line, tuple(dict.fromkeys(stops)), self.reads(target))
+
+    def reads(self, target: Target) -> tuple[str, ...]:
+        """What *target* reads of what it is handed, run to its end: its own statements' reads, and each runnable
+        definition of the corpus it calls carries its own into *target*'s terms through the call (:meth:`_carried`)
+        -- ``JediTaskSpec.useBuild`` reads ``self.splitRule`` through ``self.check_split_rule("useBuild")``.  A
+        definition reached again on its own way adds nothing new (:class:`~bamboo.codemap.lowlink.Lowlink`)."""
+        return self._lowlink.read(self._reads, _key(target), lambda: self._reads_through(target), again=())
+
+    def _reads_through(self, target: Target) -> tuple[str, ...]:
+        own = self.own(target)
+        found = list(own.reads)
+        for call, targets in own.calls:
+            for callee in targets:
+                if self.clean(callee):
+                    carried = self.reads(callee)
+                    if carried:
+                        found += self._carried(target, call, callee, carried)
+        return tuple(dict.fromkeys(found))
+
+    def _carried(self, target: Target, call: ast.Call, callee: Target, carried: tuple[str, ...]) -> list[str]:
+        """*callee*'s reads *carried*, run by *call* in *target*, in *target*'s terms: its ``self`` / ``cls`` is the
+        receiver the call runs it on (``super()``'s is ``self``; the object an ``__init__`` a call builds is new, and
+        reads nothing handed); a parameter is the argument the call binds to it (:func:`calls.bind`).  An argument that
+        is a chain on a name *target* is handed reads that chain and the rest; a constant reads nothing; any other
+        reads each name it spells that *target* is handed, whole."""
+        try:
+            on_class = self.calls.callees(target.file, target.func, call, target.bound).on_class
+        except Exception:  # noqa: BLE001 -- a placing that fails binds as a plain call
+            on_class = False
+        try:
+            bound = bind(call, callee, on_class)
+        except Exception:  # noqa: BLE001 -- a binding not read carries nothing
+            bound = {}
+        func = callee.func
+        positional = [*func.args.posonlyargs, *func.args.args] if isinstance(func, _DEFS) else []
+        method = callee.cls is not None and isinstance(func, _DEFS) and not _is_static(func)
+        first = positional[0].arg if method and positional else None
+        made = getattr(func, "name", "") == "__init__" and not (
+            isinstance(call.func, ast.Attribute) and call.func.attr == "__init__"
+        )
+        handed = _parameters(target.func)
+        found: list[str] = []
+        for one in carried:
+            name, _dot, rest = one.partition(".")
+            if name == first and not on_class:
+                if made or not isinstance(call.func, ast.Attribute):
+                    continue
+                value: Optional[ast.expr] = call.func.value
+            else:
+                value = bound.get(name)
+            if value is not None:
+                found += _spelled_read(value, rest, handed)
+        return found
 
     def clean(self, target: Target) -> bool:
         """Whether no definition *target* reaches through its calls, itself included, has a stop of its own."""
@@ -266,20 +357,26 @@ class _Judge:
             stops: list[Stop] = []
             reads: list[str] = []
             callees: list[tuple[str, Target]] = []
+            calls: list[tuple[ast.Call, tuple[Target, ...]]] = []
             try:
-                self._read(target, stops, reads, callees)
+                self._read(target, stops, reads, callees, calls)
             except Exception as error:  # noqa: BLE001 -- a reading that fails is a stop, not a failed build
                 at = f"{target.file}:{getattr(target.func, 'lineno', 0)}"
                 stops.append(Stop(RUN_UNPLACED, at, f"{type(error).__name__}: {error}"))
             held = self._own[key] = _Own(
-                tuple(dict.fromkeys(stops)), tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(callees))
+                tuple(dict.fromkeys(stops)), tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(callees)), tuple(calls)
             )
         return held
 
     # -- one definition ------------------------------------------------------
 
     def _read(
-        self, target: Target, stops: list[Stop], reads: list[str], callees: list[tuple[str, Target]]
+        self,
+        target: Target,
+        stops: list[Stop],
+        reads: list[str],
+        callees: list[tuple[str, Target]],
+        calls: list[tuple[ast.Call, tuple[Target, ...]]],
     ) -> None:
         file, func = target.file, target.func
         here = lambda node: f"{file}:{getattr(node, 'lineno', 0)}"  # noqa: E731
@@ -308,20 +405,27 @@ class _Judge:
                 if root is None or root not in local:
                     stops.append(Stop(RUN_CHANGES, here(node), ast.unparse(node)))
             elif isinstance(node, ast.Call):
-                self._call(target, node, stops, callees)
+                self._call(target, node, stops, callees, calls)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
                 self._attribute(target, node, parameters, stops, reads)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in local:
                 self._global(file, func, node, stops)
 
     def _call(
-        self, target: Target, call: ast.Call, stops: list[Stop], callees: list[tuple[str, Target]]
+        self,
+        target: Target,
+        call: ast.Call,
+        stops: list[Stop],
+        callees: list[tuple[str, Target]],
+        calls: list[tuple[ast.Call, tuple[Target, ...]]],
     ) -> None:
         at = f"{target.file}:{call.lineno}"
         read = read_call(self.calls, target.file, target.func, call, target.bound)
         if read.thread:
             stops.append(Stop(RUN_OUTSIDE, at, "a thread"))
         callees.extend((at, one) for one in read.targets)
+        if read.targets:
+            calls.append((call, tuple(read.targets)))
         stop = _STOP_OF.get(read.made)
         if stop is not None:
             stops.append(Stop(stop, at, read.what))
@@ -386,7 +490,7 @@ class _Judge:
         tree = self.trees.get(file) or self.types.tree(file)
         if tree is None:
             return False
-        last = _last_binding(getattr(tree, "body", []), name, before)
+        last = last_binding(getattr(tree, "body", []), name, before)
         if last is None:
             return False
         index, value = last
@@ -422,7 +526,7 @@ class _Judge:
                     and inner.value.id in ("self", "cls", cls.name)
                 ):
                     return False
-        last = _last_binding(cls.body, attr, before)
+        last = last_binding(cls.body, attr, before)
         if last is not None:
             index, value = last
             return value is None or self._expression(file, cls, value, seen, frozenset(), index)
@@ -490,7 +594,7 @@ class _Judge:
         if isinstance(value, ast.Name):
             if value.id in names:
                 return True
-            if cls is not None and _last_binding(cls.body, value.id, at) is not None:
+            if cls is not None and last_binding(cls.body, value.id, at) is not None:
                 return self._class_attribute(file, cls, value.id, seen, at)
             if self.types.is_builtin(file, cls or self.trees.get(file) or _NOWHERE, value.id):
                 return True
@@ -538,7 +642,7 @@ def _exception(name: str) -> bool:
     return isinstance(held, type) and issubclass(held, BaseException)
 
 
-def _last_binding(body: list[ast.stmt], name: str, before: Optional[int]) -> Optional[tuple[int, Optional[ast.expr]]]:
+def last_binding(body: list[ast.stmt], name: str, before: Optional[int]) -> Optional[tuple[int, Optional[ast.expr]]]:
     """The last statement of *body* before *before* binding *name*: its index, and the value an assignment binds --
     ``None`` for a definition, a class, an import."""
     found: Optional[tuple[int, Optional[ast.expr]]] = None
@@ -637,12 +741,17 @@ _MARK = re.compile(r"\s+\[(in (?P<callee>\w+)\(\)|at \d+)\]$")
 
 
 def asked(
-    junctions: Iterable[JunctionNode], trees: dict[str, ast.AST], calls: Calls, entered: Iterable[EnteredFrom] = ()
+    junctions: Iterable[JunctionNode],
+    trees: dict[str, ast.AST],
+    calls: Calls,
+    entered: Iterable[EnteredFrom] = (),
+    at_calls: Optional[dict[str, tuple[ast.Call, ast.AST]]] = None,
 ) -> tuple[dict[tuple, tuple[Target, list[str]]], int]:
     """Each definition a call in an arm's path condition can land at, or in the conditions of a way into a function
     holding arms (*entered*), with each such call's place; and how many calls of the conditions were found in no
     function they are read in.  A condition is read in the arm's function, one marked ``[in f()]`` in each function
-    of that name the corpus has, and a way in's in its caller."""
+    of that name the corpus has, and a way in's in its caller.  *at_calls*, where given, gets each place's call and
+    the function it is in."""
     from bamboo.codemap.panda.heldfrom import _function_at
 
     by_name: dict[str, list[tuple[str, ast.AST]]] = {}
@@ -690,10 +799,10 @@ def asked(
             if held_in is None:
                 continue
             for condition in branch.path_condition:
-                missed += _read_condition(condition, file, held_in, by_name, calls_in, calls, found)
+                missed += _read_condition(condition, file, held_in, by_name, calls_in, calls, found, at_calls)
     for file, scope, conditions in read:
         for condition in conditions:
-            missed += _read_condition(condition, file, scope, by_name, calls_in, calls, found)
+            missed += _read_condition(condition, file, scope, by_name, calls_in, calls, found, at_calls)
     return found, missed
 
 
@@ -705,9 +814,11 @@ def _read_condition(
     calls_in: Callable[[ast.AST], dict[str, list[ast.Call]]],
     calls: Calls,
     found: dict[tuple, tuple[Target, list[str]]],
+    at_calls: Optional[dict[str, tuple[ast.Call, ast.AST]]] = None,
 ) -> int:
     """Add to *found* each definition a call in *condition*, read in *func* of *file*, can land at; how many of its
-    calls were found in no function it is read in.  One marked ``[in f()]`` is read in each function of that name."""
+    calls were found in no function it is read in.  One marked ``[in f()]`` is read in each function of that name.
+    *at_calls*, where given, gets each place's call and the function it is in."""
     missed = 0
     mark = _MARK.search(condition)
     text = condition[: mark.start()] if mark is not None else condition
@@ -730,6 +841,8 @@ def _read_condition(
                 place = f"{where}:{one.lineno}"
                 if place not in held[1]:
                     held[1].append(place)
+                if at_calls is not None:
+                    at_calls.setdefault(place, (one, scope))
     return missed
 
 
@@ -741,10 +854,12 @@ def runnables(
     guard_froms: Iterable[GuardFrom] = (),
     parameter_froms: Iterable[ParameterFrom] = (),
     entered: Iterable[EnteredFrom] = (),
+    attributor: Optional["SpecAttributor"] = None,
 ) -> list[Runnable]:
     """A :class:`Runnable` for each definition a call in an arm's path condition can land at, each a JSON maker on a
     guard's way is handed as a hook, and each returning a JSON maker's value on a way.  Nothing without *calls* or
-    *record*: the reading places calls, and the record says where the database is reached."""
+    *record*: the reading places calls, and the record says where the database is reached.  With *attributor*, each
+    call in a path condition says the class it places each argument in (:attr:`Runnable.asked_with`)."""
     if calls is None or record is None:
         return []
     wanted: dict[tuple, tuple[Target, list[str], list[str]]] = {}
@@ -757,7 +872,13 @@ def runnables(
         if place and place not in held[2]:
             held[2].append(place)
 
-    conditions, _missed = asked(junctions, trees, calls, entered)
+    at_calls: dict[str, tuple[ast.Call, ast.AST]] = {}
+    conditions, _missed = asked(junctions, trees, calls, entered, at_calls)
+    owners: dict[int, Optional[str]] = {}
+    if attributor is not None:
+        for module_tree in trees.values():
+            for func, held_by in functions_with_owner(module_tree):
+                owners[id(func)] = held_by
     for target, places in conditions.values():
         for place in places:
             add(target, RUN_CONDITION, place)
@@ -785,12 +906,36 @@ def runnables(
                 bound=[f"{file}::{cls.name}" for file, cls in target.bound],
                 asked=why,
                 asked_at=places,
+                asked_with=[
+                    _asked_with(place, *at_calls[place], owners, attributor)
+                    for place in places
+                    if attributor is not None and place in at_calls
+                ],
                 runnable=verdict.runnable,
                 reads=list(verdict.reads),
                 stops=[RunStop(kind=one.kind, at=one.at, what=one.what) for one in verdict.stops],
             )
         )
     return sorted(found, key=lambda one: (one.owner, one.line, one.bound))
+
+
+def _asked_with(
+    place: str, call: ast.Call, scope: ast.AST, owners: dict[int, Optional[str]], attributor: "SpecAttributor"
+) -> AskedCall:
+    """*call* at *place*, each argument with the class *attributor* places it in, in *scope*."""
+
+    func = scope if isinstance(scope, _FUNCTIONS) else None
+
+    def placed(value: ast.expr) -> str:
+        if isinstance(value, ast.Starred):
+            return ""
+        return attributor.class_of(value, func, owners.get(id(scope))) or ""
+
+    return AskedCall(
+        at=place,
+        arguments=[placed(one) for one in call.args],
+        keywords={one.arg: placed(one.value) for one in call.keywords if one.arg is not None},
+    )
 
 
 def condition_fields(
@@ -801,7 +946,8 @@ def condition_fields(
     entered: Iterable[EnteredFrom] = (),
 ) -> list[tuple[str, str]]:
     """``(file::Class, field)`` for each field of ``self`` a definition an arm's path condition calls reads (its
-    :attr:`Runnable.reads`), for each class the call binds ``self`` to -- the method's own where it binds none: what
+    :attr:`Runnable.reads`, those of the definitions it runs carried in), for each class the call binds ``self`` to --
+    the method's own where it binds none: what
     a reader running it reads of the object it is called on, whose values a :class:`FieldFrom` says
     (``self.add_result.is_succeeded()`` reads ``AdderResult``'s ``status_code``).  Read before the guards' ways, from
     what :func:`runnables` reads the conditions from; nothing without *calls* or *record*."""
@@ -813,7 +959,9 @@ def condition_fields(
     judge = _Judge(calls, record, trees)
     found: dict[tuple[str, str], None] = {}
     for target, _places in conditions.values():
-        fields = [one.partition(".")[2] for one in judge.own(target).reads if one.startswith("self.")]
+        # What it reads run to its end (:meth:`_Judge.reads`), each by the field of self it starts at: a read carried
+        # from a method run on a part, ``self.part.status``, is of ``part``.
+        fields = list(dict.fromkeys(one.split(".")[1] for one in judge.reads(target) if one.startswith("self.")))
         if not fields:
             continue
         owner = calls.types.method_class(target.file, target.func)

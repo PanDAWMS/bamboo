@@ -210,6 +210,33 @@ def reaching_each(
     return found
 
 
+def reaching_from(start: ast.AST, target: ast.AST, sites: Sequence[ast.AST]) -> list[ast.AST]:
+    """Of *sites*, the writes that can be what *target* reads on a way from the statement *start* within one turn of
+    each loop holding both -- *start* first where such a way runs none of them: :func:`reaching` with *start* read as
+    a write too, kept where *start* reaches it with the loops' heads ending the turn.  A count read after the run it
+    counts (:func:`bamboo.codemap.panda.rowcounts.tests_from`); a value an arm binds, read at a test after it."""
+    loops = [
+        one
+        for one in _ancestors(start)
+        if isinstance(one, (ast.For, ast.AsyncFor, ast.While)) and any(up is one for up in _ancestors(target))
+    ]
+    found: list[ast.AST] = []
+    for site in reaching(target, [start, *sites], loops):
+        if site is start:
+            if not any(one is start for one in found):
+                found.insert(0, start)
+        elif reaching(site, [start], loops, entered=[start]):
+            found.append(site)
+    return found
+
+
+def _ancestors(node: ast.AST) -> Iterator[ast.AST]:
+    current = getattr(node, "parent", None)
+    while current is not None:
+        yield current
+        current = getattr(current, "parent", None)
+
+
 def _placed(node: ast.AST) -> ast.AST:
     """Where a write sits in the flow: a ``:=`` at the statement holding it, any other write as itself."""
     if isinstance(node, ast.NamedExpr):

@@ -642,6 +642,7 @@ class _Born:
                 offset_seconds=value.offset_seconds if value is not None else None,
                 scale_seconds=value.scale_seconds if value is not None else None,
                 needs=list(value.needs) if value is not None else [],
+                need_owners=dict(value.need_owners) if value is not None else {},
             )
 
         if row.how == BORN_UNDECIDED:

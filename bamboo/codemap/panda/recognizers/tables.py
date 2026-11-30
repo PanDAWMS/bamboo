@@ -10,14 +10,21 @@ from __future__ import annotations
 
 import ast
 import functools
-from typing import Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from bamboo.codemap import values
 from bamboo.codemap.calls import def_name
 from bamboo.codemap.models import (
+    KEY_CONSTANT,
+    SET_BIND,
+    SET_LITERAL,
+    SET_OBJECT,
+    ColumnValues,
+    ColumnWrite,
     EntityNode,
     KeyFrom,
     ReadSiteNode,
+    SetFrom,
     SourceModule,
     TableRecord,
     TableReference,
@@ -26,6 +33,9 @@ from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.runs import HISTORY_TABLES
 from bamboo.codemap.pathcond import functions_with_owner
+
+if TYPE_CHECKING:
+    from bamboo.codemap.excluded import Excluder
 
 #: The database's clocks a statement can write.
 _DATABASE_CLOCKS = sqltext.DATABASE_CLOCKS
@@ -138,6 +148,190 @@ def rows_of(columns: frozenset[str], classes: dict[str, frozenset[str]]) -> str:
     learns.  ``""`` where none, or more than one, is."""
     found = [cls for cls, names in classes.items() if names and names <= columns]
     return found[0] if len(found) == 1 else ""
+
+
+#: Why a write is open on a table it may write: the statement's table is named at run time, unread.
+OPEN_RUN_TIME_TABLE = "table named at run time"
+
+
+def attach_column_values(
+    records: Iterable[TableRecord],
+    set_froms: Iterable[SetFrom],
+    attributor: SpecAttributor,
+    excluder: Optional["Excluder"] = None,
+) -> None:
+    """Fill :attr:`TableRecord.column_values` from *set_froms*: for each column of a record's *rows_of* class some
+    write sets, every statement writing it, the values its literal or its ways' constant ends put, and why the rest
+    are not read.  ``jobsActive4``'s ``jobStatus`` by its ten statements, open by the three whose ways end at a
+    parameter.
+
+    With *excluder*, each open write's :attr:`ColumnWrite.excludes` and each column's :attr:`ColumnValues.never`:
+    of the values any write of the attribute puts on any table (text values; a ``None`` or a number is not asked), those
+    an open write cannot put (:func:`_excludes`).  A write whose table the code names at run time (the reading left
+    it a hole: :func:`sqltext.table_unread`) is an open write of each inserted table holding the column
+    (:data:`OPEN_RUN_TIME_TABLE`): it may put any value there, unless its own ways exclude it."""
+    by_table = {record.name: record for record in records if record.rows_of}
+    spelled = {
+        cls: {name.lower(): name for name in attributor.declared_attributes(cls)}
+        for cls in {record.rows_of for record in by_table.values()}
+    }
+    found: dict[tuple[str, str], dict[tuple[str, int], ColumnWrite]] = {}
+    made_of: dict[int, list[SetFrom]] = {}
+    for one in set_froms:
+        table, _sep, column = one.column.rpartition(".")
+        put, why = _written(one)
+        if table in by_table:
+            holding = [by_table[table]]
+        elif sqltext.table_unread(table):
+            # A table the code names at run time may be any table holding the column whose rows the corpus makes: an
+            # open write on each, so that none of them says a value is never there that this write may put.
+            holding = [record for record in by_table.values() if record.inserted]
+            why = [*why, OPEN_RUN_TIME_TABLE]
+        else:
+            holding = []
+        for record in holding:
+            if column not in spelled[record.rows_of]:
+                continue
+            # One statement may carry several records of a column (a row and the object's map); it is one write.
+            write = found.setdefault((record.name, column), {}).setdefault(
+                (one.owner, one.statement), ColumnWrite(owner=one.owner, statement=one.statement, new_row=one.new_row)
+            )
+            write.values = sorted(set(write.values) | set(put))
+            write.open = sorted(set(write.open) | set(why))
+            made_of.setdefault(id(write), []).append(one)
+    folded: list[tuple[TableRecord, ColumnValues]] = []
+    for (table, column), writes in found.items():
+        record = by_table[table]
+        held = [writes[key] for key in sorted(writes)]
+        values = ColumnValues(
+            attribute=f"{record.rows_of}.{spelled[record.rows_of][column]}",
+            column=column,
+            values=sorted({value for write in held for value in write.values}),
+            closed=record.inserted and not any(write.open for write in held),
+            writes=held,
+        )
+        record.column_values.append(values)
+        folded.append((record, values))
+    if excluder is not None:
+        # The candidates of an attribute: every text value any write of it puts, on any of its tables.
+        candidates: dict[str, set[str]] = {}
+        for _record, values in folded:
+            candidates.setdefault(values.attribute, set()).update(_texts(values))
+        read_once: dict[int, list[tuple[str, ast.AST, list]]] = {}
+        for record, values in folded:
+            asked = sorted(candidates[values.attribute] - set(values.values))
+            for write in values.writes:
+                if write.open and asked:
+                    write.excludes = [one for one in asked if _excludes(made_of[id(write)], one, excluder, read_once)]
+            if record.inserted and asked:
+                values.never = [
+                    one for one in asked if all(not write.open or one in write.excludes for write in values.writes)
+                ]
+    for record in by_table.values():
+        record.column_values.sort(key=lambda one: one.column)
+
+
+def _texts(values: ColumnValues) -> set[str]:
+    """The values of *values* that are texts, as a write puts them: a constant way's end shown (:func:`_shown`) as
+    ``None`` or a number is written is no text asked."""
+    found: set[str] = set()
+    for write in values.writes:
+        for one in write.values:
+            try:
+                ast.literal_eval(one)
+            except (ValueError, SyntaxError):
+                found.add(one)
+    return found
+
+
+def _excludes(
+    made_of: list[SetFrom], value: str, excluder: "Excluder", read_once: dict[int, list[tuple[str, ast.AST, list]]]
+) -> bool:
+    """Whether none of the records *made_of* one write can put *value*: each either names its table in a text a test
+    picks against *value* (:meth:`Excluder.by_text`), or has every bind's value -- at the bind's own statement --
+    never holding it (:meth:`Excluder.excluded`).  A literal puts its own text; any other kind of write is open.
+    *read_once* keeps each record's binds (:attr:`SetFrom._reads`) read once for every value asked."""
+    for one in made_of:
+        if one.value == SET_LITERAL:
+            if one.text == value:
+                return False
+            continue
+        if one.value not in (SET_BIND, SET_OBJECT) or not one._reads:
+            return False
+        if all(_text_excludes(one, file, func, value, excluder) for file, func, _read in one._reads):
+            continue
+        if id(one) not in read_once:
+            read_once[id(one)] = [(file, func, list(read())) for file, func, read in one._reads]
+        for file, func, binds in read_once[id(one)]:
+            for bind in binds:
+                if not excluder.excluded(file, func, bind.site, bind.value, value):
+                    return False
+    return True
+
+
+def _text_excludes(one: SetFrom, file: str, func: ast.AST, value: str, excluder: "Excluder") -> bool:
+    """:meth:`Excluder.by_text` for *one*: its object's attribute chain (``jobSpec.jobStatus``) for an object write;
+    else :meth:`Excluder.by_own_text` on the statements only its text's ways run (:func:`_own_text_statements`)."""
+    if one.value != SET_OBJECT:
+        return False
+    try:
+        written = ast.parse(one.text, mode="eval").body
+    except SyntaxError:
+        return False
+    if excluder.by_text(file, func, one._call, one.table, [written], value):
+        return True
+    return excluder.by_own_text(
+        file, func, one._call, _own_text_statements(one, func), [written], value, one.only_changed
+    )
+
+
+def _own_text_statements(one: SetFrom, func: ast.AST) -> list[ast.stmt]:
+    """The statements only the texts naming *one*'s table run at its call: those every way of building each such
+    text runs (the call's runs read as writing that table), less any a text naming another table runs --
+    ``updateJob``'s ``sql1 = f"UPDATE ATLAS_PANDA.jobsActive4 SET ..."`` under ``else:``, not the ``WHERE`` both add.
+    A run whose text reads as writing no table (its hole rendered empty) is neither.  None where no other table's
+    text runs at the call."""
+    if one._call is None or not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    wanted = one.table.rpartition(".")[2].lower()
+    mine: list[list[ast.AST]] = []
+    others: list[list[ast.AST]] = []
+    for run in sql.executions(func):
+        if not any(call is one._call for call in run.run_at):
+            continue
+        named = {write.table.rpartition(".")[2].lower() for write in sqltext.writes(run.sql)}
+        if not named:
+            continue
+        (mine if wanted in named else others).append(sql.text_statements(func, run))
+    if not mine or not others:
+        return []
+    common = [statement for statement in mine[0] if all(any(statement is one for one in way) for way in mine[1:])]
+    theirs = {id(statement) for statements in others for statement in statements}
+    return [statement for statement in common if isinstance(statement, ast.stmt) and id(statement) not in theirs]
+
+
+def _written(one: SetFrom) -> tuple[list[str], list[str]]:
+    """The values *one* puts into its column, and why the rest are not read (:class:`ColumnWrite`)."""
+    if one.value == SET_LITERAL:
+        return [one.text], []
+    if one.value not in (SET_BIND, SET_OBJECT):
+        return [], [f"{one.value} {one.text}"]
+    put = [_shown(source.name) for source in one.sources if source.kind == KEY_CONSTANT]
+    why = [f"{source.kind} {source.name}".strip() for source in one.sources if source.kind != KEY_CONSTANT]
+    why += [f"stop {stop.kind} {stop.name}".strip() for stop in one.stops]
+    if not one.sources and not one.stops:
+        why.append("no way read")
+    return put, why
+
+
+def _shown(constant: str) -> str:
+    """A constant way's end as a print shows the value: ``'holding'`` is ``holding``; ``None`` and numbers as
+    written."""
+    try:
+        value = ast.literal_eval(constant)
+    except (ValueError, SyntaxError):
+        return constant
+    return value if isinstance(value, str) else constant
 
 
 @functools.lru_cache(maxsize=4)

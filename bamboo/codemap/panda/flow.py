@@ -39,7 +39,7 @@ The statements asked of must be of one function, on a tree with parent links
 from __future__ import annotations
 
 import ast
-from typing import Iterable, Iterator, Optional, Sequence
+from typing import Iterable, Iterator, NamedTuple, Optional, Sequence
 
 from bamboo.codemap import pathcond
 from bamboo.codemap.models import SwallowingManager
@@ -84,7 +84,11 @@ def runs_after(
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
 ) -> bool:
     """Whether one call can run *then* after *first* has started -- or, *printed*, after the print *first* printed
-    -- with none of *stops* (prints, passed once they printed) run between."""
+    -- with none of *stops* (prints, passed once they printed) run between.
+
+    *once* for a question about one turn -- *then* after *first* in the same turn of each loop holding both -- is
+    every such loop (:func:`turn_loops`): a loop holding both left out of it is gone round, and a way leaving the
+    turn after *first* comes to *then* in a later one."""
     _one_function(first, then)
     killers = [stop for stop in stops if stop is not first]
     return bool(
@@ -112,7 +116,9 @@ def runs_between(
 
     A run's two records in a row of a function's prints then hold the call's pass by *site*, though no print
     every way runs is next to it: ``feed_contents_to_tasks`` calls ``updateTaskStatusByContFeeder_JEDI`` at the
-    end of an arm, and its next print is in another."""
+    end of an arm, and its next print is in another.
+
+    *once* as :func:`runs_after` says, for both halves: for one turn, every loop holding *first*, *site* and *last*."""
     if any(site is one for one in prints):
         return False
     return runs_after(
@@ -188,10 +194,11 @@ def passes_after(first: ast.stmt, then: ast.stmt, *, raised: Sequence[ast.Except
     task_status=...`` after its ``tmpTaskSpec.status`` arm on every way.  A *then* outside that turn -- past the
     loop, in its ``else`` -- is passed in no turn of it.
 
-    Read for a run that entered none of the handlers but *raised* (none by default), as a reader of a run with no
-    handler's mark reads it: a statement raises only into them (:func:`reaching`'s *raised*), and a ``raise``
-    statement ends its way short of *then*.  With every statement able to raise, almost no print would follow every
-    way."""
+    Read for a run that entered no handler but *raised* (none by default) and those a run at *first* entered
+    (:func:`entered_at`), as a reader of a run with no other handler's mark reads it: a statement raises only into
+    them (:func:`reaching`'s *raised*), and a ``raise`` statement ends its way short of *then*.  With every
+    statement able to raise, almost no print would follow every way.  Where no way from *first* comes to *then* so
+    read, the answer is ``False``: a pass read nowhere passes nothing for sure."""
     _one_function(first, then)
     func = _scope(first)
     if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -200,9 +207,84 @@ def passes_after(first: ast.stmt, then: ast.stmt, *, raised: Sequence[ast.Except
     if loops and not any(then is one or _under(then, one) for one in loops[0].body):  # type: ignore[attr-defined]
         return False
     ends = [node for node in _own(func) if isinstance(node, (ast.Return, ast.Raise))]
-    if any(reaching_each(ends, [first], [then], entered=[first], once=loops, raised=raised)):
+    held = ways_on(first, then, ends, once=loops, raised=raised)
+    if held is None:
         return False
-    return not reaching_end(func, [first], [then], entered=[first], once=loops, raised=raised)
+    if loops and turn_ends_short(first, then, loops[0], raised=held):
+        return False
+    return not reaching_end(func, [first], [then], entered=[first], once=loops, raised=held)
+
+
+def turn_ends_short(first: ast.stmt, then: ast.stmt, turn: ast.AST, *, raised: Sequence[ast.ExceptHandler] = ()) -> bool:
+    """Whether a way on from *first* ends *turn*'s turn short of *then*: it comes to the first statement of *turn*'s
+    body again -- round its back edge, or out of the loop and in again through a loop around it -- without passing
+    *then*.  The loops around *first* go round as often as they may here: the readers that go round them once see no
+    end of the turn there, and where the function cannot end from *first* (a daemon's ``while True`` around it) they
+    would find every statement "passed"."""
+    body = getattr(turn, "body", None) or []
+    return bool(body) and any(reaching_each([body[0]], [first], [then], entered=[first], raised=raised))
+
+
+def ways_on(
+    first: ast.stmt,
+    then: ast.stmt,
+    ends: Sequence[ast.AST],
+    *,
+    once: Sequence[ast.AST] = (),
+    raised: Sequence[ast.ExceptHandler] = (),
+) -> Optional[list[ast.ExceptHandler]]:
+    """The handlers the ways on from *first* are read with (:func:`entered_at`), where a way on from *first* comes to
+    *then* and none comes to one of *ends* (``return`` / ``raise`` statements) without passing it, the loops *once*
+    gone round once; ``None`` where not.  The every-way readers' first two questions, asked in one read: a *first* no
+    way so read comes to *then* from claims nothing.  A *then* that is itself one of *ends* is passed by coming to it:
+    getDatasetMetaData's error print is followed by its ``return`` on every way.  Read with *raised* and the handlers
+    around *first* first; only where no way from *first* comes to anything at all is it asked which other handlers a
+    run at *first* entered."""
+    ends = [one for one in ends if one is not then]
+    held = _with(raised, handlers_around(first))
+    found = reaching_each([then, *ends], [first], [then], entered=[first], once=once, raised=held)
+    if not found[0] and not any(found[1:]):
+        entered = entered_at(first, raised)
+        if len(entered) > len(held):
+            held = entered
+            found = reaching_each([then, *ends], [first], [then], entered=[first], once=once, raised=held)
+    return held if found[0] and not any(found[1:]) else None
+
+
+def entered_at(first: ast.stmt, raised: Sequence[ast.ExceptHandler] = ()) -> list[ast.ExceptHandler]:
+    """The handlers a run at *first* is read as having entered: *raised* and the ``except`` handlers whose body holds
+    *first* (:func:`handlers_around`: getTasksToRefine_JEDI's 1276, in the handler of a ``try`` in another handler,
+    entered both); where no run entering only those comes to *first* -- a statement after a ``try`` whose body leaves
+    on every way (getLatestDBRelease's bindings after the ``try`` going on to the next turn, getFilesInDataset's
+    error read after its two handlers) --, every handler of its function.  A run there entered one of them at least;
+    the ways read with all of them entered hold the ways of any such run."""
+    func = _scope(first)
+    held = _with(raised, handlers_around(first))
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or reaching(
+        first, [func.args], entered=[func.args], raised=held
+    ):
+        return held
+    return _with(held, (one for one in _own(func) if isinstance(one, ast.ExceptHandler)))
+
+
+def handlers_around(node: ast.AST) -> list[ast.ExceptHandler]:
+    """The ``except`` handlers whose body holds *node* in its function, inside out: a run at *node* entered each."""
+    found: list[ast.ExceptHandler] = []
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, _SCOPES):
+        if isinstance(current, ast.ExceptHandler):
+            found.append(current)
+        current = getattr(current, "parent", None)
+    return found
+
+
+def _with(held: Sequence[ast.ExceptHandler], more: Iterable[ast.ExceptHandler]) -> list[ast.ExceptHandler]:
+    """*held* and those of *more* not among them, in order."""
+    found = list(held)
+    for one in more:
+        if not any(one is mine for mine in found):
+            found.append(one)
+    return found
 
 
 def turn_loops(first: ast.stmt, then: ast.stmt) -> list[ast.AST]:
@@ -264,6 +346,112 @@ def ruled_out_after(first: ast.stmt, then: ast.stmt) -> bool:
         if pathcond.ruled_out_at(then, func, name, held.value):
             return True
     return False
+
+
+class Carried(NamedTuple):
+    """One binding of a flag that sends an exit's guard to the exit (:func:`carried`), and the prints of the question
+    that say the way through it, in source order: none where the exit is silent on that way."""
+
+    binding: ast.stmt
+    prints: list[ast.stmt]
+
+
+def carried(exit_: ast.stmt, prints: Sequence[ast.stmt]) -> list[Carried]:
+    """The bindings of a flag that carry a run to *exit_*, each with the prints of *prints* that say why.
+
+    The exit's guard is the innermost ``if`` holding it in its loop, or in its function outside one.  A name the
+    guard tests is a flag the call carries when every binding of it reaching the test gives it a literal; each
+    binding whose literal sends the test to the exit is one way the exit is taken.  A print says that way when (i) a
+    call passing the binding on to the exit has printed it: it stands before the binding in the binding's own
+    block, or every way from the binding to the exit, the flag not bound again, passes it; and (ii) no binding whose
+    literal keeps the run from the exit can run after it and before the test in the turn of each loop holding both
+    -- a print beside a flag's default, ``is_ok = False`` before a retry loop that sets it ``True``, says nothing of
+    why the flag stayed.  ``ActivatorWithRuleThr.run`` binds ``allOK = False`` at 962 and prints ``... is missing
+    with rule`` at 963 before leaving its loop over the job's files; ``if not allOK: continue`` at 965 drops the job
+    from the turn of the loop over the jobs, which binds ``allOK = True`` at 937 before 962 on every way.
+
+    Empty where the guard tests no such flag: a name a computed value reaches, a test the literals do not settle."""
+    _one_function(exit_, *prints)
+    func = _scope(exit_)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    guard, taken = _guard(exit_)
+    if guard is None:
+        return []
+    for name in sorted({node.id for node in ast.walk(guard.test) if isinstance(node, ast.Name)}):
+        bound = [one for one in pathcond.bindings(func, name) if not one.nested]
+        sites = [one.site for one in bound]
+        reached = sorted(reaching(guard, sites), key=lambda site: (site.lineno, site.col_offset))  # type: ignore[attr-defined]
+        literals: list[tuple[ast.stmt, object]] = []
+        for site in reached:
+            binding = next(one for one in bound if one.site is site)
+            if (
+                binding.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED)
+                or binding.slot is not None
+                or not isinstance(binding.value, ast.Constant)
+                or not isinstance(site, ast.stmt)
+            ):
+                break
+            literals.append((site, binding.value.value))
+        else:
+            if not literals:
+                continue
+            sends = [(site, pathcond.decided(guard.test, {name: value})) for site, value in literals]
+            if any(result is pathcond.UNDECIDED for _, result in sends):
+                return []
+            keeps = [site for site, result in sends if result is not taken]
+            return [
+                Carried(site, _saying(site, exit_, guard, prints, [one for one in sites if one is not site], keeps))
+                for site, result in sends
+                if result is taken
+            ]
+    return []
+
+
+def _guard(exit_: ast.stmt) -> tuple[Optional[ast.If], bool]:
+    """The innermost ``if`` holding *exit_* below its loop or function, and whether *exit_* is in its body."""
+    child: ast.AST = exit_
+    current = getattr(exit_, "parent", None)
+    while current is not None and not isinstance(current, (ast.For, ast.AsyncFor, ast.While, *_SCOPES)):
+        if isinstance(current, ast.If):
+            return current, any(one is child for one in current.body)
+        child, current = current, getattr(current, "parent", None)
+    return None, False
+
+
+def _saying(
+    binding: ast.stmt,
+    exit_: ast.stmt,
+    guard: ast.If,
+    prints: Sequence[ast.stmt],
+    others: Sequence[ast.AST],
+    keeps: Sequence[ast.stmt],
+) -> list[ast.stmt]:
+    """Of *prints*, those that say the way through the flag's *binding* to *exit_* (:func:`carried`'s (i) and (ii))."""
+    block = _block_of(binding)
+    earlier = block[: next(index for index, one in enumerate(block) if one is binding)]
+    once = turn_loops(binding, exit_)
+    said = []
+    for printed in prints:
+        if not any(printed is one for one in earlier) and reaching(
+            exit_, [binding], [printed, *others], once=once
+        ):
+            continue
+        turn = turn_loops(printed, guard)
+        if any(reaching(keep, [printed], once=turn) and reaching(guard, [keep], once=turn) for keep in keeps):
+            continue
+        said.append(printed)
+    return said
+
+
+def _block_of(statement: ast.stmt) -> list[ast.stmt]:
+    """The statement list holding *statement*: a body, an ``else``, a ``finally``, a handler's body."""
+    parent = getattr(statement, "parent", None)
+    for field in ("body", "orelse", "finalbody"):
+        block = getattr(parent, field, None)
+        if isinstance(block, list) and any(one is statement for one in block):
+            return block
+    return [statement]
 
 
 def printed_before(

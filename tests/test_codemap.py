@@ -16,16 +16,18 @@ from __future__ import annotations
 import ast
 import contextlib
 from collections import Counter
+from types import SimpleNamespace
 
 import click.testing
 import pytest
 
-from bamboo.codemap import diff, evidence, gates, pathcond, values
+from bamboo.codemap import diff, evidence, gates, pathcond, saves, values
 from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.models import (
     HOP_HANDED,
     HOP_KEPT,
     HOP_RETURNED,
+    KEPT_NO_CALL,
     KEY_BOUND,
     KEY_CONSTANT,
     KEY_HANDED,
@@ -37,6 +39,8 @@ from bamboo.codemap.models import (
     RESULT_AGGREGATE,
     RESULT_ROWS,
     RESULT_VARIES,
+    TAKES_ALL,
+    TAKES_CHANGED,
     Anchor,
     AnnotationAudit,
     BoundaryNode,
@@ -2307,6 +2311,49 @@ def test_a_row_precondition_is_stored_with_the_value_its_bind_holds():
     assert (settled, done) == ("jobStatus=activated", True)
 
 
+def test_a_kept_bind_of_a_row_precondition_names_the_parameter_filling_it():
+    """``throttleTask_JEDI`` 2969 keeps ``status=:currentStatus``: the bind is its parameter ``current_status``, which
+    one caller hands a constant and another a row's value.  The branch says which parameter, so a reader takes its
+    ways on the route it holds.  A parameter bound again before the statement, or a local, fills it otherwise: no
+    parameter is said."""
+    source = (
+        "from typing import Any\n"
+        "class JediDBProxy:\n"
+        "    def throttleTask_JEDI(self, jediTaskID: int, current_status: str = 'running') -> bool:\n"
+        "        sqlTH = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:newStatus '\n"
+        "        sqlTH += 'WHERE jediTaskID=:jediTaskID AND status=:currentStatus '\n"
+        "        varMap: dict[str, Any] = {}\n"
+        "        varMap[':jediTaskID'] = jediTaskID\n"
+        "        varMap[':newStatus'] = 'throttled'\n"
+        "        varMap[':currentStatus'] = current_status\n"
+        "        self.cur.execute(sqlTH + comment, varMap)\n"
+        "    def pauseTask_JEDI(self, jediTaskID: int, current_status: str) -> bool:\n"
+        "        current_status = self.read()\n"
+        "        sqlTH = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:newStatus '\n"
+        "        sqlTH += 'WHERE jediTaskID=:jediTaskID AND status=:currentStatus '\n"
+        "        varMap: dict[str, Any] = {}\n"
+        "        varMap[':jediTaskID'] = jediTaskID\n"
+        "        varMap[':newStatus'] = 'paused'\n"
+        "        varMap[':currentStatus'] = current_status\n"
+        "        self.cur.execute(sqlTH + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _att = _sql_extract(source)
+    found = {
+        (junction.owner.rsplit("::", 1)[-1], branch.outcome): (branch.row_precondition, branch.row_precondition_binds)
+        for junction in junctions
+        if junction.subject.endswith(".status")
+        for branch in junction.branches
+    }
+    throttled, binds = found[("throttleTask_JEDI", "throttled")]
+    assert "status=:currentStatus" in throttled
+    assert [(one.term, one.bind, one.owner.rsplit("::", 1)[-1], one.parameter) for one in binds] == [
+        ("status=:currentStatus", ":currentStatus", "throttleTask_JEDI", "current_status")
+    ]
+    paused, binds = found[("pauseTask_JEDI", "paused")]
+    assert "status=:currentStatus" in paused
+    assert binds == []
+
+
 def test_a_row_precondition_whose_bind_arrives_from_outside_keeps_its_bind():
     """Returned unchanged, and that is the honest answer rather than a failure.
 
@@ -2509,6 +2556,82 @@ def test_a_row_precondition_is_what_every_statement_writing_the_value_requires(g
 
     assert branch.outcome == "Y"
     assert branch.row_precondition == []
+
+
+def test_a_test_naming_no_row_on_a_column_the_statement_does_not_write_is_a_filter():
+    """``queryTasksToPreassign_JEDI`` 4902 writes ``site`` only where the task is ``ready``, ``running`` or
+    ``scouting``, and ``updateInputFilesStaged_JEDI`` 5710 ``modificationTime`` only where no one holds the task's
+    lock.  Neither tests a column it writes, so neither is a race on what it writes: they are filters, apart from the
+    preconditions, and a row failing one is left as it was all the same.  ``jediTaskID=:jediTaskID`` names the row,
+    and stays a key."""
+    (preassign,) = sqltext.writes(
+        "UPDATE ATLAS_PANDA.JEDI_Tasks SET lockedBy=NULL, lockedTime=NULL, site=:site, "
+        "modificationtime=CURRENT_DATE WHERE jediTaskID=:jediTaskID "
+        "AND status IN ('ready','running','scouting') AND site IS NULL AND lockedBy IS NULL "
+    )
+    (staged,) = sqltext.writes(
+        "UPDATE ATLAS_PANDA.JEDI_Tasks SET modificationTime=CURRENT_DATE-1 "
+        "WHERE jediTaskID=:jediTaskID AND lockedBy IS NULL "
+    )
+
+    assert preassign.preconditions == {"lockedBy": "lockedBy IS NULL", "site": "site IS NULL"}
+    assert preassign.filters == {"status": "status IN ('ready','running','scouting')"}
+    assert preassign.keys == {"jediTaskID": ":jediTaskID"}
+    assert (staged.preconditions, staged.filters) == ({}, {"lockedBy": "lockedBy IS NULL"})
+    assert staged.keys == {"jediTaskID": ":jediTaskID"}
+
+    source = (
+        "class M:\n"
+        "    def f(self, task_id):\n"
+        "        sqlUT = 'UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID "
+        "AND lockedBy IS NULL AND NOT oldStatus=:old '\n"
+        "        varMap = {}\n"
+        "        varMap[':jediTaskID'] = task_id\n"
+        "        varMap[':status'] = 'ready'\n"
+        "        varMap[':old'] = 'paused'\n"
+        "        self.cur.execute(sqlUT + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches if one.outcome == "ready"]
+
+    assert branch.row_precondition == []
+    assert branch.row_filter == ["lockedBy IS NULL", "oldStatus<>paused"]
+
+
+def test_a_key_term_the_function_fills_with_its_own_value_is_a_filter_too():
+    """BJ-3, updateJobStatus 283 on pin s: ``sqlIF`` writes ``modificationTime`` where ``jediTaskID=:jediTaskID AND
+    eventService=:eventService AND jobStatus=:jobStatus``, its varMap a display filling ``:jobStatus`` with
+    ``'waiting'``.  The status names no row: a filter, settled, as a negated term is; ``jediTaskID``, filled by the
+    function's parameter, stays a key alone, and so does a constant on a column of the table's key."""
+    source = (
+        "class M:\n"
+        "    def f(self, jediTaskID, flag):\n"
+        "        sqlIF = ('UPDATE ATLAS_PANDA.jobsDefined4 SET modificationTime=CURRENT_DATE '\n"
+        "                 'WHERE jediTaskID=:jediTaskID AND eventService=:eventService AND jobStatus=:jobStatus ')\n"
+        "        varMap = {':jediTaskID': jediTaskID, ':eventService': flag, ':jobStatus': 'waiting'}\n"
+        "        self.cur.execute(sqlIF + comment, varMap)\n"
+    )
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches]
+
+    assert branch.row_precondition == []
+    assert branch.row_filter == ["jobStatus=waiting"]
+
+    # updateJobStatus 386: siteData's key is (site, hours, flag) -- ``hours=:hours`` <- 3 picks the row, a key alone.
+    source = (
+        "class M:\n"
+        "    def f(self, computingSite):\n"
+        "        sqlLS = 'UPDATE ATLAS_PANDAMETA.siteData SET lastStart=CURRENT_DATE WHERE site=:site AND hours=:hours "
+        "AND flag IN (:flag1,:flag2) '\n"
+        "        varMap = {':site': computingSite, ':hours': 3, ':flag1': 'production', ':flag2': 'analysis'}\n"
+        "        self.cur.execute(sqlLS + comment, varMap)\n"
+    )
+    with sqltext.with_schema(None, {"sitedata": frozenset({"site", "hours", "flag"})}, {}):
+        _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (branch,) = [one for junction in junctions for one in junction.branches]
+
+    # The IN list stays the filter it was before; the key's constant is not one.
+    assert branch.row_filter == ["flag IN (analysis,production)"]
 
 
 def test_a_guard_testing_two_written_columns_is_one_term():
@@ -3759,6 +3882,37 @@ class TaskModule:
     }
 
 
+def test_each_branch_reads_the_prior_value_a_name_its_own_arm_binds_holds():
+    """``getTasksToExecCommand_JEDI`` 4536 / 4539: the resume and the pause arms bind the names, and the map takes
+    them below both.  Each branch's row precondition is read beside the statement deciding its value, not beside the
+    bind below both arms: ``status=paused`` for ``running``, not ``status IN (paused,running)`` for each."""
+    source = '''
+class TaskModule:
+    def command(self, jediTaskID, resume):
+        if resume:
+            newStatus = "running"
+            oldStatus = "paused"
+        else:
+            newStatus = "paused"
+            oldStatus = "running"
+        sqlU = f"UPDATE {panda_config.schemaJEDI}.JEDI_Tasks "
+        sqlU += "SET status=:newStatus,oldStatus=NULL "
+        sqlU += "WHERE jediTaskID=:jediTaskID AND status=:oldStatus "
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        varMap[":newStatus"] = newStatus
+        varMap[":oldStatus"] = oldStatus
+        self.cur.execute(sqlU + comment, varMap)
+'''
+    _s, junctions, _c, _u, _conf, _a = _sql_extract(source)
+    (status,) = [j for j in junctions if j.subject == "JediTaskSpec.status"]
+
+    assert {b.outcome: b.row_precondition for b in status.branches} == {
+        "running": ["status=paused"],
+        "paused": ["status=running"],
+    }
+
+
 def test_a_status_bound_for_another_tables_statement_is_no_arm_of_the_task():
     """The querier's round-4 note 9.  ``prepareTasksToBeFinished_JEDI`` binds
     ``:status`` to ``prepared`` for the output datasets and to the task's new
@@ -4451,6 +4605,546 @@ class TaskBuffer:
     assert status["holdJobs"].row_precondition == []
     assert status["holdJobs"].row_precondition_when == []
 
+
+_OWN_FLUSH_PROXY = '''
+class JobModule:
+    def keepJob(self, job: JobSpec):
+        job.jobStatus = "waiting"
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        varMap[":oldJobStatus1"] = "assigned"
+        varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+
+    def parkJob(self, job: JobSpec, inJobsDefined):
+        job.jobStatus = "holding"
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        job.jobStatus = "failed"
+'''
+
+
+def test_a_flush_method_s_own_arm_is_guarded_as_a_caller_s_is(tmp_path):
+    """``keepJob`` sets ``job.jobStatus = "waiting"`` and flushes it itself by an ``UPDATE`` whose ``WHERE`` asks
+    ``assigned`` or ``defined``: the arm writes the row only where it holds one of them, as a caller's arm flushed by
+    the method would.  A guard written under the method's flag holds when the flag does; an assignment after the
+    flush is in no ``SET`` the method makes, and gets nothing."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/task_module.py": _FLUSH_PROXY,
+            rel: _OWN_FLUSH_PROXY,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        flush.attach(arms, modules, attributor)
+    status = {
+        (j.owner.rpartition("::")[2], branch.outcome): branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status[("keepJob", "waiting")].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status[("keepJob", "waiting")].row_precondition_when == []
+    assert status[("parkJob", "holding")].row_precondition == []
+    assert [(g.term, g.when) for g in status[("parkJob", "holding")].row_precondition_when] == [
+        ("jobStatus IN (assigned,defined)", ["inJobsDefined"])
+    ]
+    assert (status[("parkJob", "failed")].row_precondition, status[("parkJob", "failed")].row_precondition_when) == (
+        [],
+        [],
+    )
+
+
+_INSERT_OR_FLUSH_PROXY = '''
+class JobModule:
+    def storeJob(self, job: JobSpec, existing):
+        job.jobStatus = "defined"
+        if existing is None:
+            varMap = job.valuesMap()
+            self.cur.execute("INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)", varMap)
+        else:
+            sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+            sql1 += "WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus"
+            varMap = job.valuesMap(onlyChanged=True)
+            varMap[":PandaID"] = job.PandaID
+            varMap[":oldJobStatus"] = "assigned"
+            self.cur.execute(sql1 + comment, varMap)
+'''
+
+
+def test_a_flush_method_s_own_arm_reaching_another_write_of_the_object_is_given_no_guard(tmp_path):
+    """``updateWorkers`` inserts a worker it has not found and flushes one it has, whose ``WHERE`` asks the row: an
+    arm assigning before the choice reaches both, and on the insert's way nothing was asked of a row.  The flush's
+    guard is not the arm's."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS, rel: _INSERT_OR_FLUSH_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert flush.attach(arms, modules, attributor) == 0
+    (defined,) = [
+        branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+        if branch.outcome == "defined"
+    ]
+
+    assert (defined.row_precondition, defined.row_precondition_when) == ([], [])
+
+
+_GATED_PROXY = '''
+class JobModule:
+    def activateJob(self, job: JobSpec):
+        job.jobStatus = "activated"
+        sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsActive4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {}
+        varMap[":PandaID"] = job.PandaID
+        varMap[":oldJobStatus1"] = "assigned"
+        varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            tmp_log.debug("not found")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+
+    def closeJob(self, job: JobSpec, pandaID):
+        job.jobStatus = "closed"
+        varMap = {":PandaID": pandaID, ":oldJobStatus1": "running"}
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus1", varMap)
+        n = self.cur.rowcount
+        if n:
+            self.cur.execute("INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID) VALUES (:PandaID)", job.valuesMap())
+
+    def resetJob(self, pandaID):
+        varMap = {":PandaID": pandaID}
+        self.cur.execute("SELECT PandaID,jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", varMap)  # READ
+        res = self.cur.fetchone()
+        job = JobSpec()
+        job.pack(res)
+        varMap = {":PandaID": pandaID, ":oldJobStatus1": "waiting", ":oldJobStatus2": "activated"}
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)", varMap)
+        retD = self.cur.rowcount
+        if retD != 1:
+            return None
+        job.jobStatus = "defined"  # RESET
+        self.cur.execute("INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)", job.valuesMap())
+'''
+
+
+def test_a_write_an_earlier_statement_s_row_count_gates_holds_that_statement_s_terms(tmp_path):
+    """``activateJob`` inserts the job into ``jobsActive4`` only where its ``DELETE`` of the job's row -- named by
+    ``job.PandaID``, ``assigned`` or ``defined`` -- removed one: the arm writes the job only where its row held one of
+    them.  ``resetJob`` makes its job from the row it selects by ``pandaID``, deletes by ``pandaID`` and leaves where
+    that removed no row: the same.  A gate naming its row by a value the object's row was not read by (``closeJob``'s
+    ``pandaID``, its job handed in) says nothing of the arm's object."""
+    from bamboo.codemap.models import HeldChange, WriteFrom
+    from bamboo.codemap.panda import rowgates
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+
+    def line(marker: str) -> int:
+        (found,) = [n for n, text in enumerate(_GATED_PROXY.splitlines(), 1) if text.rstrip().endswith(f"# {marker}")]
+        return found
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _GATED_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    # The object write's record, as heldfrom gives it: the job resetJob writes is filled by the rows of its select.
+    filled = WriteFrom(
+        owner=f"{rel}::resetJob",
+        line=line("RESET"),
+        subject="JobSpec.jobStatus",
+        role="object",
+        expression="job",
+        sources=[
+            HeldSource(
+                kind="object",
+                name="JobSpec",
+                changes=[
+                    HeldChange(
+                        at=f"{rel}:{line('READ') + 3}",
+                        kind="row",
+                        key="*",
+                        value=[HeldSource(kind="rows", name=f"panda:{rel}::resetJob@{line('READ')}")],
+                    )
+                ],
+            )
+        ],
+    )
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert rowgates.attach(arms, modules, attributor, [filled]) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["activated"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status["defined"].row_precondition == ["jobStatus IN (activated,waiting)"]
+    assert status["closed"].row_precondition == []
+
+
+_FLAGGED_GATE_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        job.jobStatus = "closed"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+'''
+
+
+def test_a_gate_s_term_written_under_the_function_s_tests_holds_where_they_do(tmp_path):
+    """``archiveJob`` deletes the job's row from ``jobsDefined4`` where it is ``assigned`` or ``defined`` under ``if
+    fromJobsDefined or fromJobsWaiting``, the binds filled under ``if fromJobsDefined``, and from ``jobsActive4`` by
+    ``PandaID`` alone else; it archives the job only where the ``DELETE`` removed a row.  The arm writes the job where
+    its row held one of them when both tests hold, as the call says."""
+    from bamboo.codemap.panda import rowgates
+
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(
+        tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _FLAGGED_GATE_PROXY}
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert rowgates.attach(arms, modules, attributor) == 1
+    (closed,) = [
+        branch
+        for j in arms
+        if j.owner.startswith(rel) and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+        if branch.outcome == "closed"
+    ]
+
+    assert closed.row_precondition == []
+    assert [(g.term, g.when) for g in closed.row_precondition_when] == [
+        ("jobStatus IN (assigned,defined)", ["fromJobsDefined or fromJobsWaiting", "fromJobsDefined"])
+    ]
+
+
+_FORWARDED_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+
+    def updateJob(self, job: JobSpec, inJobsDefined):
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+'''
+
+_HANDING_BUFFER = """
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def updateJobs(self, jobs: list[JobSpec], inJobsDefined):
+        proxy = JobModule()
+        for job in jobs:
+            if job.jobStatus in ["finished", "failed"]:
+                proxy.archiveJob(job, inJobsDefined)
+            else:
+                proxy.updateJob(job, inJobsDefined)
+
+    def archiveJobs(self, jobs: list[JobSpec], inJobsDefined):
+        proxy = JobModule()
+        for job in jobs:
+            proxy.archiveJob(job, inJobsDefined)
+"""
+
+_HANDING_CALLER = """
+from pandaserver.taskbuffer.Specs import JobSpec
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class Setupper:
+    def finish(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "finished"
+        task_buffer.updateJobs([job], True)
+
+    def fail(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "failed"
+        task_buffer.updateJobs([job], False)
+
+    def cancel(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "cancelled"
+        task_buffer.updateJobs([job], True)
+        task_buffer.updateJobs([job], False)
+
+    def close(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "closed"
+        task_buffer.archiveJobs([job], True)
+"""
+
+
+def test_a_forwarder_carries_its_callees_guards_to_its_caller_s_arms(tmp_path):
+    """``updateJobs`` hands each of its jobs and its flag on: to ``archiveJob``, whose ``DELETE`` gating the archive
+    asks ``assigned`` or ``defined`` when the flag holds, or to ``updateJob``, whose flush asks the same under the
+    same flag.  An arm whose job a call hands with ``True`` writes it only where its row held one of them; with
+    ``False``, nothing is said; an arm reaching both calls gets nothing either.  ``archiveJobs`` hands its jobs to
+    ``archiveJob`` alone: its gate's ``jobStatus`` term, a bind of one value, is a guard, not the row's key."""
+    from bamboo.codemap.panda import handedguards
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": _FORWARDED_PROXY,
+            "pandaserver/taskbuffer/TaskBuffer.py": _HANDING_BUFFER,
+            "pandaserver/dataservice/setupper.py": _HANDING_CALLER,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert handedguards.attach(arms, modules, attributor) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["finished"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert status["finished"].row_precondition_when == []
+    assert (status["failed"].row_precondition, status["failed"].row_precondition_when) == ([], [])
+    assert (status["cancelled"].row_precondition, status["cancelled"].row_precondition_when) == ([], [])
+    assert status["closed"].row_precondition == ["jobStatus IN (assigned,defined)"]
+
+
+#: :data:`_FORWARDED_PROXY` as PanDA has it: ``archiveJob`` flushes the job's files too, and ``updateJob`` tests the
+#: job it is handed.
+_FLUSHING_PROXY = '''
+class JobModule:
+    def archiveJob(self, job: JobSpec, fromJobsDefined, fromJobsWaiting=False):
+        if fromJobsDefined or fromJobsWaiting:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2)"
+        else:
+            sql1 = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID"
+        sql2 = "INSERT INTO ATLAS_PANDA.jobsArchived4 (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        varMap = {":PandaID": job.PandaID}
+        if fromJobsDefined:
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+        n = self.cur.rowcount
+        if n == 0:
+            raise RuntimeError("already deleted")
+        else:
+            self.cur.execute(sql2 + comment, job.valuesMap())
+            files: list[FileSpec] = job.Files
+            for file in files:
+                sqlF = f"UPDATE ATLAS_PANDA.filesTable4 SET {file.bindUpdateChangesExpression()} WHERE lfn=:lfn"
+                varMapF = file.valuesMap(onlyChanged=True)
+                varMapF[":lfn"] = file.lfn
+                self.cur.execute(sqlF + comment, varMapF)
+
+    def updateJob(self, job: JobSpec, inJobsDefined):
+        if job.jobStatus == "failed":
+            self.failed.append(job.PandaID)
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if inJobsDefined:
+            sql1 += " AND (jobStatus=:oldJobStatus1 OR jobStatus=:oldJobStatus2) "
+            varMap[":oldJobStatus1"] = "assigned"
+            varMap[":oldJobStatus2"] = "defined"
+        self.cur.execute(sql1 + comment, varMap)
+'''
+
+
+def test_a_flush_callee_carries_what_its_gate_and_its_flush_on_a_tested_object_guard(tmp_path):
+    """As :func:`test_a_forwarder_carries_its_callees_guards_to_its_caller_s_arms`, with ``archiveJob`` a flush
+    method of the files and ``updateJob`` testing ``job``: the gate's guard is still said of ``archiveJob``'s job, and
+    the flush's of ``updateJob``'s job, a parameter it tests."""
+    from bamboo.codemap.panda import handedguards
+    from bamboo.codemap.panda.recognizers import flush
+
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": _FLUSHING_PROXY,
+            "pandaserver/taskbuffer/TaskBuffer.py": _HANDING_BUFFER,
+            "pandaserver/dataservice/setupper.py": _HANDING_CALLER,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        flushes = flush.flush_methods(modules, attributor)
+        assert flushes["archiveJob"].spec_classes == frozenset({"FileSpec"})
+        assert "job" in flushes["updateJob"].flags
+        assert handedguards.attach(arms, modules, attributor) == 2
+    status = {
+        branch.outcome: branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    }
+
+    assert status["finished"].row_precondition == ["jobStatus IN (assigned,defined)"]
+    assert (status["failed"].row_precondition, status["failed"].row_precondition_when) == ([], [])
+    assert (status["cancelled"].row_precondition, status["cancelled"].row_precondition_when) == ([], [])
+    assert status["closed"].row_precondition == ["jobStatus IN (assigned,defined)"]
+
+
+def test_a_flush_s_own_guard_through_a_door_of_its_name_is_left_to_the_flush_reader(tmp_path):
+    """``TaskBuffer.updateJob`` is a door onto the proxy's flush of the same name: :func:`flush.attach` reads a call
+    of that name as the flush's and settles its guard with what the call hands (``jobStatus=:oldStatus`` with
+    ``"assigned"``).  The guard the door carries is the same one, its bind the door's parameter (its callers hand two
+    values, so it is not settled there); :mod:`handedguards` gives it nothing more (``JobGenerator.runImpl``'s ``taskBufferIF.updateTask_JEDI`` had it twice, once
+    unsettled)."""
+    from bamboo.codemap.panda import handedguards
+    from bamboo.codemap.panda.recognizers import flush
+
+    proxy = '''
+class JobModule:
+    def updateJob(self, job: JobSpec, oldStatus=None):
+        sql1 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} "
+        sql1 += "WHERE PandaID=:PandaID "
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        if oldStatus is not None:
+            sql1 += "AND jobStatus=:oldStatus "
+            varMap[":oldStatus"] = oldStatus
+        self.cur.execute(sql1 + comment, varMap)
+'''
+    door = """
+from pandaserver.taskbuffer.db_proxy_mods.job_module import JobModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def updateJob(self, job: JobSpec, oldStatus=None):
+        proxy = JobModule()
+        return proxy.updateJob(job, oldStatus=oldStatus)
+"""
+    caller = """
+from pandaserver.taskbuffer.Specs import JobSpec
+from pandaserver.taskbuffer.TaskBuffer import TaskBuffer
+
+
+class Setupper:
+    def finish(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "finished"
+        task_buffer.updateJob(job, oldStatus="assigned")
+
+    def hold(self, task_buffer: TaskBuffer, job: JobSpec):
+        job.jobStatus = "holding"
+        task_buffer.updateJob(job, oldStatus="running")
+"""
+    modules, calls, record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_module.py": proxy,
+            "pandaserver/taskbuffer/TaskBuffer.py": door,
+            "pandaserver/dataservice/setupper.py": caller,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    attributor.learn_table_classes(modules)
+    with sql.across_calls(calls), _records_held(modules, calls, record):
+        assert flush.attach(arms, modules, attributor) >= 1
+        settled = [
+            branch.row_precondition
+            for j in arms
+            if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+            for branch in j.branches
+        ]
+        assert handedguards.attach(arms, modules, attributor) == 0
+    branches = [
+        branch
+        for j in arms
+        if j.owner.startswith("pandaserver/dataservice/setupper.py") and j.subject == "JobSpec.jobStatus"
+        for branch in j.branches
+    ]
+
+    assert settled == [branch.row_precondition for branch in branches]
+    status = {branch.outcome: branch for branch in branches}
+    assert status["finished"].row_precondition == ["jobStatus=assigned"]
+    assert status["holding"].row_precondition == ["jobStatus=running"]
+    assert all(branch.row_precondition_when == [] for branch in branches)
 
 def test_a_value_an_expression_makes_is_not_none_at_the_call():
     """``JobGenerator.runImpl`` hands ``oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"]``: never ``None``.
@@ -5159,6 +5853,35 @@ def test_a_bind_filled_by_a_dict_literal_is_read():
 
     assert junctions[0].subject == "ddm_endpoint.blacklisted"
     assert [(b.outcome, b.tier) for b in junctions[0].branches] == [("Y", 1)]
+
+
+def test_a_bind_map_written_into_the_execute_call_is_read():
+    """``sendCommandTaskPanda`` hands ``execute`` its map as a dict display written into the call.  The value
+    reader of a written column read only a named varmap ('the execute call names no varmap'), while the readers of
+    the run's keys and sets read the display (:func:`sql.inline_binds`): PRODSYS_COMM's command had no junction."""
+    source = (
+        "class M:\n"
+        "    def f(self, jediTaskID, comStr):\n"
+        "        sql_insert_command = (\n"
+        "            f'INSERT INTO {panda_config.schemaDEFT}.PRODSYS_COMM (COMM_TASK, COMM_OWNER, COMM_CMD, COMM_COMMENT) '\n"
+        "            'VALUES (:jediTaskID, :comm_owner, :comm_cmd, :comm_comment) '\n"
+        "        )\n"
+        "        self.cur.execute(\n"
+        "            sql_insert_command + comment,\n"
+        "            {\n"
+        "                ':jediTaskID': jediTaskID,\n"
+        "                ':comm_owner': 'DEFT',\n"
+        "                ':comm_cmd': comStr,\n"
+        "                ':comm_comment': 'by hand',\n"
+        "            },\n"
+        "        )\n"
+    )
+    _subjects, junctions, _c, _uncovered, _conf, _a = _sql_extract(source)
+    by_subject = {one.subject: [(b.outcome, b.tier) for b in one.branches] for one in junctions}
+
+    assert by_subject["PRODSYS_COMM.COMM_OWNER"] == [("DEFT", 1)]
+    assert by_subject["PRODSYS_COMM.COMM_CMD"] == [("runtime(comStr)", 2)]
+    assert by_subject["PRODSYS_COMM.COMM_TASK"] == [("runtime(jediTaskID)", 2)]
 
 
 def test_a_dict_literal_bind_carries_the_guard_that_chose_the_dict():
@@ -9657,6 +10380,59 @@ def test_a_stated_return_type_settles_the_local_it_is_assigned_to():
     written = [j for j in junctions if "datasetManager" in j.owner]
 
     assert [(j.subject, j.attribution) for j in written] == [("FileSpec.status", "certain")]
+
+
+#: JediFileSpec.py's alias and convertToJobFileSpec as on pin g (lines 10, 205), and a module aliasing a class that
+#: holds no columns.
+_ALIASED_RETURN = """
+from pandaserver.taskbuffer.FileSpec import FileSpec as JobFileSpec
+from pandaserver.taskbuffer.Helper import Helper as JobHelper
+
+
+class JediFileSpec(object):
+    def convertToJobFileSpec(self, datasetSpec: "JediDatasetSpec", setType: str | None = None, useEventService: bool = False) -> JobFileSpec:
+        jobFileSpec = JobFileSpec()
+        return jobFileSpec
+
+    def helper(self) -> JobHelper:
+        return JobHelper()
+"""
+
+
+def test_a_stated_return_type_naming_a_spec_by_its_import_alias_settles_the_local():
+    """``convertToJobFileSpec`` is annotated ``-> JobFileSpec``, and ``JediFileSpec.py`` imports ``FileSpec as
+    JobFileSpec``: the object it returns is a ``FileSpec``.  doGenerate's shape (pin g 1367-1376): ``status`` alone is
+    declared by three classes here, so without the alias the writes are left to inference.  An alias of a class that
+    holds no columns names no spec (``stated_annotation``, which the annotation audit reads)."""
+    source = (
+        "class JobGeneratorThread:\n"
+        "    def doGenerate(self, inputChunk, inSubChunk):\n"
+        "        for tmpDatasetSpec, tmpFileSpecList in inSubChunk:\n"
+        "            for tmpFileSpec in tmpFileSpecList:\n"
+        "                if inputChunk.isMerging:\n"
+        "                    tmpInFileSpec = tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec, setType=\"input\")\n"
+        "                else:\n"
+        "                    tmpInFileSpec = tmpFileSpec.convertToJobFileSpec(tmpDatasetSpec)\n"
+        "                # set status\n"
+        "                if tmpFileSpec.locality in [\"localdisk\", \"remote\"]:\n"
+        "                    tmpInFileSpec.status = \"ready\"\n"
+        "                elif tmpFileSpec.locality == \"cache\":\n"
+        "                    tmpInFileSpec.status = \"cached\"\n"
+        "                helped = self.helper()\n"
+        "                helped.status = \"done\"\n"
+    )
+    _subjects, junctions, _cov = _progress_multi(
+        (_ALIASED_RETURN, "pandaserver/taskbuffer/JediFileSpec.py"),
+        (source, "pandajedi/jediorder/JobGenerator.py"),
+    )
+    written = sorted((j.subject, j.attribution) for j in junctions if "JobGenerator" in j.owner)
+
+    assert ("FileSpec.status", "certain") in written
+    assert [one for one in written if one[1] == "certain"] == [("FileSpec.status", "certain")]
+    modules = [_module(_SPECS, "pandaserver/taskbuffer/Specs.py"), _module(_ALIASED_RETURN, "pandaserver/taskbuffer/JediFileSpec.py")]
+    attributor = progress.equipped_attributor(modules, progress.spec_attributes(modules))
+    assert attributor.stated_annotation(ast.parse("JobFileSpec | None", mode="eval").body) == "FileSpec"
+    assert attributor.stated_annotation(ast.parse("JobHelper", mode="eval").body) is None
 
 
 def test_a_stated_return_type_is_read_at_the_position_the_assignment_names():
@@ -20200,11 +20976,14 @@ def _flushed(
     caller: str,
     rel: str = "pandajedi/jediorder/Knight.py",
     more: dict | None = None,
+    table_keys: dict | None = None,
+    replying: dict | None = None,
 ):
     """The build's steps a flush call's records come out of, over *caller* and the proxies (and *more* modules): the
     attribute slice's arms, the SQL slice's records of the methods' own statements, the calls' (flush.attach), then
-    their sources and writes and the objects no write persists (sqlwrite.attach_key_sources).
-    ``(KeyFroms, RowKeySources)``."""
+    their sources and writes and the objects no write persists (sqlwrite.attach_key_sources).  *table_keys*, the
+    tables' keys as the schema gives them (an INSERT's records are its key columns'); *replying*, the API endpoints'
+    routes by owner.  ``(KeyFroms, RowKeySources)``."""
     modules, calls, record = _keyed_corpus(
         tmp_path,
         {
@@ -20226,7 +21005,7 @@ def _flushed(
     keys: list[RowKeySource] = []
     with (
         sql.across_calls(calls),
-        sqltext.with_schema(None, {}, {}),
+        sqltext.with_schema(None, table_keys or {}, {}),
         _records_held(modules, calls, record),
     ):
         _subjects, junctions, *_rest = sqlwrite.extract(
@@ -20241,6 +21020,7 @@ def _flushed(
             key_froms=froms,
             modules=modules,
             attributor=attributor,
+            replying=replying,
         )
     return [one for one in froms if one.owner.startswith(rel)], [
         one for one in keys if one.owner.startswith(rel)
@@ -20620,6 +21400,213 @@ class Runner:
 '''
 
 
+#: A proxy whose methods write the whole job they are handed: ``activateJob`` a flush too, its INSERT not run on a
+#: dry run; ``archiveJob`` no flush.
+_WHOLE_PROXY = '''
+class JobStandaloneModule:
+    def activateJob(self, job: JobSpec, dryRun=False):
+        if not dryRun:
+            sql1 = f"INSERT INTO ATLAS_PANDA.jobsActive4 ({JobSpec.columnNames()}) "
+            sql1 += JobSpec.bindValuesExpression()
+            self.cur.execute(sql1 + comment, job.valuesMap())
+        sql2 = f"UPDATE ATLAS_PANDA.jobsDefined4 SET {job.bindUpdateChangesExpression()} WHERE PandaID=:PandaID"
+        varMap = job.valuesMap(onlyChanged=True)
+        varMap[":PandaID"] = job.PandaID
+        self.cur.execute(sql2 + comment, varMap)
+
+    def archiveJob(self, job: JobSpec):
+        sql1 = f"INSERT INTO ATLAS_PANDA.jobsArchived4 ({JobSpec.columnNames()}) "
+        sql1 += JobSpec.bindValuesExpression()
+        self.cur.execute(sql1 + comment, job.valuesMap())
+'''
+
+_WHOLE_BUFFER = """
+from pandaserver.taskbuffer.db_proxy_mods.job_standalone_module import JobStandaloneModule
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class TaskBuffer:
+    def activateJobs(self, jobs: list[JobSpec]):
+        proxy = JobStandaloneModule()
+        for job in jobs:
+            proxy.activateJob(job)
+
+    def dryActivate(self, job: JobSpec):
+        proxy = JobStandaloneModule()
+        proxy.activateJob(job, dryRun=True)
+
+    def archive(self, job: JobSpec):
+        proxy = JobStandaloneModule()
+        proxy.archiveJob(job)
+
+
+class Closer:
+    def close(self, task_buffer: TaskBuffer, spec: JobSpec):
+        spec.jobStatus = "closed"
+        task_buffer.archive(spec)
+"""
+
+
+def test_a_call_names_the_callee_s_whole_write_of_what_it_hands(tmp_path):
+    """A call handing an object to a function writing the whole of that parameter (``INSERT ... job.valuesMap()``)
+    gets a record of that write, as a flush call does of the flush: ``activateJobs``' call of ``activateJob`` names
+    its INSERT beside its flush, the call handing ``dryRun=True`` only the flush (the INSERT does not run there);
+    ``archive``'s call of ``archiveJob``, no flush, names its INSERT; ``close`` handing its spec to ``archive`` names
+    it a call further up, with the arm whose status reaches the call.  The key the INSERT takes from the object's
+    field is read at each call as the same field of what the call hands."""
+    rel = "pandaserver/taskbuffer/TaskBuffer.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _WHOLE_BUFFER,
+        rel,
+        more={
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/db_proxy_mods/job_standalone_module.py": _WHOLE_PROXY,
+        },
+        table_keys={table: frozenset({"pandaid"}) for table in ("jobsactive4", "jobsarchived4", "jobsdefined4")},
+    )
+    proxy = _WHOLE_PROXY.split("\n")
+    insert = {
+        name: next(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql1"))
+        for name in ("activateJob",)
+    }
+    archived = max(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql1"))
+    update = next(n for n, line in enumerate(proxy, 1) if line.strip().startswith("self.cur.execute(sql2"))
+    buffer = _WHOLE_BUFFER.split("\n")
+    at = {
+        "activateJobs": next(n for n, line in enumerate(buffer, 1) if "proxy.activateJob(job)" in line),
+        "dryActivate": next(n for n, line in enumerate(buffer, 1) if "dryRun=True" in line),
+        "archive": next(n for n, line in enumerate(buffer, 1) if "proxy.archiveJob(job)" in line),
+        "close": next(n for n, line in enumerate(buffer, 1) if "task_buffer.archive(spec)" in line),
+    }
+    calls = sorted(
+        (
+            one.owner.rpartition("::")[2],
+            one.statement,
+            one.table,
+            one.takes,
+            one.object,
+            one.flushed_in.rpartition("::")[2],
+            one.flushed_lines,
+        )
+        for one in froms
+        if one.flushed_in and one.owner.rpartition("::")[2] in at
+    )
+    tables = {(owner, table) for owner, _line, table, *_rest in calls}
+
+    assert ("activateJobs", "jobsActive4") in tables
+    assert ("activateJobs", "jobsDefined4") in tables
+    assert ("dryActivate", "jobsDefined4") in tables
+    assert ("dryActivate", "jobsActive4") not in tables
+    whole = [one for one in calls if one[3] == TAKES_ALL]
+    assert sorted((owner, line, table, obj, method, lines) for owner, line, table, _t, obj, method, lines in whole) == [
+        ("activateJobs", at["activateJobs"], "jobsActive4", "job", "activateJob", [insert["activateJob"]]),
+        ("archive", at["archive"], "jobsArchived4", "job", "archiveJob", [archived]),
+        ("close", at["close"], "jobsArchived4", "spec", "archiveJob", [archived]),
+    ]
+    assert all(lines == [update] for owner, _l, table, takes, _o, _m, lines in calls if takes == TAKES_CHANGED)
+    sources = {
+        one.owner.rpartition("::")[2]: (one.term, one.unread, [(source.kind, source.name) for source in one.sources])
+        for one in froms
+        if one.flushed_in and one.takes == TAKES_ALL
+    }
+    assert sources == {
+        "activateJobs": ("PandaID=job.PandaID", "", sources["activateJobs"][2]),
+        "archive": ("PandaID=job.PandaID", "", [("parameter", "job")]),
+        "close": ("PandaID=job.PandaID", "", [("parameter", "spec")]),
+    }
+    assert sources["activateJobs"][2]
+    (closed,) = [one for one in froms if one.owner.endswith("::close") and one.flushed_in]
+    assert closed.writes.get("JobSpec.jobStatus") == [next(n for n, line in enumerate(buffer, 1) if '"closed"' in line)]
+
+
+def test_a_key_the_callee_makes_is_filled_in_the_callee_at_the_call():
+    """``insert_workflow``'s INSERT takes ``workflow_spec`` whole, its key ``workflow_id`` a sequence's: nothing the
+    call hands fills it, so the call's record says it is filled in the callee, not that no bind was found; a callee
+    record saying why its key is not read says so at the call too."""
+    from bamboo.codemap.models import KEY_IN_CALLEE, KEY_NO_MAP
+    from bamboo.codemap.panda.recognizers import flush as flush_mod
+
+    tree = ast.parse("def caller(spec):\n    insert(spec)\n\n\ndef insert(spec):\n    pass\n")
+    pathcond.attach_parents(tree)
+    caller, callee = tree.body
+    statement = caller.body[0]
+    call = statement.value
+
+    class _Placing:
+        def class_of(self, value, func, owner):
+            return "WorkflowSpec"
+
+    def at_call(unread: str) -> str:
+        record = KeyFrom(
+            owner="m::insert", statement=5, table="workflows", term="workflow_id=spec.workflow_id", object="spec",
+            takes=TAKES_ALL, unread=unread,
+        )
+        record._object = ("spec", "WorkflowSpec", [], frozenset())
+        record._runs = (callee, [callee.body[0]])
+        record._binds = (callee, "m", [])
+        made = flush_mod._handed_whole(
+            call, statement, caller, None, "m", "m::caller", (callee, None, "m", "m::insert"), {"spec": call.args[0]},
+            record, _Placing(),
+        )
+        assert made is not None
+        return made.unread
+
+    assert at_call("") == KEY_IN_CALLEE
+    assert at_call(KEY_NO_MAP) == KEY_NO_MAP
+
+
+def test_a_condition_s_call_says_the_class_of_each_argument(tmp_path):
+    """``ppEventServiceJob`` tests ``not EventServiceUtils.isEventServiceJob(jobSpec, attempt)`` on the way to an arm,
+    ``jobSpec`` a copy of its ``job: JobSpec``: the helper's record says, at that call, that its first argument is a
+    ``JobSpec`` and its second in no class the build knows -- a reader runs it with the job row's columns."""
+    from bamboo.codemap import reach as reach_mod
+    from bamboo.codemap.models import AskedCall
+    from bamboo.codemap.panda import plugin, runnable
+
+    utils = """
+def isEventServiceJob(job, attempt=0):
+    return job.specialHandling is not None and "es" in job.specialHandling.split(",")
+"""
+    proxy = """
+import copy
+
+from pandaserver.taskbuffer import EventServiceUtils
+from pandaserver.taskbuffer.Specs import JobSpec
+
+
+class JobComplex:
+    def ppEventServiceJob(self, job: JobSpec, attempt):
+        jobSpec = copy.copy(job)
+        if not EventServiceUtils.isEventServiceJob(jobSpec, attempt):
+            jobSpec.jobStatus = "failed"
+        return jobSpec
+"""
+    modules, calls, _record = _keyed_corpus(
+        tmp_path,
+        {
+            "pandaserver/taskbuffer/Specs.py": _MAPPED_SPECS,
+            "pandaserver/taskbuffer/EventServiceUtils.py": utils,
+            "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py": proxy,
+        },
+    )
+    _s, arms, *_rest = progress.extract(modules, MAP_ID, VERSION)
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_element_types(modules)
+    attributor.learn_self_attributes(modules)
+    trees = {module.rel_path: module.tree for module in modules}
+    line = next(n for n, text in enumerate(proxy.split("\n"), 1) if "isEventServiceJob(jobSpec" in text)
+    with sql.across_calls(calls):
+        record = reach_mod.ReachGraph(reach_mod.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        records = runnable.runnables(arms, trees, calls, record, attributor=attributor)
+        bare = runnable.runnables(arms, trees, calls, record)
+    (helper,) = [one for one in records if one.owner.endswith("::isEventServiceJob")]
+
+    assert helper.asked_at == [f"pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py:{line}"]
+    assert helper.asked_with == [AskedCall(at=helper.asked_at[0], arguments=["JobSpec", ""], keywords={})]
+    assert all(one.asked_with == [] for one in bare)
+
+
 def test_an_object_kept_in_what_it_was_handed_names_the_writes_persisting_it_in_the_callers(tmp_path):
     """``extractCommon`` keeps the ``taskSpec`` it made as ``self.taskSpec``; after ``impl.extractCommon(...)``
     ``impl.taskSpec`` holds it, and ``runImpl``'s flush of it persists it -- read by the carry from the call, so a
@@ -20720,6 +21707,38 @@ class Runner:
 '''
 
 
+_REPLIED = '''
+class Maker:
+    def gen(self, jediTaskID):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        taskSpec.status = "ready"
+        return taskSpec
+
+
+def acquire_jobs(jediTaskID):
+    maker = Maker()
+    job = maker.gen(jediTaskID)
+    return job
+'''
+
+
+def test_an_object_an_endpoint_returns_ends_at_the_request_s_answer_not_open(tmp_path):
+    """``getJobs`` returns an event service merge job's input copy up to ``pilot_api.acquire_jobs``, which returns it
+    to the pilot: no function of the corpus calls the endpoint, and its hop is not open but ends at the route's
+    answer (:attr:`KeptHop.replied`).  Without the endpoints' routes the same hop is open, no call placed."""
+    rel = "pandaserver/api/v1/pilot_api.py"
+    route = "v1 pilot/acquire_jobs"
+
+    def ends(replying):
+        froms, _keys = _flushed(tmp_path, _REPLIED, rel, replying=replying)
+        (record,) = [one for one in froms if one.unread == KEY_RETURNED and one.owner.endswith("::gen")]
+        return [(hop.owner.rpartition("::")[2], hop.open, hop.replied) for hop in record.kept_hops]
+
+    assert ends({f"{rel}::acquire_jobs": route}) == [("acquire_jobs", "", ""), ("", "", route)]
+    assert ends(None) == [("acquire_jobs", "", ""), ("", KEPT_NO_CALL, "")]
+
+
 def test_an_object_returned_or_handed_on_names_the_writes_persisting_it_up_and_down_the_calls(tmp_path):
     """``JobGenerator.doGenerate`` sets ``prodSourceLabel`` on the jobs it makes and returns them, and its caller hands
     them on to be inserted: the object a function returns is followed to each caller holding the call's value, and
@@ -20757,6 +21776,180 @@ def test_an_object_returned_or_handed_on_names_the_writes_persisting_it_up_and_d
     assert hops("hand", KEY_HANDED) == [
         (HOP_HANDED, [f"{rel}:{at['self.store(']}"], "store", ["spec"], flush),
     ]
+
+
+_STARTED = '''
+import threading
+
+
+class Worker(threading.Thread):
+    def __init__(self, taskBufferIF, specs):
+        threading.Thread.__init__(self)
+        self.taskBufferIF = taskBufferIF
+        self.specs = specs
+
+    def run(self):
+        for spec in self.specs:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": spec.jediTaskID}, ["registered"])
+
+
+class Maker:
+    def hand(self, jediTaskID, joinThr):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        specs = []
+        specs.append(taskSpec)
+        if joinThr:
+            thr = Worker(self.taskBufferIF, specs)
+            thr.start()
+            thr.join()
+        else:
+            Worker(
+                self.taskBufferIF,
+                specs,
+            ).start()
+'''
+
+
+def test_each_call_handing_an_object_on_is_a_hop_though_another_lands_in_the_same_function_with_it(tmp_path):
+    """``storeJobs`` starts its ``Setupper`` holding the jobs by ``thr.start()`` or by ``Setupper(...).start()``,
+    either side of an if: both calls land in ``run`` with the same jobs, each a hop, and ``run`` is read once."""
+    rel = "pandajedi/jediorder/Maker.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _STARTED,
+        rel,
+        more={
+            "pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY,
+            "pandaserver/taskbuffer/db_proxy_mods/file_module.py": _FILE_PROXY,
+        },
+    )
+    lines = _STARTED.split("\n")
+    at = {text: next(n for n, line in enumerate(lines, 1) if line.strip().startswith(text)) for text in ("thr.start()", "Worker(", "self.taskBufferIF.setTaskStatus_JEDI(")}
+    (record,) = [one for one in froms if one.unread == KEY_HANDED and one.owner.endswith("::hand")]
+    assert [
+        (hop.way, hop.via, hop.owner.rpartition("::")[2], hop.held, [(w.statement, w.object) for w in hop.persisted])
+        for hop in record.kept_hops
+    ] == [
+        (HOP_HANDED, [f"{rel}:{line}"], "run", ["self.specs[*]"], [(at["self.taskBufferIF.setTaskStatus_JEDI("], "spec")])
+        for line in (at["thr.start()"], at["Worker("])
+    ]
+
+
+_SAVED_PROXY = _KEPT_PROXY.replace(
+    "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n",
+    "    def setTaskStatus_JEDI(self, taskSpec: JediTaskSpec, criteria, oldStatus):\n"
+    '        taskSpec.resetChangedAttr("jediTaskID")\n',
+)
+
+_SAVED = (
+    _KEPT
+    + '''
+
+class Writer:
+    def put(self, job: JobSpec):
+        job.jobStatus = "defined"
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsDefined4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID ", job.valuesMap())
+
+    def touch(self, job: JobSpec):
+        job.jobStatus = "running"
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID ", job.valuesMap(onlyChanged=True))
+
+    def hand(self):
+        job = JobSpec()
+        job.jobStatus = "sent"
+        note(job)
+'''
+)
+
+
+def test_an_arms_saves_are_the_writes_persisting_its_object_and_say_whether_each_takes_its_column(tmp_path):
+    """The writes saving an attribute arm's column on its row (``saves.row_saves``), joined from the records: a write
+    of the arm's own function persisting its object, by its ``valuesMap()`` -- every field -- or its
+    ``valuesMap(onlyChanged=True)`` -- the fields changed; a flush a hop reaches (``extract`` keeps the spec, ``run``
+    flushes it), which writes what changed less what the flushed method resets (``resetChangedAttr("jediTaskID")``:
+    the key field is never written there); and where none is named, the record the reading stopped at (``hand`` gives
+    the job to ``note``, which does not persist it).  A line no record lists has none."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path, _SAVED, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _SAVED_PROXY}
+    )
+    lines = _SAVED.split("\n")
+    at = {
+        text: next(n for n, line in enumerate(lines, 1) if text in line)
+        for text in (
+            "Refiner.extract(self",
+            "impl.extract(",
+            "(spec,",
+            "(other,",
+            "taskSpec.jediTaskID = ",
+            'taskSpec.status = "defined"',
+            'job.jobStatus = "defined"',
+            "jobsDefined4 SET",
+            'job.jobStatus = "running"',
+            "jobsActive4 SET",
+            'job.jobStatus = "sent"',
+            "note(job)",
+        )
+    }
+    assert {
+        (one.owner.rpartition("::")[2], one.statement, one.takes, tuple(one.drops)) for one in froms if one.table
+    } == {
+        ("run", at["(spec,"], TAKES_CHANGED, ("jediTaskID",)),
+        ("run", at["(other,"], TAKES_CHANGED, ("jediTaskID",)),
+        ("put", at["jobsDefined4 SET"], TAKES_ALL, ()),
+        ("touch", at["jobsActive4 SET"], TAKES_CHANGED, ()),
+    }
+
+    fragment = SimpleNamespace(key_froms=froms)
+
+    def read(subject: str, owner: str, text: str):
+        return saves.row_saves(fragment, subject, f"{rel}::{owner}", at[text])
+
+    flushed = {
+        "kind": saves.SAVE_HOP,
+        "owner": f"{rel}::run",
+        "statement": at["(spec,"],
+        "tables": ("JEDI_Tasks",),
+        "takes": TAKES_CHANGED,
+        "flushed_in": "pandaserver/taskbuffer/db_proxy_mods/status_module.py::setTaskStatus_JEDI",
+        "way": HOP_KEPT,
+        "via": (f"{rel}:{at['Refiner.extract(self']}", f"{rel}:{at['impl.extract(']}"),
+        "object": "spec",
+    }
+    assert read("JediTaskSpec.jediTaskID", "Refiner.extract", "taskSpec.jediTaskID = ") == (
+        [saves.RowSave(dropped=True, **flushed)],
+        [],
+    )
+    assert read("JediTaskSpec.status", "Refiner.extract", 'taskSpec.status = "defined"') == (
+        [saves.RowSave(dropped=False, **flushed)],
+        [],
+    )
+
+    def own(owner: str, text: str, table: str, takes: str) -> saves.RowSave:
+        return saves.RowSave(
+            kind=saves.SAVE_OWN,
+            owner=f"{rel}::{owner}",
+            statement=at[text],
+            tables=(table,),
+            takes=takes,
+            dropped=False,
+            object="job",
+        )
+
+    assert read("JobSpec.jobStatus", "put", 'job.jobStatus = "defined"') == (
+        [own("put", "jobsDefined4 SET", "jobsDefined4", TAKES_ALL)],
+        [],
+    )
+    assert read("JobSpec.jobStatus", "touch", 'job.jobStatus = "running"') == (
+        [own("touch", "jobsActive4 SET", "jobsActive4", TAKES_CHANGED)],
+        [],
+    )
+    assert read("JobSpec.jobStatus", "hand", 'job.jobStatus = "sent"') == (
+        [],
+        [saves.SaveOpen(owner=f"{rel}::hand", line=at["note(job)"], why=KEY_HANDED, handed_to=(f"{rel}::note",))],
+    )
+    assert read("JobSpec.PandaID", "hand", 'job.jobStatus = "sent"') == ([], [])
 
 
 _LOOPED_UNSAVED = '''
@@ -20817,6 +22010,108 @@ def test_a_field_set_on_a_loops_element_reaches_where_its_container_goes(tmp_pat
         ("fail", "fileSpec", KEY_KEPT, [], {"FileSpec.status": [failed]}),
         ("finalize", "fileSpec", KEY_KEPT, [], {"FileSpec.status": [merging]}),
         ("note", "fileSpec", KEY_NO_USE, [], {"FileSpec.status": [noted]}),
+    ]
+
+
+def test_a_plus_equals_on_a_loops_element_reaches_its_container_too(tmp_path):
+    """``correct_lfn`` counts ``tmp_job.nInputDataFiles += 1`` for each input file of each ``tmp_job in self.jobs``: a
+    ``+=`` computing a new value writes the element's field as an assignment does, so the loop's container holds it and
+    the caller holds that -- not a use found nowhere, which it was where nothing after it read the field."""
+    rel = "pandajedi/jediorder/Agent.py"
+    source = (
+        "class Agent:\n"
+        "    def count(self, jobs: list[JobSpec]):\n"
+        "        for job in jobs:\n"
+        "            job.PandaID = 0\n"
+        "            for fileSpec in job.Files:\n"
+        "                job.PandaID += 1\n"
+    )
+    froms, _keys = _flushed(tmp_path, source, rel, more={"pandaserver/taskbuffer/JobSpec.py": _ADDERS})
+
+    read = sorted((one.owner.rpartition("::")[2], one.object, one.unread, one.writes) for one in froms if not one.term)
+    assert read == [("count", "job", KEY_KEPT, {"JobSpec.PandaID": [4, 6]})]
+
+
+_MADE_OF_ELEMENTS = '''
+import copy
+
+
+class Plugin:
+    def assign(self):
+        for job in self.jobs + [None]:
+            if job is None:
+                break
+            job.jobStatus = "failed"
+            for fileSpec in job.Files:
+                fileSpec.status = "dispatched"
+
+    def destination(self, start: int, n: int):
+        if start < 0:
+            jobs_list = self.jobs
+        else:
+            jobs_list = self.jobs[start : start + n]
+        for job in jobs_list:
+            job.jobStatus = "sliced"
+
+    def sort(self, jobs: list[JobSpec]):
+        for job in sorted(jobs):
+            job.jobStatus = "sorted"
+
+    def tail(self):
+        for job in self.jobs[1:]:
+            job.jobStatus = "tail"
+
+    def one(self, first: JobSpec):
+        for job in [first]:
+            job.jobStatus = "entry"
+
+    def copied(self):
+        for job in copy.deepcopy(self.jobs):
+            job.jobStatus = "copied"
+
+    def made(self):
+        jobs_list = self.jobs
+        if not jobs_list:
+            jobs_list = make_jobs()
+        for job in jobs_list:
+            job.jobStatus = "made"
+
+    def grown(self, extra: list[JobSpec]):
+        jobs_list = self.jobs[:2]
+        jobs_list += extra
+        for job in jobs_list:
+            job.jobStatus = "grown"
+'''
+
+
+def test_a_field_set_on_an_element_of_a_value_made_of_others_elements_reaches_their_containers(tmp_path):
+    """The querier's P90 ask 2: setupper's ``for job in self.jobs + [None]:`` (assign_dispatch_data_blocks 379 on pin
+    s) and ``for job in jobs_list:`` after ``jobs_list = self.jobs`` or ``self.jobs[i:j]`` (setup_destination 999)
+    set ``job.jobStatus = "failed"`` on the plugin's own jobs, which its caller persists -- read as no use where the
+    carry took the loop's iterable only as a name or an access path.  An element of a ``+``, of a slice, of a builtin
+    copy, or a display's entry is the containers' it is made of, and so is one of a name bound only to such values;
+    a deep copy's, or one of a name bound also to a call's value or grown by ``+=``, is not."""
+    rel = "pandaserver/dataservice/setupper_plugin.py"
+    froms, _keys = _flushed(tmp_path, _MADE_OF_ELEMENTS, rel, more={"pandaserver/taskbuffer/JobSpec.py": _ADDERS})
+
+    lines = _MADE_OF_ELEMENTS.split("\n")
+    at = {
+        value: next(n for n, line in enumerate(lines, 1) if f'= "{value}"' in line)
+        for value in ("failed", "dispatched", "sliced", "sorted", "tail", "entry", "copied", "made", "grown")
+    }
+    read = sorted(
+        (one.owner.rpartition("::")[2], one.object, one.unread, one.writes) for one in froms if not one.term
+    )
+    assert read == [
+        ("assign", "fileSpec", KEY_KEPT, {"FileSpec.status": [at["dispatched"]]}),
+        ("assign", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["failed"]]}),
+        ("copied", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["copied"]]}),
+        ("destination", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["sliced"]]}),
+        ("grown", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["grown"]]}),
+        ("made", "job", KEY_NO_USE, {"JobSpec.jobStatus": [at["made"]]}),
+        ("one", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["entry"]]}),
+        ("sort", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["sorted"]]}),
+        ("tail", "job", KEY_KEPT, {"JobSpec.jobStatus": [at["tail"]]}),
     ]
 
 
@@ -24024,6 +25319,115 @@ def test_a_counter_write_says_the_statements_adding_to_the_count_it_takes_and_wh
     assert accumulation.per == []
 
 
+_ATTEMPTED = """
+class Proxy:
+    def propagate(self, jobSpec: JobSpec, fileSpec: JediFileSpec):
+        stat = {}
+        varMap = {}
+        if jobSpec.jobStatus == "finished":
+            varMap[":status"] = "finished"  # FINISHED
+        else:
+            varMap[":status"] = "ready"  # READY
+        self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Dataset_Contents SET status=:status", varMap)
+        fileStatus = varMap[":status"]
+        stat[fileSpec.fileID] = {"nFilesFinished": 0, "nFilesFailed": 0}
+        if fileStatus == "ready":  # READY_TEST
+            self.cur.execute("SELECT attemptNr,maxAttempt FROM ATLAS_PANDA.JEDI_Dataset_Contents", {})  # SELECT
+            resAttNr = self.cur.fetchone()
+            if resAttNr is not None:  # ROW_TEST
+                newAttemptNr, maxAttempt = resAttNr
+                if maxAttempt > newAttemptNr:  # ATTEMPT_TEST
+                    pass
+                else:
+                    stat[fileSpec.fileID]["nFilesFailed"] += 1  # FAILED
+                    other = {":status": "notmerged"}
+                    self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Dataset_Contents SET status=:status", other)  # NOTMERGED
+        elif fileStatus in ["finished", "lost"]:
+            stat[fileSpec.fileID]["nFilesFinished"] += 1  # COUNTED
+        for key in stat[fileSpec.fileID]:
+            self.cur.execute(f"UPDATE ATLAS_PANDA.JEDI_Datasets SET {key}={key}+{stat[fileSpec.fileID][key]}")  # WRITE
+"""
+
+
+def test_a_count_s_written_status_says_its_filling_branches_and_a_test_of_a_fetched_row_says_it_is_read():
+    """propagateResultToJEDI's counts, read back as P19 reads them: ``fileStatus``, the status the run writes, says
+    the branches filling ``:status`` -- not the junction's other statement, 4162's 'notmerged' --, so a reader takes
+    the job statuses writing each value off those branches; and the attempt test of nFilesFailed's ``+= 1`` compares
+    locals the guards read from the row fetched after the select (``maxAttempt > newAttemptNr``, ``resAttNr is not
+    None``): read atoms, a premise on the row read, not the run's write."""
+    from bamboo.codemap.models import KEY_ROWS, GuardFrom
+
+    rel = "pandaserver/taskbuffer/Proxy.py"
+    owner = f"{rel}::propagate"
+    modules = [_module(_SPECS, "pandaserver/taskbuffer/Specs.py"), _module(_ATTEMPTED, rel)]
+
+    def line(marker: str) -> int:
+        (found,) = [n for n, text in enumerate(_ATTEMPTED.splitlines(), 1) if text.rstrip().endswith(f"# {marker}")]
+        return found
+
+    def junction(subject: str, branches: list[Branch]) -> JunctionNode:
+        return JunctionNode(
+            map_id=MAP_ID, derived_from=VERSION, name=f"n:{subject}", subject=subject, owner=owner,
+            branches=branches, anchor=Anchor(package="p", file=rel, line_start=3),
+        )
+
+    written = junction(
+        "JediFileSpec.status",
+        [
+            Branch(outcome="finished", line=line("FINISHED")),
+            Branch(outcome="ready", line=line("READY")),
+            Branch(outcome="notmerged", line=line("NOTMERGED")),
+        ],
+    )
+    finished = junction(
+        "JediDatasetSpec.nFilesFinished", [Branch(outcome="runtime(nFilesFinished + {})", line=line("WRITE"))]
+    )
+    failed = junction("JediDatasetSpec.nFilesFailed", [Branch(outcome="runtime(nFilesFailed + {})", line=line("WRITE"))])
+    site = f"panda:{rel}::propagate@{line('SELECT')}"
+
+    def guard(marker: str, name: str, column: str, kind: str = KEY_ROWS) -> GuardFrom:
+        return GuardFrom(
+            owner=owner,
+            test_line=line(marker),
+            test="",
+            name=name,
+            sources=[HeldSource(kind=kind, name=site, column=column)],
+        )
+
+    guards = [
+        guard("ROW_TEST", "resAttNr", ""),
+        guard("ATTEMPT_TEST", "maxAttempt", "jedi_dataset_contents.maxattempt"),
+        guard("ATTEMPT_TEST", "newAttemptNr", "jedi_dataset_contents.attemptnr"),
+        # The same name read otherwise at another test says nothing of the one around the count.
+        guard("READY_TEST", "newAttemptNr", "", kind="constant"),
+    ]
+    declarations = progress.spec_attributes(modules)
+    attributor = progress.equipped_attributor(modules, declarations)
+    progress.attach_condition_atoms([written, finished, failed], modules, attributor, declarations, guards)
+
+    (counted,) = finished.branches[0].accumulated
+    assert counted.line == line("COUNTED")
+    assert [(a.entry, a.object, a.subject, a.filled_at) for a in counted.condition_atoms if a.written] == [
+        (0, "fileStatus", "JediFileSpec.status", [line("FINISHED"), line("READY")]),
+        (1, "fileStatus", "JediFileSpec.status", [line("FINISHED"), line("READY")]),
+    ]
+    (fails,) = failed.branches[0].accumulated
+    assert fails.line == line("FAILED")
+    assert [(a.text, a.read, a.read_column, a.against, a.values) for a in fails.condition_atoms if a.read] == [
+        ("resAttNr is not None", site, "", "", ["None"]),
+        ("maxAttempt > newAttemptNr", site, "jedi_dataset_contents.maxattempt", "jedi_dataset_contents.attemptnr", []),
+    ]
+    assert [a.filled_at for a in fails.condition_atoms if a.written] == [[line("FINISHED"), line("READY")]]
+    # Without the guards' records no atom is said read, and the written one keeps its branches.
+    progress.attach_condition_atoms([written, finished, failed], modules, attributor, declarations)
+    (fails,) = failed.branches[0].accumulated
+    assert [a for a in fails.condition_atoms if a.read] == []
+    for branch in (*written.branches, *finished.branches, *failed.branches):
+        for one in branch.accumulated:
+            for atom in one.condition_atoms:
+                assert atom.text in one.path_condition[atom.entry]
+
+
 _COUNTER_SPECS = """
 class FileSpec(object):
     _attributes = ("lfn", "type", "dataset")
@@ -24227,3 +25631,269 @@ def test_a_log_file_is_written_by_the_services_whose_processes_import_its_logger
         "panda-datasetManager.log": (["server"], "pandaserver/daemons/datasetManager.py", []),
         "panda-JediMsgProcessor.log": (["jedi", "server"], "pandajedi/jediorder/JediMsgProcessor.py", []),
     }
+
+
+_GATED_HOPS = '''
+class Maker:
+    def gen(self, jediTaskID):
+        taskSpec = JediTaskSpec()
+        taskSpec.jediTaskID = jediTaskID
+        taskSpec.status = "ready"
+        return taskSpec
+
+    def store(self, spec: JediTaskSpec, jediTaskID, bulk=False):
+        if bulk:
+            self.bulk_store(spec, jediTaskID, {})
+        else:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": jediTaskID}, ["registered"])  # one by one
+
+    def bulk_store(self, spec: JediTaskSpec, jediTaskID, extra):
+        new = {"now": False}
+        extra.update(new)
+        self.late_store(spec, jediTaskID, **extra)
+
+    def late_store(self, spec: JediTaskSpec, jediTaskID, now=True):
+        if now:
+            self.taskBufferIF.setTaskStatus_JEDI(spec, {"jediTaskID": jediTaskID}, ["registered"])  # late
+
+
+class Runner:
+    def run(self, jediTaskID):
+        maker = Maker()
+        made = maker.gen(jediTaskID)  # gen bulk
+        maker.store(made, jediTaskID, bulk=True)  # bulk
+
+
+class Single:
+    def run(self, jediTaskID):
+        maker = Maker()
+        made = maker.gen(jediTaskID)  # gen single
+        maker.store(made, jediTaskID)  # single
+'''
+
+
+def test_a_hop_down_says_the_tests_its_writes_run_under_and_what_the_constants_handed_rule_out(tmp_path):
+    """``JobGenerator`` hands ``storeJobs`` ``bulk_job_insert=True``, so the per-job insert under ``if not
+    bulk_job_insert:`` never persists its jobs, and ``bulk_insert_new_jobs`` hands ``insertNewJob``
+    ``no_late_bulk_exec=False``, so the write under ``if no_late_bulk_exec:`` does not run on that way: each kept
+    write says the tests its call runs under and whether the constants the hop's calls hand rule it out, and a hop
+    whose call they rule out says which call."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path,
+        _GATED_HOPS,
+        rel,
+        more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY},
+    )
+    lines = _GATED_HOPS.split("\n")
+    at = {
+        text: f"{rel}:{next(n for n, line in enumerate(lines, 1) if text in line)}"
+        for text in ("# gen bulk", "# gen single", "# bulk", "# single", "self.bulk_store(", "self.late_store(")
+    }
+    one_by_one = next(n for n, line in enumerate(lines, 1) if "# one by one" in line)
+    late = next(n for n, line in enumerate(lines, 1) if "# late" in line)
+    (record,) = [one for one in froms if one.unread == KEY_RETURNED and one.owner.endswith("::gen")]
+    handed = {
+        tuple(hop.via): (
+            hop.owner.rpartition("::")[2],
+            hop.ruled_out_at,
+            [(w.statement, w.under, w.ruled_out) for w in hop.persisted],
+        )
+        for hop in record.kept_hops
+        if hop.way == HOP_HANDED
+    }
+    bulk, single = at["# gen bulk"], at["# gen single"]
+    assert handed == {
+        (bulk, at["# bulk"]): ("store", "", [(one_by_one, ["not (bulk)"], True)]),
+        (bulk, at["# bulk"], at["self.bulk_store("]): ("bulk_store", "", []),
+        (bulk, at["# bulk"], at["self.bulk_store("], at["self.late_store("]): ("late_store", "", [(late, ["now"], True)]),
+        (single, at["# single"]): ("store", "", [(one_by_one, ["not (bulk)"], False)]),
+        (single, at["# single"], at["self.bulk_store("]): ("bulk_store", at["self.bulk_store("], []),
+        (single, at["# single"], at["self.bulk_store("], at["self.late_store("]): (
+            "late_store",
+            at["self.bulk_store("],
+            [(late, ["now"], True)],
+        ),
+    }
+
+
+_DELETING = '''
+class TaskModule:
+    def kill_unused(self, pandaID):
+        comment = " /* kill */"
+        sqlDJS = "SELECT PandaID FROM ATLAS_PANDA.{0} WHERE PandaID=:PandaID"
+        sqlDJD = "DELETE FROM ATLAS_PANDA.{0} WHERE PandaID=:PandaID"
+        for tableName in ["jobsActive4", "jobsDefined4"]:
+            varMap = {}
+            varMap[":PandaID"] = pandaID
+            self.cur.execute(sqlDJS.format(tableName) + comment, varMap)  # SELECT
+            varMap = {}
+            varMap[":PandaID"] = pandaID
+            self.cur.execute(sqlDJD.format(tableName) + comment, varMap)  # DELETE
+        self.cur.execute("DELETE FROM ATLAS_PANDA.jobsArchived4 WHERE PandaID=:PandaID", {":PandaID": pandaID})  # PLAIN
+'''
+
+
+def test_a_delete_names_the_rows_it_removes_as_a_write_names_its_row(tmp_path):
+    """``killUnusedEventServiceConsumers`` deletes the job's row from the table it was found in, ``DELETE FROM
+    ATLAS_PANDA.{0} WHERE PandaID=:PandaID`` for each of two tables, and a literal ``DELETE`` names one: each is a key
+    record of its table and term, as the ``SELECT`` beside it is, and writes no column."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _DELETING})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list[KeyFrom] = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+    lines = _DELETING.split("\n")
+
+    def at(text: str) -> int:
+        return next(number for number, line in enumerate(lines, 1) if line.endswith(text))
+
+    found = sorted((one.statement, one.table, one.term, one.writes) for one in froms if one.owner.endswith("::kill_unused"))
+    assert found == [
+        (at("# DELETE"), "jobsActive4", "PandaID=:PandaID", {}),
+        (at("# DELETE"), "jobsDefined4", "PandaID=:PandaID", {}),
+        (at("# PLAIN"), "jobsArchived4", "PandaID=:PandaID", {}),
+    ]
+    assert not [j for j in junctions if j.owner.endswith("::kill_unused")]
+
+
+def test_an_arms_save_says_where_the_constants_its_way_hands_rule_it_out(tmp_path):
+    """A save a hop down reaches says what Y1's records say of its way: the write the constants handed rule out
+    (``store``'s one-by-one write on the bulk way, ``late_store``'s on every way, ``now=False`` handed through
+    ``**extra``), and the call of the way they shut (the single way never calls ``bulk_store``)."""
+    rel = "pandajedi/jediorder/Runner.py"
+    froms, _keys = _flushed(
+        tmp_path, _GATED_HOPS, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY}
+    )
+    lines = _GATED_HOPS.split("\n")
+    at = {
+        text: next(n for n, line in enumerate(lines, 1) if text in line)
+        for text in ('taskSpec.status = "ready"', "# one by one", "# late", "self.bulk_store(", "# gen bulk", "# gen single")
+    }
+    found, _opened = saves.row_saves(
+        SimpleNamespace(key_froms=froms), "JediTaskSpec.status", f"{rel}::gen", at['taskSpec.status = "ready"']
+    )
+    bulk, single, shut = (f"{rel}:{at[text]}" for text in ("# gen bulk", "# gen single", "self.bulk_store("))
+    assert sorted((one.via[0], one.statement, one.ruled_out_at, one.ruled_out) for one in found) == [
+        (bulk, at["# one by one"], "", True),
+        (bulk, at["# late"], "", True),
+        (single, at["# one by one"], "", False),
+        (single, at["# late"], shut, True),
+    ]
+
+
+def test_an_exit_under_a_test_that_holds_on_a_row_is_no_no_rows_exit():
+    """``updateUnmergedJobs`` reads each job's status and breaks only on a ``merging`` row: ``if resUMS is not None and
+    resUMS[0] == "merging": ... break``.  Filed as ``no-rows:break`` it said the opposite; the test with nothing back
+    takes the ``else``, and an exit there is the no-rows one."""
+    source = (
+        "class JobModule:\n"
+        "    def unmerge(self, ids):\n"
+        "        for pandaID in ids:\n"
+        "            varMap = {':PandaID': pandaID}\n"
+        "            sqlS = 'SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID '\n"
+        "            self.cur.execute(sqlS + comment, varMap)\n"
+        "            res = self.cur.fetchone()\n"
+        "            if res is not None and res[0] == 'merging':\n"
+        "                self.found.append(pandaID)\n"
+        "                break\n"
+        "            else:\n"
+        "                continue\n"
+    ) + _EXIT_TAIL
+    _modules, nodes = _read_nodes(source)
+
+    (node,) = [n for n in nodes if n.anchor.line_start == 6]
+    assert node.exits == ["no-rows:continue@12"]
+
+
+_UNMERGED = '''
+class JobModule:
+    def update_unmerged(self, fileIDs):
+        umPandaIDs = []
+        for fileID in fileIDs:
+            varMap = {":fileID": fileID}
+            sqlUMP = "SELECT PandaID FROM ATLAS_PANDA.filesTable4 WHERE fileID=:fileID "
+            self.cur.execute(sqlUMP + comment, varMap)  # UMP
+            resUMP = self.cur.fetchall()
+            for (tmpPandaID,) in resUMP:
+                varMap = {":PandaID": tmpPandaID}
+                sqlUMS = "SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+                self.cur.execute(sqlUMS + comment, varMap)  # UMS
+                resUMS = self.cur.fetchone()
+                if resUMS is not None and resUMS[0] == "merging":  # TEST
+                    umPandaIDs.append(tmpPandaID)  # PUT
+                    break
+        for tmpPandaID in umPandaIDs:
+            varMap = {":PandaID": tmpPandaID}
+            sqlJFJ = "SELECT PandaID, jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID "
+            self.cur.execute(sqlJFJ + comment, varMap)  # JFJ
+'''
+
+
+def test_rows_handed_on_under_a_test_of_a_rows_column_say_it(tmp_path):
+    """``updateUnmergedJobs`` puts each PandaID of 1205's rows into ``umPandaIDs`` only where 1216, run with that
+    PandaID, finds the job ``merging``: the statement keyed by ``umPandaIDs`` says its rows came through that put only
+    where 1216's ``jobStatus`` is ``merging``."""
+    rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _UNMERGED})
+    attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
+    attributor.learn_table_classes(modules)
+    froms: list[KeyFrom] = []
+    with sql.across_calls(calls):
+        _subjects, junctions, *_rest = sqlwrite.extract(modules, MAP_ID, VERSION, attributor, key_froms=froms)
+        sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION)
+        sqlwrite.attach_key_sources(
+            [], junctions, calls, record, key_froms=froms, read_sites=sites, modules=modules, attributor=attributor
+        )
+    lines = _UNMERGED.split("\n")
+
+    def at(text: str) -> int:
+        return next(number for number, line in enumerate(lines, 1) if line.endswith(text))
+
+    site = {s.anchor.line_start: s.name for s in sites if s.owner.endswith("::update_unmerged")}
+    (keyed,) = [one for one in froms if one.owner.endswith("::update_unmerged") and one.statement == at("# JFJ")]
+    assert [(s.kind, s.name, s.through_hand_ons) for s in keyed.sources] == [("rows", site[at("# UMP")], [at("# PUT")])]
+    assert [(w.rows, w.site, w.column, w.values, w.negated, w.line) for w in keyed.only_where] == [
+        (site[at("# UMP")], site[at("# UMS")], "jobsactive4.jobstatus", ["merging"], False, at("# TEST"))
+    ]
+
+
+def test_a_bind_holding_a_name_bound_in_each_arm_is_read_beside_the_arm():
+    """``getTasksToExecCommand_JEDI`` binds ``oldJobStatus`` in the resume arm and in the pause arm and puts it into the
+    map below both: beside the resume arm (``newJobStatus = 'activated'``) the row must be ``throttled``, beside the
+    pause arm ``activated`` -- not ``IN (activated,throttled)`` for both."""
+    source = (
+        "def f(self, commandStr, PandaID):\n"
+        "    if commandStr == 'resume':\n"
+        "        newJobStatus = 'activated'\n"
+        "        oldJobStatus = 'throttled'\n"
+        "    else:\n"
+        "        newJobStatus = 'throttled'\n"
+        "        oldJobStatus = 'activated'\n"
+        "    sqlJT = 'UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:newJobStatus '\n"
+        "    sqlJT += 'WHERE PandaID=:PandaID AND jobStatus=:oldJobStatus '\n"
+        "    varMap = {}\n"
+        "    varMap[':PandaID'] = PandaID\n"
+        "    varMap[':newJobStatus'] = newJobStatus\n"
+        "    varMap[':oldJobStatus'] = oldJobStatus\n"
+        "    self.cur.execute(sqlJT + comment, varMap)\n"
+    )
+    func = _func(source)
+    (run,) = sql.executions(func)
+    (statement,) = sqltext.writes(run.sql)
+    resume, pause = func.body[0].body[0], func.body[0].orelse[0]
+
+    def settle(value, _func):
+        return [value.value] if isinstance(value, ast.Constant) else []
+
+    term = statement.preconditions["jobStatus"]
+    assert sql.settled_precondition(term, func, run.varmap, run.window, settle, beside=resume) == (
+        "jobStatus=throttled",
+        True,
+    )
+    assert sql.settled_precondition(term, func, run.varmap, run.window, settle, beside=pause) == (
+        "jobStatus=activated",
+        True,
+    )

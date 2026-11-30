@@ -84,18 +84,19 @@ reset of its changed attributes (``resetChangedAttr``, ``resetChangedList``)
 is read with them, not as an assignment, and :func:`order.attach` reads the
 order of each function's lines and what its resets clear.
 
-A statement a function defers -- puts into a container it was handed,
-``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` or
-``extracted_sqls.setdefault(key, {"sql": ..., "vars": []})``, on one side
-of an ``if`` whose other side runs the same text itself (``ast.dump``
-equal) -- is that run made at the put as well: the run's writes take the
-put's line (:func:`_deferred_runs`).  Its values are the run's; the put's
-own are not compared (the corpus's ten hand the same).  A runner call
-whose statement is not read and is an element of a container, no text the
-function builds (:func:`_drawn`), is the database where
-:func:`bamboo.codemap.objects.follow` carries its statement to where a
-callee defers one: ``bulk_insert_new_jobs`` runs, after all its jobs, what
-each ``insertNewJob`` put (:data:`RUNS_DEFERRED`).  The
+A statement a function stores with its binds to run later -- puts into a
+container, ``extracted_sqls["job"] = {"sql": sql1 + comment, "vars":
+[...]}`` or ``extracted_sqls.setdefault(key, {"sql": ..., "vars": []})``
+with each map appended -- is a run of its own at the put, or at each
+append (:attr:`sql.Execution.deferred`): its writes are read at that line
+with the maps it stores, as a run's at its calls, and where they are a
+write another run of the function makes too, they are that write, at both
+lines.  A runner call whose statement is not read and is an element of a
+container, no text the function builds (:func:`_drawn`), is the database
+where :func:`bamboo.codemap.objects.follow` carries its statement to where
+a callee stores one in a container it was handed (:func:`_puts`):
+``bulk_insert_new_jobs`` runs, after all its jobs, what each
+``insertNewJob`` put (:data:`RUNS_DEFERRED`).  The
 statement runs there, later than the put: after the writes the function
 makes after the put.  Read once every function's records are -- follow
 needs them --, so the readers before :func:`attach` (the crossings, the key
@@ -126,7 +127,7 @@ from bamboo.codemap.models import (
     WrittenValue,
 )
 from bamboo.codemap.objects import RETURN, ObjectReach, _under, follow, table_classes
-from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqltext
+from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqleval, sqltext
 from bamboo.codemap.panda.recognizers import progress
 
 
@@ -200,8 +201,10 @@ def attach(
 
     Inside the build's reading context (:func:`sql.across_calls`), so the
     statements are the ones every slice read.  Then the runner calls that run
-    what their callees defer (:func:`_run_deferred`), and the order of the
-    records' lines and the resets between them (:func:`order.attach`).
+    what their callees defer (:func:`_run_deferred`), the attributes of what a
+    call returns that its callee ties to a parameter (:func:`_returned_ties`),
+    and the order of the records' lines and the resets between them
+    (:func:`order.attach`).
     """
     reader = _Reader(modules, calls, table_classes(fragment.entities))
     rows = {row.owner: row for row in fragment.reach_graph}
@@ -219,6 +222,7 @@ def attach(
         )
         row.writes = reader.writes(func)
     _run_deferred(reader, rows, functions, files, resets)
+    _returned_ties(rows, functions)
     order.attach(functions, rows, resets)
     read = [rows[owner] for owner in functions]
     return (
@@ -233,87 +237,22 @@ def attach(
 RUNS_DEFERRED = "runner_runs_callees_sql"
 
 
-class _Deferred(NamedTuple):
-    """A statement a function puts into a container it was handed in place of running it (:func:`_deferred_runs`):
-    the put's line, the line of the function's own run of the same text, and where in the container the text is
-    put -- ``extracted_sqls['job']['sql']``."""
-
-    put: int
-    run: int
-    text_at: str
-
-
-def _deferred_runs(func: ast.AST) -> list[_Deferred]:
-    """The statements *func* defers: a dict literal put into a container one of its parameters names and it never
-    binds again -- ``P[k] = {...}``, ``P.setdefault(k, {...})`` -- holding, at a literal key, the statement a runner
-    call on the other side of an ``if`` holding the put runs (``ast.dump`` equal)."""
-    runners = sql.runners()
+def _puts(func: ast.AST) -> list[str]:
+    """Where *func* stores a statement's text in a container it was handed -- one of its parameters, never bound
+    again --: ``extracted_sqls['job']['sql']`` for ``extracted_sqls["job"] = {"sql": ...}``, its stored runs'
+    (:func:`sqleval.deferred_calls`).  A container the function made is run by itself, if at all: no caller's."""
     handed = frozenset(
         name
         for name in _local_names(func)
         if is_parameter(func, name) and not C._rebinds(func, name)
     )
-    found: set[_Deferred] = set()
-    for node in C.own_nodes(func):
-        if not isinstance(node, ast.If):
-            continue
-        for side, other in ((node.body, node.orelse), (node.orelse, node.body)):
-            runs = [
-                one
-                for one in _side_nodes(other)
-                if isinstance(one, ast.Call)
-                and isinstance(one.func, ast.Attribute)
-                and one.func.attr in runners
-                and one.args
-            ]
-            for one in _side_nodes(side) if runs else ():
-                for text_at, text in _put_texts(one, handed):
-                    found.update(
-                        _Deferred(one.lineno, run.lineno, text_at)  # type: ignore[attr-defined]
-                        for run in runs
-                        if ast.dump(run.args[0]) == ast.dump(text)
-                    )
-    return sorted(found)
-
-
-def _side_nodes(statements: list[ast.stmt]):
-    """Every node of one side of an ``if``; a nested function or class runs elsewhere."""
-    for statement in statements:
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        yield statement
-        yield from C.own_nodes(statement)
-
-
-def _put_texts(node: ast.AST, handed: frozenset[str]) -> list[tuple[str, ast.expr]]:
-    """Each value of a dict literal *node* puts into a container one of *handed* names, with where it is put:
-    ``("P['k']['sql']", <sql1 + comment>)`` of ``P["k"] = {"sql": sql1 + comment}`` or ``P.setdefault("k",
-    {"sql": ...})``; none for any other node."""
-    base: Optional[str] = None
-    literal: Optional[ast.expr] = None
-    if (
-        isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Subscript)
-    ):
-        base, literal = _path(node.targets[0], handed, store=True), node.value
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "setdefault"
-        and len(node.args) == 2
-    ):
-        held = _path(node.func.value, handed)
-        if held is not None:
-            base = held + _subscript(node.args[0], store=True)
-        literal = node.args[1]
-    if base is None or not isinstance(literal, ast.Dict):
-        return []
-    return [
-        (base + _key(key), value)
-        for key, value in zip(literal.keys, literal.values, strict=True)
-        if key is not None
-    ]
+    return sorted(
+        {
+            call.mapping + (_named(call.key) if isinstance(call.key, str) else "[]") + _named("sql")
+            for call, _spelled in sqleval.deferred_calls(func)
+            if call.mapping in handed
+        }
+    )
 
 
 def _run_deferred(
@@ -329,7 +268,7 @@ def _run_deferred(
     A call plugin's leaves left a hole because its statement is not read
     (:data:`reach.HOLE_STATEMENT_NOT_READ`), and whose statement is an
     element of a container, no text the function builds (:func:`_drawn`),
-    runs what its callees defer (:func:`_deferred_runs`) where follow
+    runs what its callees store (:func:`_puts`) where follow
     carries its statement -- both
     ways, as it carries any object -- to where one of them puts a deferred
     statement's text: ``bulk_insert_new_jobs``'s ``executemany(sql, ...)``
@@ -340,10 +279,14 @@ def _run_deferred(
     statements' writes are read at the puts (:meth:`_Reader.writes`), so the
     call is the database (:data:`RUNS_DEFERRED`), and what it is handed is
     not followed into it: its function is read again so (:meth:`_Values._call`).
+    Each function whose put the call's statement reaches -- ``insertNewJob``,
+    and ``record_job_status_change``, which ``insertNewJob`` hands
+    ``extracted_sqls`` -- names the call on its row
+    (:attr:`ReachNode.stored_run_by`).
     """
     deferred: dict[str, list[str]] = {}
     for owner, func in functions.items():
-        held = sorted({one.text_at for one in _deferred_runs(func)})
+        held = _puts(func)
         if held:
             deferred[owner] = held
     if not deferred:
@@ -360,20 +303,27 @@ def _run_deferred(
         if not lines:
             continue
         versions = _Versions(func, _local_names(func))
-        running = [
-            call
-            for call in C.own_nodes(func)
-            if isinstance(call, ast.Call)
-            and call.lineno in lines
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr in runners
-            and call.args
-            and _drawn(func, call.args[0])
-            and any(
-                _puts_reached(follow(rows, owner, start), deferred)
+        running: list[ast.Call] = []
+        for call in C.own_nodes(func):
+            if not (
+                isinstance(call, ast.Call)
+                and call.lineno in lines
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr in runners
+                and call.args
+                and _drawn(func, call.args[0])
+            ):
+                continue
+            storers = {
+                at
                 for start in versions.paths(call.args[0])
-            )
-        ]
+                for at in _puts_reached(follow(rows, owner, start), deferred)
+            }
+            if not storers:
+                continue
+            running.append(call)
+            for at in storers:
+                rows[at].stored_run_by = sorted({*rows[at].stored_run_by, f"{owner}:{call.lineno}"})
         if not running:
             continue
         shut = {call.lineno for call in running}
@@ -385,12 +335,202 @@ def _run_deferred(
             )
         ]
         row.database = sorted({*row.database, *shut})
+        row.runs_stored = sorted({*row.runs_stored, *shut})
         row.settled[RUNS_DEFERRED] = row.settled.get(RUNS_DEFERRED, 0) + len(running)
         row.assigns, row.bindings, row.call_bindings, resets[owner] = reader.read(
             files[owner], func, row
         )
         closed += len(running)
     return closed
+
+
+def _returned_ties(rows: dict, functions: dict[str, ast.AST]) -> int:
+    """Bind, where a call's result is bound, each attribute its callee ties to one of its parameters to what the call
+    hands that parameter; how many bindings.
+
+    A spec read from a row holds in its key what the bind the row was asked by
+    holds (:meth:`_Values.row_keys`): ``getTaskWithID_JEDI``'s
+    ``taskSpec.pack(res)`` after ``SELECT ... WHERE jediTaskID=:jediTaskID``
+    binds ``taskSpec@1861.jediTaskID`` to its parameter ``jediTaskID``, and it
+    returns that object at ``[1]``.  So ``feed_contents_to_tasks``' ``tmpStat,
+    taskSpec = self.taskBufferIF.getTaskWithID_JEDI(jediTaskID, ...)`` holds
+    in ``taskSpec.jediTaskID`` the ``jediTaskID`` it hands, as a pack in the
+    function itself would (archiveJob's ``dJob.PandaID`` from ``downID``) --
+    without it, the history row ``updateTaskStatusByContFeeder_JEDI(jediTaskID,
+    taskSpec)`` writes by ``jediTaskID`` read as another row than taskSpec's.
+
+    The tie is the callee's where every object it returns at the slot the
+    result takes holds it (:func:`_ties`): each return of a path bound to an
+    object, through the calls whose results the callee hands straight back; a
+    return that holds ``None`` there holds no object, and one the records do
+    not read leaves no tie.  The tie is to the parameter as the call hands
+    it (a version the callee binds is none), the attribute set on the
+    returned object by the tie alone; and the result is a local's, as a field
+    may be set again by any method between.
+
+    Not read: a method of the returned object the callee runs on it between
+    the tie and the return, which could set the attribute on ``self`` -- the
+    records' writes of the attribute on the object are read, not a method's
+    on its ``self``.  On pins s and d the methods run so are
+    ``JobSpec.addFile`` (peekJob, peekJobLog, resetJob, resetDefinedJob),
+    which sets the file's PandaID, not the job's, and
+    ``JediTaskSpec.useScout`` / ``isPostScout``, which read.
+    """
+    memo: dict[tuple[str, Optional[int]], dict[str, str]] = {}
+    pending: dict[str, list[PathBinding]] = {}
+    for owner in functions:
+        row = rows[owner]
+        held = {(one.line, one.name, one.path, one.how) for one in row.bindings}
+        made: list[PathBinding] = []
+        for one in row.bindings:
+            if one.how != BIND_RESULT or not _local(one.name) or not one.to:
+                continue
+            slot = _slot(one.path)
+            if one.path and slot is None:
+                continue
+            common: Optional[dict[str, str]] = None
+            for callee in one.to:
+                handed = _handed_through(row, one.line, callee, _ties(rows, functions, callee, slot, memo))
+                common = handed if common is None else {k: v for k, v in common.items() if handed.get(k) == v}
+            for attribute, path in sorted((common or {}).items()):
+                key = (one.line, f"{one.name}.{attribute}", path, BIND_ALIAS)
+                if key not in held:
+                    held.add(key)
+                    made.append(PathBinding(line=one.line, name=key[1], path=path, how=BIND_ALIAS))
+        if made:
+            pending[owner] = made
+    # Added once every tie is read, so that none rests on another this pass made.
+    for owner, made in pending.items():
+        rows[owner].bindings = [*rows[owner].bindings, *made]
+    return sum(len(made) for made in pending.values())
+
+
+def _local(path: str) -> bool:
+    """Whether *path* is a local name, or a version of one (``taskSpec``, ``fileSpec@1931``)."""
+    return re.fullmatch(r"[A-Za-z_]\w*(@\d+)?", path) is not None
+
+
+def _slot(path: str) -> Optional[int]:
+    """The position ``[i]`` names, for a result taken at one; ``None`` for any other path."""
+    matched = re.fullmatch(r"\[(\d+)\]", path)
+    return int(matched.group(1)) if matched else None
+
+
+def _handed_through(row, line: int, callee: str, ties: dict[str, str]) -> dict[str, str]:
+    """*ties* (attribute -> the callee's parameter), each to the one path the call at *line* hands that parameter."""
+    found = {}
+    for attribute, parameter in ties.items():
+        paths = {
+            one.path
+            for one in row.call_bindings
+            if one.line == line and one.to == callee and one.parameter == parameter and not one.at
+        }
+        if len(paths) == 1:
+            found[attribute] = paths.pop()
+    return found
+
+
+def _ties(
+    rows: dict,
+    functions: dict[str, ast.AST],
+    owner: str,
+    slot: Optional[int],
+    memo: dict[tuple[str, Optional[int]], dict[str, str]],
+) -> dict[str, str]:
+    """attribute -> parameter of *owner*, for each attribute every object *owner* returns at *slot* (the whole value
+    for ``None``) holds its parameter in (:func:`_returned_ties`)."""
+    key = (owner, slot)
+    if key in memo:
+        return memo[key]
+    # A call back into a function being read ties nothing, and what is read meanwhile is kept as it is: that only
+    # leaves a tie out, never makes one.
+    memo[key] = {}
+    row = rows.get(owner)
+    func = functions.get(owner)
+    if row is None or func is None:
+        return {}
+    whole = RETURN
+    at = f"{RETURN}[{slot}]" if slot is not None else None
+    found: Optional[dict[str, str]] = None
+    for one in row.bindings:
+        if one.name not in (whole, at):
+            continue
+        if one.how == BIND_RESULT:
+            # The result of a call handed straight back: its own slot, or all of it where the return puts it at one.
+            below = slot if one.name == whole else None
+            ties: dict[str, str] = {}
+            for index, callee in enumerate(one.to):
+                handed = _handed_through(row, one.line, callee, _ties(rows, functions, callee, below, memo))
+                ties = handed if index == 0 else {k: v for k, v in ties.items() if handed.get(k) == v}
+        elif one.how == BIND_RETURN and one.name == whole and slot is not None and _none_at(func, one.path, slot):
+            continue
+        elif one.how == BIND_RETURN and one.name == (at or whole) and _local(one.path):
+            if _none_bound(func, one.path):
+                continue
+            ties = _tied(row, one.path)
+        else:
+            ties = {}
+        found = ties if found is None else {k: v for k, v in found.items() if ties.get(k) == v}
+    memo[key] = found or {}
+    return memo[key]
+
+
+def _tied(row, path: str) -> dict[str, str]:
+    """attribute -> path, for each attribute of the object *path* names that one binding ties to a path and nothing
+    else sets: a parameter where a call hands it one (:func:`_handed_through`); a local, or a version of the callee's
+    own (``jediTaskID@12``), is handed by no call."""
+    found: dict[str, str] = {}
+    by_attribute: dict[str, set[str]] = {}
+    for one in row.bindings:
+        if one.name.startswith(f"{path}.") and one.name[len(path) + 1 :].isidentifier():
+            by_attribute.setdefault(one.name[len(path) + 1 :], set()).add(
+                one.path if one.how == BIND_ALIAS else f"{one.how} {one.path}"
+            )
+    for attribute, paths in by_attribute.items():
+        if len(paths) != 1:
+            continue
+        parameter = next(iter(paths))
+        if any(
+            one.path == path and (attribute in one.attrs or "*" in one.attrs) for one in row.assigns
+        ):
+            continue
+        found[attribute] = parameter
+    return found
+
+
+def _none_bound(func: ast.AST, path: str) -> bool:
+    """Whether *path*, a local's version (``taskSpec@1866``), is bound there to ``None``."""
+    matched = re.fullmatch(r"([A-Za-z_]\w*)@(\d+)", path)
+    if matched is None:
+        return False
+    name, line = matched.group(1), int(matched.group(2))
+    return any(
+        not one.nested
+        and getattr(one.site, "lineno", None) == line
+        and isinstance(one.value, ast.Constant)
+        and one.value.value is None
+        for one in pathcond.bindings(func, name)
+    )
+
+
+def _none_at(func: ast.AST, path: str, slot: int) -> bool:
+    """Whether every binding of the local *path* is a tuple display holding ``None`` at *slot*: ``failedRet = False,
+    None``."""
+    name = path.partition("@")[0]
+    if not name.isidentifier():
+        return False
+    sites = [one for one in pathcond.bindings(func, name) if not one.nested]
+    return bool(sites) and all(
+        one.kind == pathcond.BIND_ASSIGN and not one.unpacked and _none_element(one.value, slot) for one in sites
+    )
+
+
+def _none_element(value: Optional[ast.expr], slot: int) -> bool:
+    """Whether *value* is a tuple display holding ``None`` at *slot*."""
+    if not isinstance(value, ast.Tuple) or slot >= len(value.elts):
+        return False
+    element = value.elts[slot]
+    return isinstance(element, ast.Constant) and element.value is None
 
 
 def _drawn(func: ast.AST, statement: ast.expr) -> bool:
@@ -429,15 +569,16 @@ def _stores_of(target: ast.expr, name: str) -> int:
     )
 
 
-def _puts_reached(reached: ObjectReach, deferred: dict[str, list[str]]) -> bool:
-    """Whether *reached* holds the object, in a function of *deferred*, where that function puts a deferred
-    statement's text -- ``extracted_sqls[]['sql']`` at ``extracted_sqls['job']['sql']``."""
-    return any(
-        _under(text_at, held) == ""
+def _puts_reached(reached: ObjectReach, deferred: dict[str, list[str]]) -> set[str]:
+    """The functions of *deferred* where *reached* holds the object where the function puts a deferred statement's
+    text -- ``extracted_sqls[]['sql']`` at ``extracted_sqls['job']['sql']``."""
+    return {
+        at
         for at, paths in reached.held.items()
         for text_at in deferred.get(at, ())
         for held in paths
-    )
+        if _under(text_at, held) == ""
+    }
 
 
 class _Reader:
@@ -510,9 +651,12 @@ class _Reader:
         over one query's tasks and again in a loop over another's, and the
         write named both loops' tasks as the row of each.
 
-        A statement the function defers (:func:`_deferred_runs`) is its own
-        run of the same text made at the put as well: that run's writes take
-        the put's line.
+        A statement the function stores to run later (:attr:`sql.Execution.deferred`) is a run at the
+        put, or at each append, its writes read there with the maps it stores.  Equal writes are one, at both
+        lines, as one run's calls' are: insertNewJob's ``execute(sql1 + comment, varMap)`` at 3200 and its store
+        of the same text and map at 3202, on the two sides of ``if no_late_bulk_exec:``, make one write of the
+        job at [3200, 3202] -- a dedup of equal writes, not a pairing of the two; a stored write equal to none
+        is a write of its own.
         """
         names = _local_names(func)
         versions = _Versions(func, names)
@@ -521,6 +665,7 @@ class _Reader:
             runs = sql.executions(func)  # type: ignore[arg-type]
         except Exception:  # noqa: BLE001 -- the reach row has the hole
             return found
+        stored: list[DbWrite] = []
         for run in runs:
             alike: dict[str, DbWrite] = {}
             for call in run.run_at:
@@ -532,16 +677,20 @@ class _Reader:
                         alike[same].lines = sorted({*alike[same].lines, *one.lines})
                     else:
                         alike[same] = one
-            found.extend(alike.values())
+            (stored if run.deferred else found).extend(alike.values())
         # One statement read in several variants of its text says the same write more than once.
         unique: dict[str, DbWrite] = {}
         for one in found:
             unique.setdefault(one.model_dump_json(), one)
-        deferred = _deferred_runs(func) if unique else []
-        for one in unique.values():
-            puts = {put.put for put in deferred if put.run in one.lines}
-            if puts:
-                one.lines = sorted({*one.lines, *puts})
+        # A stored run's write that another run of the function makes too is that write, at the put's line as well.
+        by_values = {one.model_dump_json(exclude={"lines"}): one for one in unique.values()}
+        for one in stored:
+            held = by_values.get(one.model_dump_json(exclude={"lines"}))
+            if held is not None:
+                held.lines = sorted({*held.lines, *one.lines})
+            else:
+                unique.setdefault(one.model_dump_json(), one)
+                by_values[one.model_dump_json(exclude={"lines"})] = one
         return list(unique.values())
 
     def _run_writes(
@@ -1042,15 +1191,20 @@ class _Values:
             attributes = self.reader.attributes.get(cls)
             if not attributes or "self" not in handed or "row" not in handed:
                 continue
-            ties = self._row_ties(cls, attributes, handed["row"])
+            ties, selects = self._row_ties(cls, attributes, handed["row"])
             for obj in handed["self"]:
                 for attribute, path in sorted(ties):
                     self._bind(line, f"{obj}.{attribute}", path, BIND_ALIAS)
+                    tied = self.bindings.get((line, f"{obj}.{attribute}", path, BIND_ALIAS))
+                    if tied is not None:
+                        # The selects the tie rests on, for a reader to name (:attr:`HistoryPair.row_ties`).
+                        tied._selects = selects
 
     def _row_ties(
         self, cls: str, attributes: dict[str, str], rows: list[str]
-    ) -> set[tuple[str, str]]:
-        """``(attribute, path)`` for each column of *cls* every row *rows* can hold is asked by, ``=`` one bind."""
+    ) -> tuple[set[tuple[str, str]], tuple[int, ...]]:
+        """``(attribute, path)`` for each column of *cls* every row *rows* can hold is asked by, ``=`` one bind; and
+        the lines of the runs returning those rows."""
         executions = sql.executions(self.func)  # type: ignore[arg-type]
         regions = sql.regions(self.func, executions)  # type: ignore[arg-type]
         fetched = {
@@ -1061,20 +1215,22 @@ class _Values:
             and node.func.attr in callfacts.FETCHES
         }
         ties: Optional[set[tuple[str, str]]] = None
+        selects: set[int] = set()
         for path in rows:
             runs = self._runs_holding(path, regions, fetched)
             if runs is None:
-                return set()
+                return set(), ()
             for run in executions:
                 if run.call.lineno not in runs:
                     continue
                 returns = sqltext.returns_rows(run.reading)
                 if returns is None:
-                    return set()
+                    return set(), ()
                 if returns:
                     found = self._tied(cls, attributes, run)
                     ties = found if ties is None else ties & found
-        return ties or set()
+                    selects.add(run.call.lineno)
+        return ties or set(), tuple(sorted(selects))
 
     def _runs_holding(
         self, path: str, regions: dict[int, tuple[int, int]], fetched: set[int]
@@ -1097,10 +1253,10 @@ class _Values:
                 continue
             for one in bound:
                 if one.how == BIND_RESULT:
-                    run = _run_at(one.line, regions, fetched)
-                    if run is None:
+                    held = _runs_at(self.func, one.line, regions, fetched)
+                    if held is None:
                         return None
-                    runs.add(run)
+                    runs |= held
                 elif one.how in (BIND_ALIAS, BIND_ELEMENT, BIND_FILL) and one.path:
                     work.append(one.path)
                 else:
@@ -1132,14 +1288,14 @@ class _Values:
         for node in given:
             if isinstance(node.value, ast.Constant):
                 continue
-            run = (
-                _run_at(node.value.lineno, regions, fetched)
+            held = (
+                _runs_at(self.func, node.value.lineno, regions, fetched)
                 if isinstance(node.value, ast.Call)
                 else None
             )
-            if run is None:
+            if held is None:
                 return None
-            runs.add(run)
+            runs |= held
         return runs
 
     def _tied(
@@ -1546,16 +1702,17 @@ def _attribute(items: list[_Carry], name: str) -> list[_Carry]:
 
 
 def _subscript(key: ast.expr, store: bool = False) -> str:
-    """The part a subscript reads: ``['k']`` for a literal str key, ``[i]`` for a literal int read, else ``[]``.
+    """The part a subscript reads: ``['k']`` for a literal str key, ``[i]`` for a literal int read -- a negative one
+    its function knows the length for too (:func:`pathcond.literal_position`) --, else ``[]``.
 
     An int written to (``x[0] = v``) is ``[]``: no reader needs the position
     a value is written at.
     """
-    if isinstance(key, ast.Constant):
-        if isinstance(key.value, str):
-            return _named(key.value)
-        if type(key.value) is int and key.value >= 0 and not store:
-            return f"[{key.value}]"
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return _named(key.value)
+    position = pathcond.literal_position(key)
+    if position is not None and not store:
+        return f"[{position}]"
     return "[]"
 
 
@@ -1864,14 +2021,21 @@ def _parsed(text: str) -> Optional[ast.expr]:
         return None
 
 
-def _run_at(
-    line: int, regions: dict[int, tuple[int, int]], fetched: set[int]
-) -> Optional[int]:
-    """The run whose rows a call's result at *line* is: the run's own call, or a ``fetch*`` in its region."""
+def _runs_at(
+    func: ast.AST, line: int, regions: dict[int, tuple[int, int]], fetched: set[int]
+) -> Optional[set[int]]:
+    """The runs whose rows a call's result at *line* is: the run's own call, or a ``fetch*`` in its region -- and in
+    the tail of each run whose rows land after an ``if`` there too (:func:`sql.tails`)."""
     if line in regions:
-        return line
+        return {line}
     held = [at for at, (_first, last) in regions.items() if at <= line <= last]
-    return max(held) if line in fetched and held else None
+    if line not in fetched or not held:
+        return None
+    return {max(held)} | {
+        at
+        for at in regions
+        if (tail := sql.tail_of(func, at)) is not None and tail[0] <= line <= tail[1]  # type: ignore[arg-type]
+    }
 
 
 def _head(path: str) -> str:

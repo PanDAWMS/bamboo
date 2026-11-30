@@ -16,7 +16,7 @@ from bamboo.codemap.models import (
     SourceModule,
 )
 from bamboo.codemap.panda import objects as panda_objects
-from bamboo.codemap.panda import sql
+from bamboo.codemap.panda import sql, sqleval
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
 
@@ -1219,7 +1219,7 @@ class Proxy:
             self.cur.execute(sql, varMap)  # LOG
         elif extracted_sqls is not None:
             extracted_sqls.setdefault("state", {"sql": sql, "vars": []})  # SETDEFAULT
-            extracted_sqls["state"]["vars"].append(varMap)
+            extracted_sqls["state"]["vars"].append(varMap)  # APPEND
 
     def bulk_insert(self, arg_list):
         extracted = {}
@@ -1253,7 +1253,7 @@ class Proxy:
     def stash(self, job: JobSpec, no_late_bulk_exec=True, extracted_sqls=None):
         sql = "DELETE FROM ATLAS_PANDA.jobsDefined4 WHERE PandaID=:PandaID"
         if extracted_sqls is not None:
-            extracted_sqls["job"] = {"sql": sql, "vars": [{":PandaID": job.PandaID}]}
+            extracted_sqls["job"] = {"sql": sql, "vars": [{":PandaID": job.PandaID}]}  # STASH
 
     def bulk_other(self, arg_list):
         extracted = {}
@@ -1281,10 +1281,12 @@ _DEFERRED = "pkg/deferred.py::Proxy"
 def test_a_statement_put_where_its_caller_runs_it_is_its_own_run_made_at_the_put(
     tmp_path,
 ):
-    """``bulk_insert_new_jobs``'s shape: a statement put into a container handed in, on the other side of an ``if``
-    from the function's own run of the same text, is that run's write made at the put; the caller's runner call
-    drawing its statement from there is the database, not a hole.  One drawing it from a callee that never runs it
-    itself stays a hole, and so does one whose statement may be a text the function builds as well."""
+    """``bulk_insert_new_jobs``'s shape: a statement put into a container handed in is a run at the put -- at each
+    append of its map, for ``setdefault`` --, and where its write is the one the function's own run of the same text
+    makes on the other side of an ``if``, that write at both lines, once: the put's line is the append's, not the
+    ``setdefault``'s.  The caller's runner call drawing its statement from there is the database, not a hole -- from a callee that never runs the statement itself
+    too (``stash``), its write read at the put.  One whose statement may be a text the function builds as well stays a
+    hole."""
     fragment = _build(tmp_path, spec=SPEC, deferred=DEFERRED)
     rows = {row.owner: row for row in fragment.reach_graph}
 
@@ -1296,7 +1298,7 @@ def test_a_statement_put_where_its_caller_runs_it_is_its_own_run_made_at_the_put
     (log,) = rows[f"{_DEFERRED}.record"].writes
     assert (log.table, log.lines) == (
         "jobs_StatusLog",
-        [at("# LOG"), at("# SETDEFAULT")],
+        [at("# LOG"), at("# APPEND")],
     )
     bulk = rows[f"{_DEFERRED}.bulk_insert"]
     assert at("# BULK") in bulk.database
@@ -1304,12 +1306,17 @@ def test_a_statement_put_where_its_caller_runs_it_is_its_own_run_made_at_the_put
     assert bulk.settled.get(panda_objects.RUNS_DEFERRED) == 1
     assert panda_objects.RUNS_DEFERRED in reach.ASSUMPTIONS
     assert [one for one in bulk.call_bindings if one.line == at("# BULK")] == []
-    for owner, marker in (("bulk_other", "# OTHER"), ("bulk_mixed", "# MIXED")):
-        row = rows[f"{_DEFERRED}.{owner}"]
-        assert [hole.why for hole in row.holes if hole.line == at(marker)] == [
-            f"{reach.HOLE_STATEMENT_NOT_READ}: {sql.SKIP_UNREAD_NAME}"
-        ], owner
-        assert panda_objects.RUNS_DEFERRED not in row.settled, owner
+    # A callee that stores a statement it never runs itself stores a run all the same, read at the put.
+    stash = next(node for node in ast.walk(ast.parse(DEFERRED)) if isinstance(node, ast.FunctionDef) and node.name == "stash")
+    assert [one.lineno for one, _spelled in sqleval.deferred_calls(stash)] == [at("# STASH")]
+    other = rows[f"{_DEFERRED}.bulk_other"]
+    assert [hole for hole in other.holes if hole.line == at("# OTHER")] == []
+    assert other.settled.get(panda_objects.RUNS_DEFERRED) == 1
+    mixed = rows[f"{_DEFERRED}.bulk_mixed"]
+    assert [hole.why for hole in mixed.holes if hole.line == at("# MIXED")] == [
+        f"{reach.HOLE_STATEMENT_NOT_READ}: {sql.SKIP_UNREAD_NAME}"
+    ]
+    assert panda_objects.RUNS_DEFERRED not in mixed.settled
     result = object_records_resolve(fragment)
     assert result.passed, result.failures
 
