@@ -13744,3 +13744,88 @@ def test_a_flushed_write_s_recorder_under_a_flag_holding_its_change_test_is_take
         ("other", HRE_FLOW, "other"),
     ):
         assert _hre_recorder(tmp_path / name, text, own).taken_if_changed is False, name
+
+
+HRF_RETRY = r'''
+class TaskModule:
+    def record_task_status_change(self, jediTaskID):
+        sql = "INSERT INTO ATLAS_PANDA.TASKS_STATUSLOG (jediTaskID,status) VALUES (:jediTaskID,:status)"
+        self.cur.execute(sql, {":jediTaskID": jediTaskID, ":status": "x"})
+
+    def retry(self, jediTaskID, commStr, childID):
+        sqlTK = "SELECT status,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID FOR UPDATE"
+        self.cur.execute(sqlTK, {":jediTaskID": jediTaskID})
+        resTK = self.cur.fetchone()
+        taskStatus, taskOldStatus = resTK
+        newTaskStatus = self.done_status(commStr)  # HRF_ARM
+        varMap = {}
+        varMap[":jediTaskID"] = jediTaskID
+        varMap[":status"] = newTaskStatus
+        if newTaskStatus != taskOldStatus and newTaskStatus != "exhausted":
+            sqlUTN = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID"
+            self.cur.execute(sqlUTN, varMap)
+            self.record_task_status_change(jediTaskID)  # HRF_H1
+        else:
+            sqlUTB = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID"
+            self.cur.execute(sqlUTB, varMap)
+            if newTaskStatus == "exhausted" or newTaskStatus != taskStatus:  # HRF_T2
+                self.record_task_status_change(jediTaskID)  # HRF_H2
+
+    def done_status(self, commStr):
+        return commStr
+'''
+
+
+def test_two_history_calls_of_an_arm_cover_every_statement_its_value_lands_in_together(tmp_path):
+    """HR-f (P90 ask 3): retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != taskOldStatus and
+    newTaskStatus != "exhausted":``) or in 5385 (its ``else``); 5377 records after the first, 5391 after the second
+    under ``newTaskStatus == "exhausted" or newTaskStatus != taskStatus``, which holds where the value changed.  Neither
+    is taken_if_changed; each is with the other, taking the other's tests too.  Not where the other side records
+    nothing, its test is not decided, it records another row or another subject's history, or a third landed statement
+    records nothing; nor for a call taken anyway (one before the landed statements)."""
+    from tests.test_codemap_runs import _branch, _build, _line
+
+    arms = [("retry", "TaskModule.retry", "HRF_ARM", "JediTaskSpec.status")]
+
+    def pairs(name, text):
+        fragment = _build(tmp_path / name, arms, outcomes={"HRF_ARM": "runtime(self.done_status(commStr))"}, retry=text)
+        return {one.call: one for one in _branch(fragment, "HRF_ARM").history or [] if one.level == 0}
+
+    found = pairs("whole", HRF_RETRY)
+    h1, h2, t2 = (_line(HRF_RETRY, marker) for marker in ("HRF_H1", "HRF_H2", "HRF_T2"))
+    assert (found[h1].taken_if_changed, found[h1].taken_if_changed_with) == (False, [h2])
+    assert (found[h2].taken_if_changed, found[h2].taken_if_changed_with) == (False, [h1])
+    spelled = f"pkg/retry.py:{t2} newTaskStatus == 'exhausted' or newTaskStatus != taskStatus is True"
+    assert spelled in found[h1].taken_tests and spelled in found[h2].taken_tests
+    recorder = "record_task_status_change(jediTaskID)  # HRF_H2"
+    third = (
+        '        elif commStr == "x":\n'
+        '            sqlUTX = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID"\n'
+        "            self.cur.execute(sqlUTX, varMap)\n"
+    )
+    job_recorder = (
+        "    def record_job_status_change(self, PandaID):\n"
+        '        sql = "INSERT INTO ATLAS_PANDA.JOBS_STATUSLOG (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"\n'
+        '        self.cur.execute(sql, {":PandaID": PandaID, ":jobStatus": "x"})\n\n'
+    )
+    for name, text in (
+        ("nothing", HRF_RETRY.replace("self." + recorder, "pass  # HRF_H2")),
+        ("open", HRF_RETRY.replace('"exhausted" or newTaskStatus != taskStatus:', "commStr:")),
+        ("another", HRF_RETRY.replace(recorder, recorder.replace("(jediTaskID)", "(childID)"))),
+        ("third", HRF_RETRY.replace("        else:\n            sqlUTB", third + "        else:\n            sqlUTB")),
+        (
+            "subject",
+            HRF_RETRY.replace("    def done_status", job_recorder + "    def done_status").replace(
+                recorder, recorder.replace("task_status", "job_status")
+            ),
+        ),
+    ):
+        assert all(not one.taken_if_changed_with for one in pairs(name, text).values()), name
+    h0 = _line(HRF_RETRY, "HRF_ARM") + 1
+    early = pairs("early", HRF_RETRY.replace("  # HRF_ARM\n", "  # HRF_ARM\n        self." + recorder.partition("  #")[0] + "\n"))
+    assert early[h0].taken_if_changed
+    assert {call: one.taken_if_changed_with for call, one in early.items()} == {
+        h0: [],
+        h1 + 1: [h2 + 1],
+        h2 + 1: [h1 + 1],
+    }

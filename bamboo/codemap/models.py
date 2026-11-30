@@ -944,13 +944,26 @@ class HistoryPair(BaseModel):
             "job.jobStatus != last_jobstatus`` (711).  The same as *taken_if_landed* above level 0."
         ),
     )
+    taken_if_changed_with: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where *taken_if_changed* is False at level 0: the lines of the arm's other history calls (the same "
+            "caller, the same subject, after it) with which this call covers every statement the arm's value lands "
+            "in (*lands*) -- from each, this call or one of those runs on every way the value changed, read as "
+            "*taken_if_changed* reads a call -- each covering a landed statement this call does not.  "
+            "retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != taskOldStatus and ...:``) or "
+            "5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == 'exhausted' or newTaskStatus != "
+            "taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty otherwise."
+        ),
+    )
     taken_tests: list[str] = Field(
         default_factory=list,
         description=(
             "The tests *taken_if_landed* and *taken_if_changed* take as going the way to the call -- a row-count "
             "test's side saying the statement changed a row, a test the ways from that side decide, a value-change "
-            "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``.  Empty where "
-            "both are False or *taken* is."
+            "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``; with "
+            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair).  Empty where "
+            "both are False or *taken* is, and *taken_if_changed_with* empty."
         ),
     )
     lands: list[int] = Field(

@@ -1777,7 +1777,7 @@ class _Reader:
                 held.taken_if_changed = held.taken_if_changed and pair.taken_if_changed
                 if held is not pair:
                     held.taken_tests = sorted(set(held.taken_tests) | set(pair.taken_tests))
-                if held.taken or not (held.taken_if_landed or held.taken_if_changed):
+                if held.taken or not (held.taken_if_landed or held.taken_if_changed or held.taken_if_changed_with):
                     held.taken_tests = []
         if recording:
             return True
@@ -1812,6 +1812,9 @@ class _Reader:
         if not candidates:
             return []
         pairs: list[HistoryPair] = []
+        # Per call line: the landed statements it covers where the value changed, with their tests
+        # (taken_if_changed_with).
+        covered: dict[int, tuple[dict[int, list[str]], Sequence[ast.stmt]]] = {}
         for line, through in sorted(candidates.items()):
             site = mustprints._statement_at(func, line)
             if site is None or site is point:
@@ -1882,35 +1885,28 @@ class _Reader:
                 for write in ({f"{owner}:{line}"} if call.to in self.writers else self._below(call))
                 if write in self.subject_of
             )
-            said_changed: list[str] = []
-            taken_if_changed = taken_if_landed or bool(
-                landed
-                and after
-                and level == 0
-                and all(
-                    self._after(func, one, site)
-                    and _runs_on_every_way(
-                        func,
-                        one,
-                        site,
-                        landed,
-                        built,
-                        said=said_changed,
-                        file=file,
-                        changing=_Changing(
-                            point,
-                            history_of,
-                            arm.passed,
-                            arm.tables,
-                            arm.keys,
-                            HISTORY_KEYS.get(subject.rpartition(".")[0], ""),
-                            arm.outcome,
-                            arm.objects,
-                        ),
-                    )
-                    for one in landed
+            # Each landed statement the call covers where the value changed, with the tests it takes from there: read
+            # for every landed statement, so that another call of the arm may cover the rest (taken_if_changed_with).
+            covering: dict[int, list[str]] = {}
+            if landed and after and level == 0:
+                changes = _Changing(
+                    point,
+                    history_of,
+                    arm.passed,
+                    arm.tables,
+                    arm.keys,
+                    HISTORY_KEYS.get(subject.rpartition(".")[0], ""),
+                    arm.outcome,
+                    arm.objects,
                 )
-            )
+                for one in landed:
+                    taken_from: list[str] = []
+                    if self._after(func, one, site) and _runs_on_every_way(
+                        func, one, site, landed, built, said=taken_from, file=file, changing=changes
+                    ):
+                        covering[id(one)] = taken_from
+            said_changed = [test for one in landed for test in covering.get(id(one), [])]
+            taken_if_changed = taken_if_landed or bool(landed and len(covering) == len(landed))
             if taken or not (taken_if_landed or taken_if_changed):
                 said = []
             elif not taken_if_landed:
@@ -2020,6 +2016,9 @@ class _Reader:
                     ends=ended,
                 )
             )
+            covered[line] = (covering, landed)
+        if level == 0:
+            _cover_together(pairs, covered)
         return pairs
 
     def _landed_above(
@@ -4665,6 +4664,44 @@ def _runs_on_every_way(
     if not _every_way(func, point, target, standing):
         return False
     return all(arm[0] is held or _every_way(func, arm[0], held, standing) for arm, held in inner)
+
+
+def _cover_together(
+    pairs: list[HistoryPair], covered: dict[int, tuple[dict[int, list[str]], Sequence[ast.stmt]]]
+) -> None:
+    """:attr:`HistoryPair.taken_if_changed_with` of the level-0 *pairs* of one arm: a pair recording the arm's row
+    (*row* same), not taken_if_changed, whose landed statements each are covered -- by its own call or by another such
+    pair's (*covered*, per call line: the landed statements each covers where the value changed, with the tests it
+    takes) --, with at least one covered by others only, names those others; its taken_tests gain their tests there.
+    retryTask_JEDI's 5377 and 5391, each covering one of 5368 / 5385; a call recording another row (5403's child task,
+    or another subject's) covers none."""
+    for pair in pairs:
+        if pair.taken_if_changed or pair.row != HISTORY_ROW_SAME or pair.call not in covered:
+            continue
+        own, landed = covered[pair.call]
+        if not landed:
+            continue
+        others: set[int] = set()
+        tests: list[str] = [test for one in landed for test in own.get(id(one), [])]
+        for one in landed:
+            if id(one) in own:
+                continue
+            by = [
+                other
+                for other in pairs
+                if other is not pair
+                and other.row == HISTORY_ROW_SAME
+                and other.call in covered
+                and id(one) in covered[other.call][0]
+            ]
+            if not by:
+                break
+            others |= {other.call for other in by}
+            tests += [test for other in by for test in covered[other.call][0][id(one)]]
+        else:
+            if others:
+                pair.taken_if_changed_with = sorted(others)
+                pair.taken_tests = sorted(set(tests))
 
 
 def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt]) -> bool:
