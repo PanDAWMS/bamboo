@@ -1901,3 +1901,142 @@ def test_a_print_row_read_with_a_literal_names_no_value(tmp_path: Path) -> None:
         ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
         ("masterStatus", "JediDatasetSpec.status", "", "", MUST_VALUE_WRITTEN),
     ]
+
+
+RETURNED = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+class Proxy:
+    def getvalue_corrector(self, value):
+        if isinstance(value, list):
+            return value[0]
+        return value
+
+    def insert(self, status):
+        tmpLog = LogWrapper(_logger, "insert")
+        sql = "INSERT INTO ATLAS_DEFT.T_TASK (TASKID,STATUS) VALUES (ATLAS_DEFT.PRODSYS2_TASK_ID_SEQ.nextval,:status) "  # T
+        sql += "RETURNING TASKID INTO :jediTaskID"
+        varMap = {}
+        varMap[":status"] = status  # S
+        varMap[":jediTaskID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # X
+        tmpLog.debug("ran")  # M
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"]))
+        jediTaskID = int(val)
+        tmpLog.debug(f"inserted new jediTaskID={jediTaskID}")  # A
+        other = self.getvalue_corrector(self.cur.getvalue(varMap[":other"]))
+        jediTaskID = int(other)
+        tmpLog.debug(f"later jediTaskID={jediTaskID}")  # L
+
+    def step(self):
+        tmpLog = LogWrapper(_logger, "step")
+        sql = "INSERT INTO ATLAS_DEFT.T_TASK (TASKID) VALUES (ATLAS_DEFT.PRODSYS2_TASK_ID_SEQ.nextval) "  # U
+        sql += "RETURNING TASKID INTO :jediTaskID"
+        varMap = {}
+        varMap[":jediTaskID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # Z
+        jedi_task_id = int(self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"])))
+        tmpLog.debug(f"queued jediTaskID={jedi_task_id}")  # Q
+
+    def fake(self, jobSpec, fileSpec):
+        tmpLog = LogWrapper(_logger, "fake")
+        jobSpec.jobStatus = "activated"  # J
+        sql = "INSERT INTO ATLAS_PANDA.jobsDefined4 (PandaID,jobStatus) VALUES (ATLAS_PANDA.SEQ.nextval,:jobStatus) "
+        sql += "RETURNING PandaID INTO :newPandaID"
+        varMap = {}
+        varMap[":jobStatus"] = jobSpec.jobStatus
+        varMap[":newPandaID"] = self.cur.var(varNUMBER)
+        self.cur.execute(sql, varMap)  # Y
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":newPandaID"]))
+        jobSpec.PandaID = int(val)
+        tmpLog.debug(f"new PandaID={jobSpec.PandaID}")  # C
+        val = self.getvalue_corrector(self.cur.getvalue(varMap[":newRowID"]))
+        fileSpec.row_ID = int(val)
+        tmpLog.debug(f"row={fileSpec.row_ID}")  # D
+"""
+
+
+def _names_after(fragment: MapFragment, marker: str, text: str) -> dict[str, list[tuple[str, str, str, str]]]:
+    """The arm's after prints by marker: names as (expression, column, row, why)."""
+    branch = _branch(fragment, marker)
+    assert branch.after_prints is not None, branch.must_hole
+    markers = {number: held.rsplit("# ", 1)[-1] for number, held in enumerate(text.splitlines(), 1) if "  # " in held}
+    return {
+        markers.get(one.line, str(one.line)): [(name.expression, name.column, name.row, name.why) for name in one.names]
+        for one in branch.after_prints
+    }
+
+
+def test_a_print_after_an_insert_names_the_key_its_returning_bind_hands_back(tmp_path: Path) -> None:
+    """RI (the querier's u44 ask 2): insertTaskParamsPanda's ``RETURNING TASKID INTO :jediTaskID`` hands the new
+    row's key back; ``val = self.getvalue_corrector(self.cur.getvalue(varMap[":jediTaskID"]))`` and ``jediTaskID =
+    int(val)`` hold it, so ``inserted new jediTaskID={jediTaskID}`` after the run names T_TASK.taskid of the written
+    row -- not the print before the read-back, nor one after the name holds another bind's value.  The branch keeps
+    no must names (no term names its row by a bind).  makeFakeCoJumbo's ``jobSpec.PandaID = int(val)`` after
+    ``RETURNING PandaID INTO :newPandaID`` makes ``new PandaID={jobSpec.PandaID}`` the written row's key, not the
+    key the arm's own reading cannot show, its statement an object's insert.  Another column's arm of a "taskid
+    RETURNING" statement names the key as the term spells it, and a hole spelling the read-back itself holds it."""
+    insert = KeyFrom(
+        owner=f"{FILE}::insert",
+        file=FILE,
+        statement=_line(RETURNED, "X"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "T")], "T_TASK.status": [_line(RETURNED, "S")]},
+    )
+    step = KeyFrom(
+        owner=f"{FILE}::step",
+        file=FILE,
+        statement=_line(RETURNED, "Z"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "U")]},
+    )
+    fake = KeyFrom(
+        owner=f"{FILE}::fake",
+        file=FILE,
+        statement=_line(RETURNED, "Y"),
+        table="jobsDefined4",
+        term="PandaID=jobSpec.PandaID",
+        object="jobSpec",
+        writes={"JobSpec.jobStatus": [_line(RETURNED, "J")]},
+    )
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "T"), subject="T_TASK.taskid", key_froms=(insert,), with_calls=True
+    )
+    assert _branch(fragment, "T").must_names is None
+    assert _branch(fragment, "T").must_hole == mustprints.NAMES_NO_KEY
+    assert _names_after(fragment, "T", RETURNED) == {
+        "M": [],
+        "A": [("int(val)", "T_TASK.taskid", MUST_ROW_WRITTEN, "")],
+        "L": [],
+    }
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "S"), subject="T_TASK.status", key_froms=(insert,), with_calls=True
+    )
+    # Another column's arm of the same statement: the key named as the statement's term spells it.
+    assert _names_after(fragment, "S", RETURNED) == {
+        "M": [],
+        "A": [("int(val)", "T_TASK.taskid", MUST_ROW_WRITTEN, "")],
+        "L": [],
+    }
+    fragment = _build(tmp_path, RETURNED, ("step", "U"), subject="T_TASK.taskid", key_froms=(step,), with_calls=True)
+    # The hole spells what the key is bound to, the read-back itself (insert_step_task's jedi_task_id).
+    assert _names_after(fragment, "U", RETURNED) == {
+        "Q": [
+            (
+                "int(self.getvalue_corrector(self.cur.getvalue(varMap[':jediTaskID'])))",
+                "T_TASK.taskid",
+                MUST_ROW_WRITTEN,
+                "",
+            )
+        ]
+    }
+    fragment = _build(tmp_path, RETURNED, ("fake", "J"), key_froms=(fake,), with_calls=True)
+    assert _names_after(fragment, "J", RETURNED) == {
+        "C": [("jobSpec.PandaID", "JobSpec.PandaID", MUST_ROW_WRITTEN, "")],
+        "D": [],
+    }
