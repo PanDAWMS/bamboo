@@ -11,6 +11,7 @@ dry run), handed by the caller at 3340 / 3360 for its loop's ``jediTaskID``.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -76,8 +77,11 @@ def _rb_modules(text: str, spec: str, tmp_path: Path) -> list[SourceModule]:
     return modules
 
 
-def _rb_arms(text: str, tmp_path: Path, spec: str = RG_SPEC) -> list[Branch]:
-    """The two write-back arms of _check_task, read_back attached as the plugin attaches it."""
+def _rb_arms(
+    text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = ""
+) -> list[Branch]:
+    """The two write-back arms of _check_task, read_back attached as the plugin attaches it: the statements starting
+    with *prefix*, each branch's outcome *outcome* or the value its bind store binds."""
     modules = _rb_modules(text, spec, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
     calls = sqlwrite.corpus_calls(modules, roots)
@@ -87,8 +91,8 @@ def _rb_arms(text: str, tmp_path: Path, spec: str = RG_SPEC) -> list[Branch]:
         number
         for number, line in enumerate(text.splitlines(), 1)
         if number > start
-        and line.strip().startswith(RB_ARM_BIND)
-        and not line.strip()[len(RB_ARM_BIND) :].startswith('"')
+        and line.strip().startswith(prefix)
+        and not line.strip()[len(prefix) :].startswith('"')
     ]
     assert len(lines) == 2
     junction = JunctionNode(
@@ -98,7 +102,7 @@ def _rb_arms(text: str, tmp_path: Path, spec: str = RG_SPEC) -> list[Branch]:
         subject="JediTaskSpec.status",
         owner=RN_CHECK_OWNER,
         anchor=Anchor(package="pandaserver", file=RG_REL, line_start=lines[0]),
-        branches=[Branch(outcome=f"runtime({_rb_value(text, one)})", line=one) for one in lines],
+        branches=[Branch(outcome=outcome or f"runtime({_rb_value(text, one)})", line=one) for one in lines],
     )
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
@@ -411,3 +415,93 @@ def test_a_value_made_of_the_column_read_is_no_read_back_though_its_way_ends_at_
         )
         readback.attach(fragment, modules, calls, values, record)
     assert junction.branches[0].read_back is None
+
+
+#: HP-5 (5): the arm binding a name the bind store then hands on, as updateJobStatus' ``jobStatus = oldJobStatus``
+#: (227, pin s) and ``varMap[":jobStatus"] = jobStatus`` (240) for the UPDATE at 241.
+RB_NAME = "status_back = original_task_spec.status"
+RB_NAME_STORE = 'var_map[":status"] = status_back'
+
+
+def _rb_split(text: str, between: str = "") -> str:
+    """*text* with each write-back arm split into :data:`RB_NAME` and :data:`RB_NAME_STORE`, *between* them, at the
+    arm's own indentation."""
+    return re.sub(
+        r"^(\s*)" + re.escape(RB_ARM) + "$",
+        lambda found: "\n".join(found[1] + one for one in (RB_NAME, *([between] if between else []), RB_NAME_STORE)),
+        text,
+        flags=re.M,
+    )
+
+
+@pytest.mark.parametrize(
+    ("between", "shown"),
+    [
+        ("", True),
+        # The name is bound again between the arm and the store: the store hands another value.
+        ("status_back = status_back.upper()", False),
+        # The status is written between the arm and the store: read up to the store, it is between.
+        ("self.cur.execute(sql_update_task_status + comment, {':jediTaskID': jedi_task_id, ':status': 'x'})", True),
+    ],
+    ids=["name", "rebound", "written"],
+)
+def test_a_name_arm_its_bind_store_hands_on_is_read_back_as_the_store_s_would_be(
+    between: str, shown: bool, tmp_path: Path
+) -> None:
+    """A branch whose statement binds a name to the column the pass read -- its outcome the literal its test decides,
+    not the value -- is read back where one bind store hands the name on to the write of that column, the name bound
+    again on no way between: the same reads, key and lock as the store's own arm, what runs between read up to the
+    store."""
+    text = _rb_split(RN_TASKS, between)
+    reads = {
+        _rg_line(text, "self.cur.execute(sql_read_task + comment, var_map)"),
+        _rg_line(text, "self.cur.execute(sql_read_locked_task + comment, var_map)"),
+    }
+    calls = {
+        _rg_line(text, "to_skip_task, orig_task_spec, locked_tasks_list, locked_tasks_by_another_list = self._read_task_with_unprocessed_inputs("),
+        _rg_line(text, "to_skip_task, num_avalanche, num_hpo_samples = self._check_task_with_unprocessed_inputs("),
+    }
+    for branch in _rb_arms(text, tmp_path, prefix=RB_NAME, outcome="ready"):
+        back = branch.read_back
+        if not shown:
+            assert back is None, branch.line
+            continue
+        assert back is not None, branch.line
+        assert {int(one.rpartition("@")[2]) for one in back.reads} == reads
+        assert back.column == "jedi_tasks.status"
+        assert back.keys == [f"jediTaskID at {RG_REL}:{min(calls)} and {RG_REL}:{max(calls)}"]
+        if between:
+            assert back.locked and back.between == [f"{RG_REL}:{branch.line + 1} write"], back.between
+            assert writes_its_value(branch)
+        else:
+            assert back.locked and back.between == [], (back.locked, back.between)
+            assert not writes_its_value(branch)
+
+
+#: updateJobStatus' ``sql1W`` (pin s 108-110): a condition some ways add to the write's WHERE.
+RB_NARROW_AT = "        ).format(panda_config.schemaJEDI)\n        # sql to get number of events"
+RB_NARROW = (
+    "        ).format(panda_config.schemaJEDI)\n"
+    "        if original_task_spec.userName:\n"
+    '            sql_update_task_status += "AND userName=:userName "\n'
+    "        # sql to get number of events"
+)
+
+
+def test_a_condition_some_runs_add_to_the_write_leaves_the_key_every_run_has(tmp_path: Path) -> None:
+    """HP-5 (5) on pin s: updateJobStatus' UPDATE at 241 keys ``PandaID`` on every way, ``attemptNr`` too on the ways
+    adding ``AND attemptNr=:attemptNr``; the row it writes is the one ``PandaID`` names or none, so the arm is read
+    back by that key as where no way adds the condition."""
+    assert RN_TASKS.count(RB_NARROW_AT) == 1
+    text = _rb_split(RN_TASKS.replace(RB_NARROW_AT, RB_NARROW))
+    calls = {
+        _rg_line(text, "to_skip_task, orig_task_spec, locked_tasks_list, locked_tasks_by_another_list = self._read_task_with_unprocessed_inputs("),
+        _rg_line(text, "to_skip_task, num_avalanche, num_hpo_samples = self._check_task_with_unprocessed_inputs("),
+    }
+    branches = _rb_arms(text, tmp_path, prefix=RB_NAME, outcome="ready")
+    for branch in branches:
+        back = branch.read_back
+        assert back is not None, branch.line
+        assert back.column == "jedi_tasks.status"
+        assert back.keys == [f"jediTaskID at {RG_REL}:{min(calls)} and {RG_REL}:{max(calls)}"]
+        assert back.locked and back.between == [], (back.locked, back.between)

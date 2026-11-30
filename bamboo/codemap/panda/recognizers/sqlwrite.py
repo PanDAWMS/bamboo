@@ -10623,6 +10623,14 @@ def _kept_hops(
             else set()
         )
         again = {name: paths for name, paths in carry.kept().items() if name in parameters}
+        # What the call kept in an object the caller made handed one of its own paths, which the object keeps as a
+        # field: that path holds it too (:func:`_construction_aliases`).
+        for name, paths in _construction_aliases(reading, site.file, site.func, site.call, values).items():
+            if name in parameters:
+                again[name] = again.get(name, _NOTHING) | paths
+                hop.held = sorted(
+                    set(hop.held) | {name + "".join(path[:-1]) for path in paths if path and (path[-1],) in fields}
+                )
         back = carry.returns()
         if again or back:
             for further in _kept_hops(
@@ -10633,6 +10641,179 @@ def _kept_hops(
                 hops.append(copied)
     done[key] = hops
     return hops
+
+
+def _construction_aliases(
+    reading: _Reading,
+    file: str,
+    func: ast.AST,
+    call: ast.Call,
+    values: dict[tuple[str, tuple[str, ...]], _Paths],
+) -> dict[str, _Paths]:
+    """Where what *call* keeps (*values*, ``{(name, steps): paths}``) sits in an object *func* made by a construction
+    handed a path of *func* that the object keeps whole as a field: that path holds the field's part too, as
+    ``{name: paths}`` (:meth:`_PathCarry.kept`'s form).  adder_gen's ``execute_plugin`` (pin s) makes its plugin at 256
+    with ``self.job``; ``AdderPluginBase.__init__`` keeps it as ``self.job`` (43), and no other method of the class
+    binds it; so what ``self.adder_plugin.execute()`` (264) keeps at the plugin's ``.job`` is at the caller's
+    ``self.job``, which ``process_job_report`` then hands to ``updateJobs`` (472).
+
+    One object, not a copy: the field is a plain assignment of the parameter (:func:`_init_keeps`), the only
+    assignment of that field in the class and its bases (:meth:`Types.mro`).  The construction is the one binding of
+    the object's path reaching *call*, and no way from it binds the field's path or the handed one again
+    (:func:`pathcond.path_binds`), so both name the object from there on, at *call* and where *func* ends -- a write of
+    a field of either binds neither (execute_plugin's ``self.job.ddmErrorCode = ...`` at 272, in the handler of 264's
+    ``try``).  Every class the construction may make must keep the same parameter as the same field."""
+    statement = _statement_of(call)
+    found: dict[str, _Paths] = {}
+    for (name, steps), paths in values.items():
+        made = name + "".join(steps)
+        if any(not step.startswith(".") for step in steps):
+            continue
+        made_sites = pathcond.path_binds(func, made)
+        arguments = getattr(func, "args", None)
+        if arguments is None:
+            continue
+        reached = reaching(statement, [*made_sites, arguments])
+        if len(reached) != 1 or not isinstance(reached[0], ast.Assign):
+            continue
+        construction = reached[0]
+        if (
+            len(construction.targets) != 1
+            or ast.unparse(construction.targets[0]) != made
+            or not isinstance(construction.value, ast.Call)
+        ):
+            continue
+        made_call = construction.value
+        try:
+            placed = reading.calls.callees(file, func, made_call)
+        except Exception:  # noqa: BLE001 -- the record has the call as a hole
+            continue
+        aliases: set[tuple[str, tuple[str, ...], str]] = set()
+        for target in placed.targets:
+            if getattr(target.func, "name", "") != "__init__":
+                aliases = set()
+                break
+            keeps = _init_keeps(reading, target)
+            try:
+                handed = reading.calls.handed(CallSite(file, func, made_call), target)
+            except Exception:  # noqa: BLE001
+                aliases = set()
+                break
+            here = set()
+            for parameter, field in keeps.items():
+                where = _access_path(handed.get(parameter))
+                if where is not None and _only_kept(reading, target, field):
+                    here.add((where[0], where[1], field))
+            if not aliases:
+                aliases = here
+            else:
+                aliases &= here
+            if not aliases:
+                break
+        for root, root_steps, field in sorted(aliases):
+            if any(
+                site is not construction and pathcond.leads_to(construction, site)
+                for site in [
+                    *pathcond.path_binds(func, f"{made}.{field}"),
+                    *pathcond.path_binds(func, root + "".join(root_steps)),
+                ]
+            ):
+                continue
+            moved = frozenset(
+                (*root_steps, *path[1:]) for path in paths if path[:1] == ("." + field,)
+            )
+            if moved:
+                found[root] = found.get(root, _NOTHING) | moved
+    return found
+
+
+def _init_keeps(reading: _Reading, target: Target, depth: int = 0) -> dict[str, str]:
+    """``{parameter: field}``: the parameters the constructor *target* keeps whole in its object, each as a field, by
+    a statement every way through it runs -- ``self.<field> = <parameter>`` in its body, the parameter bound nowhere
+    else in it, or the same of a base's ``__init__`` it calls with the parameter (``AdderPluginBase.__init__(self,
+    job, params)``)."""
+    func = target.func
+    receiver = receiver_parameter(target)
+    if receiver is None or depth > 3:
+        return {}
+    parameters = set(_parameters(func))
+    found: dict[str, str] = {}
+    for statement in getattr(func, "body", []):
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Attribute)
+            and isinstance(statement.targets[0].value, ast.Name)
+            and statement.targets[0].value.id == receiver
+            and isinstance(statement.value, ast.Name)
+            and statement.value.id in parameters
+            and statement.value.id != receiver
+            and not [one for one in pathcond.bindings(func, statement.value.id) if not one.nested]
+        ):
+            found[statement.value.id] = statement.targets[0].attr
+        elif (
+            isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Call)
+            and isinstance(statement.value.func, ast.Attribute)
+            and statement.value.func.attr == "__init__"
+        ):
+            base_call = statement.value
+            try:
+                placed = reading.calls.callees(target.file, func, base_call)
+            except Exception:  # noqa: BLE001
+                continue
+            if len(placed.targets) != 1:
+                continue
+            (base,) = placed.targets
+            try:
+                handed = reading.calls.handed(CallSite(target.file, func, base_call), base)
+            except Exception:  # noqa: BLE001
+                continue
+            for parameter, field in _init_keeps(reading, base, depth + 1).items():
+                given = handed.get(parameter)
+                if (
+                    isinstance(given, ast.Name)
+                    and given.id in parameters
+                    and given.id != receiver
+                    and not [one for one in pathcond.bindings(func, given.id) if not one.nested]
+                ):
+                    found[given.id] = field
+    return found
+
+
+def _only_kept(reading: _Reading, target: Target, field: str) -> bool:
+    """Whether *field* of an object *target* makes is assigned once in each class the object can be and its corpus
+    bases (:attr:`Target.bound`, else the constructor's own class; :meth:`Types.mro`): by the constructor keeping it,
+    no other method binding it again."""
+    owned = reading.calls.types.method_class(target.file, target.func)
+    classes = list(target.bound) or ([owned] if owned is not None else [])
+    return bool(classes) and all(_assigned_once(reading, file, cls, field) for file, cls in classes)
+
+
+def _assigned_once(reading: _Reading, file: str, made: ast.ClassDef, field: str) -> bool:
+    count = 0
+    for _file, cls in reading.calls.types.mro(file, made):
+        for method in cls.body:
+            if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            receiver = _parameters(method)[:1]
+            for node in walk(method):
+                targets: list[ast.expr] = []
+                if isinstance(node, ast.Assign):
+                    targets = list(node.targets)
+                elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                    targets = [node.target]
+                for one in targets:
+                    for leaf in walk(one):
+                        if (
+                            isinstance(leaf, ast.Attribute)
+                            and leaf.attr == field
+                            and isinstance(leaf.value, ast.Name)
+                            and leaf.value.id in receiver
+                            and isinstance(leaf.ctx, ast.Store)
+                        ):
+                            count += 1
+    return count == 1
 
 
 def _persisting(

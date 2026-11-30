@@ -1125,6 +1125,29 @@ def chain_writes(func: ast.AST, chain: str) -> list[ast.stmt]:
     return found
 
 
+def path_binds(func: ast.AST, path: str) -> list[ast.AST]:
+    """Where *func* may make the attribute path *path* (``self.adder_plugin.job``) name another object -- its root's
+    bindings outside nested functions, and the statements assigning the path itself or a path it is a field of
+    (``self.adder_plugin = ...``), ``+=`` too --, not its nested functions'.  A write of a field of the path is none:
+    ``self.job.ddmErrorCode = ...`` changes the object ``self.job`` names, and ``self.job`` still names it."""
+    root, *fields = path.split(".")
+    prefixes = {".".join([root, *fields[:count]]) for count in range(1, len(fields) + 1)}
+    found: list[ast.AST] = [one.site for one in bindings(func, root) if not one.nested]
+    if not prefixes:
+        return found
+    for node in _own_body(func):
+        placed: list[ast.expr]
+        if isinstance(node, ast.AugAssign):
+            placed = [node.target]
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            placed = [target for target, _value in assigned_targets(node)]
+        else:
+            continue
+        if any(ast.unparse(one) in prefixes for one in placed) and not any(node is one for one in found):
+            found.append(node)
+    return found
+
+
 def ruled_out_on(
     node: ast.AST,
     func: ast.AST,

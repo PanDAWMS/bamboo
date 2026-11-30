@@ -377,6 +377,11 @@ class _Arm(NamedTuple):
     #: The literal the arm's branch names (:func:`_branch_literal`) where its statement writes no literal itself:
     #: getTasksToExecCommand_JEDI's ``newTaskStatus = taskOldStatus``, branches 'running' and 'scouting'.
     outcome: Optional[str] = None
+    #: For an object arm: the lines of the flushes of its object after it (:meth:`_Reader._flushed_at`) -- where the
+    #: value lands through a call, as runImpl's ``taskSpec.status = "exhausted"`` (810, pin s) lands at 949's
+    #: ``updateTask_JEDI(taskSpec, ...)``.  Read beside *at* for :attr:`HistoryPair.lands` only: the arm's function's
+    #: own value writes (:meth:`_Reader._value_writes`) read its calls by their own record.
+    flushed: frozenset[int] = frozenset()
 
 
 _K = TypeVar("_K")
@@ -622,6 +627,9 @@ class _Reader:
         self._recording_open: set[tuple[str, str, frozenset[str]]] = set()
         #: Each function's arm statements with their subjects (:meth:`_subject_sites`), read once when asked.
         self._sites_by_owner: Optional[defaultdict[str, list[tuple[ast.stmt, str]]]] = None
+        #: The flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(line, object)]}``, by the records' owner
+        #: (``file::name``; :meth:`_flushed_at`), read once when asked.
+        self._flushes_by_owner: Optional[dict[str, list[tuple[int, str]]]] = None
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -1511,6 +1519,44 @@ class _Reader:
         ]
         return _saves(func, None, parameters)
 
+    def _flushed_at(self, owner: str, func: ast.AST, statement: ast.stmt, held: frozenset[str]) -> frozenset[int]:
+        """The lines of *func*'s flushes of the object the arm at *statement* holds (*held*): the calls a record says
+        hand the object to a method persisting it with its values (:attr:`KeyFrom.flushed_in`), reached from the arm
+        with the path still naming that object -- no way there binds the path or a path it is a field of
+        (:func:`pathcond.path_binds`), within one turn of each loop holding both (:func:`reaching_from`) -- so a path
+        the arm holds by a version (storeJobs' ``job@356``, ``job`` bound at three lines) is the record's unversioned
+        one there.  runImpl's ``updateTask_JEDI(taskSpec, ...)`` at 949 after ``taskSpec.status = "exhausted"`` at 810
+        (pin s); not its
+        ``doSetup(taskSpec, ...)`` at 802, reached only through the next task's turn and no flush; nor archiveJob's
+        ``propagateResultToJEDI(job, ...)``, a call writing other rows (:attr:`_Arm.flushed`)."""
+        found = self.funcs.get(owner)
+        if found is None or not held:
+            return frozenset()
+        first = getattr(func, "lineno", 0)
+        last = getattr(func, "end_lineno", None) or first
+        plain = {_unversioned(one) for one in held}
+        lines: set[int] = set()
+        for line, path in self._flush_records().get(f"{found[0]}::{getattr(func, 'name', '')}", []):
+            if path not in plain or line in lines or not first <= line <= last:
+                continue
+            site = mustprints._statement_at(func, line)
+            if site is None or site is statement:
+                continue
+            reached = reaching_from(statement, site, pathcond.path_binds(func, path))
+            if len(reached) == 1 and reached[0] is statement:
+                lines.add(line)
+        return frozenset(lines)
+
+    def _flush_records(self) -> dict[str, list[tuple[int, str]]]:
+        """The fragment's flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(statement, object)]}``: read
+        once."""
+        if self._flushes_by_owner is None:
+            self._flushes_by_owner = {}
+            for record in self.fragment.key_froms:
+                if record.flushed_in and record.object:
+                    self._flushes_by_owner.setdefault(record.owner, []).append((record.statement, record.object))
+        return self._flushes_by_owner
+
     def _value_writes(self, owner: str, func: ast.AST, attributes: frozenset[str]) -> set[int]:
         """The lines of *func*'s statements that may change the value of *attributes* in its row: a parameter's flush
         (:meth:`_flushes`), and the statements writing the row of each arm of the function the map has for one of
@@ -1845,7 +1891,11 @@ class _Reader:
             # a way from the arm that never runs the statement lands nothing (kickExhaustedTasks_JEDI's SET text at
             # 1963, before the loop running its UPDATE at 1983).
             landed = (
-                [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
+                [
+                    one
+                    for one in (mustprints._statement_at(func, at) for at in sorted(arm.at | arm.flushed))
+                    if one is not None
+                ]
                 if level == 0 and owner == arm.owner
                 else self._landed_above(func, point, arm, step, subject)
                 if level and step is not None
@@ -1876,12 +1926,17 @@ class _Reader:
                 else frozenset()
             )
             said: list[str] = []
+            # A landed statement that is the call itself -- a flush the arm's value lands in, which leads to the
+            # history row -- runs the call wherever it lands the value.
             taken_if_landed = taken or bool(
                 landed
                 and after
                 and all(
-                    self._after(func, one, site)
-                    and _runs_on_every_way(func, one, site, landed, built, said=said, file=file)
+                    one is site
+                    or (
+                        self._after(func, one, site)
+                        and _runs_on_every_way(func, one, site, landed, built, said=said, file=file)
+                    )
                     for one in landed
                 )
             )
@@ -1911,8 +1966,11 @@ class _Reader:
                 )
                 for one in landed:
                     taken_from: list[str] = []
-                    if self._after(func, one, site) and _runs_on_every_way(
-                        func, one, site, landed, built, said=taken_from, file=file, changing=changes
+                    if one is site or (
+                        self._after(func, one, site)
+                        and _runs_on_every_way(
+                            func, one, site, landed, built, said=taken_from, file=file, changing=changes
+                        )
                     ):
                         covering[id(one)] = taken_from
             said_changed = [test for one in landed for test in covering.get(id(one), [])]
@@ -2919,7 +2977,11 @@ class _Reader:
             }
         if held:
             return _Arm(
-                owner, frozenset(held), frozenset(f"{one}.{key}" for one in held), frozenset(_saves(func, statement, held))
+                owner,
+                frozenset(held),
+                frozenset(f"{one}.{key}" for one in held),
+                frozenset(_saves(func, statement, held)),
+                flushed=self._flushed_at(owner, func, statement, frozenset(held)),
             )
         # An SQL arm: the key of the row each call it gives the column's value to writes.
         keys: set[str] = set()
@@ -4682,14 +4744,16 @@ def _cover_together(
     """:attr:`HistoryPair.taken_if_changed_with` of the level-0 *pairs* of one arm: a pair recording the arm's row
     (*row* same), not taken_if_changed, whose landed statements each are covered -- by its own call or by another such
     pair's (*covered*, per call line: the landed statements each covers where the value changed, with the tests it
-    takes) --, with at least one covered by others only, names those others; its taken_tests gain their tests there.
-    retryTask_JEDI's 5377 and 5391, each covering one of 5368 / 5385; a call recording another row (5403's child task,
-    or another subject's) covers none."""
+    takes) --, with at least one covered by its own call and at least one by others only, names those others; its
+    taken_tests gain their tests there.  retryTask_JEDI's 5377 and 5391, each covering one of 5368 / 5385; a call
+    recording another row (5403's child task, or another subject's) covers none.  A call covering none of them records
+    no change of the arm's, whoever covers the rest: post_process_tasks' 156 (pin s), the next task's, after 165's
+    ``task_spec.status = "broken"`` lands at 168."""
     for pair in pairs:
         if pair.taken_if_changed or pair.row != HISTORY_ROW_SAME or pair.call not in covered:
             continue
         own, landed = covered[pair.call]
-        if not landed:
+        if not landed or not own:
             continue
         others: set[int] = set()
         tests: list[str] = [test for one in landed for test in own.get(id(one), [])]
@@ -4784,16 +4848,7 @@ def _change_decides(
     atoms = _change_atoms(func, test, changing, expr)
     if not atoms:
         return False
-
-    class _Put(ast.NodeTransformer):
-        def visit_Compare(self, node: ast.Compare) -> ast.AST:
-            said = ast.unparse(node)
-            if said in atoms:
-                return ast.copy_location(ast.Constant(value=atoms[said]), node)
-            return self.generic_visit(node)
-
-    # Parsed again from its text, as pathcond's chain copies are: the test's nodes carry ``parent`` up the module.
-    read = _Put().visit(ast.parse(ast.unparse(expr), mode="eval").body)
+    read = _put_atoms(expr, atoms)
     side = pathcond.decided(read, {})
     if isinstance(side, bool):
         return side is on_body
@@ -4846,17 +4901,56 @@ def _held_value(func: ast.AST, name: str, at: ast.stmt) -> Optional[ast.expr]:
     return one.value
 
 
+def _put_atoms(expr: ast.expr, atoms: dict[str, bool]) -> ast.expr:
+    """*expr* parsed again from its text -- as pathcond's chain copies are: the test's nodes carry ``parent`` up the
+    module -- with each comparison of *atoms* (keyed by its text) put as its constant, and each name of *atoms* (keyed
+    by the name) put as its constant where it stands in a place of its truth: the test itself, an operand of ``and``
+    / ``or`` or of ``not``."""
+
+    class _Put(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            said = ast.unparse(node)
+            if said in atoms:
+                return ast.copy_location(ast.Constant(value=atoms[said]), node)
+            return self.generic_visit(node)
+
+    def truth(node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.Name) and node.id in atoms:
+            return ast.copy_location(ast.Constant(value=atoms[node.id]), node)
+        if isinstance(node, ast.BoolOp):
+            node.values = [truth(one) for one in node.values]
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            node.operand = truth(node.operand)
+        return node
+
+    return truth(_Put().visit(ast.parse(ast.unparse(expr), mode="eval").body))
+
+
+def _truth_names(expr: ast.expr) -> list[str]:
+    """The names standing in a place of *expr*'s truth (:func:`_put_atoms`)."""
+    if isinstance(expr, ast.Name):
+        return [expr.id]
+    if isinstance(expr, ast.BoolOp):
+        return [name for one in expr.values for name in _truth_names(one)]
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        return _truth_names(expr.operand)
+    return []
+
+
 def _change_atoms(
-    func: ast.AST, test: ast.If, changing: _Changing, expr: Optional[ast.expr] = None
+    func: ast.AST, test: ast.stmt, changing: _Changing, expr: Optional[ast.expr] = None, depth: int = 0
 ) -> dict[str, bool]:
     """The comparisons in *test* holding one way wherever the arm's statement changed the value, each with that way:
-    ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_arm_value` reads it at
-    *test*, the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
-    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False.  *expr*, the test as
-    read in its place (:func:`_test_read`)."""
+    ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_at` reads it at *test*,
+    the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
+    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False.  And each name in a
+    place of the test's truth that is a flag true only where the value changed (:func:`_flag_of_change`), True: a
+    kept write's recorder under updateTask_JEDI's ``if statusUpdated:`` (1569, pin s).  *expr*, the test as read in
+    its place (:func:`_test_read`); for a statement other than an ``if`` (a flag's binding), the expression read
+    there."""
     found: dict[str, bool] = {}
     rows: set[str] = set()
-    checked = test.test if expr is None else expr
+    checked = cast(ast.If, test).test if expr is None else expr
     compares = [node for node in walk(checked) if isinstance(node, ast.Compare) and len(node.ops) == 1]
     for node in compares:
         if not isinstance(node.ops[0], (ast.NotEq, ast.Eq)):
@@ -4866,7 +4960,7 @@ def _change_atoms(
             if (
                 isinstance(read, ast.Name)
                 and _fetched(func, read.id)
-                and _holds_arm_value(func, changing, test, value)
+                and _holds_at(func, changing, test, value)
             ):
                 found[ast.unparse(node)] = isinstance(node.ops[0], ast.NotEq)
                 rows.add(read.id)
@@ -4880,7 +4974,29 @@ def _change_atoms(
             and node.comparators[0].value is None
         ):
             found[ast.unparse(node)] = isinstance(node.ops[0], ast.IsNot)
+    if depth < 3:
+        for name in _truth_names(checked):
+            if name not in found and _flag_of_change(
+                func,
+                name,
+                lambda holder, side: _holds_where_changed(func, holder, holder.test, side, changing, depth + 1),
+                lambda value, site: isinstance(site, ast.stmt)
+                and _holds_where_changed(func, site, value, True, changing, depth + 1),
+            ):
+                found[name] = True
     return found
+
+
+def _holds_where_changed(
+    func: ast.AST, at: ast.stmt, expr: ast.expr, side: bool, changing: _Changing, depth: int
+) -> bool:
+    """Whether *expr*, read at *at*, goes the way *side* says on every way the arm's statement changed the value: its
+    change atoms (:func:`_change_atoms`) put as their constants decide it, with nothing else."""
+    atoms = _change_atoms(func, at, changing, expr, depth)
+    if not atoms:
+        return False
+    decided = pathcond.decided(_put_atoms(expr, atoms), {})
+    return isinstance(decided, bool) and decided is side
 
 
 def _arm_names(point: ast.stmt) -> tuple[Optional[str], Optional[str]]:
@@ -4897,6 +5013,31 @@ def _arm_names(point: ast.stmt) -> tuple[Optional[str], Optional[str]]:
     if isinstance(point, ast.AnnAssign) and point.value is not None and isinstance(point.target, ast.Name):
         return point.target.id, None
     return None, None
+
+
+def _holds_at(func: ast.AST, changing: _Changing, at: ast.stmt, value: ast.expr) -> bool:
+    """Whether *value*, read at *at*, holds what the arm at *changing.point* writes: after the arm as
+    :func:`_holds_arm_value` reads it; before it -- *at* leads to the arm and the arm not to *at*, a flag's ``if``
+    (updateTask_JEDI's 1466 before its flushed ``UPDATE`` at 1484, pin s) -- only for an arm binding no name and
+    assigning no chain, its object's attribute the history is of, the object bound again on no way from *at* to the
+    arm nor the chain written.  An arm binding a name or assigning a chain gives its value at the arm itself, which a
+    test before it cannot read."""
+    point = changing.point
+    if not pathcond.leads_to(at, point) or pathcond.leads_to(point, at):
+        return _holds_arm_value(func, changing, at, value)
+    name, chain = _arm_names(point)
+    if not (
+        isinstance(value, ast.Attribute) and name is None and chain is None and value.attr in changing.attributes
+    ):
+        return False
+    root = pathcond.chain_root(value)
+    if root is None or ast.unparse(value.value) not in changing.objects:
+        return False
+    sites = [
+        *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+        *pathcond.chain_writes(func, ast.unparse(value)),
+    ]
+    return not [one for one in reaching_from(at, point, sites) if one is not at]
 
 
 def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: ast.expr, depth: int = 0) -> bool:
@@ -5342,24 +5483,45 @@ def _change_test(
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) and on_body:
         return all(_change_test(one, func, True, depth + 1, attributes) for one in test.values)
     if isinstance(test, ast.Name) and on_body:
-        bindings = [one for one in pathcond.bindings(func, test.id) if not one.nested]
-        if not bindings:
-            return False
-        for one in bindings:
-            value = one.value
-            if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or value is None:
-                return False
-            if isinstance(value, ast.Constant) and value.value in (False, None):
-                continue
-            if isinstance(value, ast.Constant) and value.value is True:
-                holder = _holding_if(one.site, func)
-                if holder is None or not _change_test(holder[0].test, func, holder[1], depth + 1, attributes):
-                    return False
-                continue
-            if not _change_test(value, func, True, depth + 1, attributes):
-                return False
-        return True
+        return _flag_of_change(
+            func,
+            test.id,
+            lambda holder, side: _change_test(holder.test, func, side, depth + 1, attributes),
+            lambda value, _site: _change_test(value, func, True, depth + 1, attributes),
+        )
     return False
+
+
+def _flag_of_change(
+    func: ast.AST,
+    name: str,
+    holds: Callable[[ast.If, bool], bool],
+    is_change: Callable[[ast.expr, ast.AST], bool],
+) -> bool:
+    """Whether *name* is a flag true only where the statement changed the value: every binding of it in *func* (not
+    nested) a plain assignment of ``False`` / ``None``, of ``True`` in an ``if`` whose way to it *holds* only where the
+    value changed, or of such a test itself (*is_change*).  updateTask_JEDI's ``statusUpdated`` (pin s): ``False`` at
+    1461, ``True`` at 1468 under 1466's ``statusInDB != taskSpec.status``; updateJob's ``status_changed =
+    updatedFlag and job.jobStatus != last_jobstatus``.  One reading for the callee's record (:func:`_change_test`,
+    :attr:`HistoryPair.writes_taken_if_changed`) and the arm's (:func:`_change_atoms`,
+    :attr:`HistoryPair.taken_if_changed`), each saying what a change test is where it reads one."""
+    bindings = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if not bindings:
+        return False
+    for one in bindings:
+        value = one.value
+        if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or value is None:
+            return False
+        if isinstance(value, ast.Constant) and value.value in (False, None):
+            continue
+        if isinstance(value, ast.Constant) and value.value is True:
+            holder = _holding_if(one.site, func)
+            if holder is None or not holds(*holder):
+                return False
+            continue
+        if not is_change(value, one.site):
+            return False
+    return True
 
 
 def _holding_if(statement: ast.AST, func: ast.AST) -> Optional[tuple[ast.If, bool]]:

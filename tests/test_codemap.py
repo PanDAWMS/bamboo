@@ -25897,3 +25897,113 @@ def test_a_bind_holding_a_name_bound_in_each_arm_is_read_beside_the_arm():
         "jobStatus=activated",
         True,
     )
+
+
+#: HP-5 (4), adder_gen's shape (pin s): the generator makes its plugin handed its own task, the plugin's base keeps it
+#: as a field, a method of the plugin sets its status, and the generator flushes its own task after.
+_HP5_PLUGIN = '''
+from pandaserver.taskbuffer.Specs import JediTaskSpec
+
+
+class PluginBase:
+    taskSpec: JediTaskSpec
+
+    def __init__(self, taskSpec: JediTaskSpec, params):
+        self.taskSpec = taskSpec  # HP5_KEEP
+
+
+class Plugin(PluginBase):
+    def __init__(self, taskSpec: JediTaskSpec, **params):
+        PluginBase.__init__(self, taskSpec, params)
+
+    def check(self):
+        self.task_id = self.taskSpec.jediTaskID
+        self.taskSpec.status = "broken"
+
+    def execute(self):
+        self.check()
+
+
+class Gen:
+    def __init__(self, taskSpec: JediTaskSpec):
+        self.taskSpec = taskSpec
+        self.plugin = None
+
+    def execute_plugin(self):
+        self.plugin = Plugin(self.taskSpec, extra=1)
+        self.plugin.execute()  # HP5_EXECUTE
+
+    def process(self, taskStatus):
+        self.execute_plugin()  # HP5_PROCESS
+        jediTaskID = self.taskSpec.jediTaskID
+        self.taskBufferIF.setTaskStatus_JEDI(self.taskSpec, {"jediTaskID": jediTaskID}, [taskStatus])  # HP5_FLUSH
+'''
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "aliased"),
+    [
+        ("", "", True),
+        # Another method of the plugin binds the field again: the field need not be the task handed in.
+        ("    def execute(self):", "    def reset(self):\n        self.taskSpec = None\n\n    def execute(self):", False),
+        # The base keeps a copy: another object.
+        ("self.taskSpec = taskSpec  # HP5_KEEP", "self.taskSpec = copy.copy(taskSpec)  # HP5_KEEP", False),
+        # The generator binds its own task again after making the plugin.
+        (
+            "        self.plugin.execute()  # HP5_EXECUTE",
+            "        self.taskSpec = JediTaskSpec()\n        self.plugin.execute()  # HP5_EXECUTE",
+            False,
+        ),
+        # A field of the handed path written after the construction (execute_plugin's handler, 272 pin s): the path
+        # still names the object.
+        (
+            "        self.plugin = Plugin(self.taskSpec, extra=1)\n        self.plugin.execute()  # HP5_EXECUTE\n",
+            "        try:\n            self.plugin = Plugin(self.taskSpec, extra=1)\n"
+            "            self.plugin.execute()  # HP5_EXECUTE\n        except Exception:\n"
+            '            self.taskSpec.errorDialog = "plugin failure"\n',
+            True,
+        ),
+        # The class made is the one a method returns (adder_gen's get_plugin_class, 255-256 pin s).
+        (
+            "    def execute_plugin(self):\n        self.plugin = Plugin(self.taskSpec, extra=1)\n",
+            "    def get_plugin_class(self):\n        self.plugin_class = Plugin\n        return self.plugin_class\n\n"
+            "    def execute_plugin(self):\n        self.plugin_class = self.get_plugin_class()\n"
+            "        self.plugin = self.plugin_class(self.taskSpec, extra=1)\n",
+            True,
+        ),
+        # The made object's field bound again after the construction: another object.
+        (
+            "        self.plugin.execute()  # HP5_EXECUTE",
+            "        self.plugin.taskSpec = JediTaskSpec()\n        self.plugin.execute()  # HP5_EXECUTE",
+            False,
+        ),
+    ],
+    ids=["kept", "rebound-field", "copy", "rebound-path", "field-written", "chosen-class", "made-field-rebound"],
+)
+def test_an_object_a_construction_keeps_as_a_field_is_the_path_handed_to_it(tmp_path, old, new, aliased):
+    """HP-5 (4): adder_gen's ``execute_plugin`` makes the plugin handed ``self.job`` (256, pin s), the plugin's base
+    keeps it as ``self.job`` (AdderPluginBase 43), so what ``self.adder_plugin.execute()`` keeps at the plugin's
+    ``.job`` is at the generator's ``self.job`` too -- which ``process_job_report`` then persists.  One object only:
+    a field one constructor binds by a plain assignment of the parameter, nothing binding it again, the handed path
+    not bound again after the construction."""
+    rel = "pandajedi/jediorder/Gen.py"
+    text = _HP5_PLUGIN.replace(old, new) if old else _HP5_PLUGIN
+    froms, _keys = _flushed(
+        tmp_path, text, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY}
+    )
+    lines = text.split("\n")
+
+    def at(marker: str) -> int:
+        return next(n for n, line in enumerate(lines, 1) if line.rstrip().endswith(f"# {marker}"))
+
+    (kept,) = [one for one in froms if one.unread == KEY_KEPT and one.owner.endswith("::check")]
+    by_owner = {hop.owner.rpartition("::")[2]: hop for hop in kept.kept_hops if not hop.open}
+    built = by_owner["execute_plugin"]
+    processed = by_owner["process"]
+    persisted = [(write.statement, write.object) for write in processed.persisted]
+    if aliased:
+        assert built.held == ["self.plugin.taskSpec", "self.taskSpec"]
+        assert persisted == [(at("HP5_FLUSH"), "self.taskSpec")]
+    else:
+        assert built.held == ["self.plugin.taskSpec"]
+        assert persisted == []

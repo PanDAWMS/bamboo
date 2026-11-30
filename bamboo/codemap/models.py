@@ -941,7 +941,11 @@ class HistoryPair(BaseModel):
             "A name the test reads where its truth is read -- the test itself, an operand of ``and`` / ``or`` / "
             "``not`` -- is read as its value where it has one plain assignment every way to the test passes, nothing "
             "its value reads bound or written between: updateJob's ``if status_changed:`` (712) as ``updatedFlag and "
-            "job.jobStatus != last_jobstatus`` (711).  The same as *taken_if_landed* above level 0."
+            "job.jobStatus != last_jobstatus`` (711); else, as :attr:`writes_taken_if_changed` reads it, as holding "
+            "where every binding of it is ``False`` / ``None`` or ``True`` under such a test -- updateTask_JEDI's "
+            "``statusUpdated`` (1461, 1468 under 1466's ``statusInDB != taskSpec.status``), read before a flushed "
+            "statement as the object's attribute it persists, the object bound again on no way between.  The same as "
+            "*taken_if_landed* above level 0."
         ),
     )
     taken_if_changed_with: list[int] = Field(
@@ -950,10 +954,11 @@ class HistoryPair(BaseModel):
             "Where *taken_if_changed* is False at level 0: the lines of the arm's other history calls (the same "
             "caller, the same subject, after it) with which this call covers every statement the arm's value lands "
             "in (*lands*) -- from each, this call or one of those runs on every way the value changed, read as "
-            "*taken_if_changed* reads a call -- each covering a landed statement this call does not.  "
-            "retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != taskOldStatus and ...:``) or "
-            "5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == 'exhausted' or newTaskStatus != "
-            "taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty otherwise."
+            "*taken_if_changed* reads a call -- each covering a landed statement this call does not, this call "
+            "covering one at least.  retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != "
+            "taskOldStatus and ...:``) or 5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == "
+            "'exhausted' or newTaskStatus != taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty "
+            "otherwise: post_process_tasks' 156, the next task's, covers nothing 165's value lands in (168)."
         ),
     )
     taken_tests: list[str] = Field(
@@ -971,7 +976,10 @@ class HistoryPair(BaseModel):
         description=(
             "The lines of *caller*'s statements where the arm's value lands in its row, the ones *taken_if_landed* "
             "reads from: at level 0 the statements of the arm's function writing its row with its value after it (an SQL "
-            "arm's execute where the arm is its text or a bind, an object arm's saves) -- none where the arm's own "
+            "arm's execute where the arm is its text or a bind, an object arm's saves, and the flushes of an object arm's "
+            "object after it (a call whose record says :attr:`KeyFrom.flushed_in`), the path naming that object on the way "
+            "there -- runImpl's ``updateTask_JEDI(taskSpec, ...)`` at 949 after 810, pin s; a landing that is the pair's "
+            "call covers itself) -- none where the arm's own "
             "statement runs the write (insertNewJob's execute at 3200) or none writes the object (an attribute set "
             "in memory); above it the runs after *point* whose bind the "
             "attribute fills, off the object handed down (``varMap[':newStatus'] = taskSpec.status``), or a name an "
@@ -1943,7 +1951,9 @@ class Branch(BaseModel):
         default=None,
         description=(
             "Where the arm is an SQL bind whose value is the column it writes, of the row the same pass read and the "
-            "write names (:class:`ReadBack`).  Locked, with nothing between, the arm leaves the column as the row held "
+            "write names (:class:`ReadBack`) -- or binds a name one bind store hands on to that write, the name bound "
+            "again on no way between (updateJobStatus' ``jobStatus = oldJobStatus`` at 227 and ``varMap[\":jobStatus\"] "
+            "= jobStatus`` at 240, pin s).  Locked, with nothing between, the arm leaves the column as the row held "
             "it, and a reader of a value the row holds skips it (:func:`writes_its_value`); else it may write a value "
             "another session wrote between, back over it.  ``None`` where not shown."
         ),
@@ -5540,7 +5550,9 @@ class KeptHop(BaseModel):
         default_factory=list,
         description=(
             "Where the caller's names hold the object after the call, as spelled from the carry's paths "
-            "(``impl.taskSpec``); for display, not a key."
+            "(``impl.taskSpec``); for display, not a key.  With the path a construction of the caller was handed where "
+            "the object it made keeps that path whole as the field holding it -- one object: adder_gen's "
+            "``self.adder_plugin.job`` and ``self.job`` (256, AdderPluginBase 43, pin s) -- which the hop up carries too."
         ),
     )
     persisted: list[KeptWrite] = Field(
