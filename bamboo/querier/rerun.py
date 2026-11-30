@@ -2783,6 +2783,12 @@ AT_HAND = "<at hand>"
 _BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
 
 
+def _site_short(site: str) -> str:
+    """A read site's name as said: ``panda:file::function@line`` -> ``function@line``."""
+    owner, _, line = site.removeprefix("panda:").rpartition("@")
+    return f"{_bare(owner).rpartition('::')[2].rpartition('.')[2]}@{line}"
+
+
 def _kfs_of(kfs: list, owner: str) -> list:
     """*kfs*' records whose owner is *owner*'s (by :func:`_bare`), in their order: indexed once per list.
     ``_selection_false`` and ``_persisted_false`` took them by a scan of every record at each ask (21 M names of
@@ -7455,8 +7461,9 @@ class Rerun:
         at = self.hop
         # walk w34 e (u40 Q9 (c)): a fork over one mover's callers, one of which read the pass that moved the row
         moves = self.__dict__.setdefault("_moves_read", [])
-        callers = q.branches and all(isinstance(b, CallerPasses) for b in q.branches) and len(
-            {b.callers.mover for b in q.branches}) == 1 and q.branches[0].callers.kind == "before"
+        one_mover = bool(q.branches) and all(isinstance(b, CallerPasses) for b in q.branches) and len(
+            {b.callers.mover for b in q.branches}) == 1
+        callers = one_mover and q.branches[0].callers.kind == "before"
         read_move: list[int] = []
         stopped: list[tuple[int, Stop, int]] = []
         # where each of this fork's branches sits in self.branches (a branch's own forks append theirs between)
@@ -7522,6 +7529,11 @@ class Rerun:
         self.hop = at
         if stops:
             raise Stop(T.Said("of-branch-es-stopped", {"n_stops": len(stops), "n_q_branches": len(q.branches), "stops": stops}), codes.pop() if len(codes) == 1 else None)
+        if one_mover and excluded == len(q.branches):
+            # B (MT-exhausted-stuck 3, retryTask_JEDI's two callers in the stay): a fork over one mover's callers, each
+            # excluded, is the mover's exclusion, as a lone caller's is -- U1 walks one caller's passes on without a fork
+            raise Excluded(T.at(at, T.Said("every-caller-excluded", {
+                "mover": q.branches[0].callers.mover.split("::")[-1], "n": len(q.branches), "callers": list(q.labels)})))
         self.need(T.Said("a-branch-not-excluded", {"n_branches": len(q.branches)}), excluded < len(q.branches))
 
     def _writers_closed(self, q: Fork, stopped: list, mine: list[int]) -> list[tuple[int, Stop, int, T.Said]]:
@@ -17938,8 +17950,101 @@ class Rerun:
             return None
         if moving and self._caller_waker_turn(c, up):
             return None
+        if (closed := self._key_sources_closed(c, up)) is not None:
+            # B (the investigator's walk-w39, MT-exhausted-stuck 3): the key it hands the mover comes only from
+            # selections that picked no row of the key in the window
+            raise Excluded(T.at(self.hop, closed))
         self.need(T.Said("why-the-caller-ran-on-the-row-only", {"caller": func, "start": start, "end": end, "mover": up.mover.split("::")[-1],
                                                                  "hop": c.hop}), None, "K55")
+
+    def _key_sources_closed(self, c: Caller, up: Callers) -> T.Said | None:
+        """B (the investigator's walk-w39, MT-exhausted-stuck 3): U2's K55 stop read on where the key the caller *c*
+        hands the mover comes from.  The mover's writes of the subject take the row by one parameter (the map's KeyFrom
+        sources, P93's :meth:`_arm_key_parameters`); every way of it through one of the caller's call sites (:func:`sources.param_ways`, its route holding
+        the site) ends at a selection's rows, and each selection picked no row of the key in the window:
+        :meth:`_site_restricts_the_row_out` or :meth:`_site_rows_no_waker_wrote`.  TaskCommandoThread.runImpl's 304
+        hands retryTask_JEDI the jediTaskID of self.taskList, the list TaskCommando built of
+        getTasksToExecCommand_JEDI's rows -- 4339's (prodsys_comm, its wakers wrote none for the key) and 4564's
+        (JEDI_Tasks restricted to the commands' doing states, the row 'exhausted' all the stay).  None where any way
+        ends elsewhere or any selection is not shown to have picked none; a premise: a row picked before the window is
+        not handed on in it."""
+        start, end = up.window
+        if not start or not end:
+            return None
+        params = self._arm_key_parameters(up)
+        if len(params) != 1:
+            return None
+        sites = {f"{c.owner.partition('::')[0]}:{line}" for line in c.lines}
+        ways = [w for w in SR.param_ways(_bare(up.mover), params[0]) if sites & set(w.route)]
+        if not ways or any(w.end != SR.DATABASE or not getattr(w, "site", "") for w in ways):
+            return None
+        closed = []
+        for site in sorted({str(w.site) for w in ways}):
+            why = (self._site_restricts_the_row_out(site, up.subject, start, end)
+                   or self._site_rows_no_waker_wrote(site, up.subject, up.key, start, end))
+            if why is None:
+                return None
+            closed.append(why)
+        return T.Said("caller-key-sources-closed", {
+            "caller": c.owner.split("::")[-1], "mover": up.mover.split("::")[-1].rpartition(".")[2],
+            "calls": sorted(c.lines), "param": params[0], "start": start, "end": end, "sites": closed})
+
+    def _site_restricts_the_row_out(self, site: str, subject: str, start: str, end: str) -> T.Said | None:
+        """B: the selection *site* restricts the row's status (*subject*, the statuslog's column) to values the row
+        held none of from *start* to *end* -- the value it held at *start* and each one the statuslog has in between:
+        getTasksToExecCommand_JEDI's 4564 restricts JediTaskSpec.status to the commands' doing states, and the row
+        held 'exhausted' from 08:31:31 to the window's end.  None otherwise."""
+        cls, _, attr = subject.partition(".")
+        rs = next((r for r in getattr(mapdump.fragment(), "read_sites", None) or [] if r.name == site), None)
+        if rs is None or attr != "status":
+            return None
+        restricts = getattr(rs, "restricts", None) or []
+        values = sorted({v.partition("=")[2] for v in restricts if v.startswith(f"{subject}=")})
+        states = (self.data.get("statuslog") or {}).get("states") or []
+        before = [s for s in states if str(s["time"])[:19] <= start[:19]]
+        held = sorted({str(s["status"]) for s in states if start[:19] < str(s["time"])[:19] <= end[:19]}
+                      | ({str(before[-1]["status"])} if before else set()))
+        if not values or not held or set(values) & set(held):
+            return None
+        return T.Said("site-restricts-the-row-out", {"site": _site_short(site), "column": subject, "values": values,
+                                                      "held": held, "start": start, "end": end})
+
+    def _site_rows_no_waker_wrote(self, site: str, subject: str, key: str, start: str, end: str) -> T.Said | None:
+        """B: the selection *site* takes only rows its wakers write (the map's ``wakers``, A2's reading of the site's
+        function's own arms: getTasksToExecCommand_JEDI's 4339, PRODSYS_COMM's command rows), the table written here
+        alone, every waker's runs read, and none wrote a row for *key* from *start* to *end* -- A2s's premises, read
+        here without ending the branch.  None otherwise; asks no record answers are kept, stopping nothing."""
+        fragment = mapdump.fragment()
+        owner, _, line = site.removeprefix("panda:").rpartition("@")
+        cls = subject.partition(".")[0]
+        row_tables = {t.name.lower() for t in getattr(fragment, "tables", None) or [] if t.rows_of == cls}
+        arms = {b.line for j in getattr(fragment, "junctions", None) or [] if j.subject == subject
+                and _bare(j.owner) == _bare(owner) for b in j.branches}
+        kfs, rss = getattr(fragment, "key_froms", None) or [], getattr(fragment, "read_sites", None) or []
+        if not arms or not line.isdigit():
+            return None
+        found = AG.waker_readers(kfs, rss, row_tables, owner, subject, arms, KEY_ROWS)
+        if found is None:
+            return None
+        readers, wakers = found
+        if not readers or not wakers or str(readers[0][0].anchor.line_start) != line:
+            return None
+        where = f"{_bare(owner).rpartition('::')[2]}@{line}"
+        self.__dict__.pop("_waker_unshown", None)
+        values = {w.value for w in wakers}
+        writes, missed, unread = self._waker_writes(wakers, key, start, end, where, values, quiet=True)
+        if missed:
+            self._keep_unanswered(missed)
+            return None
+        inbound = any(getattr(b, "direction", "") == "inbound" and any(
+            str(b.interface).lower().rpartition(".")[2] == t.lower() for r, _ in readers for t in r.tables)
+            for b in getattr(fragment, "boundaries", None) or [])
+        if (unread is not None or inbound or self.__dict__.get("_waker_unshown")
+                or any(W.when(start) <= w[0] <= W.when(end) for w in writes)):
+            return None
+        return T.Said("site-rows-no-waker-wrote", {
+            "site": _site_short(site), "wakers": sorted({f"{w.owner.split('::')[-1].rpartition('.')[2]}:{w.line}"
+                                                         for w in wakers}), "start": start, "end": end})
 
     def _records_asked(self, names: list[str], asking: W.Asking, key: str) -> tuple[list, list]:
         """The records of *names* holding *asking*'s strings over its window, every one of each log (no run read from

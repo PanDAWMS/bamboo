@@ -33403,3 +33403,106 @@ def test_p37b_a_stored_statement_s_runner_is_asked_at_the_row(tmp_path):
     assert got["missed"][0].startswith("  insertNewJob: the runner of the statement stored, bulk_insert_new_jobs"), got
 
     assert got["kept"] == ["ask"] and got["again"] == [] and got["no pass"] == [[], 0], got
+
+
+def test_b_a_caller_whose_key_comes_only_from_selections_that_picked_no_row_is_excluded(tmp_path):
+    """B (the investigator's walk-w39, MT-exhausted-stuck 3): the key the caller hands the mover comes, by every way
+    through the caller's call, from selections' rows; each picked no row of the key in the window -- one restricting
+    the row's status to values it did not hold, one whose wakers wrote none -- so the caller ran on no row of it.  A
+    way through another caller is not read; one ending elsewhere, a status the row held, or a waker's write keeps it."""
+    out = _ok(_run(tmp_path, '''
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        RR.T.text = lambda said: str(getattr(said, "kind", said))
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.data = {"statuslog": {"states": [{"time": "2026-10-29 08:31:31", "status": "exhausted"}]}}
+        site_a = "panda:p/t.py::getTasksToExecCommand_JEDI@4339"
+        site_b = "panda:p/t.py::getTasksToExecCommand_JEDI@4564"
+        rs_b = N(name=site_b, restricts=["JediTaskSpec.status=aborting", "JediTaskSpec.status=toretry"])
+        RR.mapdump.fragment = lambda: N(read_sites=[rs_b])
+        got = {}
+        got["restricts"] = RR.T.text(r._site_restricts_the_row_out(site_b, "JediTaskSpec.status", "2026-10-29 08:31:31",
+                                                                   "2026-10-29 13:58:02"))
+        r.data["statuslog"]["states"].append({"time": "2026-10-29 09:00:00", "status": "toretry"})
+        got["held toretry"] = r._site_restricts_the_row_out(site_b, "JediTaskSpec.status", "2026-10-29 08:31:31",
+                                                            "2026-10-29 13:58:02")
+        r.data["statuslog"]["states"].pop()
+        c = N(owner="p/c.py::Thread.runImpl", lines=[304])
+        up = N(window=("2026-10-29 08:31:31", "2026-10-29 13:58:02"), mover="p/t.py::retryTask_JEDI",
+               subject="JediTaskSpec.status", key="7", arms=[N(line=5349)])
+        r._arm_key_parameters = lambda q: ["jediTaskID"]
+        way = lambda site, route: N(end=RR.SR.DATABASE, site=site, route=route)
+        closed = {site_a: RR.T.Said("site-rows-no-waker-wrote", {}),
+                  site_b: RR.T.Said("site-restricts-the-row-out", {})}
+        r._site_restricts_the_row_out = lambda site, subject, start, end: closed[site] if site == site_b else None
+        r._site_rows_no_waker_wrote = lambda site, subject, key, start, end: closed[site] if site == site_a else None
+        for name, ways in [("both closed", [way(site_a, ("p/c.py:304",)), way(site_b, ("p/c.py:304",)),
+                                            way("panda:p/t.py::retryChildTasks_JEDI@5445", ("p/t.py:5482",))]),
+                           ("one open", [way(site_a, ("p/c.py:304",)), way("panda:p/x.py::f@9", ("p/c.py:304",))]),
+                           ("ends elsewhere", [way(site_a, ("p/c.py:304",)),
+                                               N(end="stop", site="", route=("p/c.py:304",))]),
+                           ("not through it", [way(site_a, ("p/t.py:5482",))])]:
+            RR.SR.param_ways = lambda owner, param, ways=ways: ways
+            said = r._key_sources_closed(c, up)
+            got[name] = said.kind if said is not None else None
+        print(json.dumps(got))
+    '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["restricts"] == "site-restricts-the-row-out", got
+    assert got["held toretry"] is None, got
+    assert got["both closed"] == "caller-key-sources-closed", got
+    assert [got[k] for k in ("one open", "ends elsewhere", "not through it")] == [None, None, None], got
+
+
+def test_b_a_fork_over_one_mover_s_callers_each_excluded_is_the_mover_s_exclusion(tmp_path):
+    """B (MT-exhausted-stuck 3): a fork over one mover's callers, each excluded -- runImpl's selections picked no row,
+    retryChildTasks_JEDI's select cannot pick it -- is the mover's exclusion, as a lone caller's is, not a stop on "a
+    branch that was not excluded".  A caller not excluded, or two movers' callers, is as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def fresh(walk):
+            r = object.__new__(RR.Rerun)
+            r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), "U1", None
+            r.touched, r.row_facts, r.question, r.branches, r.hand, r.hand_used = [], {}, None, [], {}, []
+            r.steps = {RR.CallerPasses: walk}
+            r.end = lambda what: r.ends.append((r.hop, what))
+            return r
+
+        def none_on_the_row(q):
+            raise RR.Excluded(T.Said("window-not-asked"))
+
+        def a_out(q):
+            if q.caller.owner.endswith("::a"):
+                raise RR.Excluded(T.Said("window-not-asked"))
+            return None
+
+        retry = RR.Callers("p/t.py::retryTask_JEDI", [], "JediTaskSpec.status", "7", ("s", "e"), "window", [])
+        other = RR.Callers("p/t.py::other", [], "JediTaskSpec.status", "7", ("s", "e"), "window", [])
+
+        def fork(walk, second):
+            r = fresh(walk)
+            q = RR.Fork([RR.CallerPasses(N(owner="p/c.py::a", lines=[304]), retry),
+                         RR.CallerPasses(N(owner="p/t.py::b", lines=[5482]), second)],
+                        [T.Said("caller-branch", {"caller": "a", "lines": [304]}),
+                         T.Said("caller-branch", {"caller": "b", "lines": [5482]})])
+            try:
+                r.fork(q)
+                return [b["kind"] for b in r.branches]
+            except RR.Stop as e:
+                return [type(e).__name__, str(e), [b["kind"] for b in r.branches]]
+
+        print(json.dumps({"each": fork(none_on_the_row, retry), "one left": fork(a_out, retry),
+                          "two movers": fork(none_on_the_row, other)}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["each"] == ["Excluded", "U1: no caller of retryTask_JEDI the map lists ran it on the row: each of the 2 "
+                           "was excluded (the caller a at [304]; the caller b at [5482])", ["excluded", "excluded"]], got
+    assert got["one left"] == ["excluded", "end"], got
+    assert got["two movers"] == ["Stop", "U1: a branch that was not excluded (each of the 2 was)",
+                                 ["excluded", "excluded"]], got

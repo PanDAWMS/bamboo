@@ -4965,6 +4965,32 @@ NJ-assigned-stuck's Activator.run asks go from 2 to 1 (a ready input's dispatchD
 process_file_callback still stops at K55 (16 inputs pending, more than ROUTE_KEY_VALUES).  Not read yet: as for P99,
 which record took the row, and "none" as the caller's absence.
 
+*Changed (B, 2026-11-30, the 12 STOPs with every hand stage ok, MT-exhausted-stuck 3, the investigator's walk-w39,
+delegated design):* U2 stopped on "what made <caller> run on the row" (K55) where no pass of the caller took the row
+in the window.  TaskCommandoThread.runImpl calls retryTask_JEDI at 304 on the jediTaskID of self.taskList, a list it
+does not select itself.  Now, before that stop, U2 reads where the key it hands the mover comes from
+(`_key_sources_closed`).  The mover's writes of the subject take the row by one parameter (the map's KeyFrom
+sources), and every way of it through the caller's call (`sources.param_ways`, the way's route holding the call)
+must end at a selection's rows.  Here that is TaskCommando's ListWithLock of getTasksToExecCommand_JEDI's rows, @4339
+and @4564 (the map's ParameterFrom, FieldFrom and elements; no new map reading).  Each selection must have picked no
+row of the key in the window:
+- `_site_restricts_the_row_out`: it restricts the row's status (the statuslog's column) to values the row held none
+  of then -- @4564 restricts JediTaskSpec.status to the commands' doing states, the row 'exhausted' all the stay;
+- `_site_rows_no_waker_wrote`: it takes only rows its wakers write, the table written here alone, every waker's
+  runs read, none written for the key then -- A2s's premises (@4339, PRODSYS_COMM's command rows), read without
+  ending the branch.
+Then the caller ran on no row of the key, and the branch is excluded so.  Not where a way ends elsewhere, goes
+through another caller (retryChildTasks_JEDI@5445's way is that caller's), or a selection is not shown to have
+picked none.  A premise: a row picked before the window is not handed on in it.
+Where U1 forks over the mover's callers and every one is excluded -- so, or otherwise, as retryChildTasks_JEDI is by
+P78b -- the fork is the mover's exclusion, as a lone caller's is (U1 walks one caller's passes on without a fork).
+Before, it stopped on "a branch that was not excluded", the reading of a fork where one of them did it.  A fork over
+other branches, or over two movers' callers, keeps that need.  The mover's parameter is P93's
+(`_arm_key_parameters`), which gives none where an arm's key has another source.
+Measured: bxm (tree-QX102C = the map's x102 + this) against x2m (x102 + a030d1f), 69 runs,
+1 changed: MT-exhausted-stuck STOP -> END (branch 3 excluded at U1, each of retryTask_JEDI's two callers excluded).
+END 52 -> 53, STOP 17 -> 16.
+
 ### K56. An arm with no guard of its own is read at the call that ran it, by what the call handed its run's mark
 
 A status's arm its run shows ran (H2's positive, K54) with no guard of its own ran because a call of its function's

@@ -831,6 +831,13 @@ TEMPLATES: dict[str, str] = {
     "h-read-on-end": "END {ends:join=; END }",
     "h-read-on-stop": "it stopped: {stop}",
     "h-read-on-end-outside": "END outside: {stop}",
+    "caller-key-sources-closed": ("{caller} ran on no row of the key from {start} to {end}: the {param} it hands "
+                                  "{mover} at {calls:join=, } comes only from selections that picked no row of the key "
+                                  "then -- {sites:join=; } (B)"),
+    "site-restricts-the-row-out": ("{site} restricts {column} to [{values:join=, }], and the row held [{held:join=, }] "
+                                   "from {start} to {end}"),
+    "site-rows-no-waker-wrote": ("{site} takes only the rows its wakers ({wakers:join=, }) write, and none wrote one "
+                                 "for the key from {start} to {end}"),
     "stored-run-asked": ("for the statement {funcs:join=, } stored, its runner {runner}:{line}'s run at the row, "
                          "{lo} .. {hi} (P37b)"),
     "stored-run-not-recorded": ("{funcs:join=, }: the runner of the statement stored, {runner}:{line}, {lo} .. {hi}, "
@@ -1130,6 +1137,8 @@ TEMPLATES: dict[str, str] = {
     "handed-rows-select": ("{element}{expression} at {at}, the rows of {select} (via {via:join=, }), which asks {subject} in "
                            "{values}: {why} -- the select never took the row, whatever the fill ({fill:join=, }) read "
                            "of it later"),
+    "every-caller-excluded": ("no caller of {mover} the map lists ran it on the row: each of the {n} was excluded "
+                              "({callers:join=; })"),
     "every-caller-hands-other-rows": ("no caller of {mover} the map lists hands it the row: each of the {n} hands only "
                                       "objects of rows a select could not pick (P93)"),
     "saves-all-ruled-out": "; every write the map names as persisting its object is ruled out on its way ({saves:join=, }): the write that saved it is not read (P87){open}",
