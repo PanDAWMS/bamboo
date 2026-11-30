@@ -3218,6 +3218,38 @@ END "a legitimate wait: pandaIDs emptied at 09:09:35 and the value moved at 09:1
 on held running", resting on the premise (the hand's u26a steps 2-4); MT-aborting-late (x44d) from STOP S3 to STOP S5,
 getPandaIDsWithTask_JEDI's rows per pass not in the rows file (asks 3 -> 4).
 
+*Changed (Q2, 2026-11-30, the 12 STOPs with every hand stage ok, NT-running-late 5, delegated design):* S3 read the
+rows a pass printed only where every row printed once (`_ways_printed`: one call that went round no loop twice).  A
+bulk pass over many tasks had none read: prepareTasksToBeFinished_JEDI's, marked `vo=... label=...`, turns 3854's
+`for jediTaskID in jediTaskIDList` once a task.  NT-running-late's passes before the one that moved the row stopped
+on "a guard the passes made false against every arm (none shown against arm 3968, 4032, 4063)".  The hand (stage 3)
+reads the key's turn: 3940 printed 'done set only scout data for jediTaskID=<key>' under 3938's `jediTaskID in
+set_scout_data_only`.  3938's else holds 3964..3971, and the elif holding 4032 / 4063 negates 3914's test, which
+3938's test makes true.  Three parts now read it.
+(a) `_key_turn_ways`: in one call (a row in no loop printed once at most), an arm in a loop the pass may have gone
+round more than once is read with the tests of the rows of that loop the pass printed with the key -- where the map
+keys the arm's written row by an expression of the loop's target (a name with row written, a column of the key, in
+`Branch.must_names` or `after_prints`: P36's 4076), and the row prints the key in a hole of that expression.  Those
+tests held in the one turn the arm could write the key's row in.  They are read per arm, not into what settles every
+arm: an arm outside the loop is not in that turn.  It rests, as `keyed_loops` does, on the key being once in what the
+loop goes over.
+(b) `_one_deciding_test`: where the nearest arms' false guards differ in text, and one settled test alone makes a
+guard of each false, the guard spelling that test (or its `not (...)`) is the one guard (rule 21).  The arms it
+covers are said so, not as "not followed": 3968's `not (jediTaskID in set_scout_data_only)`, and 4032 / 4063's
+`not (<3914's test>)`.
+(c) `_held_by_one_add`, S4: a guard false where it says a membership held (`not (x in S)`, `x not in S`).  The map's
+GuardFrom for S gives one source, made empty outside the function's loops, one change -- an `add` -- and nothing
+handing it on: that add ran with the value, under the tests its statement runs under (`GuardFrom.at_conditions`).  An
+END: set_scout_data_only, made empty at 3700, gets a value only at 3763, under `totFinished >= 1 and walltimeUnit is
+None` (the 'reset in running' way) among others; why those held is not read.  Membership is by value, so the add ran
+in the turn whose value was tested, whatever the names spell.
+Measured: q2m (tree-QX101H = the map's x101 + this) against qgx (x101 + 14ca60e), 69 runs, 5 changed:
+NT-running-late STOP -> END (branch 5: S3 -> S4's END on 3763's add); MT-scouting-late STOP -> END (branch 4, pin d:
+3761's add, 'reset in scouting' -- the hand's stage 4).  assign_dispatch_data_blocks's arm 379 (MJ-defined-stuck,
+MJ-assigned-stuck, NJ-defined-stuck): 387 printed the key's PandaID after 378's `chosen_panda_queue is None` was
+false, so S3 names that guard and S4 stops on its five bindings; the cases' last lines are as before.  The asks are
+the same.  END 48 -> 50, STOP 21 -> 19; no END becomes a STOP.
+
 ### K41. P reads the arm's own function's rows, by what a call is handed, and a positive says the arm ran
 
 P (`printed.py`) reads a run against the arm's own function only.  Of the 103 pairs of possibilities the

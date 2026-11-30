@@ -1071,6 +1071,33 @@ def arms_of(writers: list, owner: str, subject: str, observed: str) -> dict[int,
     return found
 
 
+def _one_deciding_test(nearest: list, blocking: dict, at_of: dict, env: Any) -> tuple[str, str, list] | None:
+    """Q2 (b): where the nearest arms' false guards differ in text, the one test the pass settled (*at_of*, each arm's)
+    that alone makes a guard of each of them false, none of those false on *env* alone -- 3938's ``jediTaskID in
+    set_scout_data_only``, true in the key's turn, makes 3968's ``not (jediTaskID in set_scout_data_only)`` false and
+    4032's / 4063's ``not (<3914's disjunction>)`` too.  ``(the guard spelling it, the test, the nearest arms kept off
+    by another guard)``: the guard is the test or its ``not (...)``, as :func:`guard_if` reads an arm in an ``if`` or
+    its ``else``.  None where no one test does, or no one guard spells it."""
+    common: set[str] | None = None
+    for a in nearest:
+        at = at_of.get(a.line) or {}
+        alone: set[str] = set()
+        for g in blocking[a.line]:
+            node = ast.parse(E.strip_annotation(g), mode="eval").body
+            if E.truth(node, {}, env) is False:
+                continue
+            alone |= {k for k, v in at.items() if isinstance(v, bool) and E.truth(node, {k: v}, env) is False}
+        common = alone if common is None else common & alone
+    if not common:
+        return None
+    every = sorted({g for a in nearest for g in blocking[a.line]})
+    spelled = [(g, k) for k in sorted(common) for g in every if E.strip_annotation(g) in (k, f"not ({k})")]
+    if len(spelled) != 1:
+        return None
+    guard, test = spelled[0]
+    return guard, test, [a for a in nearest if guard not in blocking[a.line]]
+
+
 def guard_if(arm_stmt: ast.AST, guard: str) -> ast.If | ast.While | None:
     """The innermost ``if`` (or ``while``) above *arm_stmt* that an arm's *guard* is the test of, as
     ``pathcond.path_condition`` spells it: the test, the arm in its body, or ``not (<the test>)``, the arm in an
@@ -21373,6 +21400,7 @@ class Rerun:
                     if stmt is not None:
                         printed_before(fn, sn, stmt, R.must_rows(fn.node, stmt)[0], env)
         per_pass = []
+        turns: list[tuple[dict, dict]] = []
         for run, env, path in zip(q.passes, q.envs, paths, strict=True):
             fixed: dict[str, bool] = {}
             for g in path:
@@ -21385,14 +21413,24 @@ class Rerun:
                 sol = E.solve(g, True, env)
                 fixed.update(sol.known)
                 fixed.update(sol.settled)
+            # Q2 (a): an arm in a loop the pass went round more than once, read with the rows of the key's turn
+            turned = self._key_turn_ways(fn, run, guarded)
+            at_of: dict[int, dict] = {}
             blocking = {}
             for arm in guarded:
+                at = dict(fixed)
+                for g in sorted({g for _, conds in turned.get(arm.line, ()) for g in conds}):
+                    sol = E.solve(g, True, env)
+                    at.update(sol.known)
+                    at.update(sol.settled)
+                at_of[arm.line] = at
                 blocking[arm.line] = [
                     g for g in read[arm.line][0]
                     if not E.read_elsewhere(g)
-                    and E.truth(ast.parse(E.strip_annotation(g), mode="eval").body, fixed, env) is False
+                    and E.truth(ast.parse(E.strip_annotation(g), mode="eval").body, at, env) is False
                 ]
             per_pass.append((by_exit, fixed, ways, blocking))
+            turns.append((turned, at_of))
         n_all = len(per_pass)
         way_shown: list[int] = [k for k, x in enumerate(q.took) if x is not None] if q.exit_line is None else []
         if (way_shown and len(way_shown) < n_all and any(b != per_pass[0][3] for *_, b in per_pass)
@@ -21409,13 +21447,22 @@ class Rerun:
             q = replace(q, passes=keep(q.passes), envs=keep(q.envs), took=keep(q.took), unhanded=keep(q.unhanded),
                         stopped=keep(q.stopped), chosen_by=keep(q.chosen_by), unended=keep(q.unended), aside=aside)
             per_pass = [per_pass[k] for k in way_shown]
+            turns = [turns[k] for k in way_shown]
             self.say(T.text(T.Said("passes-set-aside", {"n": len(way_shown), "passes": list(aside)})))
         by_exit, fixed, ways, blocking = per_pass[0]
+        turned, at_of = turns[0]
         self.need(T.Said("the-same-guards-against-the-arms-in"), all(b == blocking for *_, b in per_pass))
         self.say(f"settled by the exit taken: {by_exit}")
         if fixed != by_exit:
             self.say(f"settled by the rows the pass printed on the way {[line for line, _ in ways]}: "
                      f"{ {k: v for k, v in fixed.items() if k not in by_exit} }")
+        said_turn: dict[str, list[int]] = {}
+        for arm_at, in_turn in sorted(turned.items()):
+            new = {k: v for k, v in at_of[arm_at].items() if k not in fixed}
+            said_turn.setdefault(f"by the rows the pass printed there {sorted({r for r, _ in in_turn})}: {new}",
+                                 []).append(arm_at)
+        for text, arms_at in said_turn.items():
+            self.say(f"  arm(s) {arms_at}: settled in the key's turn {text}")
         # P75's rest: an arm no guard was shown false against, in a loop whose turns never came to the key
         looped = {a.line: off for a in guarded if not blocking[a.line]
                   and (off := self._loop_not_at_key(fn, a.line, q.passes)) is not None}
@@ -21446,10 +21493,18 @@ class Rerun:
         fewest = min(len(blocking[a.line]) for a in guarded)
         nearest = [a for a in guarded if len(blocking[a.line]) == fewest]
         guards = sorted({g for a in nearest for g in blocking[a.line]})
+        deciding = _one_deciding_test(nearest, blocking, at_of, q.envs[0]) if len(guards) > 1 and q.envs else None
+        covered: list = []
+        if deciding is not None:
+            # Q2 (b): the nearest arms' guards differ in text, and one test the pass settled makes each false alone
+            for a in deciding[2]:
+                self.say(f"  arm {a.line}: {blocking[a.line]} false by the same test, {deciding[1]!r}")
+            nearest = [a for a in nearest if deciding[0] in blocking[a.line]]
+            guards, covered = [deciding[0]], deciding[2]
         self.need(T.Said("one-guard-against-the-nearest-arm-s"), len(guards) == 1)
         guard = guards[0]
         for a in guarded:
-            if a not in nearest:
+            if a not in nearest and a not in covered:
                 self.say(f"  not followed: arm {a.line} also needs {[g for g in blocking[a.line] if g != guard]}")
         self.say(f"the nearest arm(s) {[a.line for a in nearest]} were kept off by: {guard!r} (rule 21)")
         arm_stmt = cast(ast.stmt, R.statement_at(fn.node, nearest[0].line))
@@ -21637,6 +21692,67 @@ class Rerun:
                 if sn.unambiguous.get(row.line) and R.loops_over(row.stmt, fn.node) <= set(once)
                 and (conds := [g for g in pathcond.arm_condition(row.stmt) if not E.read_elsewhere(g)])]
 
+    def _key_turn_ways(self, fn: R.Function, run, arms: list) -> dict[int, list[tuple[int, list[str]]]]:
+        """Q2 (the 12 STOPs with every hand stage ok, NT-running-late 5): ``{arm line: [(row line, tests)]}`` -- for an
+        arm inside a loop the pass may have gone round more than once (which :meth:`_ways_printed` leaves out, K46),
+        the rows the pass printed in the turn of that loop that could write the key's row.  The map keys the row the
+        arm writes by an expression of the loop's target (a name with ``row`` written, a column of the key, in
+        ``Branch.must_names`` or ``after_prints``' names: P36's 4076), and a row whose innermost such loop is the
+        arm's printed that expression in a hole, one record of it here holding the key: that record is of the turn
+        whose target is the key, so the tests of the ``if``s around the row held in the one turn the arm could write
+        the key's row in.  prepareTasksToBeFinished_JEDI's 3940 'done set only scout data for
+        jediTaskID={jediTaskID}', in 3854's ``for jediTaskID in jediTaskIDList``, under 3938's ``jediTaskID in
+        set_scout_data_only``: arms 3964..3971 are in its else, 4032 / 4063 in 3976's ``elif``.  Its pass is bulk
+        (marked ``vo=... label=...``) and prints the loop's rows once a turn, so :func:`which_ran.keyed_loops` and
+        :meth:`_ways_printed` (every row once) do not read it.  It rests, as keyed_loops does, on the key being once in
+        what the loop goes over.  Empty where none is read."""
+        args = getattr(self, "args", None)
+        if run is None or args is None or not getattr(fn, "rows", None) or not arms:
+            return {}
+        key, subject = str(args.key), str(args.subject)
+        sn = R.claim([R.seen(fn, run, self.mode)])[0]
+        # one call of the function, its loops' turns printing their rows again (not ``single_call``, every row once): a
+        # row in no loop printed once at most, and one so printed
+        rows_at = {r.line: r for r in fn.rows}
+        outside = [len(v) for line, v in sn.unambiguous.items()
+                   if line in rows_at and not R.loops_over(rows_at[line].stmt, fn.node)]
+        if 1 not in outside or any(n > 1 for n in outside):
+            return {}
+        once = once_loops_of(fn, sn, run, self.mode)
+        columns = self._key_columns(subject, key)
+        out: dict[int, list[tuple[int, list[str]]]] = {}
+        for a in arms:
+            stmt = R.statement_at(fn.node, a.line)
+            many = [lp for lp in _loops_holding(stmt, fn.node) if id(lp) not in once] if stmt is not None else []
+            loop = many[0] if many else None
+            if not isinstance(loop, (ast.For, ast.AsyncFor)):
+                continue
+            names = set(_target_names(loop.target))
+            exprs = {n.expression for b in branches_at(subject, fn.owner, a.line)
+                     for n in [*(b.must_names or []), *(n for p in b.after_prints or [] for n in p.names or [])]
+                     if n.row == MUST_ROW_WRITTEN and n.column in columns
+                     and getattr(n, "part", MUST_PART_MESSAGE) == MUST_PART_MESSAGE
+                     and str(n.expression).partition(".")[0] in names}
+            if not exprs:
+                continue
+            ways = []
+            for row in fn.rows:
+                alone = set(sn.unambiguous.get(row.line, ()) or ())
+                inner = [lp for lp in _loops_holding(row.stmt, fn.node) if id(lp) not in once] if alone else []
+                if not inner or inner[0] is not loop:
+                    continue
+                holes = sorted({h.expression for m in getattr(row, "map_rows", None) or ()
+                                for h in getattr(m, "holes", None) or () if h.expression in exprs})
+                at = [i for i, _, _ in sn.hits.get(row.line, ()) if i in alone]
+                if not holes or not any(key in hole_values(row, run.records[i], SimpleNamespace(
+                        part=MUST_PART_MESSAGE, expression=e, bind="")) for i in at for e in holes):
+                    continue
+                if conds := [g for g in pathcond.arm_condition(row.stmt) if not E.read_elsewhere(g)]:
+                    ways.append((row.line, conds))
+            if ways:
+                out[a.line] = ways
+        return out
+
     def _arm_taken(self, q: Blocked, arm: Arm) -> None:
         """S3 where every pass left by an arm that writes the subject: no guard kept the passes off it, so what kept the
         value is what the arm wrote -- a value known at run time (``runtime(<name>)``), read off a row after the arm in
@@ -21679,6 +21795,10 @@ class Rerun:
         by = [false_by_values(test, env) for env in q.envs]
         if q.envs and all(b is not None for b in by):
             return self._false_on_values(fn, q, test, by)
+        if (added := self._held_by_one_add(fn, q, test)) is not None:
+            # Q2 (c): the membership held, and one add alone puts a value in the container
+            self.end(added)
+            return None
         names = [n.id for n in ast.walk(test) if isinstance(n, ast.Name) and n.id != "self"]
         names = list(dict.fromkeys(n for n in names if all(E.ev(ast.Name(n), env) is E.UNKNOWN for env in q.envs)))
         self.say(f"{q.guard!r} at {q.line} reads {names} (unknown from the passes)")
@@ -21719,6 +21839,47 @@ class Rerun:
             self.need(T.Said("a-way-on-from", {"name": name, "step_value": step.value}), None)
         self.say(f"stops: {step.terminal} -- {step.detail}")
         return Rows(fn, name, step, q.passes, q.envs, q.outcomes, q.aside)
+
+    def _held_by_one_add(self, fn: R.Function, q: Input, test: ast.expr) -> T.Said | None:
+        """Q2 (c): S4's END where the guard, false in the passes, says a membership held -- ``not (x in S)`` or ``x not
+        in S`` -- of a container the function makes empty outside its loops and puts a value in at one place, by an
+        ``add`` (the map's GuardFrom at the test, for *S*: one source, ``made_empty``, one change, handed nowhere): the
+        value was put there, so that add ran with it, under the tests its statement runs under
+        (``GuardFrom.at_conditions``).  prepareTasksToBeFinished_JEDI's 3938 ``jediTaskID in set_scout_data_only``:
+        made empty at 3700, added to at 3763 alone, under ``totFinished >= 1 and walltimeUnit is None`` among others
+        (the 'reset in running' way, the investigator's stage 3).  Membership is by value: the add's turn is the one
+        whose value is the tested one, whatever the names spell.  None otherwise."""
+        inner = test.operand if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) else None
+        if isinstance(inner, ast.Compare) and len(inner.ops) == 1 and isinstance(inner.ops[0], ast.In):
+            member, box = inner.left, inner.comparators[0]
+        elif (inner is None and isinstance(test, ast.Compare) and len(test.ops) == 1
+              and isinstance(test.ops[0], ast.NotIn)):
+            member, box = test.left, test.comparators[0]
+        else:
+            return None
+        if not isinstance(box, ast.Name):
+            return None
+        gs = [g for g in guard_froms(fn.owner) if g.test_line == q.line and g.name == box.id]
+        sources = list(getattr(gs[0], "sources", None) or []) if len(gs) == 1 else []
+        if len(sources) != 1 or getattr(gs[0], "stops", None):
+            return None
+        s = sources[0]
+        changes = list(getattr(s, "changes", None) or [])
+        if (not getattr(s, "made_empty", "") or len(changes) != 1 or getattr(s, "sent", False)
+                or any(getattr(s, k, None) for k in ("reaches", "reaches_open", "steps", "through"))):
+            return None
+        change = changes[0]
+        made = R.statement_at(fn.node, int(getattr(s, "line", 0) or 0))
+        if (getattr(change, "kind", "") != "method" or getattr(change, "what", "") != "add" or made is None
+                or R.loops_over(made, fn.node)):
+            return None
+        conditions = (getattr(gs[0], "at_conditions", None) or {}).get(str(change.at))
+        if conditions is None:
+            return None
+        return T.Said("kept-off-by-what-one-add-put", {
+            "fn_name": fn.shown, "line": q.line, "guard": q.guard, "n": len(q.passes), "member": ast.unparse(member),
+            "box": box.id, "made": made.lineno, "add": str(change.at).rpartition(":")[2],
+            "conditions": [f"`{c}`" for c in conditions] or ["no test"], "aside": _aside_said(q.aside)})
 
     def _row_own_value(self, fn: R.Function, q: Input, name: str) -> tuple[Any, str, list[int]] | None:
         """P168 (u41 Q9 (4), NJ-merging-late 2): what *name*, read by the guard at ``q.line``, holds in the passes where

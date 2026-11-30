@@ -33244,3 +33244,91 @@ def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_
                             "refused 1), for the reason said there"), got
     assert [got[k] for k in ("one not ruled out", "one ran", "unsearched", "none")] == [None] * 4, got
     assert got["turns"] == [True, False, True, False], got
+
+
+def test_q2_the_key_s_turn_one_deciding_test_and_one_add(tmp_path):
+    """Q2 (the 12 STOPs with every hand stage ok, NT-running-late 5).  (a) An arm in a loop the pass went round more
+    than once is read with the tests of the rows the pass printed in the turn whose target is the key: the map keys the
+    arm's written row by the target, a row of that loop printed it holding the key in one of its turns, in one call --
+    not another's turn, not where the map keys the row by another expression, not an arm outside the loop, not a loop
+    gone round once (K46's own), not two calls.
+    (b) The nearest arms' guards, different in text, false by one settled test alone, are that test's guard; none where
+    two tests are needed or no guard spells it.  (c) S4 ends on a membership one add of a container made empty put
+    there -- not where two places put, the container is made in a loop or handed on, or the guard says it was not in."""
+    out = _ok(_run(tmp_path, '''
+        import ast, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.codemap import pathcond
+        from bamboo.querier import evaluate as E
+
+        src = (
+            "def prepare(ids, only, log):\\n"
+            "    s = set()\\n"
+            "    for jediTaskID in ids:\\n"
+            "        if jediTaskID in only:\\n"
+            "            log.debug(f'done set only scout data for jediTaskID={jediTaskID}')\\n"
+            "        else:\\n"
+            "            status = 'scouted'\\n"
+            "            log.debug(f'done new status={status} for jediTaskID={jediTaskID}')\\n"
+            "    status = 'done'\\n"
+            "    return status\\n")
+        tree = ast.parse(src)
+        pathcond.attach_parents(tree)
+        node = tree.body[0]
+        row = N(line=5, stmt=RR.R.statement_at(node, 5), map_rows=[N(holes=[N(expression="jediTaskID")])])
+        entry = N(line=2, stmt=RR.R.statement_at(node, 2), map_rows=[])
+        fn = N(node=node, rows=[entry, row], owner="p/t.py::prepare", rel="p/t.py", shown="prepare")
+        sn = N(single_call=lambda: False, unambiguous={2: [1], 5: [0, 2]}, hits={2: [(1, None, None)],
+                                                                               5: [(0, None, None), (2, None, None)]})
+        RR.R.claim = lambda xs: xs
+        RR.R.seen = lambda fn, run, mode: sn
+        RR.hole_values = lambda row, record, name: [record]
+        written = lambda expr: (lambda subject, owner, line: [N(must_names=[], after_prints=[N(names=[N(
+            row=RR.MUST_ROW_WRITTEN, column="JediTaskSpec.jediTaskID", expression=expr, part=RR.MUST_PART_MESSAGE)])])])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args, r.mode = N(key="7", subject="JediTaskSpec.status"), "outside"
+        r._key_columns = lambda subject, key: {"JediTaskSpec.jediTaskID"}
+        arms = [RR.Arm(7, ["scouted"], ["not (jediTaskID in only)"]), RR.Arm(9, ["done"], [])]
+        got = {}
+        loop = RR.R.statement_at(node, 3)
+        for name, record, expr, once in [("key", "7", "jediTaskID", {}), ("other", "8", "jediTaskID", {}),
+                                         ("another expression", "7", "parent", {}),
+                                         ("once", "7", "jediTaskID", {id(loop): "once"}),
+                                         ("two calls", "7", "jediTaskID", {})]:
+            RR.branches_at = written(expr)
+            RR.once_loops_of = lambda fn, sn, run, mode, once=once: once
+            sn.unambiguous[2] = [1, 3] if name == "two calls" else [1]
+            got[name] = {str(k): v for k, v in r._key_turn_ways(fn, N(records=[record, "x", "9", "x"]), arms).items()}
+        env = E.Env()
+        a, b = RR.Arm(3968, [], []), RR.Arm(4032, [], [])
+        blocking = {3968: ["not (x in s)"], 4032: ["not (t == 1 or x in s or u)"]}
+        got["one"] = RR._one_deciding_test([a, b], blocking, {3968: {"x in s": True}, 4032: {"x in s": True}}, env)
+        got["two"] = RR._one_deciding_test([a, b], {3968: ["not (p)"], 4032: ["not (q)"]},
+                                           {3968: {"p": True, "q": True}, 4032: {"p": True, "q": True}}, env)
+        got["unspelled"] = RR._one_deciding_test([a, b], {3968: ["not (p or z)"], 4032: ["not (p or y)"]},
+                                                 {3968: {"p": True}, 4032: {"p": True}}, env)
+        got["one"] = [got["one"][0], got["one"][1], [x.line for x in got["one"][2]]] if got["one"] else None
+
+        def gf(line=2, adds=1, sent=False):
+            return [N(test_line=4, name="s", stops=[], at_conditions={"p/t.py:7": ["t >= 1 and w is None"]},
+                      sources=[N(made_empty="collection", sent=sent, reaches=[], reaches_open=[], steps=[], through=[],
+                                 line=line, changes=[N(at="p/t.py:7", kind="method", what="add")] * adds)])]
+        for name, guard, kw in [("add", "not (jediTaskID in s)", {}), ("not in", "jediTaskID not in s", {}),
+                                ("two adds", "not (jediTaskID in s)", {"adds": 2}),
+                                ("in a loop", "not (jediTaskID in s)", {"line": 7}),
+                                ("sent", "not (jediTaskID in s)", {"sent": True}),
+                                ("was not in", "jediTaskID in s", {})]:
+            RR.guard_froms = lambda owner, kw=kw: gf(**kw)
+            q = N(guard=guard, line=4, passes=[1], aside=())
+            said = r._held_by_one_add(fn, q, ast.parse(guard, mode="eval").body)
+            got[name] = said.kind if said is not None else None
+        print(json.dumps(got, default=str))
+    '''))
+    got = json.loads(out.splitlines()[-1])
+    assert got["key"] == {"7": [[5, ["jediTaskID in only"]]]}, got
+    assert got["other"] == {} and got["another expression"] == {} and got["once"] == {} and got["two calls"] == {}, got
+    assert got["one"] == ["not (x in s)", "x in s", [4032]], got
+    assert got["two"] is None and got["unspelled"] is None, got
+    assert got["add"] == got["not in"] == "kept-off-by-what-one-add-put", got
+    assert [got[k] for k in ("two adds", "in a loop", "sent", "was not in")] == [None] * 4, got
