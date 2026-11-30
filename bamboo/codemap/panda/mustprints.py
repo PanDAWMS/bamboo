@@ -1194,15 +1194,45 @@ def _read_back(func: ast.AST, ran: ast.stmt, bind_map: str, bind: str) -> list[t
 
 
 def _handed_back_read(read: ast.expr, key: _Key, func: ast.AST) -> ast.expr:
-    """A hole read against a handed-back key (:attr:`_Key.after`): through the calls passing a value on unchanged
-    (:func:`_passes_on`) -- ``int(val)`` is ``val`` --, and read as the key where it spells what the key is bound to
-    (``int(self.getvalue_corrector(self.cur.getvalue(var_map[":jediTaskID"])))``, insert_step_task's
-    ``jedi_task_id``)."""
-    read = _passes_on(read, func)
-    bound = getattr(key.at, "value", None)
-    if isinstance(bound, ast.expr) and ast.unparse(_passes_on(bound, func)) == ast.unparse(read):
-        return key.expression
+    """A hole read against a handed-back key (:attr:`_Key.after`): through the builtins passing a value on unchanged
+    (``int(val)`` is ``val``), and read as the key where it spells what the key is bound to, or that value through
+    the calls passing it on (:func:`_passes_on`): ``int(self.getvalue_corrector(self.cur.getvalue(var_map[
+    ":jediTaskID"])))``, insert_step_task's ``jedi_task_id``.  The hole's node is parsed from its text and lives only
+    here, so no call of it is asked of the corpus's calls, which keep their answers by the node's id: only the
+    binding's own nodes, in the function's tree, are."""
+    while (
+        isinstance(read, ast.Call)
+        and isinstance(read.func, ast.Name)
+        and read.func.id in _KEY_CONVERSIONS
+        and len(read.args) == 1
+        and not read.keywords
+        and not isinstance(read.args[0], ast.Starred)
+        and _hands_on(read, func)
+    ):
+        read = read.args[0]
+    spelled = ast.unparse(read)
+    value = getattr(key.at, "value", None)
+    while isinstance(value, ast.expr):
+        if ast.unparse(value) == spelled:
+            return key.expression
+        inner = _passes_on_once(value, func)
+        if inner is value:
+            break
+        value = inner
     return read
+
+
+def _passes_on_once(value: ast.expr, func: ast.AST) -> ast.expr:
+    """*value*'s one argument where *value* is a call passing it on unchanged (:func:`_passes_on`); else *value*."""
+    if (
+        isinstance(value, ast.Call)
+        and len(value.args) == 1
+        and not value.keywords
+        and not isinstance(value.args[0], ast.Starred)
+        and _hands_on(value, func)
+    ):
+        return value.args[0]
+    return value
 
 
 def _passes_on(value: ast.expr, func: ast.AST) -> ast.expr:

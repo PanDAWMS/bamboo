@@ -2040,3 +2040,46 @@ def test_a_print_after_an_insert_names_the_key_its_returning_bind_hands_back(tmp
         "C": [("jobSpec.PandaID", "JobSpec.PandaID", MUST_ROW_WRITTEN, "")],
         "D": [],
     }
+
+
+def test_the_handed_back_reading_asks_the_calls_of_no_node_parsed_from_a_hole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hole's expression is parsed from its text: a node with no parents that lives only while it is read.  The
+    corpus's calls keep their answers by the call node's id (:meth:`Calls.callees`), so such a node asked there can
+    be answered for another that once had its id -- the same print, hole and key read differently by branch and by
+    build (RI's first commit: insert_step_task's 858).  Every node the handed-back reading asks about is one of the
+    function's tree."""
+    from bamboo.codemap.calls import Calls
+
+    asked: list[str] = []
+    callees = Calls.callees
+
+    def guarded(self, file, func, call, *args, **kwargs):
+        if getattr(call, "parent", None) is None:
+            asked.append(ast.unparse(call))
+        return callees(self, file, func, call, *args, **kwargs)
+
+    monkeypatch.setattr(Calls, "callees", guarded)
+    insert = KeyFrom(
+        owner=f"{FILE}::insert",
+        file=FILE,
+        statement=_line(RETURNED, "X"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "T")]},
+    )
+    step = KeyFrom(
+        owner=f"{FILE}::step",
+        file=FILE,
+        statement=_line(RETURNED, "Z"),
+        table="T_TASK",
+        term="taskid RETURNING",
+        writes={"T_TASK.taskid": [_line(RETURNED, "U")]},
+    )
+    fragment = _build(
+        tmp_path, RETURNED, ("insert", "T"), ("step", "U"), subject="T_TASK.taskid", key_froms=(insert, step),
+        with_calls=True,
+    )
+    assert _names_after(fragment, "U", RETURNED)["Q"][0][2] == MUST_ROW_WRITTEN
+    assert asked == []
