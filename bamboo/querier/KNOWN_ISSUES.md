@@ -2186,6 +2186,17 @@ hand answer it.
 Measured: m1-nrtu1 / -nrtu2 (tree-QX104M = the map's x104 + cfbe636 + this) against k4ms, the only cases whose output
 holds a P160 writer ask (both NR-T userName): the copy's line now says the 3913 run's mark holds the row's value (one
 line each, 01:14:06 and 04:32:13); asks 1 -> 0 each (the 20-minute ask gone); no END or STOP line moves.
+*Changed (P160 (t), 2026-11-30, the investigator's walk-w45 3, NR-T userName 2, delegated design):* P160 said a run
+"holds <v> for JediTaskSpec.userName in its mark", a tie the map makes from the mark's hole (compact_dn) to the
+column.  The value the row holds may come another way: insertTaskParamsPanda's 3583 keeps the params' own userName
+under a production role, and which arm ran is not printed.  The investigator: say the hole, and that the way is not
+read; and never read "the mark holds another value" as "this run is not the writer".  Now the hole is named by its
+expression, the tie said as the map's ("in its mark's compact_dn, which the map ties to JediTaskSpec.userName"); the
+same value is "the same string -- how the writer came to the value it wrote is not read"; another is "the run may
+still have written the row, a value other than compact_dn; what it wrote is not read".  Where compact_dn is made
+(3570, from the DN the API hands in) the map does not give for a mark's hole; not said.
+Measured: o1-nrtu1 / -nrtu2 (tree-QX104O = the map's x104 + 49939e3 + this) against m1-nrtu1 / -nrtu2, the only
+cases whose output holds a P160 run line: one line each; no END or STOP line moves; no asks before or after.
 *Changed (P159 (c) with RKU, 2026-11-30, the investigator's u44 Q4, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
 design):* P159 (c) asked a span by the caller's mark holes tied to the selection's keys, every hole held to the
 row's value: "( id=7 ) label=... resource_type=MCORE".  The records show the global-share arm ran, where 264's queue

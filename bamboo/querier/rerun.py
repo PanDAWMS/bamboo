@@ -11468,8 +11468,10 @@ class Rerun:
         naming the row it writes by its key (:func:`written_key_texts`: 3883 "add new params for jediTaskID=... with") in its logs
         on every machine, from the row's making (its class's creation column, :meth:`_made_at`) less ``STUCK_SPAN`` to
         *upto* (the pass that read the rows wrote then: they were written before).  Each run's value in that hole is
-        said beside the row's *observed*: the same, or another -- then the row's value is not the mark's (for
-        insertTaskParamsPanda, its 3583 keeps the params' own userName under a production role).  The prints' lines
+        said beside the row's *observed*, the hole named by its expression as the map's tie (P160 (t)): the same
+        string, how the writer came to what it wrote not read; or another -- not "not the writer": the writer may
+        write a value other than the hole's (insertTaskParamsPanda's 3583 keeps the params' own userName under a
+        production role), and what it wrote is not read.  The prints' lines
         are asked alone, each read for its mark (P160 (s)), not their runs made whole.  An ask no record answers is kept
         without a stop, and said.  The table's other writers, whose marks hold no *subject*, are
         counted, where one was asked: not read.  A site whose tables hold the row's own class (getTasksToRefine_JEDI@1369's
@@ -11522,8 +11524,8 @@ class Rerun:
             for (owner, wrote_in, how), lines in sorted(writers.items()):
                 func = _bare(owner).rpartition("::")[2]
                 prints = R._prints_of(owner, sorted(lines))
-                holes = [(r.mark, i) for r in getattr(prints, "runs", None) or [] for i, k in enumerate(r.key or [])
-                         if subject in (k.columns or [])]
+                holes = [(r.mark, i, str(getattr(k, "expression", "") or "")) for r in getattr(prints, "runs", None) or []
+                         for i, k in enumerate(r.key or []) if subject in (k.columns or [])]
                 if not holes:
                     if owner not in copiers:
                         others.setdefault(how, set()).add(func)
@@ -11551,25 +11553,33 @@ class Rerun:
                     self._keep_unanswered(missed)
                     out.append(f"{where}; its runs asked {asked}: not in the records yet (P160)")
                     continue
-                runs: dict[tuple[str, str], tuple[str, str]] = {}
+                runs: dict[tuple[str, str], tuple[str, str, str]] = {}
                 for r in got:
                     token = str(getattr(r, "token", "") or "")
                     if not token.startswith(f"{func} <"):
                         continue
-                    for mark, i in holes:
+                    for mark, i, expr in holes:
                         values = mark_values(token, mark)
                         if values is not None and i < len(values):
                             at = str(r.stamp)[:19]
                             if (r.machine, token) not in runs or at < runs[(r.machine, token)][0]:
-                                runs[(r.machine, token)] = (at, values[i])
+                                runs[(r.machine, token)] = (at, values[i], expr)
                 if not runs:
                     out.append(f"{where}; no run of it found {asked}: the rows were written before, or by another writer (P160)")
                     continue
-                for (machine, _), (at, value) in sorted(runs.items(), key=lambda kv: kv[1][0]):
+                for (machine, _), (at, value, expr) in sorted(runs.items(), key=lambda kv: kv[1][0]):
+                    # P160 (t) (the investigator's walk-w45 3): the hole is the mark's expression, which the map ties
+                    # to the column -- the value the writer wrote may come another way (insertTaskParamsPanda's 3583
+                    # keeps the params' own userName under a production role), and that way is not printed: the same
+                    # string is said as the same string, another as not read, never as "not the writer"
                     same = value == observed
-                    out.append(f"{where}; its run naming the row's key at {at} on {machine} holds {value!r} for {subject} in "
-                               f"its mark: " + ("the row's value (P160)" if same else
-                                                f"another than the row's {observed!r}: the row's value is not its mark's (P160)"))
+                    hole = f"its mark's {expr}, which the map ties to {subject}" if expr else f"its mark, for {subject}"
+                    held = expr or "the mark's value"
+                    out.append(f"{where}; its run naming the row's key at {at} on {machine} holds {value!r} in {hole}: "
+                               + ("the row's value, the same string -- how the writer came to the value it wrote is not "
+                                  "read (P160)" if same else
+                                  f"another than the row's {observed!r} -- the run may still have written the row, a value "
+                                  f"other than {held}; what it wrote is not read (P160)"))
             for how, names in sorted(others.items()) if n_asked else []:
                 if not how:
                     out.append(f"the rows of {site}: {len(names)} other writer(s) of {', '.join(sorted(tables))}, "

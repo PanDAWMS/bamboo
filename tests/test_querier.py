@@ -33123,7 +33123,8 @@ def test_p160_a_a_value_from_rows_is_read_at_their_writer_s_mark(tmp_path):
     """))
     got = json.loads(out.splitlines()[-1])
     assert got["same"]["asked"] == [["add new params for jediTaskID=53 with"]], got
-    assert any("holds 'A' for JediTaskSpec.userName in its mark: the row's value (P160)" in w for w in got["same"]["words"]), got
+    assert any("holds 'A' in its mark, for JediTaskSpec.userName: the row's value, the same string" in w
+               for w in got["same"]["words"]), got
     assert any("holds 'B'" in w and "another than the row's 'A'" in w for w in got["other"]["words"]), got
     assert got["missed"]["kept"] == 1 and any("not in the records yet (P160)" in w for w in got["missed"]["words"]), got
 
@@ -33184,7 +33185,8 @@ def test_p160_r_a_copied_table_s_rows_are_read_at_the_copy_source_s_writers(tmp_
     words = got["words"]
     assert any("are copied by getTasksToRefine_JEDI at 1315 from t_task.jedi_task_parameters, written by "
                "insertTaskParamsPanda at [3892] (a premise: the copy keeps the row's key)" in w
-               and "holds 'A' for JediTaskSpec.userName in its mark: the row's value (P160)" in w for w in words), got
+               and "holds 'A' in its mark, for JediTaskSpec.userName: the row's value, the same string" in w
+               for w in words), got
     assert any(w.endswith("1 other writer(s) of JEDI_TaskParams, whose marks hold no JediTaskSpec.userName, not read "
                           "(updateTaskParams_JEDI) (P160)") for w in words), got
     assert any("copied by getTasksToRefine_JEDI at 1315 from t_task.jedi_task_parameters: 1 other writer(s) of that "
@@ -33250,9 +33252,65 @@ def test_p160_s_a_writer_s_printed_lines_are_asked_alone_for_their_marks(tmp_pat
     got = json.loads(out.splitlines()[-1])
     assert got["calls"] == [True], got
     assert got["kept"] == 0, got
-    assert any("its run naming the row's key at 2026-11-15 01:14:06 on m1 holds 'A' for JediTaskSpec.userName in "
-               "its mark: the row's value (P160)" in w for w in got["words"]), got
+    assert any("its run naming the row's key at 2026-11-15 01:14:06 on m1 holds 'A' in its mark, for "
+               "JediTaskSpec.userName: the row's value, the same string" in w for w in got["words"]), got
     assert not any("not in the records yet" in w for w in got["words"]), got
+
+
+def test_p160_t_the_mark_s_hole_is_named_and_the_writer_s_way_is_not_read(tmp_path):
+    """P160 (t) (the investigator's walk-w45 3; NR-T userName 2): the run's value is said in the mark's hole by its
+    expression (compact_dn), the tie to the column the map's; the same string is said as such, how the writer came to
+    what it wrote not read; another is not "not the writer" -- the writer may write a value other than the hole's
+    (3583 keeps the params' own userName under a production role), and what it wrote is not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        writer = "p/t.py::insertTaskParamsPanda"
+        frag = N(read_sites=[N(name="p/s.py::getTaskParamsWithID_JEDI@1410", tables=["JEDI_TaskParams"],
+                               owner="p/s.py::getTaskParamsWithID_JEDI")],
+                 junctions=[N(owner=writer, subject="JEDI_TaskParams.taskParams", branches=[N(
+                     line=3881, must_names=[],
+                     after_prints=[N(names=[N(line=3883, expression="jediTaskID", row="written", part="message")]),
+                                   N(names=[N(line=3593, expression="parent_tid", row="", part="message")])])])])
+        RR.mapdump.fragment = lambda *a, **k: frag
+        RR.key_froms = lambda: [N(table="JEDI_TaskParams", writes={"JEDI_TaskParams.taskParams": [3881]}, owner=writer)]
+        RR._holes_around = lambda: {}
+        prints = N(runs=[N(mark="userName={}", key=[N(columns=["JediTaskSpec.userName"], expression="compact_dn")])],
+                   log_files=["panda-DBProxy.log"],
+                   statements=[N(line=3883, rows=[N(capture=r"add\\ new\\ params\\ for\\ jediTaskID=([^\\ ]*)\\ with\\ (.*)",
+                                                    holes=[N(expression="jediTaskID", group=1), N(expression="p", group=2)])]),
+                               N(line=3593, rows=[N(capture=r"found\\ parent\\ ([^\\ ]*)\\ with\\ user=(.*)",
+                                                    holes=[N(expression="parent_tid", group=1)])])])
+        RR.R._prints_of = lambda owner, lines: prints
+
+        def run(records, missed):
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args, r.unanswered, r.hop, r.lines = N(key="53", subject="JediTaskSpec.userName"), [], "", []
+            r._made_at = lambda cls: "2026-11-15 01:14:09"
+            asked = []
+
+            def records_asked(logs, asking, key, lines=False):
+                asked.append(list(asking.strings))
+                return records, missed
+            r._records_asked = records_asked
+            words = r._rows_writer_marks(["p/s.py::getTaskParamsWithID_JEDI@1410"], "JediTaskSpec.userName", "A",
+                                         "2026-11-15 01:14:10")
+            return {"words": words, "asked": asked, "kept": len(r.unanswered)}
+
+        rec = lambda v: N(token=f"insertTaskParamsPanda < userName={v} >", stamp="2026-11-14 23:00:00,123", machine="m1")
+        print(json.dumps({"same": run([rec("A")], []), "other": run([rec("B")], []),
+                          "missed": run([], [("ask", "why")])}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert any("holds 'A' in its mark's compact_dn, which the map ties to JediTaskSpec.userName: the row's value, the "
+               "same string -- how the writer came to the value it wrote is not read (P160)" in w
+               for w in got["same"]["words"]), got
+    assert any("holds 'B' in its mark's compact_dn, which the map ties to JediTaskSpec.userName: another than the "
+               "row's 'A' -- the run may still have written the row, a value other than compact_dn; what it wrote is "
+               "not read (P160)" in w for w in got["other"]["words"]), got
+    assert not any("is not its mark's" in w for w in got["other"]["words"]), got
 
 
 def test_p178_a_a_premise_arm_marking_its_runs_by_the_key_is_asked_over_the_stay(tmp_path):
