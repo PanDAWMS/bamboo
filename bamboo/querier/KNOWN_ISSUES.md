@@ -2164,6 +2164,26 @@ Measured: qd3-mrs (pin d) / qd3-nrs (tree-QX101D3 = the map's x101 + this) again
 3ea19c8), the only cases whose output holds a P159 (c) line: no out.txt line moves; their span asks keep their logs
 and windows, the strings "( id=7 ) label=... resource_type=MCORE" becoming "( id=7 ) label=" and
 "queue=MC_Derivations ( id=" (1 ask in MT-ready-stuck, 2 in NT-ready-stuck).  What the lines show waits for a round.
+*Changed (P159 (e), 2026-11-30, the investigator's walk-w40 / walk-w43, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
+design):* P159 (c) said the caller's lines in a span with no call naming the row, but not what those calls could
+select.  Now (`Rerun._cycles_could_not_return`) each cycle there that called the mover -- a print after the call line
+following one before it, on one machine under one mark -- binds the names the mover's selection adds terms under
+(`added_under` places' tests), read by the map's ways in through the caller's call (`sources.param_ways`, restricted to
+the caller's own def): target_tasks ends at JediTaskBuffer's None (257, 268) on every way, so it is falsy in every
+cycle; merge_un_throttled ends at JobGenerator.start's 306 (None) or 324 (an expression), and a cycle's print fixes it
+where the map's GuardFrom says its test reads only those bindings -- 325 `not mergeUnThrottled` holds 324's value, and
+339 ('only merge is unthrottled') sits in its orelse: truthy; declared `bool | None`: True (`_name_truth`,
+`_place_holds`; the link is the binding place, not the name's spelling).  The entries whose places hold so, and the
+site's own conditions, are read (`_tree_value`, SQL's NULL failing every comparison) on the row and on each row the
+rows file links to it: of the row, the asked column and the columns the selection keys on (P159 (c)'s premise:
+useJumbo, NULL) -- never a lock or a time; of a linked row, a column every writer of which is a birth
+(JediDatasetSpec.type).  Where each linked row has an entry false, the call could not select the row.  The words go
+on P159 (c)'s span part ("N cycle(s) called it at 379; their calls handed merge_un_throttled True xN ... could not
+select the row: of the 4 row(s) it joins, each has a term false -- ..."); no STOP or END moves by it.  Measured (x104):
+single runs on tree-QX104I (the map's x104 + 7d4cf7b + this) against g5m.  MT-ready-stuck's span (10-29 08:25:49 ..
+12:31:07): 1173 calling cycles, each bound merge_un_throttled True by 339, none able to select the row (its input row
+by the merge entry -- useJumbo NULL, type not MERGE -- its output and log rows by type).  NT-ready-stuck's two spans:
+747 of 747, and 407 of 408 (one cycle binds nothing, said).  Only these two cases' outputs hold P159 (c)'s span lines.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

@@ -4690,20 +4690,17 @@ def caller_key_ways(owner: str, ident: set[str], lines: Iterable[int] = ()) -> t
     return name, SR.param_ways(owner, name)
 
 
-def selection_keys(owner: str, cls: str) -> set[str]:
-    """P159 (c): the columns of *cls* that the selections *owner* runs to choose rows of *cls* key on -- the map's
-    ``ReadSite.keys`` of its own read sites and of those its calls reach (a ``call_readings`` chain starting at a line
-    of it) that select the class's rows by a column's value (``ReadSite.selects``): getTasksToBeProcessed_JEDI's
-    _get_tasks_datasets_with_unprocessed_inputs@1871 (status ready, ...), JediTaskSpec.vo / cloud / gshare /
-    workQueue_ID / prodSourceLabel / resource_type / useJumbo / jediTaskID; not _read_task_with_unprocessed_inputs@2118,
-    which reads the chosen row again by its key, with lockedBy."""
+def mover_selections(owner: str, cls: str) -> list:
+    """P159 (c) / (e): the map's read sites *owner* runs to choose rows of *cls* -- its own, and those its calls reach (a
+    ``call_readings`` chain starting at a line of it), each selecting the class's rows by a column's value
+    (``ReadSite.selects``)."""
     rel, _, func = owner.partition("::")
     try:
         node = getattr(R.function(rel, func, []), "node", None)
     except (LookupError, ValueError, SyntaxError, OSError):
         node = None
     lo, hi = (getattr(node, "lineno", 0), getattr(node, "end_lineno", 0)) if node is not None else (0, 0)
-    out: set[str] = set()
+    out = []
     for rs in getattr(mapdump.fragment(), "read_sites", None) or []:
         starts = [str((getattr(cr, "chain", None) or [""])[0]) for cr in getattr(rs, "call_readings", None) or []]
         if not any(str(s).startswith(f"{cls}.") for s in getattr(rs, "selects", None) or []):
@@ -4711,8 +4708,93 @@ def selection_keys(owner: str, cls: str) -> set[str]:
         if _bare(rs.owner) == _bare(owner) or any(
                 s.rpartition(":")[0] == rel and s.rpartition(":")[2].isdigit() and lo <= int(s.rpartition(":")[2]) <= hi
                 for s in starts):
-            out.update(k for k in (str(k) for k in getattr(rs, "keys", None) or []) if k.startswith(f"{cls}."))
+            out.append(rs)
     return out
+
+
+def _name_truth(test: str, name: str, holds: bool) -> bool | None:
+    """P159 (e): the truth of *name* that a function's test fixes where the test *holds* (a print in its body) or not
+    (in its ``orelse``): the test ``name`` or ``not name``; None for any other test."""
+    try:
+        node = ast.parse(test.strip(), mode="eval").body
+    except SyntaxError:
+        return None
+    if isinstance(node, ast.Name) and node.id == name:
+        return holds
+    if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Name)
+            and node.operand.id == name):
+        return not holds
+    return None
+
+
+def _place_holds(test: str, truths: dict[str, bool], exact: set[str]) -> bool | None:
+    """P159 (e): an ``added_under`` place's test under the names' *truths*: ``X``, ``not X``, ``X is True`` / ``X is
+    not True`` (a truthy X only where its parameter is declared a bool, *exact*), ``and`` / ``or`` of those; None for
+    any other test, or a name with no truth."""
+    try:
+        node = ast.parse(E.strip_annotation(test), mode="eval").body
+    except SyntaxError:
+        return None
+
+    def ev(n: ast.AST) -> bool | None:
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
+            v = ev(n.operand)
+            return None if v is None else not v
+        if isinstance(n, ast.Name):
+            return truths.get(n.id)
+        if (isinstance(n, ast.Compare) and len(n.ops) == 1 and isinstance(n.left, ast.Name)
+                and isinstance(n.ops[0], (ast.Is, ast.IsNot)) and isinstance(n.comparators[0], ast.Constant)
+                and n.comparators[0].value is True):
+            t = truths.get(n.left.id)
+            if t is None or (t and n.left.id not in exact):
+                return None
+            return t if isinstance(n.ops[0], ast.Is) else not t
+        if isinstance(n, ast.BoolOp):
+            vals = [ev(v) for v in n.values]
+            if isinstance(n.op, ast.And):
+                return False if False in vals else (None if None in vals else True)
+            return True if True in vals else (None if None in vals else False)
+        return None
+    return ev(node)
+
+
+def _tree_value(node: Any, value_of: Callable[[str], tuple[bool, Any]]) -> bool | None:
+    """P159 (e): a condition tree's truth on one pair of rows, *value_of(subject)* giving ``(known, value)``: a NULL
+    fails every comparison (SQL), an ``IN`` / ``NOT IN`` of settled constants is read, anything else (``other``, a
+    column or an offset on the right, a ``compare``) is not."""
+    if node.node in ("any", "all"):
+        vals = [_tree_value(x, value_of) for x in node.items or []]
+        if node.node == "all":
+            return False if False in vals else (None if None in vals or not vals else True)
+        return True if True in vals else (None if None in vals or not vals else False)
+    if node.node == "other":
+        return None
+    known, held = value_of(str(node.subject))
+    if not known:
+        return None
+    if node.node == "null":
+        return held is None
+    if node.node == "not_null":
+        return held is not None
+    if held is None:
+        return False
+    values = list(node.values or [])
+    if (not node.settled or not values or node.node not in ("equal", "unequal")
+            or any(getattr(v, "kind", "") == "column" or getattr(v, "base", "") for v in values)):
+        return None
+    inside = str(held) in {str(v.constant) for v in values}
+    return inside if node.node == "equal" else not inside
+
+
+def selection_keys(owner: str, cls: str) -> set[str]:
+    """P159 (c): the columns of *cls* that the selections *owner* runs to choose rows of *cls* key on -- the map's
+    ``ReadSite.keys`` of its own read sites and of those its calls reach (a ``call_readings`` chain starting at a line
+    of it) that select the class's rows by a column's value (``ReadSite.selects``): getTasksToBeProcessed_JEDI's
+    _get_tasks_datasets_with_unprocessed_inputs@1871 (status ready, ...), JediTaskSpec.vo / cloud / gshare /
+    workQueue_ID / prodSourceLabel / resource_type / useJumbo / jediTaskID; not _read_task_with_unprocessed_inputs@2118,
+    which reads the chosen row again by its key, with lockedBy."""
+    return {k for rs in mover_selections(owner, cls) for k in (str(k) for k in getattr(rs, "keys", None) or [])
+            if k.startswith(f"{cls}.")}
 
 
 @dataclass(frozen=True)
@@ -13072,10 +13154,12 @@ class Rerun:
                     line = next((ln for ln, rw in prints if _print_values(rw, r) is not None), None)
                     if line is not None:
                         reached[line] += 1
+                # P159 (e): the cycles there that called it, and what their calls could select
+                could = self._cycles_could_not_return(q, caller, found, cls, mine, prints) if mine else None
                 parts.append(T.Said("caller-runs-in-a-span", {
                     "lo": span[0], "hi": span[1], "n": len(mine), "machines": len({r.machine for r in mine}),
                     "prints": ", ".join(f"{ln} {_lead_text(next(rw for x, rw in prints if x == ln)) or '?'!r} x{n}"
-                                        for ln, n in sorted(reached.items()))})
+                                        for ln, n in sorted(reached.items())), "could": could or ""})
                              if mine else T.Said("caller-runs-in-a-span-none", {"lo": span[0], "hi": span[1]}))
             if parts:
                 said.append(T.Said("caller-runs-in-spans", {
@@ -13084,6 +13168,203 @@ class Rerun:
         if not said:
             return None
         return T.Said("calls-in-spans", {"mover": callee, "said": said})
+
+    def _written_at_birth(self, subject: str) -> bool:
+        """P159 (e): whether every arm the map says writes *subject* makes its row (``birth_arm``), of any class --
+        JediDatasetSpec.type: its value as the rows file read it is the one the row held all along."""
+        cache: dict[str, bool] = self.__dict__.setdefault("_written_at_birth_of", {})
+        if subject not in cache:
+            arms = [(j.owner, b) for j in asyncio.run(self._writers_of(subject)) for b in j.branches]
+            cache[subject] = bool(arms) and all(birth_arm(owner, b, subject) for owner, b in arms)
+        return cache[subject]
+
+    def _rows_file_cell(self, cls: str, attr: str) -> tuple[bool, Any]:
+        """P159 (e): ``(known, value)`` of the asked row's *attr* of *cls* as the rows file read it -- its row's cell,
+        else its ``after`` -- ``None`` there SQL's NULL; not known where it holds neither (``_rows_file_value`` reads
+        the two alike)."""
+        cell = self._row_of(cls).get(attr)
+        if isinstance(cell, dict) and "value" in cell:
+            return True, cell["value"]
+        after = self._read()[1]
+        if attr in after:
+            v = after[attr]
+            return True, v.get("value") if isinstance(v, dict) else v
+        return False, None
+
+    def _linked_rows(self, cls: str) -> list[dict] | None:
+        """P159 (e): the rows file's rows of *cls* linked to the row (``linked``, as P96 reads them), or None where it
+        links none of them, or of some tables only."""
+        linked = [e for e in self.data.get("linked") or [] if e.get("class") == cls
+                  and str(self._row_value(str((e.get("via") or {}).get("from", "")))) in {str(a) for a in e.get("asked") or []}]
+        if not linked or _not_read(linked):
+            return None
+        return [r for e in linked for r in e.get("rows") or [] if isinstance(r, dict)]
+
+    def _cycles_could_not_return(self, q: Passes, caller: str, found: Any, cls: str, mine: list,
+                                 prints: list) -> T.Said | None:
+        """P159 (e) (the investigator's walk-w40; MT-ready-stuck 4, NT-ready-stuck 7): of *caller*'s lines in a span
+        with no call of the mover naming the row (*mine*, P159 (c)), the cycles that called it -- a print after the
+        call line following one before it, on one machine under one mark -- and what each call could select.  The
+        names the mover's selection adds terms under (``added_under`` places' tests: merge_un_throttled, target_tasks)
+        are read by the map's ways in (:func:`sources.param_ways`) through *caller*'s call: every way ending at a
+        constant of one truth (target_tasks: None, JediTaskBuffer 257 / 268) gives it; else the cycle's prints before
+        the call give it, a print's test (``function_prints``' ``tests``) whose name the map's GuardFrom says holds a
+        value only those ways bind (JobGenerator.start's 325 ``not mergeUnThrottled``, holding 324's, in 339's
+        ``orelse``: truthy), the call's other bindings lying before the test (306).  A truthy name declared a bool is
+        ``True``.  The entries whose places hold so, and the site's own conditions, are read on the row and on each
+        row of the other class the rows file links to it: of the row, the asked column and the columns the selection
+        keys on (P159 (c)'s premise, the rows file's value held in the span: useJumbo) -- not a lock or a time, which a
+        moment's value does not stand for; of a linked row, a column only where every arm writing it is a birth
+        (JediDatasetSpec.type).  Where each such pair has an entry false, the call
+        could not select the row.  Said with the counts; None where no cycle called, or no name of a place is
+        read."""
+        sites = [rs for rs in mover_selections(q.owner, cls) if getattr(rs, "added_under", None)]
+        if not sites:
+            return None
+        asked = (str(getattr(self.args, "subject", "")), getattr(self.args, "observed", None))
+        crel, _, cfunc = caller.partition("::")
+        base = Path(crel).name
+        try:
+            cnode = getattr(R.function(crel, cfunc, []), "node", None)
+        except (LookupError, ValueError, SyntaxError, OSError):
+            cnode = None
+        if cnode is None:
+            return None
+        span = (int(getattr(cnode, "lineno", 0)), int(getattr(cnode, "end_lineno", 0)))
+        keyed = selection_keys(q.owner, cls)
+        tests_of = {st.line: list(getattr(st, "tests", None) or []) for st in getattr(found, "statements", None) or []}
+        guards: dict[int, list[tuple[str, set[str], str]]] = {}
+        for g in getattr(mapdump.fragment(), "guard_froms", None) or []:
+            if _bare(str(g.owner)) == _bare(caller) and str(getattr(g, "test_line", "")).isdigit():
+                guards.setdefault(int(g.test_line), []).append(
+                    (str(g.name), {str(a) for s in g.sources or [] for a in getattr(s, "at", None) or []}, str(g.test)))
+
+        def line_of(r: Any) -> int | None:
+            return next((ln for ln, rw in prints if _print_values(rw, r) is not None), None)
+
+        def site_of(at: str) -> tuple[str, int]:
+            f, _, n = at.rpartition(":")
+            return Path(f).name, int(n) if n.isdigit() else 0
+
+        said_sites = []
+        for rs in sites:
+            owner = _bare(str(rs.owner))
+            names: set[str] = set()
+            for e in rs.added_under or []:
+                for pl in getattr(e, "places", None) or []:
+                    for x in getattr(pl, "tests", None) or []:
+                        try:
+                            names |= {n.id for n in ast.walk(ast.parse(E.strip_annotation(str(x.test)), mode="eval"))
+                                      if isinstance(n, ast.Name)}
+                        except SyntaxError:
+                            pass
+            static: dict[str, bool] = {}
+            dynamic: dict[str, tuple[set[str], int]] = {}
+            exact: set[str] = set()
+            calls: set[int] = set()
+            for name in sorted(names):
+                ways = [w for w in SR.param_ways(owner, name) if w.route and site_of(w.route[0])[0] == base
+                        and span[0] <= site_of(w.route[0])[1] <= span[1]]
+                if not ways or any(w.steps for w in ways):
+                    continue
+                calls |= {site_of(w.route[0])[1] for w in ways}
+                if "bool" in SR.declared_annotation(owner, name):
+                    exact.add(name)
+                if all(w.end == SR.CONSTANT for w in ways):
+                    try:
+                        seen = {bool(ast.literal_eval(str(w.value))) for w in ways}
+                    except (ValueError, SyntaxError):
+                        continue
+                    if len(seen) == 1:
+                        static[name] = seen.pop()
+                elif all(w.end_at for w in ways):
+                    dynamic[name] = ({str(w.end_at) for w in ways}, 0)
+            if len(calls) != 1 or not (static or dynamic):
+                continue
+            call = calls.pop()
+            entries = {str(getattr(e, "term", "")): [[str(x.test) for x in getattr(pl, "tests", None) or []]
+                                                     for pl in getattr(e, "places", None) or []]
+                       for e in rs.added_under or [] if getattr(e, "field", "") == "conditions"}
+            own = set(rs.conditions or [])
+            # the cycles: per machine and mark, a line after the call whose line before it is before the call
+            seqs: dict[tuple[str, str], list[tuple[Any, int]]] = {}
+            for r in sorted(mine, key=lambda r: (W.when(r.stamp), r.offset)):
+                ln = line_of(r)
+                if ln is not None:
+                    seqs.setdefault((r.machine, str(r.token)), []).append((r, ln))
+            calling = 0
+            could_not = 0
+            bound: Counter = Counter()
+            false_rows: Counter = Counter()
+            nrows = 0
+            for seq in seqs.values():
+                for i, (_r, ln) in enumerate(seq):
+                    if ln <= call or (i and seq[i - 1][1] > call):
+                        continue
+                    before: list[int] = []
+                    last = call
+                    for _, b in reversed(seq[:i]):
+                        if b >= last:
+                            break
+                        before.append(b)
+                        last = b
+                    calling += 1
+                    truths = dict(static)
+                    for pname, (ends, _) in dynamic.items():
+                        for b in before:
+                            for t in tests_of.get(b, []):
+                                tl = int(getattr(t, "line", 0) or 0)
+                                for gname, srcs, gtest in guards.get(tl, []):
+                                    if not srcs or not srcs <= ends or gtest != str(getattr(t, "test", "")):
+                                        continue
+                                    if any(site_of(o)[1] >= tl for o in ends - srcs) or tl >= call:
+                                        continue
+                                    got = _name_truth(gtest, gname, not bool(getattr(t, "orelse", False)))
+                                    if got is not None:
+                                        truths[pname] = got
+                    for bname in sorted(set(truths) - set(static)):
+                        bound[f"{bname} {'True' if truths[bname] and bname in exact else bool(truths[bname])}"] += 1
+                    applied = [ct for ct in rs.condition_trees or [] if ct.entry in own or any(
+                        all(_place_holds(t, truths, exact) is True for t in place) for place in entries.get(ct.entry, []))]
+                    other = sorted({s.partition(".")[0] for ct in applied for s in _subjects_of(ct.tree) if s} - {cls})
+                    if len(other) > 1:
+                        continue
+                    rows = self._linked_rows(other[0]) if other else [{}]
+                    if not rows:
+                        continue
+
+                    def value_of(subject: str, row: dict) -> tuple[bool, Any]:
+                        c, _, attr = subject.partition(".")
+                        if c == cls:
+                            # the asked column, and those the selection keys on (P159 (c)'s premise: the rows file's
+                            # value held in the span); not a lock or a time, which a moment's value does not stand for
+                            if subject == asked[0]:
+                                return True, asked[1]
+                            return self._rows_file_cell(cls, attr) if subject in keyed else (False, None)
+                        if attr in row and self._written_at_birth(subject):
+                            return True, row[attr]
+                        return False, None
+                    falses = []
+                    for row in rows:
+
+                        def in_row(s: str, row: dict = row) -> tuple[bool, Any]:
+                            return value_of(s, row)
+                        hit = next((ct.entry for ct in applied if _tree_value(ct.tree, in_row) is False), None)
+                        if hit is None:
+                            break
+                        falses.append(hit)
+                    else:
+                        could_not += 1
+                        false_rows, nrows = Counter(falses), len(rows)
+            if calling:
+                said_sites.append(T.Said("span-cycles-could-not-return", {
+                    "site": str(rs.name).rpartition("::")[2], "n": calling, "k": could_not, "call": call,
+                    "bound": [f"{b} x{n}" for b, n in sorted(bound.items())] or ["by constants alone"],
+                    "static": [f"{n} {v}" for n, v in sorted(static.items())] or ["none"],
+                    "rows": nrows, "false": [f"'{e[:60]}...' for {n}" for e, n in sorted(false_rows.items())] or ["none"]}))
+        if not said_sites:
+            return None
+        return T.Said("span-cycles-read", {"sites": said_sites})
 
     def _keyed_callers(self, owner: str, cls: str) -> list[tuple[str, Any, Any, "Kind"]]:
         """P159 (c): the callers reaching *owner* within :attr:`CALLER_MARK_DEPTH` calls whose run marks hold holes the

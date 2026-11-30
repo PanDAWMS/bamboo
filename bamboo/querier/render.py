@@ -960,7 +960,13 @@ TEMPLATES: dict[str, str] = {
     "calls-in-spans": "; in the span(s) of the window with no call of it naming the row: {said:join=; } (P159 (c))",
     "caller-runs-in-spans": ("{caller}'s runs under its mark at {line} holding the row's {columns:join=, } (columns its "
                              "selection keys on), in {n} span(s): {parts:join=; }"),
-    "caller-runs-in-a-span": "from {lo} to {hi}, {n} line(s) on {machines} machine(s), by print: {prints}",
+    "caller-runs-in-a-span": "from {lo} to {hi}, {n} line(s) on {machines} machine(s), by print: {prints}{could}",
+    # P159 (e): the cycles of a span that called the mover, and what their calls could select
+    "span-cycles-read": " -- {sites:join=; }",
+    "span-cycles-could-not-return": ("{n} cycle(s) called it at {call}; their calls handed {bound:join=, } (by their "
+                                     "prints' tests; by constants: {static:join=, }), and in {k} of them {site} could "
+                                     "not select the row: of the {rows} row(s) it joins, each has a term false -- "
+                                     "{false:join=; } (P159 (e))"),
     "caller-runs-in-a-span-none": "from {lo} to {hi}, none",
     "sender-runs-asked": ("for {caller}'s runs on the row's {columns:join=, } by its mark at {line}, on every machine: it "
                           "calls {sender} at {calls}, which sends {mover}'s key to {endpoint} (P158)"),

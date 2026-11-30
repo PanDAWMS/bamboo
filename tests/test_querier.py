@@ -33837,3 +33837,82 @@ def test_p182_with_no_one_aggregate_selection_every_cycle_of_the_caller_turning_
     assert got["no mark"] is None, got
     assert got["end"] == ("TURNS; each turn left before the call at 1197 until the one at L, which went on to it; "
                           "CYCLES (P9)"), got
+
+
+def test_p159_e_a_span_s_calling_cycles_bind_the_selection_s_names_by_their_prints_tests(tmp_path):
+    """P159 (e) (the investigator's walk-w40; MT-ready-stuck 4): in a span with no call naming the row, each cycle of
+    the caller that called the mover (a print after the call following one before it) binds the names its selection
+    adds terms under: target_tasks by its ways' constants alone; merge by the cycle's prints -- 339 in the orelse of
+    325 ``not mergeUnThrottled``, which the map's GuardFrom says holds 324's value, one of the call's sources --
+    truthy, declared a bool: True.  The entry added under merge True is false on each linked row (type not MERGE,
+    useJumbo NULL); a cycle printing no 339 binds nothing and is not read.  A lock or a time of the row is not read
+    from the rows file."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        T = RR.T
+
+        def term(node, subject, values=(), settled=True):
+            return N(node=node, subject=subject, text=subject, settled=settled, items=[],
+                     values=[N(kind="bind", constant=v, base="") for v in values])
+
+        def tree(node, *items):
+            return N(node=node, subject="", text="", settled=True, items=list(items), values=[])
+
+        merge_entry = tree("any", tree("all", term("equal", "JediDatasetSpec.type", ["trn_log"])),
+                           tree("all", term("not_null", "JediTaskSpec.useJumbo")))
+        site = N(name="p/t.py::_sel@10", owner="p/t.py::_sel", conditions=["masterID IS NULL", "lockedBy IS NULL"],
+                 added_under=[N(field="conditions", term="M", places=[N(tests=[N(test="not target_tasks"),
+                                                                                N(test="merge is True")])]),
+                              N(field="conditions", term="P", places=[N(tests=[N(test="not target_tasks"),
+                                                                                N(test="not (merge is True)")])])],
+                 condition_trees=[N(entry="M", tree=merge_entry),
+                                  N(entry="P", tree=term("equal", "JediDatasetSpec.type", ["input"])),
+                                  N(entry="masterID IS NULL", tree=term("null", "JediDatasetSpec.masterID")),
+                                  N(entry="lockedBy IS NULL", tree=term("null", "JediTaskSpec.lockedBy"))])
+        RR.mover_selections = lambda owner, cls: [site]
+        RR.selection_keys = lambda owner, cls: {"JediTaskSpec.useJumbo"}
+
+        def way(end, value, at):
+            return N(end=end, value=value, end_at=at, route=("p/jg.py:379", "p/tb.py:272"), steps=())
+        ways = {"merge": [way("constant", "None", "p/jg.py:306"), way("stop", "", "p/jg.py:324")],
+                "target_tasks": [way("constant", "None", "p/tb.py:257")]}
+        RR.SR.param_ways = lambda owner, name: ways.get(name, [])
+        RR.SR.declared_annotation = lambda owner, name: "bool | None" if name == "merge" else ""
+        RR.R.function = lambda rel, func, lines: N(node=N(lineno=200, end_lineno=450))
+        RR.mapdump.fragment = lambda: N(guard_froms=[N(owner="p/jg.py::start", test_line="325", name="mergeUnThrottled",
+                                                       test="not mergeUnThrottled", sources=[N(at=["p/jg.py:324"])])])
+        RR._print_values = lambda rw, r, loose=False: [] if rw == r.line else None
+        found = N(statements=[N(line=276, tests=[]),
+                              N(line=339, tests=[N(line=325, test="not mergeUnThrottled", orelse=True)]),
+                              N(line=399, tests=[])])
+        prints = [(276, 276), (339, 339), (399, 399)]
+
+        def rec(line, n):
+            return N(line=line, machine="m1", token="pid=1 vo=v", stamp=f"2026-10-29 09:{n:02d}:00,000", offset=n)
+        mine = [rec(276, 1), rec(339, 2), rec(399, 3), rec(276, 4), rec(399, 5)]
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args = N(subject="JediTaskSpec.status", observed="ready")
+        r.data = {"linked": [{"class": "JediDatasetSpec", "via": {"from": "JediTaskSpec.jediTaskID"}, "asked": ["7"],
+                              "rows": [{"type": "input", "masterID": None}, {"type": "output", "masterID": None}]}]}
+        r._row_value = lambda subject, q=None: "7"
+        r._written_at_birth = lambda subject: subject == "JediDatasetSpec.type"
+        cells = {"useJumbo": (True, None), "lockedBy": (True, "jg-1")}
+        r._rows_file_cell = lambda cls, attr: cells.get(attr, (False, None))
+        said = r._cycles_could_not_return(N(owner="p/t.py::getTasks"), "p/jg.py::start", found, "JediTaskSpec",
+                                          mine, prints)
+        got = {"said": T.text(said) if said else None}
+        got["truth"] = [RR._name_truth("not x", "x", False), RR._name_truth("x", "x", False), RR._name_truth("x > 1", "x", True)]
+        got["place"] = [RR._place_holds("merge is True", {"merge": True}, {"merge"}),
+                        RR._place_holds("merge is True", {"merge": True}, set()),
+                        RR._place_holds("not (merge is True)", {"merge": False}, set()),
+                        RR._place_holds("cloud not in [None]", {"cloud": True}, set())]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (" -- 2 cycle(s) called it at 379; their calls handed merge True x1 (by their prints' tests; "
+                           "by constants: target_tasks False), and in 1 of them _sel@10 could not select the row: of "
+                           "the 2 row(s) it joins, each has a term false -- 'M...' for 2 (P159 (e))"), got
+    assert got["truth"] == [True, False, None], got
+    assert got["place"] == [True, None, True, None], got

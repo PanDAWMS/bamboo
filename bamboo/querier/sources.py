@@ -1588,6 +1588,13 @@ NONE_EXCLUDES = "excludes"
 NONE_ADMITS = "admits"
 
 
+def declared_annotation(owner: str, parameter: str) -> str:
+    """P159 (e): the annotation *owner*'s own signature gives *parameter* (the map's ``ParameterFrom.declared``):
+    ``bool | None``; "" where the map holds no record or says nothing."""
+    pf = _callers()[0].get((owner, parameter))
+    return str(getattr(getattr(pf, "declared", None), "annotation", "") or "")
+
+
 def _declared_none(owner: str, parameter: str) -> str:
     """What *owner*'s own signature says of *parameter*'s ``None`` (the map's ``ParameterFrom.declared``, batch 5
     N1c); "" where the map holds no record or says nothing."""
