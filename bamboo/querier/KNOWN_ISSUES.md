@@ -1800,6 +1800,24 @@ S1's rulings alone; a loop cut keeps its stop as before.  Measured (x104): singl
 + 6d95ca1 + this) against g5m (06f7a63): MT-scouting-stuck STOP -> END (its last stopped branch, 2, not needed);
 MT-ready-stuck and NT-ready-stuck unchanged, their loop cuts kept.  In x4m the bare K14 stop is in MT-scouting-stuck 2
 and NJ-transferring-stuck 1 alone, the latter closed by P167 (d) already.  END 58, STOP 11.
+*Changed (P185, 2026-11-30, the investigator's walk-w43 4, MT-ready-stuck 3 / 6 and NT-ready-stuck 3 / 6, delegated
+design):* P166 (b) and P167 (d) kept a mover branch's stop that says why its passes did not take the row (`PASSES_READ`:
+P96's term false at each pass of its columns' prints; a loop cut, P26) as that branch's explanation, though the mover
+moved nothing in the stay.  The walk: the hand's stages want an END saying both.  Now, at a fork over the movers, such
+a branch ends ("mover-did-not-move-it-and-why") where the mover moved nothing: a mover with arms by P1 over the stay
+(`_stay_history`: prepareTasksToBeFinished_JEDI's six arms, recorded at 4078 / 4080, no history row in the stay), one
+with no arm where every writer its reach reaches was ruled out by S1 (getTasksToBeProcessed_JEDI's
+_check_task_with_unprocessed_inputs, did not run).  The END carries the stop's reading as the why, its premises as said
+there (P96: "at each of the N pass(es) ... between the passes nothing is read"; the cut over the key's records' span,
+P159 (c) / (e) for the spans with no naming call), and that the rest of the stay is not read for why (the walk: NT's
+one pass is at the stay's start, 22 hours before as_of).  Where P1 does not hold, or a writer is left open, the stop
+stays; where a writer is another branch's that ended, the branch stays not needed as P167 (d) folds it -- that branch
+holds the reading (NJ-assigned-stuck's datasetManager main beside activateJob's END on the same turn; a first build
+ended it too, caught in the measure).  Measured (x104): k4m (the first form, tree-QX104K) against g5m, 69 runs, 10
+changed, 7 END-changed: MT-ready-stuck and NT-ready-stuck STOP -> END, branches 1 and 3 each "did not move the row in
+the stay -- ... -- and why its passes did not take it is read: ..."; NJ-assigned-stuck's answered main wrongly ended.
+The second form's single runs (tree-QX104L = the map's x104 + 23538b0 + this): NJ-assigned-stuck as g5m, the ready
+pair's ENDs with the span said.  On x104: END 61 -> 63, STOP 8 -> 6.
 *Changed (P171, P172 and P173, 2026-11-29, the map's JM (x88), u25a MT-ready-stuck 3 / u41 NT-ready-stuck 3,
 delegated design):* (P171) P152 read a loop cut's disjuncts on a carried name and on a parameter's printed value; one
 on an item of a mapping was "not read": getTasksToBeProcessed_JEDI's `task_with_jumbo_map[jediTaskID] ==

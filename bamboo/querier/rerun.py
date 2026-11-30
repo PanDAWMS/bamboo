@@ -7654,10 +7654,37 @@ class Rerun:
             self.ends.append((self.hop, ended))
             self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
         for n, stop, i, folded in self._writers_closed(q, stopped, mine):
-            # P167 (d): a mover with no arm of its own, every writer it reaches closed -- not needed, its asks kept
             stopped.remove((n, stop, i))
+            if _stop_reads_passes(stop.said) and not folded.facts.get("answered"):
+                # P185: the stop says why its passes did not take the row; the writers, S1's rulings alone, say it
+                # moved nothing -- an END saying both.  One a branch here answers stays not needed: that branch holds
+                # the reading (NJ-assigned-stuck's datasetManager main beside activateJob's END on the same turn)
+                ended = T.Said("mover-did-not-move-it-and-why", {
+                    "n": n, "mover": folded.facts["mover"],
+                    "held": T.Said("its-writers-ruled-out", {"writers": folded.facts["writers"]}), "why": stop.said})
+                self.say(f"==== {n}: {T.text(ended)}")
+                self.ends.append((self.hop, ended))
+                self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
+                continue
+            # P167 (d): a mover with no arm of its own, every writer it reaches closed -- not needed, its asks kept
             self.say(f"==== {n}: {T.text(folded)}")
             self.branches[i] = {**self.branches[i], "kind": "not-needed", "record": folded, "code": None}
+        # P185 (the investigator's walk-w43 4; MT-ready-stuck 6, NT-ready-stuck 6): a mover with arms whose stop says
+        # why its passes did not take the row (P96's term false at each pass of its columns' prints), where P1 over the
+        # stay (``_stay_history``) holds for those arms: it moved nothing, and the stop is why -- an END saying both
+        for n, stop, i in list(stopped):
+            b = q.branches[n - 1]
+            if not isinstance(b, Passes) or not b.arms or not _stop_reads_passes(stop.said):
+                continue
+            history = self._stay_history(b.owner, str(getattr(self.args, "subject", "")), [a.line for a in b.arms])
+            if history is None:
+                continue
+            stopped.remove((n, stop, i))
+            ended = T.Said("mover-did-not-move-it-and-why", {
+                "n": n, "mover": str(b.owner).split("::")[-1], "held": history, "why": stop.said})
+            self.say(f"==== {n}: {T.text(ended)}")
+            self.ends.append((self.hop, ended))
+            self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}
         for n, stop, i in stopped:
             if read_move:
                 # the move's route is read in another caller's branch: one run has one caller's way in, and the stay
@@ -7721,10 +7748,12 @@ class Rerun:
                 else:
                     left_open = True
                     break
-            if left_open or not how or not (answered or _bare_no_arm_stop(stop.said)):
+            # P185: a stop that says why its passes did not take the row closes on S1's rulings too, as an END
+            # saying both (the fork's caller turns it so)
+            if left_open or not how or not (answered or _bare_no_arm_stop(stop.said) or _stop_reads_passes(stop.said)):
                 continue
             out.append((n, stop, i, T.Said("mover-not-needed-its-writers-closed", {
-                "n": n, "mover": b.owner.split("::")[-1], "writers": how, "stop": stop.said})))
+                "n": n, "mover": b.owner.split("::")[-1], "writers": how, "stop": stop.said, "answered": answered})))
         return out
 
     def _branch(self, n: int, of: int, branch, label: T.Said | str, kept: tuple) -> Stop | None:

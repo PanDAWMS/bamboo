@@ -30769,7 +30769,8 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
     -- one another branch's mover that ended, the others ones S1 ruled out.  One writer left open keeps the stop; so do
     writers S1 ruled out alone, with no branch answering, where the stop says why they did not run (P26's loop cut:
     MT-ready-stuck's getTasksToBeProcessed_JEDI).  P183 (walk-w41 1, MT-scouting-stuck 2): under S2's bare K14 stop,
-    read through its step, S1's rulings alone close it."""
+    read through its step, S1's rulings alone close it.  P185 (walk-w43 4): under a loop cut they close it too, as an
+    END saying both."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -30829,7 +30830,7 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
     assert got["ruled out alone"][2][0].startswith("not needed: main has no arm of its own, and every writer its reach "
                                                    "reaches is closed -- run (did not run), updateJobs (did not run), "
                                                    "updateUnmergedJobs (moved no row) -- so no pass"), got
-    assert got["ruled out alone, cut"] == ["stop", ["stop"], []], got
+    assert got["ruled out alone, cut"] == ["end", ["end"], []], got
 
 
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):
@@ -33963,3 +33964,62 @@ def test_p184_p9_turns_and_a_pass_set_aside_positively_read_the_move_for_walk_w3
     got = json.loads(out.splitlines()[-1])
     assert got == {"same": True, "cycles": True, "other machine": False, "after the run": False, "beyond slack": False,
                    "old record": False, "set aside": ["p/c.py::main"], "not set aside": []}, got
+
+
+def test_p185_a_mover_that_moved_nothing_ends_with_its_stop_s_reading_as_why(tmp_path):
+    """P185 (the investigator's walk-w43 4; the ready pair's stages 3 and 6): at a fork over the movers, a branch
+    stopped on why its passes did not take the row -- P96's term false at each pass, a loop cut -- ends where the mover
+    moved nothing in the stay: its arms by P1 over the stay (``_stay_history``), or, with no arm, every writer its reach
+    reaches ruled out by S1.  The END says both.  Where P1 does not hold, the stop stays; where a writer is another
+    branch's that ended (NJ-assigned-stuck's datasetManager main beside activateJob), it stays not needed."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        def fresh(history):
+            r = object.__new__(RR.Rerun)
+            r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
+            r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
+            r.args = N(subject="JediTaskSpec.status")
+
+            def walk(q):
+                if q.owner.endswith("::check"):
+                    r.ends.append((r.hop, T.Said("window-not-asked")))
+                    return None
+                if q.arms:
+                    raise RR.Stop(T.at("S2", T.Said("p96-false-at-every-pass", {"where": "prepare@3694"})))
+                raise RR.Stop(T.at("S2", T.Said("the-row-s-turns-cut", {"mover": "getTasks"})))
+            r.steps = {RR.Passes: walk}
+            r._stay_history = lambda owner, subject, lines: (
+                T.Said("history-shows-no-write", {"arms": lines}) if history else None)
+            return r
+
+        def passes(owner, arms):
+            return RR.Passes(owner=owner, logs=["a.log"], arms=arms, key="7", asking=N(window=("a", "b")))
+
+        movers = [{"owner": "p/t.py::getTasks", "verdict": "ran", "reasons": [],
+                   "reach": {"writes": [{"function": "p/t.py::check"}]}},
+                  {"owner": "p/t.py::check", "verdict": "did-not-run", "reasons": []}]
+
+        def fork(history, answered=False):
+            r = fresh(history)
+            branches = [passes("p/t.py::getTasks", []), passes("p/t.py::prepare", [N(line=3962)])]
+            if answered:
+                branches.append(passes("p/t.py::check", [N(line=1)]))
+            q = RR.Fork(branches, ["1", "2", "3"][:len(branches)],
+                        movers=[movers[0], {**movers[1], "verdict": "ran"}] if answered else movers)
+            try:
+                r.fork(q)
+                head = "end"
+            except RR.Stop:
+                head = "stop"
+            return [head, [b["kind"] for b in r.branches], [T.text(w)[:60] for _, w in r.ends]]
+        print(json.dumps({"held": fork(True), "not held": fork(False), "answered": fork(True, answered=True)}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["held"] == ["end", ["end", "end"], ["getTasks did not move the row in the stay -- it has no arm o",
+                                                   "prepare did not move the row in the stay -- every pass of it"]], got
+    assert got["not held"][:2] == ["stop", ["end", "stop"]], got
+    assert got["answered"][:2] == ["end", ["not-needed", "end", "end"]], got

@@ -1110,6 +1110,11 @@ TEMPLATES: dict[str, str] = {
     "callers-history-held": ("its arm(s) writing another value wrote no row in the stay ({history}): a caller branch its "
                              "records do not read ends on that (P161)"),
     # P166 (u41 Q9 (4)): a mover's branch closed by P1 at the movers' fork
+    # P185 (walk-w43 4): a mover that moved nothing in the stay, and the reading of why its passes did not take it
+    "mover-did-not-move-it-and-why": ("{mover} did not move the row in the stay -- {held} -- and why its passes did not "
+                                      "take it is read over the span its reading names, the rest of the stay not read for "
+                                      "why: {why} (P185)"),
+    "its-writers-ruled-out": "it has no arm of its own, and every writer its reach reaches did not: {writers:join=, }",
     "mover-closed-by-history": ("{mover}'s arm(s) {arms:join=, } writing another value wrote no row in the stay: each "
                                 "records the row's history ({calls:join=, }){persisted}, and the history holds no row from "
                                 "{since} to "
