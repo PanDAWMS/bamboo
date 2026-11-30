@@ -16988,8 +16988,12 @@ class Rerun:
         history = q.callers.history
         if history is None:
             said = len(self.ends)
+            self.__dict__["_moving_pass_set_aside"] = False
             got = self._caller(q)
-            if got is None and any(self._reads_the_move(w) for _, w in self.ends[said:]):
+            # P184: U2X (B) set aside, positively, the pass that moved it on (``_moved_across``) -- the branch's END
+            # reads the move as walk w34 e's MOVE_READ ENDs do
+            if got is None and (self.__dict__.get("_moving_pass_set_aside")
+                                or any(self._reads_the_move(w) for _, w in self.ends[said:])):
                 self.__dict__.setdefault("_moves_read", []).append(q.caller.owner)
             return got
         try:
@@ -17009,6 +17013,8 @@ class Rerun:
     #: the END kinds that tie the run that moved the row (L1's ``moved_by``) to one caller's pass (walk w34 e)
     MOVE_READ = ("moved-by-the-caller-through-a-linked-callee", "caller-ran-on-a-row-its-wakers-wrote",
                  "took-it-in-the-next-step")
+    #: P184: P9's ENDs whose last turn went on to the call (read with the moving run's machine and time)
+    TURNS_TO_THE_CALL = ("combination-turns-each-left-before-the-call", "combination-turns-each-cycle-turned")
 
     def _reads_the_move(self, said: Any) -> bool:
         """Walk w34 e: whether an END reads the pass that moved the row with positive evidence -- one of
@@ -17020,11 +17026,21 @@ class Rerun:
         kind = getattr(said, "kind", None)
         if kind in self.MOVE_READ:
             return True
-        if kind != "the-caller-s-passes-by-its-callees":
+        if kind not in ("the-caller-s-passes-by-its-callees", *self.TURNS_TO_THE_CALL):
             return False
         run = ((self.result.get("moved_by") or {}).get("run") or {}) if isinstance(getattr(self, "result", None), dict) else {}
         if not run.get("machine") or not run.get("first") or not run.get("last"):
             return False
+        if kind in self.TURNS_TO_THE_CALL:
+            # P184 (1.1, the investigator's walk-w41 2 / walk-w43 3): P9's turns, the last of which went on to the call,
+            # on the moving run's machine, its last line read at most windows.SLACK before the run's first record
+            until = (getattr(said, "facts", None) or {}).get("until")
+            u = getattr(until, "facts", None) or {}
+            if getattr(until, "kind", None) != "combination-until-the-last" or not u.get("machine") or not u.get("through"):
+                return False
+            gap = W.when(str(run["first"])) - W.when(str(u["through"]))
+            return (str(u["machine"]).split(".")[0] == str(run["machine"]).split(".")[0]
+                    and datetime.timedelta(0) <= gap <= W.SLACK)
         one = datetime.timedelta(seconds=1)
         lo, hi = W.when(str(run["first"])) - one, W.when(str(run["last"])) + one
         for p in (getattr(said, "facts", None) or {}).get("passes") or []:
@@ -17535,6 +17551,8 @@ class Rerun:
                 self.say(f"pass {p.first} .. {p.last} took {func}:{line} ({took.kind}), a call across the send at {', '.join(c.sent)}, and ended "
                          f"within {int(W.SLACK.total_seconds() // 60)} min of the move at {before}: the one that moved it on, not read as a pass before it")
                 moved.append(p)
+                if took.kind == "positive":
+                    self.__dict__["_moving_pass_set_aside"] = True
             else:
                 kept.append(p)
         return kept, moved
@@ -18696,7 +18714,11 @@ class Rerun:
         # selection of main
         stopped = {"caller": func, "n": len(heads), "first": heads[0].stamp[:19], "last": heads[-1].stamp[:19]}
         sts = [s for s in q.statements if _bare(s.owner) == _bare(c.owner) and s.result == RESULT_AGGREGATE]
-        until = (T.Said("combination-until-the-last", {"last": heads[-1].stamp[:19]}) if up.before is not None
+        # P184: the last turn's machine and its last line read, for walk w34 e's tie to the moving run
+        last_turn = turns[-1] if turns else None
+        through = (last_turn[1][-1][1].stamp if last_turn and last_turn[1] else heads[-1].stamp)
+        until = (T.Said("combination-until-the-last", {"last": heads[-1].stamp[:19], "machine": heads[-1].machine,
+                                                       "through": str(through)[:23]}) if up.before is not None
                  else T.Said("combination-to-the-window-end", {"end": end}))
         if len(sts) != 1:
             # P182 (MJ-starting-late 1.3, the investigator's walk-w42 3): no one selection to anchor the first turn

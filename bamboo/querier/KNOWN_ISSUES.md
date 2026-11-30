@@ -1689,6 +1689,21 @@ newest rows file, 69 runs, rc 0): 4 move, each asks file the same.  MJ-assigned-
 1 / 2 / 5 not needed beside 4's 'run moved it'); NJ-merging-late stops on updateJobStatus alone (1.1.2 and
 1.2 not needed); NJ-assigned-stuck and NJ-defined-stuck: activateJob's I-2 callers end on P1, NJ-assigned-stuck
 stopping on datasetManager's loop cut alone, NJ-defined-stuck on update_jobs and the plugin arms (P162).
+*Changed (P184, 2026-11-30, MJ-starting-late 1.1, the investigator's walk-w41 2 / walk-w43 3, delegated design):* walk
+w34 e's fold read the move only off MOVE_READ's ENDs.  Two more read it now (`Rerun._reads_the_move`, `caller`):
+P9's turns whose last went on to the call ("combination-turns-each-left-before-the-call", P182's "...-each-cycle-
+turned"), where that turn is on the moving run's machine and its last line read at most windows.SLACK before the
+run's first record (the turn's machine and last line now ride on "combination-until-the-last"); and a branch whose
+U2X (B) set aside, positively, the pass that moved it on (`_moved_across`: a call across the send).  So killJobs
+(hop 1 at 1190 / 1138), on the moving run's way, is not needed where main's branch reads the move: NJ-defined-late
+(main's last turn from 05:16:26, on the machine where killJob ran at 05:16:36), NJ-pending-late (main:886 across the
+send, set aside), and MJ-starting-late once P182's cycles are read.  The walk's own reading agrees: a killJobs pass
+writing the row runs killJob, which prints the key first, or a keepUnmerged ES arm the rows' specialHandling rules
+out, and killJob's key ask returned the moving pass alone.  Measured (x104): single runs on tree-QX104J (the map's x104
++ 312e92d + this) against g5m: NJ-defined-late and NJ-pending-late STOP -> END (killJobs "not needed: the pass that
+moved the row is read in branch 2 with positive evidence"); MJ-starting-late STOP -> END on round rr23's records
+(P182: 8 cycles on 7 machines from 08:34:07, each turned on the row's combination; killJobs folded).  k4m (with P185)
+moves no other case by it.  On x104: END 58 -> 61, STOP 11 -> 8.
 *Changed (P155 (a), 2026-11-29, the investigator's u40 NR-J gshare 1 and walk w34 d, delegated design):* H2 read an
 arm writing the column as the row is made (P43's `birth_arm`: a value set on an object a birth then persists --
 JobGenerator's doGenerate:1301, doGenerateBuild:1999 and doGeneratePrePro:2183 through storeJobs -> insertNewJob, and

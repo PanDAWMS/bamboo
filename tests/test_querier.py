@@ -33916,3 +33916,50 @@ def test_p159_e_a_span_s_calling_cycles_bind_the_selection_s_names_by_their_prin
                            "the 2 row(s) it joins, each has a term false -- 'M...' for 2 (P159 (e))"), got
     assert got["truth"] == [True, False, None], got
     assert got["place"] == [True, None, True, None], got
+
+
+def test_p184_p9_turns_and_a_pass_set_aside_positively_read_the_move_for_walk_w34_e_s_fold(tmp_path):
+    """P184 (1.1, the investigator's walk-w41 2 / walk-w43 3): walk w34 e folds the other callers of one mover where a
+    branch's END reads the move.  P9's END whose last turn went on to the call reads it where that turn is on the moving
+    run's machine and its last line at most windows.SLACK before the run (NJ-defined-late: 05:16:30 then killJob at
+    05:16:36 on the same machine); not on another machine, after the run, beyond SLACK, or from a record with no
+    machine.  U2X (B)'s pass set aside positively as the one that moved it (NJ-pending-late's main:886 across the send)
+    reads it too, whatever the END's kind."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        T = RR.T
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.result = {"moved_by": {"run": {"machine": "m1.x", "first": "2026-11-15 05:16:36,134",
+                                         "last": "2026-11-15 05:16:36,194"}}}
+
+        def end(machine, through, kind="combination-turns-each-left-before-the-call"):
+            facts = {"last": through[:19]}
+            if machine:
+                facts.update(machine=machine, through=through)
+            return T.Said(kind, {"turns": "", "until": T.Said("combination-until-the-last", facts)})
+        got = {"same": r._reads_the_move(end("m1.x", "2026-11-15 05:16:30,000")),
+               "cycles": r._reads_the_move(end("m1", "2026-11-15 05:16:30,000", "combination-turns-each-cycle-turned")),
+               "other machine": r._reads_the_move(end("m2.x", "2026-11-15 05:16:30,000")),
+               "after the run": r._reads_the_move(end("m1.x", "2026-11-15 05:16:40,000")),
+               "beyond slack": r._reads_the_move(end("m1.x", "2026-11-15 04:50:00,000")),
+               "old record": r._reads_the_move(end("", "2026-11-15 05:16:30,000"))}
+        r.ends = []
+
+        def caller_ended(set_aside):
+            def walk(q):
+                r.__dict__["_moving_pass_set_aside"] = set_aside
+                r.ends.append(("U2", T.Said("ran-at-the-first-pass-reaching-it-after-its-turn", {})))
+                return None
+            r._caller = walk
+            r.__dict__["_moves_read"] = []
+            r.caller(N(callers=N(history=None), caller=N(owner="p/c.py::main")))
+            return list(r.__dict__["_moves_read"])
+        got["set aside"] = caller_ended(True)
+        got["not set aside"] = caller_ended(False)
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"same": True, "cycles": True, "other machine": False, "after the run": False, "beyond slack": False,
+                   "old record": False, "set aside": ["p/c.py::main"], "not set aside": []}, got
