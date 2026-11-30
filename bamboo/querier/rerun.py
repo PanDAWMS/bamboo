@@ -1401,6 +1401,15 @@ def _stop_reads_passes(said: Any) -> bool:
     return getattr(said, "kind", None) in PASSES_READ
 
 
+def _bare_no_arm_stop(said: Any) -> bool:
+    """P183 (walk-w41 1, MT-scouting-stuck 2): whether a branch's stop (*said*, through its steps' ``at-step``) is S2's
+    bare K14 -- no arm of the mover's own to judge, and no pass of it read as cutting the row's turns (P26's
+    ``the-row-s-turns-cut``, which says why its writers did not run)."""
+    while getattr(said, "kind", None) == "at-step":
+        said = (getattr(said, "facts", None) or {}).get("what")
+    return getattr(said, "kind", None) == "an-arm-of-s-own-that-writes"
+
+
 def _history_held(entries: list) -> dict:
     """P166: S1's movers whose arms writing another value left no history row in the stay (their 'history' reason,
     P1's reading), by owner, to their reading."""
@@ -7594,10 +7603,13 @@ class Rerun:
         that ended, was excluded or is not needed -- the branch that answers it (walk w35 b-3: FinisherThr.run's END
         for datasetManager main, the same selection; activateJob's caller END on the same loop's turn) -- and every
         other one a mover S1 ruled out (did not run, refused, not reached, reaching no write, moved no row).  No pass
-        of it moved the row but through them.  A mover whose writers S1 ruled out alone keeps its stop: that they did
-        not run is what its own stop explains (getTasksToBeProcessed_JEDI's loop cut in MT-ready-stuck and
-        NT-ready-stuck, whose one writer did not run; MJ-assigned-stuck 2, the walk's counter-case).  No chain is read,
-        so a writer reached two ways is one; a writer that is no mover of S1's, or one left open, keeps the stop."""
+        of it moved the row but through them.  A mover whose writers S1 ruled out alone keeps a stop that says why they
+        did not run (getTasksToBeProcessed_JEDI's loop cut in MT-ready-stuck and NT-ready-stuck, whose one writer did
+        not run; MJ-assigned-stuck 2, the walk's counter-case).  P183 (walk-w41 1): a stop that says nothing of the
+        kind -- S2's bare K14, no pass of it read as cutting the row's turns (:func:`_bare_no_arm_stop`) -- closes on
+        S1's rulings alone: MT-scouting-stuck's getTasksToBeProcessed_JEDI, whose one writer,
+        _check_task_with_unprocessed_inputs's 'tobroken' at 2280, did not run in the stay.  No chain is read, so a
+        writer reached two ways is one; a writer that is no mover of S1's, or one left open, keeps the stop."""
         entries = [e for e in getattr(q, "movers", None) or [] if isinstance(e, dict)]
         if not entries or not stopped:
             return []
@@ -7627,7 +7639,7 @@ class Rerun:
                 else:
                     left_open = True
                     break
-            if left_open or not answered:
+            if left_open or not how or not (answered or _bare_no_arm_stop(stop.said)):
                 continue
             out.append((n, stop, i, T.Said("mover-not-needed-its-writers-closed", {
                 "n": n, "mover": b.owner.split("::")[-1], "writers": how, "stop": stop.said})))

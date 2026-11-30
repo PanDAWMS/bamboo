@@ -30767,21 +30767,25 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
     """P167 (d) (walk w35 b-3, NJ-transferring-stuck 1, NJ-assigned-stuck 2): at a fork over the movers, a mover with no
     arm of its own whose stop is S2's (no arm to judge) is not needed where every writer its S1 reach reaches is closed
     -- one another branch's mover that ended, the others ones S1 ruled out.  One writer left open keeps the stop; so do
-    writers S1 ruled out alone, with no branch answering (MT-ready-stuck's getTasksToBeProcessed_JEDI)."""
+    writers S1 ruled out alone, with no branch answering, where the stop says why they did not run (P26's loop cut:
+    MT-ready-stuck's getTasksToBeProcessed_JEDI).  P183 (walk-w41 1, MT-scouting-stuck 2): under S2's bare K14 stop,
+    read through its step, S1's rulings alone close it."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
         from bamboo.querier import render as T
 
-        def fresh():
+        def fresh(cut=False):
             r = object.__new__(RR.Rerun)
             r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
             r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
 
             def walk(q):
+                if not q.arms and cut:
+                    raise RR.Stop(T.at("S2", T.Said("the-row-s-turns-cut", {"mover": "main"})))
                 if not q.arms:
-                    raise RR.Stop(T.Said("an-arm-of-s-own-that-writes", {"func": "main"}))
+                    raise RR.Stop(T.at("S2", T.Said("an-arm-of-s-own-that-writes", {"func": "main"})))
                 r.ends.append((r.hop, T.Said("window-not-asked")))
             r.steps = {RR.Passes: walk}
             return r
@@ -30798,8 +30802,8 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
                     {"owner": "p/j.py::updateUnmergedJobs", "verdict": "no-run-found" if open_one else "did-not-run",
                      "reasons": [] if open_one else [{"code": "K15", "record": T.Said("history-shows-no-move", {})}]}]
 
-        def fork(open_one, alone=False):
-            r = fresh()
+        def fork(open_one, alone=False, cut=False):
+            r = fresh(cut)
             entries = movers(open_one)
             if alone:
                 entries[1] = {**entries[1], "verdict": "did-not-run"}
@@ -30812,7 +30816,8 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
                 head = ["stop"]
             return head + [[b["kind"] for b in r.branches], [T.text(b["record"]) for b in r.branches if b["kind"] == "not-needed"]]
 
-        print(json.dumps({"closed": fork(False), "open": fork(True), "ruled out alone": fork(False, alone=True)}))
+        print(json.dumps({"closed": fork(False), "open": fork(True), "ruled out alone": fork(False, alone=True),
+                          "ruled out alone, cut": fork(False, alone=True, cut=True)}))
     """))
     got = json.loads(out)
     assert got["closed"][:2] == ["end", ["not-needed", "end"]], got
@@ -30820,7 +30825,11 @@ def test_p167_d_a_mover_with_no_arm_is_not_needed_where_every_writer_it_reaches_
                                           "closed -- run (branch 2), updateJobs (did not run), "
                                           "updateUnmergedJobs (moved no row) -- so no pass of it moved the row"), got
     assert got["open"] == ["stop", ["stop", "end"], []], got
-    assert got["ruled out alone"] == ["stop", ["stop"], []], got
+    assert got["ruled out alone"][:2] == ["end", ["not-needed"]], got
+    assert got["ruled out alone"][2][0].startswith("not needed: main has no arm of its own, and every writer its reach "
+                                                   "reaches is closed -- run (did not run), updateJobs (did not run), "
+                                                   "updateUnmergedJobs (moved no row) -- so no pass"), got
+    assert got["ruled out alone, cut"] == ["stop", ["stop"], []], got
 
 
 def test_p152_b_a_loop_s_held_lines_are_read_for_each_call_s_exit_without_asking(tmp_path):

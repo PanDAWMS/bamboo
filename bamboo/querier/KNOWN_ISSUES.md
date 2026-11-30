@@ -1774,6 +1774,17 @@ MT-paused-stuck's END forks its lone mover; NJ-merging-late's END takes P168's w
 whose run-time arms the history closes say "moved no row" (not-ruled-out counts fall: NT-scouting-late 10 -> 6), and
 HT-pending-late's not-before line leaves no arm (4469 was left).  MT-ready-stuck and NT-ready-stuck stay STOP.  STOP
 cases from 25 to 24.
+*Changed (P183, 2026-11-30, the investigator's walk-w41 1, MT-scouting-stuck 2):* P167 (d) kept the stop of a mover
+whose writers S1 ruled out alone, because that stop says why they did not run (P26's loop cut: the ready pair's
+getTasksToBeProcessed_JEDI).  A stop that says nothing of the kind kept it too: MT-scouting-stuck's
+getTasksToBeProcessed_JEDI stopped on S2's bare K14 (no arm of its own, no pass of it read as cutting the row's turns),
+though its one writer, _check_task_with_unprocessed_inputs's 'tobroken' at 2280, did not run in the stay (S1,
+judgement 3) -- the walk: it runs only in the task's turn, after 1944 prints the key, and 2276 prints the key before
+it; neither line is in the stay's records.  Now such a stop (`_bare_no_arm_stop`, read through its step) closes on
+S1's rulings alone; a loop cut keeps its stop as before.  Measured (x104): single runs on tree-QX104F (the map's x104
++ 6d95ca1 + this) against g5m (06f7a63): MT-scouting-stuck STOP -> END (its last stopped branch, 2, not needed);
+MT-ready-stuck and NT-ready-stuck unchanged, their loop cuts kept.  In x4m the bare K14 stop is in MT-scouting-stuck 2
+and NJ-transferring-stuck 1 alone, the latter closed by P167 (d) already.  END 58, STOP 11.
 *Changed (P171, P172 and P173, 2026-11-29, the map's JM (x88), u25a MT-ready-stuck 3 / u41 NT-ready-stuck 3,
 delegated design):* (P171) P152 read a loop cut's disjuncts on a carried name and on a parameter's printed value; one
 on an item of a mapping was "not read": getTasksToBeProcessed_JEDI's `task_with_jumbo_map[jediTaskID] ==
