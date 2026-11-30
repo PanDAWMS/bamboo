@@ -32812,6 +32812,69 @@ def test_p160_a_a_value_from_rows_is_read_at_their_writer_s_mark(tmp_path):
     assert got["missed"]["kept"] == 1 and any("not in the records yet (P160)" in w for w in got["missed"]["words"]), got
 
 
+
+def test_p160_r_a_copied_table_s_rows_are_read_at_the_copy_source_s_writers(tmp_path):
+    """P160 (r) (the investigator's u44 Q3; the map's answer to u44 ask 1; RI): a new task's params are written into
+    JEDI_TaskParams by getTasksToRefine_JEDI's 1315, a copy of T_TASK.jedi_task_parameters (a SetFrom whose source is
+    rows of that column), not by insertTaskParamsPanda's 3881 (a resubmission's).  The copy's source column's writers
+    are read as the table's own are: insertTaskParamsPanda's 3892, by its 3913 print naming the T_TASK row by its key,
+    its mark's value said beside the row's, the copy keeping the key a premise.  The other writers are said by how
+    the rows came: the table's own, and the copied column's."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        writer, refiner = "p/t.py::insertTaskParamsPanda", "p/r.py::getTasksToRefine_JEDI"
+        other_src, other_own = "p/o.py::insertTaskParams_JEDI", "p/u.py::updateTaskParams_JEDI"
+        frag = N(read_sites=[N(name="p/s.py::getTaskParamsWithID_JEDI@1410", tables=["JEDI_TaskParams"],
+                               owner="p/s.py::getTaskParamsWithID_JEDI")],
+                 set_froms=[N(owner=refiner, statement=1315, table="JEDI_TaskParams",
+                              column="jedi_taskparams.taskparams", sources=[N(kind="constant", column=""),
+                                       N(kind="rows", column="t_task.jedi_task_parameters")])],
+                 junctions=[N(owner=writer, subject="T_TASK.jedi_task_parameters", branches=[N(
+                     line=3892, must_names=[],
+                     after_prints=[N(names=[N(line=3913, expression="int(val)", row="written", part="message")])])])])
+        RR.mapdump.fragment = lambda *a, **k: frag
+        RR.key_froms = lambda: [
+            N(table="JEDI_TaskParams", writes={"JEDI_TaskParams.taskParams": [1305, 1307]}, owner=refiner,
+              statement=1315),
+            N(table="JEDI_TaskParams", writes={"JEDI_TaskParams.taskParams": [1751]}, owner=other_own, statement=1751),
+            N(table="T_TASK", writes={"T_TASK.jedi_task_parameters": [3892]}, owner=writer, statement=3892),
+            N(table="T_TASK", writes={"T_TASK.jedi_task_parameters": [399]}, owner=other_src, statement=399)]
+        RR._holes_around = lambda: {}
+        marked = N(runs=[N(mark="userName={}", key=[N(columns=["JediTaskSpec.userName"])])],
+                   log_files=["panda-DBProxy.log"],
+                   statements=[N(line=3913, rows=[N(capture=r"inserted\\ new\\ jediTaskID=(.*)",
+                                                    holes=[N(expression="int(val)", group=1)])])])
+        RR.R._prints_of = lambda owner, lines: marked if owner == writer else N(runs=[], log_files=[], statements=[])
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args, r.unanswered, r.hop, r.lines = N(key="53", subject="JediTaskSpec.userName"), [], "", []
+        r._made_at = lambda cls: "2026-11-15 01:14:09"
+        asked = []
+
+        def records_asked(logs, asking, key):
+            asked.append(list(asking.strings))
+            rec = N(token="insertTaskParamsPanda < userName=A >", stamp="2026-11-15 01:00:00,123", machine="m1")
+            return [rec], []
+        r._records_asked = records_asked
+        words = r._rows_writer_marks(["p/s.py::getTaskParamsWithID_JEDI@1410"], "JediTaskSpec.userName", "A",
+                                     "2026-11-15 01:14:10")
+        print(json.dumps({"words": words, "asked": asked}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["asked"] == [["inserted new jediTaskID=53"]], got
+    words = got["words"]
+    assert any("are copied by getTasksToRefine_JEDI at 1315 from t_task.jedi_task_parameters, written by "
+               "insertTaskParamsPanda at [3892] (a premise: the copy keeps the row's key)" in w
+               and "holds 'A' for JediTaskSpec.userName in its mark: the row's value (P160)" in w for w in words), got
+    assert any(w.endswith("1 other writer(s) of JEDI_TaskParams, whose marks hold no JediTaskSpec.userName, not read "
+                          "(updateTaskParams_JEDI) (P160)") for w in words), got
+    assert any("copied by getTasksToRefine_JEDI at 1315 from t_task.jedi_task_parameters: 1 other writer(s) of that "
+               "column" in w and "(insertTaskParams_JEDI) (P160)" in w for w in words), got
+    assert not any("getTasksToRefine_JEDI)" in w or "getTasksToRefine_JEDI," in w for w in words), got
+
 def test_p178_a_a_premise_arm_marking_its_runs_by_the_key_is_asked_over_the_stay(tmp_path):
     """P178 (u43's P178, route (b); HT-pending-late 3): of the arms P132b leaves as premises (may write an earlier
     time), one whose function marks its runs by the row's key (updateTask_JEDI:1441) is asked by those marks over the

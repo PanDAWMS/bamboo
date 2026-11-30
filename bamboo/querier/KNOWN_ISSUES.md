@@ -2061,6 +2061,22 @@ context 60 (the timeline's writes 49, P177's other machines 7, L2's movers 4, 2 
 NJ-pending-late's P158 ask) is context; that sort's other serving asks were answered by rr21.  First cuts left
 writes asks open: 15 of 49 with the role set around the timeline's arm loop only (qr100), 1 with the whole timeline
 before L2's movers were context (qr3, HT-pending-late's retryTask_JEDI ask, which _late_absence keeps too).
+*Changed (P160 (r), 2026-11-30, the investigator's u44 Q3, NR-T userName 2, delegated design):* P160 read the
+writers of the read site's table (JEDI_TaskParams) by their prints naming the written row, and so asked only
+insertTaskParamsPanda's resubmission prints (3754, 3883 after its 3881 UPDATE).  A new task's params are written
+there by getTasksToRefine_JEDI's 1315, a copy of T_TASK.jedi_task_parameters, and insertTaskParamsPanda writes T_TASK
+(3892), printing the row's key only at 3913 ("inserted new jediTaskID=...").  Now a writer of the site's tables whose
+write copies another table's column (the map's SetFrom of that statement with a source of kind rows naming the
+column; the map's answer to u44 ask 1) hands the question to that column's writers, read as the table's own are:
+their run mark's hole tied to the subject, their prints naming the row they write in that table by its key (the map's
+RI: 3913's after_prints, row written).  One hop; the copy keeping the row's key is said as a premise.  The other
+writers are said by how the rows came: the table's own, and the copied column's.  A SetFrom is made only for a column
+some guard reads: a copy of any other column is not seen.  3913's text ends at the key's hole, so it also holds for a
+longer key with the same leading digits; the run's mark values are read off each line found.
+Measured: qp101-ntu1 / -ntu2 (tree-QX101P2 = the map's x101 + this) against qx101s (x101 + 3ea19c8), the only cases
+whose output holds a P160 line (both NR-T userName): asks 2 -> 4 each (3913 "inserted new jediTaskID=<key>" in
+panda-DBProxy.log and panda-JediDBProxy.log, every machine, the window as before, role open); the copy's line said;
+the other writers 4 -> 3 + 3 (getTasksToRefine_JEDI, the copier, no longer among them); no END or STOP line moves.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked

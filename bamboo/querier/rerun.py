@@ -5072,6 +5072,26 @@ def _key_text(row: Any, hole: Any, key: str, others: list[tuple[str, str]]) -> s
     return (around[0] + key + around[1]).strip()
 
 
+def copied_from(owner: str, statements, tables) -> list[tuple[str, str, int]]:
+    """P160 (r): where *owner*'s write at one of *statements* into one of *tables* copies another table's column -- a
+    SetFrom of that statement with a source of kind ``rows`` whose column is the other table's (``HeldSource.column``,
+    lowered) -- ``(table, "table.column", statement)``, lowered: getTasksToRefine_JEDI's 1315, JEDI_TaskParams'
+    taskparams from t_task.jedi_task_parameters (read @1304).  The map makes a SetFrom only for a column some guard
+    reads: a copy of any other column is not seen here."""
+    low = {str(t).lower() for t in tables}
+    out: list[tuple[str, str, int]] = []
+    for sf in getattr(mapdump.fragment(), "set_froms", None) or []:
+        if (_bare(str(sf.owner)) != _bare(owner) or sf.statement not in statements
+                or str(sf.table).lower() not in low):
+            continue
+        for s in getattr(sf, "sources", None) or []:
+            column = str(getattr(s, "column", "") or "").lower()
+            other = column.partition(".")[0]
+            if getattr(s, "kind", "") == KEY_ROWS and other and other not in low:
+                out.append((other, column, sf.statement))
+    return list(dict.fromkeys(out))
+
+
 def written_key_texts(owner: str, lines, table: str, key: str) -> dict[int, tuple[str, ...]]:
     """P160: the texts of *owner*'s prints that name the row its write at *lines* makes in *table* by its key -- a hole
     of the message the map says holds the written row's key, before the write (``Branch.must_names``) or after it
@@ -10894,23 +10914,45 @@ class Rerun:
             if rs is None or not tables or {tb.lower() for tb in tables} & own:
                 continue
             site = name.rpartition("::")[2]
-            writers: dict[str, set[int]] = {}
+            # (writer, the tables it writes the row in, how the rows came there: "" written, else the copy) -> lines
+            writers: dict[tuple[str, tuple[str, ...], str], set[int]] = {}
+            statements: dict[str, set[int]] = {}
             for kf in key_froms():
                 if kf.table in tables and kf.writes and _bare(kf.owner) != _bare(rs.owner):
-                    writers.setdefault(kf.owner, set()).update(x for xs in kf.writes.values() for x in xs)
-            others: list[str] = []
+                    writers.setdefault((kf.owner, tuple(sorted(tables)), ""), set()).update(
+                        x for xs in kf.writes.values() for x in xs)
+                    statements.setdefault(kf.owner, set()).add(getattr(kf, "statement", 0))
+            # P160 (r) (the investigator's u44 Q3; the map's answer to u44 ask 1): a writer copying another table's
+            # column into these rows -- getTasksToRefine_JEDI's 1315, JEDI_TaskParams.taskParams from
+            # T_TASK.jedi_task_parameters, a new task's params -- hands them to that column's writers
+            # (insertTaskParamsPanda's 3892, whose 3913 names the T_TASK row by its key), read as these are, one hop
+            copiers: set[str] = set()
+            for copier, stmts in sorted(statements.items()):
+                for table, column, copy_line in copied_from(copier, stmts, tables):
+                    for kf in key_froms():
+                        written = {x for c, xs in (kf.writes or {}).items() if c.lower() == column for x in xs}
+                        if str(kf.table).lower() == table and written and _bare(kf.owner) != _bare(copier):
+                            how = f"copied by {_bare(copier).rpartition('::')[2]} at {copy_line} from {column}"
+                            writers.setdefault((kf.owner, (str(kf.table),), how), set()).update(written)
+                            copiers.add(copier)
+            # the writers whose marks hold no subject, by how the rows came: written in these tables, or the copy
+            others: dict[str, set[str]] = {}
             n_asked = 0
-            for owner, lines in sorted(writers.items()):
+            for (owner, wrote_in, how), lines in sorted(writers.items()):
                 func = _bare(owner).rpartition("::")[2]
                 prints = R._prints_of(owner, sorted(lines))
                 holes = [(r.mark, i) for r in getattr(prints, "runs", None) or [] for i, k in enumerate(r.key or [])
                          if subject in (k.columns or [])]
                 if not holes:
-                    others.append(func)
+                    if owner not in copiers:
+                        others.setdefault(how, set()).add(func)
                     continue
-                where = f"the rows of {site} ({', '.join(sorted(tables))}) are written by {func} at {sorted(lines)}"
+                where = (f"the rows of {site} ({', '.join(sorted(tables))}) are written by {func} at {sorted(lines)}"
+                         if not how else
+                         f"the rows of {site} ({', '.join(sorted(tables))}) are {how}, written by {func} at "
+                         f"{sorted(lines)} (a premise: the copy keeps the row's key)")
                 texts: dict[int, tuple[str, ...]] = {}
-                for table in sorted(tables):
+                for table in wrote_in:
                     texts.update(written_key_texts(owner, sorted(lines), table, key))
                 if not texts:
                     out.append(f"{where}; none of its prints names the row by its key: its runs are not asked (P160)")
@@ -10944,9 +10986,13 @@ class Rerun:
                     out.append(f"{where}; its run naming the row's key at {at} on {machine} holds {value!r} for {subject} in "
                                f"its mark: " + ("the row's value (P160)" if same else
                                                 f"another than the row's {observed!r}: the row's value is not its mark's (P160)"))
-            if others and n_asked:
-                out.append(f"the rows of {site}: {len(others)} other writer(s) of {', '.join(sorted(tables))}, whose marks hold "
-                           f"no {subject}, not read ({', '.join(sorted(others))}) (P160)")
+            for how, names in sorted(others.items()) if n_asked else []:
+                if not how:
+                    out.append(f"the rows of {site}: {len(names)} other writer(s) of {', '.join(sorted(tables))}, "
+                               f"whose marks hold no {subject}, not read ({', '.join(sorted(names))}) (P160)")
+                else:
+                    out.append(f"the rows of {site}, {how}: {len(names)} other writer(s) of that column, whose marks "
+                               f"hold no {subject}, not read ({', '.join(sorted(names))}) (P160)")
         return out
 
     def _key_selection_held(self, owner: str, line: int, subject: str, at: datetime.datetime) -> str | None:
