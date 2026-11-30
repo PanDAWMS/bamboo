@@ -11469,8 +11469,9 @@ class Rerun:
         on every machine, from the row's making (its class's creation column, :meth:`_made_at`) less ``STUCK_SPAN`` to
         *upto* (the pass that read the rows wrote then: they were written before).  Each run's value in that hole is
         said beside the row's *observed*: the same, or another -- then the row's value is not the mark's (for
-        insertTaskParamsPanda, its 3583 keeps the params' own userName under a production role).  An ask no record
-        answers is kept without a stop, and said.  The table's other writers, whose marks hold no *subject*, are
+        insertTaskParamsPanda, its 3583 keeps the params' own userName under a production role).  The prints' lines
+        are asked alone, each read for its mark (P160 (s)), not their runs made whole.  An ask no record answers is kept
+        without a stop, and said.  The table's other writers, whose marks hold no *subject*, are
         counted, where one was asked: not read.  A site whose tables hold the row's own class (getTasksToRefine_JEDI@1369's
         JEDI_Tasks: its own earlier values) is not read here.  A premise: the rows read are the row's, by its key.  The
         words; empty where no site's table has a writer so marked."""
@@ -11541,7 +11542,10 @@ class Rerun:
                 n_asked += 1
                 asking = W.Asking((lo, hi), None, T.Said("rows-writer-asked", {"func": func, "site": site}),
                                   strings=tuple(x for xs in texts.values() for x in xs))
-                got, missed = self._records_asked(logs, asking, key)
+                # P160 (s) (the investigator's walk-w43 4; NR-T userName): each record is read for its mark alone, so
+                # the printed lines are asked alone -- a run made whole asked the rest of the 3913 line's run, a round
+                # more, for nothing this reading takes
+                got, missed = self._records_asked(logs, asking, key, lines=True)
                 asked = f"by its print(s) at {sorted(texts)} naming the row's key, from {lo} to {hi}, {', '.join(logs)} on every machine"
                 if missed:
                     self._keep_unanswered(missed)
@@ -18463,15 +18467,16 @@ class Rerun:
             "site": _site_short(site), "wakers": sorted({f"{w.owner.split('::')[-1].rpartition('.')[2]}:{w.line}"
                                                          for w in wakers}), "start": start, "end": end})
 
-    def _records_asked(self, names: list[str], asking: W.Asking, key: str) -> tuple[list, list]:
+    def _records_asked(self, names: list[str], asking: W.Asking, key: str, lines: bool = False) -> tuple[list, list]:
         """The records of *names* holding *asking*'s strings over its window, every one of each log (no run read from
-        them), and the asks no record answers -- :meth:`_ask`'s door, its records whole."""
+        them), and the asks no record answers -- :meth:`_ask`'s door, its records whole; with *lines*, the strings' own
+        lines alone (the door's P107), for an asker that reads no more of a run than those lines."""
         window = self.window(asking)
         got: list = []
         missed: list = []
         for name in self.logs.names(names):
             try:
-                log = self.logs.log(name, key, window, machine=asking.machine, strings=asking.strings)
+                log = self.logs.log(name, key, window, machine=asking.machine, strings=asking.strings, lines=lines)
             except Unrecorded as e:
                 missed += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
                 continue

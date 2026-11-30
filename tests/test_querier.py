@@ -33109,7 +33109,7 @@ def test_p160_a_a_value_from_rows_is_read_at_their_writer_s_mark(tmp_path):
             r._made_at = lambda cls: "2026-11-15 01:14:09"
             asked = []
 
-            def records_asked(logs, asking, key):
+            def records_asked(logs, asking, key, lines=False):
                 asked.append(list(asking.strings))
                 return records, missed
             r._records_asked = records_asked
@@ -33170,7 +33170,7 @@ def test_p160_r_a_copied_table_s_rows_are_read_at_the_copy_source_s_writers(tmp_
         r._made_at = lambda cls: "2026-11-15 01:14:09"
         asked = []
 
-        def records_asked(logs, asking, key):
+        def records_asked(logs, asking, key, lines=False):
             asked.append(list(asking.strings))
             rec = N(token="insertTaskParamsPanda < userName=A >", stamp="2026-11-15 01:00:00,123", machine="m1")
             return [rec], []
@@ -33190,6 +33190,70 @@ def test_p160_r_a_copied_table_s_rows_are_read_at_the_copy_source_s_writers(tmp_
     assert any("copied by getTasksToRefine_JEDI at 1315 from t_task.jedi_task_parameters: 1 other writer(s) of that "
                "column" in w and "(insertTaskParams_JEDI) (P160)" in w for w in words), got
     assert not any("getTasksToRefine_JEDI)" in w or "getTasksToRefine_JEDI," in w for w in words), got
+
+
+def test_p160_s_a_writer_s_printed_lines_are_asked_alone_for_their_marks(tmp_path):
+    """P160 (s) (the investigator's walk-w43 4; NR-T userName, out.txt 26): the writer's prints naming the row's key
+    are asked as lines alone (the door's P107), each read for its mark: where the records hold the 3913 line but not
+    the rest of its run, its mark's value is read and said beside the row's, and nothing is kept to ask.  Asked as
+    runs made whole, the door wanted that rest (a 20-minute ask of one machine), and the reading said "not in the
+    records yet"."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        writer, refiner = "p/t.py::insertTaskParamsPanda", "p/r.py::getTasksToRefine_JEDI"
+        frag = N(read_sites=[N(name="p/s.py::getTaskParamsWithID_JEDI@1410", tables=["JEDI_TaskParams"],
+                               owner="p/s.py::getTaskParamsWithID_JEDI")],
+                 set_froms=[N(owner=refiner, statement=1315, table="JEDI_TaskParams",
+                              column="jedi_taskparams.taskparams", sources=[N(kind="constant", column=""),
+                                       N(kind="rows", column="t_task.jedi_task_parameters")])],
+                 junctions=[N(owner=writer, subject="T_TASK.jedi_task_parameters", branches=[N(
+                     line=3892, must_names=[],
+                     after_prints=[N(names=[N(line=3913, expression="int(val)", row="written", part="message")])])])])
+        RR.mapdump.fragment = lambda *a, **k: frag
+        RR.key_froms = lambda: [
+            N(table="JEDI_TaskParams", writes={"JEDI_TaskParams.taskParams": [1305]}, owner=refiner, statement=1315),
+            N(table="T_TASK", writes={"T_TASK.jedi_task_parameters": [3892]}, owner=writer, statement=3892)]
+        RR._holes_around = lambda: {}
+        marked = N(runs=[N(mark="userName={}", key=[N(columns=["JediTaskSpec.userName"])])],
+                   log_files=["panda-DBProxy.log"],
+                   statements=[N(line=3913, rows=[N(capture=r"inserted\\ new\\ jediTaskID=(.*)",
+                                                    holes=[N(expression="int(val)", group=1)])])])
+        RR.R._prints_of = lambda owner, lines: marked if owner == writer else N(runs=[], log_files=[], statements=[])
+        line = N(token="insertTaskParamsPanda < userName=A >", stamp="2026-11-15 01:14:06,884", machine="m1")
+        calls = []
+
+        class Door:
+            needs_window = False
+
+            def names(self, wanted):
+                return list(wanted)
+
+            def log(self, name, key, window, *, machine=None, strings=(), lines=False, **kw):
+                calls.append(lines)
+                if not lines:
+                    # the line's run made whole: its rest, 20 minutes before it on its machine, is not recorded
+                    raise Unrecorded([("the run's rest on m1", "")])
+                return N(records=[line])
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args, r.unanswered, r.hop, r.lines = N(key="53", subject="JediTaskSpec.userName"), [], "", []
+        r.logs = Door()
+        r._made_at = lambda cls: "2026-11-15 01:14:09"
+        words = r._rows_writer_marks(["p/s.py::getTaskParamsWithID_JEDI@1410"], "JediTaskSpec.userName", "A",
+                                     "2026-11-15 01:14:10")
+        print(json.dumps({"words": words, "calls": calls, "kept": len(r.unanswered)}))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["calls"] == [True], got
+    assert got["kept"] == 0, got
+    assert any("its run naming the row's key at 2026-11-15 01:14:06 on m1 holds 'A' for JediTaskSpec.userName in "
+               "its mark: the row's value (P160)" in w for w in got["words"]), got
+    assert not any("not in the records yet" in w for w in got["words"]), got
+
 
 def test_p178_a_a_premise_arm_marking_its_runs_by_the_key_is_asked_over_the_stay(tmp_path):
     """P178 (u43's P178, route (b); HT-pending-late 3): of the arms P132b leaves as premises (may write an earlier

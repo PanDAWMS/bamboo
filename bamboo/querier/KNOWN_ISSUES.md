@@ -2175,6 +2175,17 @@ Measured: qp101-ntu1 / -ntu2 (tree-QX101P2 = the map's x101 + this) against qx10
 whose output holds a P160 line (both NR-T userName): asks 2 -> 4 each (3913 "inserted new jediTaskID=<key>" in
 panda-DBProxy.log and panda-JediDBProxy.log, every machine, the window as before, role open); the copy's line said;
 the other writers 4 -> 3 + 3 (getTasksToRefine_JEDI, the copier, no longer among them); no END or STOP line moves.
+*Changed (P160 (s), 2026-11-30, the investigator's walk-w43 4, NR-T userName 2, delegated design):* P160 asked its
+writers' prints naming the row's key through the door's run reading: a line found was made whole by its mark, and the
+rest of the run, not recorded, was asked.  The records' r2 holds the 3913 line of each NR-T userName case (server
+DBProxy, one line), but not the 20 minutes of its run before it, so P160 said "its runs asked ...: not in the records
+yet" and kept a 20-minute ask of one machine (role open) -- for nothing it reads: each record is read for its mark's
+hole alone.  Now those prints are asked as lines alone (the door's P107, `_records_asked(..., lines=True)`), each line
+read for its mark.  The ask's record key is the same (an Ask's canonical form is whole either way), so the records at
+hand answer it.
+Measured: m1-nrtu1 / -nrtu2 (tree-QX104M = the map's x104 + cfbe636 + this) against k4ms, the only cases whose output
+holds a P160 writer ask (both NR-T userName): the copy's line now says the 3913 run's mark holds the row's value (one
+line each, 01:14:06 and 04:32:13); asks 1 -> 0 each (the 20-minute ask gone); no END or STOP line moves.
 *Changed (P159 (c) with RKU, 2026-11-30, the investigator's u44 Q4, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
 design):* P159 (c) asked a span by the caller's mark holes tied to the selection's keys, every hole held to the
 row's value: "( id=7 ) label=... resource_type=MCORE".  The records show the global-share arm ran, where 264's queue
