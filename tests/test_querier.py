@@ -21733,6 +21733,17 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
             q, said, ends = rerun(moved[:1], jobs, hist)
             got["stuck, all moved on"] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", None,
                                                       "2026-01-01 05:00:00", "sel"), said]
+            # E2: a stuck wait whose next question was read on to an END ends the branch, the hop's END named; one
+            # read on to a stop stops it as before
+            for name, read in {"end": T.Said("h-read-on-end", {"ends": ["the pilot kept it"]}),
+                               "stop": T.Said("h-read-on-stop", {"stop": "asks"})}.items():
+                q, said, ends = rerun(moved[:1], jobs, hist)
+                q._waited_row = lambda *a, read=read, **k: T.Said("h-next-read", {"next": "why JobSpec 2", "read": read})
+                try:
+                    got["E2 " + name] = [q._hop_turn("t.py::sel", "JediTaskSpec.status", "2026-01-01 00:00:30", None,
+                                                     "2026-01-01 03:30:00", "sel"), ends]
+                except Stopped as e:
+                    got["E2 " + name] = list(e.args)
             print(json.dumps(got, default=str))
             """,
         )
@@ -21787,6 +21798,10 @@ def test_a_selection_waiting_on_other_rows_is_read_at_their_last_move_and_the_qu
     assert ok is False and ends == [] and any("held from the stay's start" in s for s in said), got
     code, text = got["stuck"]
     assert code == "K77" and "did not hold up to 2026-01-01 03:30:00, the window's end: 1 of the row's 2 JobSpec" in text, got
+    ok, ends = got["E2 end"]
+    assert ok is True and len(ends) == 1, got
+    assert "it waits on them -- next: why JobSpec 2 -- read on: END the pilot kept it" in ends[0], got
+    assert got["E2 stop"][0] == "K77", got
     # P79d: the open row's stay overlapping the stuck stay longest -- its activated (2 h 55 min), not its running (30
     # min) -- said late as its history has it, and its next late too; the rows waited on counted as they stood at the
     # window's end (running), what holds the wait
@@ -33141,3 +33156,41 @@ def test_q1_a_p1_reads_every_branch_the_map_gives_a_line(tmp_path):
     assert got["every"] == ["history-shows-no-move", [4442], "moved no row"], got
     assert got["one not recorded"] is None and got["held alone"] is None, got
     assert got["first"] == ["aborting"] and got["each"] == ["aborting", "finishing"], got
+
+
+def test_e1_a_value_that_came_in_from_outside_ends_the_walk_outside(tmp_path):
+    """E1 (the end kinds, tmaeno 2026-11-29; u42 Q6: MR-J destinationDBlock is the one STOP every stopped branch of
+    which is at PanDA's outside): H2's P98 reading stops with code 'outside', and a walk ending on it is an END outside
+    -- its word and outcome; another stop stays a STOP, its code or the rows' as before.  P97's sentence (no reading of
+    the map wrote it) and a row before it that kept the value are not."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        r = object.__new__(RR.Rerun)
+        r.hop, r.data = "H2", {"statuslog": {"states": []}}
+        r._unborn = lambda readings, subject, state: (readings, "")
+        r._h2_candidates = lambda subject, readings: []
+        none = RR.T.Said("came-in-birth", {"status": "defined", "time": "t", "host": "m"})
+        r._off_its_host = lambda cands, state: (cands, none)
+        asking = N(window=("2026-10-29 02:22:10", "2026-10-29 02:22:10"), holds_write=False)
+        # the sentences' words are not this test's: each said by its kind
+        RR.T.text = lambda said: str(getattr(said, "kind", said))
+        got = {}
+        for name, kind in {"came in": "came-in-from-outside", "by ways": "came-in-from-outside-by-ways",
+                           "held before": "held-before-the-row"}.items():
+            r._none_at_row = lambda subject, value, state, n, kind=kind: RR.T.Said(kind, {})
+            try:
+                r._wrote_at("JobSpec.destinationDBlock", "destinationDBlock", "d", "7", [], {"status": "defined"},
+                            asking, True)
+                got[name] = None
+            except RR.Stop as stop:
+                word, outcome = RR._stop_outcome(stop, "H2", lambda: "rows")
+                got[name] = [stop.code, word, outcome["kind"], outcome["code"]]
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["came in"] == ["outside", "END outside:", "end", "outside"], got
+    assert got["by ways"] == ["outside", "END outside:", "end", "outside"], got
+    assert got["held before"] == [None, "STOP", "stop", "rows"], got

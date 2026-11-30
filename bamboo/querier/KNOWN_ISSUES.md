@@ -2133,6 +2133,15 @@ none are set aside, said, and carried (`Blocked.aside`, then `Input`, `Rows`) to
 and S5 read the others.  Where no pass's way is shown, or the shown ones disagree, S3 stops as before.  Premise: a pass
 set aside did not move the value (the statuslog shows no move at its time), so what kept it off is the only thing not
 read; asking the handler's print in its second on its machine would read it, and is not built.
+*Changed (E2, 2026-11-30, the 12 STOPs with every hand stage ok, MT-scouting-stuck 4, delegated design):* stuck, rows
+not moved on at the window's end stopped the branch (K77), even where the next question -- the open row's stay -- was
+read on to an END (MT-scouting-stuck: the scout job's running kept by the pilot's reports, P104).  A wait on another
+object is a hop, and that hop ended: the stuck stay is explained to that end.  Now such a branch ends on it, the
+hop's END in its line.  One read on to a stop, or not read on, stops as before.  The late side is unchanged (its wait
+ended, an END with the next question, read on or not).
+Measured: qe-mss (tree-QX101E) against qq1-umssuck, the one case whose output holds a K77 stuck stop:
+MT-scouting-stuck's branch 4 -> END (its hop's END: updateJobStatus kept the value by the pilot's requests, P104);
+STOP 4 of 8 branches -> 3 of 8 (JobGenerator, getTasksToBeProcessed_JEDI, doPreProRefine); asks the same (7).
 
 ## Row values at a step's time (`held.py`)
 
@@ -3948,6 +3957,15 @@ not read)", came-in-from-outside-by-ways); readings that differ otherwise still 
 map's 10b479f; 40 s cases, 17 d cases and the side sets): only MR-J-7390438721-destinationDBlock moves, its stop
 saying P98's sentence again with both ways.
 
+*Changed (E1, the end kinds, 2026-11-30, tmaeno's 2026-11-29 ruling; the investigator's u42 Q6, delegated design):* a
+value that came in from outside the corpus (P98) stopped the walk.  Nothing in PanDA moves it; an outside system's
+records or map would carry it on.  Now that stop has the code 'outside', and a walk ending on it is an END outside:
+the line "END outside: ...", result.json's outcome kind end, code outside.  A fork every stopped branch of which is
+one ends so too (its stop takes their one code), and a hop ending so is read on as "END outside".  P97's sentence (no
+reading of the map wrote the row) is not one: it may be the map's gap.
+Measured: qe-mrj (tree-QX101E = the map's x101 + this and E2) against qq1d (x101 + fc7698b), the one case whose
+output holds the P98 reading: MR-J destinationDBlock STOP H2 -> END outside, its words the same after
+"END outside:"; no ask.
 *Changed (S-3 and P95, 2026-11-23, q4d's NT-pending-stuck):* a callee's print read as the value of a tested name must
 print that value, whole or as its text: getTaskParamsWithID_JEDI's 1421 prints `len(retStr)`, and P95 read the length as
 the task parameters TaskRefinerThread's tests read.  A HeldPrinted whose way goes through a call the map says computes

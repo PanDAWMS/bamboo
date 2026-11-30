@@ -828,6 +828,7 @@ TEMPLATES: dict[str, str] = {
     "h-next-read": "{next} -- read on: {read}",
     "h-read-on-end": "END {ends:join=; END }",
     "h-read-on-stop": "it stopped: {stop}",
+    "h-read-on-end-outside": "END outside: {stop}",
     "h-rows-it-waits-on": "{where}'s {polarity} term on {inner} did not hold up to {until}, the window's end: {n} of the row's {total} {cls} row(s) by {via} not in one of {values:join=, } then ({open:join=, }): it waits on them -- next: {next}; premises: {premises:join=; } (KNOWN_ISSUES.md K77)",
     # P25 (i): a count the selection groups turned (rerun._count_turn)
     "h-count-turned": "{mover} took it {delta} s after {where}'s count at {line} turned: {test} holds at the {name} the take printed ({k}; {printed}) and not at {less}; of the row's {n} {cls} row(s) by {via}, the one that brought it to {k} by getting a status under which {counted}={value!r} is written was {key}, {status} at {at} on {machine}{later} -- next: {next}; premises: {premises:join=; }",

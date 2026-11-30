@@ -1360,6 +1360,13 @@ def _ruled_out_said(history: Any) -> str:
 PASSES_READ = ("h-rows-it-waits-on", "p96-false-at-every-pass", "the-row-s-turns-cut")
 
 
+def _read_on_to_an_end(said: Any) -> bool:
+    """E2: whether *said*, a next question, was read on to an END -- its hop's rows laid and the hop's walk ended
+    (``h-next-read`` whose read is an END, an END outside too)."""
+    read = (getattr(said, "facts", None) or {}).get("read") if getattr(said, "kind", None) == "h-next-read" else None
+    return getattr(read, "kind", None) in ("h-read-on-end", "h-read-on-end-outside")
+
+
 def _stop_reads_passes(said: Any) -> bool:
     """P166 (b): whether a branch's stop (*said*, through its steps' ``at-step``) is one of :data:`PASSES_READ`."""
     while getattr(said, "kind", None) == "at-step":
@@ -2151,6 +2158,21 @@ class Stop(Exception):
         super().__init__(T.text(what))
         self.said = what
         self.code = code
+
+
+#: E1 (the end kinds, out/gm/end-kinds-design.md; tmaeno 2026-11-29): the code of a stop at PanDA's outside -- a value
+#: that came in from outside the corpus (P98) -- which ends the walk: nothing in PanDA moves it, an outside system's
+#: records or map would carry it on
+OUTSIDE = "outside"
+
+
+def _stop_outcome(stop: Stop, step: str, rows_code: Callable[[], str | None]) -> tuple[str, dict[str, Any]]:
+    """The last line's word and result.json's outcome of a walk that ended on *stop*: an END outside where its code is
+    :data:`OUTSIDE` (a fork's too, where every stopped branch is one: its code is theirs), else a STOP, its code or
+    the rows' (``Rerun.rows_code``)."""
+    if stop.code == OUTSIDE:
+        return "END outside:", {"kind": "end", "step": step, "record": stop.said, "code": OUTSIDE}
+    return "STOP", {"kind": "stop", "step": step, "record": stop.said, "code": stop.code or rows_code()}
 
 
 class Excluded(Stop):
@@ -10606,7 +10628,10 @@ class Rerun:
         when = hi if lo == hi else f"{lo}..{hi}"
         cands, none = self._off_its_host(self._h2_candidates(subject, readings), state)
         if none is not None:
-            raise Stop(T.at(self.hop, self._none_at_row(subject, value, state, none)))
+            at_row = self._none_at_row(subject, value, state, none)
+            # E1: a value that came in from outside the corpus ends the walk at PanDA's outside; P97's sentence (no
+            # reading of the map wrote it) and a row before it are not that
+            raise Stop(T.at(self.hop, at_row), OUTSIDE if at_row.kind.startswith("came-in-from-outside") else None)
         self._mark_row_after(cands, subject, readings, state)
         if asking.holds_write:
             cands = self._selected_out(cands, subject, W.when(hi))
@@ -13175,8 +13200,10 @@ class Rerun:
             # selection waits on had not moved on; else U1 reads on
             if self._waker_turn(q, since, func):
                 return None
-            self._hop_turn(q.owner, q.subject or self.args.subject, since, None,
-                           q.asking.window[1] if q.asking.window is not None else None, func)
+            # E2: a wait read on to the hop's END ends the branch
+            if self._hop_turn(q.owner, q.subject or self.args.subject, since, None,
+                              q.asking.window[1] if q.asking.window is not None else None, func):
+                return None
         if not found and (up := self._callers_of_mover(q, since, "window")) is not None:
             return up
         self.need(T.Said("a-pass-in-the-window-that-holds-the-key", {"func": func, "unkeyed": unkeyed}) if unkeyed
@@ -13711,8 +13738,8 @@ class Rerun:
                                            "record": _ends(sub.ends), "code": sub.end_code}
                 read = T.Said("h-read-on-end", {"ends": [said for _, said in sub.ends]})
             except Stop as stop:
-                outcome = {"kind": "stop", "step": sub.hop, "record": stop.said, "code": stop.code or sub.rows_code()}
-                read = T.Said("h-read-on-stop", {"stop": stop.said})
+                outcome = _stop_outcome(stop, sub.hop, sub.rows_code)[1]
+                read = T.Said("h-read-on-end-outside" if stop.code == OUTSIDE else "h-read-on-stop", {"stop": stop.said})
         finally:
             A.made[:] = made
         self.say(f"== {self.hop} {label}: {question['kind']} {question['subject']}={question['observed']} of "
@@ -14063,7 +14090,9 @@ class Rerun:
         rows of such an object, by a column the term correlates on, and their ``statuslogs`` (:func:`hop.read_rows`).
         Late: where every such row had reached a value its carriers record by the move, and the last did inside the
         stay, the stay waited on them -- an END naming the last row and the next question (why it moved on only then),
-        True.  Stuck, one rule to the window's end: rows not moved on by then stop the branch, named.  Anything else
+        True.  Stuck, one rule to the window's end: rows not moved on by then stop the branch, named -- unless the
+        next question, the open row's stay, was read on to an END (E2: a wait on another object is a hop, and that hop
+        ended): then the branch ends on it, True.  Anything else
         (no such term, no carrier, no linked rows, the term holding from the stay's start, rows not moved on at a late
         value's move) is said and leaves the branch as it was (False)."""
         if not self.logs.needs_window:
@@ -14207,10 +14236,16 @@ class Rerun:
                                      if nxt else T.Said("h-next-none", {"cls": cls, "key": first}))
                         if nxt:
                             said_next = self._note_next(hist.subject, first, history.get(first, []), nxt[1], said_next)
-                    self.need(T.Said("h-rows-it-waits-on", {
+                    waits = T.Said("h-rows-it-waits-on", {
                         "where": term.where, "polarity": term.polarity, "inner": ", ".join(inner_cls), "until": until,
                         "n": len(reading.open), "total": len(made) - reading.made_later, "cls": cls, "via": said_via, "values": values,
-                        "open": shown, "next": said_next, "premises": premises}), None, "K77")
+                        "open": shown, "next": said_next, "premises": premises})
+                    if _read_on_to_an_end(said_next):
+                        # E2 (the 12 STOPs with every hand stage ok, MT-scouting-stuck 4): the rows waited on were
+                        # followed, and the hop's walk ended -- the stuck stay is explained to that end
+                        self.end(waits)
+                        return True
+                    self.need(waits, None, "K77")
                 if reading.open:
                     shown = [f"{k} {v or 'no row'}" for k, v in reading.open[:6]]
                     self.say(f"H: {term.where}'s {term.polarity} term: {len(reading.open)} {cls} row(s) by {said_via} not in {values} at "
@@ -26981,10 +27016,10 @@ def main() -> None:
         r.say()
         for line in A.summary():
             r.say(line)
-        r.say(f"STOP {stop}; HAND used {len(r.hand_used)} time(s) {r.hand_used}")
         # rows asked and no other rule naming the stop: answering them may move it -- not "asks", which the harness
-        # records the logs for
-        outcome = {"kind": "stop", "step": r.hop, "record": stop.said, "code": stop.code or r.rows_code()}
+        # records the logs for; E1: a stop at PanDA's outside is an END outside
+        word, outcome = _stop_outcome(stop, r.hop, r.rows_code)
+        r.say(f"{word} {stop}; HAND used {len(r.hand_used)} time(s) {r.hand_used}")
     r.stamp("end")
     if args.out:
         _write(args.out, "\n".join(r.lines) + "\n")
