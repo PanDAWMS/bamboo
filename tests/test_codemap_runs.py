@@ -2257,7 +2257,8 @@ def test_a_way_is_one_that_runs_in_one_pass(tmp_path: Path) -> None:
     into ``update`` in the ``else``, so ``activate``'s jobs are not
     ``update``'s.  ``setup_jumbo_jobs``: a job failed in the ``except`` goes
     into ``failed`` at J2, not at J0 above it, which a pass that reaches J1 has
-    left by its ``continue``.  ``AtlasProdTaskBroker``: ``if not candidates``
+    left by its ``continue``; the loop over ``failed`` holds it in a turn, so the
+    row is the arm's (BAG).  ``AtlasProdTaskBroker``: ``if not candidates``
     tested after ``candidates`` is given a new value does not contradict the
     early exit above.  An SQL arm in an ``if`` is not the row the ``else``
     records.
@@ -2287,7 +2288,7 @@ def test_a_way_is_one_that_runs_in_one_pass(tmp_path: Path) -> None:
     assert "OnePass.sort_jobs:" in sorted_out.row_why
 
     (failed,) = pairs("J1")
-    assert failed.row == HISTORY_ROW_CAN
+    assert (failed.row, failed.taken) == (HISTORY_ROW_SAME, True)
     assert any(f":{_line(ONEPASS, 'J2')} " in step for step in failed.row_via)
     assert not any(f":{_line(ONEPASS, 'J0')} " in step for step in failed.row_via)
 
@@ -8064,10 +8065,14 @@ class Watcher(threading.Thread):
 '''
 
 
-def _e2_pairs(text: str, where: Path, marker: str, owner: str) -> dict[int, HistoryPair]:
+def _e2_fragment(text: str, where: Path, marker: str, owner: str) -> MapFragment:
     defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
     archived = EntityNode(name="jobsarchived4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsArchived4"])
-    fragment = _build(where, [("e2", owner, marker, "JobSpec.jobStatus")], [*ENTITIES, defined, archived], spec=SPEC, e2=text)
+    return _build(where, [("e2", owner, marker, "JobSpec.jobStatus")], [*ENTITIES, defined, archived], spec=SPEC, e2=text)
+
+
+def _e2_pairs(text: str, where: Path, marker: str, owner: str) -> dict[int, HistoryPair]:
+    fragment = _e2_fragment(text, where, marker, owner)
     return {one.call: one for one in _branch(fragment, marker).history or [] if one.level == 0}
 
 
@@ -8097,6 +8102,201 @@ def test_a_one_element_display_hands_its_object_whole_to_the_loop_over_it(tmp_pa
     ):
         pair = _e2_pairs(text, tmp_path / name, "E2_A1", "Watcher.run")[_line(text, "E2_C3")]
         assert (pair.row, pair.same_why.startswith("handed as jobs[0]")) == (HISTORY_ROW_CAN, True), name
+
+
+BAG_JOBS = E2_JOBS + r'''
+
+# BAG: setupper.update_jobs (pin s setupper.py 144-226) as pin s writes it; a loop putting each job in a list it hands
+# whole after the loop (datasetManager's FinisherThr.run, 660-761); a list handed on whole by a callee
+# (subscribe_dispatch_data_block 1105-1111, update_failed_jobs 79-85); jobs sorted into two lists, a ``continue``
+# after the first (correct_lfn 1242-1270); and an ``if`` / ``else`` each handing the job.
+
+
+class Setupper:
+    task_buffer: TaskBuffer
+
+    def update_jobs(self, job_list: list[JobSpec], tmp_log: Any) -> None:
+        update_jobs: list[Any] = []
+        failed_jobs: list[Any] = []
+        activate_jobs: list[Any] = []
+        waiting_jobs: list[Any] = []
+        for job in job_list:
+            if job.jobStatus in ["failed", "cancelled"]:
+                failed_jobs.append(job)
+            elif job.jobStatus == "waiting":
+                waiting_jobs.append(job)
+            elif job.dispatchDBlock == "NULL":
+                activate_jobs.append(job)
+            else:
+                job.jobStatus = "assigned"  # BAG_A1
+                update_jobs.append(job)
+        new_update_jobs = []
+        n_finished = 0
+        for job in update_jobs:
+            if job.notDiscardEvents() and job.allOkEvents() and not EventServiceUtils.isEventServiceMerge(job):  # BAG_T1
+                self.task_buffer.updateJobs([job], True)  # BAG_C1
+                job.jobStatus = "finished"
+                self.task_buffer.updateJobs([job], True)  # BAG_C2
+                n_finished += 1
+            else:
+                new_update_jobs.append(job)
+        update_jobs = new_update_jobs
+        tmp_log.debug(f"# of updated jobs : {len(update_jobs)}")
+        self.task_buffer.updateJobs(update_jobs, True)  # BAG_C3
+        self.task_buffer.updateJobs(failed_jobs, True)
+        del update_jobs
+        del failed_jobs
+
+
+class FinisherThr:
+    def run(self, taskBuffer: TaskBuffer, jobs: list[JobSpec], late: bool) -> None:
+        upJobs = []
+        for job in jobs:
+            if job is None or job.jobStatus == "unknown":
+                continue
+            if late:
+                job.jobStatus = "failed"  # BAG_A2
+            upJobs.append(job)
+        taskBuffer.updateJobs(upJobs, False)  # BAG_C4
+
+
+class Plugin:
+    task_buffer: TaskBuffer
+
+    def update_failed_jobs(self, jobs: list[JobSpec]) -> None:
+        for job in jobs:
+            for file in job.Files:
+                if file.type in ["output", "log"]:
+                    file.status = "failed"
+        self.task_buffer.updateJobs(jobs, True)
+
+    def subscribe(self, jobs: list[JobSpec], errors: dict[str, str]) -> None:
+        failed_jobs = []
+        for job in jobs:
+            if errors.get(job.dispatchDBlock):
+                job.jobStatus = "failed"  # BAG_A3
+                failed_jobs.append(job)
+        self.update_failed_jobs(failed_jobs)  # BAG_C5
+
+    def sort(self, jobs: list[JobSpec], missing: set[str]) -> None:
+        jobs_failed = []
+        jobs_waiting = []
+        for job in jobs:
+            is_failed = False
+            if job.dispatchDBlock in missing:
+                job.jobStatus = "failed"  # BAG_A4
+                jobs_failed.append(job)
+                is_failed = True
+            if is_failed:
+                continue
+            jobs_waiting.append(job)
+        self.task_buffer.updateJobs(jobs_waiting, False)  # BAG_C6
+        self.update_failed_jobs(jobs_failed)  # BAG_C7
+
+    def either(self, job: JobSpec, flag: bool) -> None:
+        job.jobStatus = "closed"  # BAG_A5
+        if flag:
+            self.task_buffer.updateJobs([job], True)  # BAG_C8
+        else:
+            self.task_buffer.updateJobs([job], False)  # BAG_C9
+'''
+
+
+def _bag_variant(old: str, new: str) -> str:
+    assert BAG_JOBS.count(old) == 1, old
+    return BAG_JOBS.replace(old, new)
+
+
+def test_an_object_a_list_holds_is_the_row_of_each_call_the_list_or_its_element_is_handed(tmp_path: Path) -> None:
+    """BAG (the querier's NJ-defined-stuck ask): setupper.update_jobs' 174 puts the job in update_jobs (175); the
+    turn of 204's loop holding it hands ``[job]`` at 207 and 210 under 205's ``if``, or puts it in new_update_jobs
+    (213), which 214 names update_jobs and 221 hands whole to updateJobs.  Each of the three writes the arm's row on
+    its way, none on every way alone, and together they make up every way (taken_with).  A list a loop fills and the
+    caller hands whole after it is taken, as is one a callee hands on whole; a list the arm's turn never fills
+    (``continue`` first) is not the arm's, and an ``if`` and its ``else`` each handing the job cover too."""
+    t1, c1, c2, c3 = (_line(BAG_JOBS, one) for one in ("BAG_T1", "BAG_C1", "BAG_C2", "BAG_C3"))
+    pairs = _e2_pairs(BAG_JOBS, tmp_path / "uj", "BAG_A1", "Setupper.update_jobs")
+    for call, others in ((c1, [c3]), (c2, [c3]), (c3, [c1, c2])):
+        pair = pairs[call]
+        assert (pair.row, pair.same_why, pair.taken, pair.taken_with) == (HISTORY_ROW_SAME, "", False, others), call
+        assert (pair.taken_if_landed, pair.taken_if_changed) == (False, False), call
+        assert [one.rpartition(" is ")[2] for one in pair.taken_tests if one.startswith(f"pkg/e2.py:{t1} ")] == [
+            "False",
+            "True",
+        ], call
+    assert [step.split(" ", 2)[1] for step in pairs[c3].row_via[:5]] == ["fill", "element", "fill", "alias", "->"]
+
+    finisher = _e2_pairs(BAG_JOBS, tmp_path / "fin", "BAG_A2", "FinisherThr.run")[_line(BAG_JOBS, "BAG_C4")]
+    assert (finisher.row, finisher.taken, finisher.taken_with) == (HISTORY_ROW_SAME, True, [])
+    handed_on = _e2_pairs(BAG_JOBS, tmp_path / "sub", "BAG_A3", "Plugin.subscribe")[_line(BAG_JOBS, "BAG_C5")]
+    assert (handed_on.row, handed_on.taken) == (HISTORY_ROW_SAME, True)
+    sorted_out = _e2_pairs(BAG_JOBS, tmp_path / "sort", "BAG_A4", "Plugin.sort")
+    assert (sorted_out[_line(BAG_JOBS, "BAG_C7")].row, sorted_out[_line(BAG_JOBS, "BAG_C7")].taken) == (
+        HISTORY_ROW_SAME,
+        True,
+    )
+    assert sorted_out[_line(BAG_JOBS, "BAG_C6")].row == HISTORY_ROW_CAN
+    c8, c9 = _line(BAG_JOBS, "BAG_C8"), _line(BAG_JOBS, "BAG_C9")
+    either = _e2_pairs(BAG_JOBS, tmp_path / "either", "BAG_A5", "Plugin.either")
+    assert [(either[one].row, either[one].taken, either[one].taken_with) for one in (c8, c9)] == [
+        (HISTORY_ROW_SAME, False, [c9]),
+        (HISTORY_ROW_SAME, False, [c8]),
+    ]
+
+    # The calls covering together name each other (history-pairs-resolve), and a one-sided name fails it.
+    fragment = _e2_fragment(BAG_JOBS, tmp_path / "gate", "BAG_A1", "Setupper.update_jobs")
+    assert history_pairs_resolve(fragment).passed
+    (last,) = [one for one in _branch(fragment, "BAG_A1").history or [] if one.level == 0 and one.call == c3]
+    last.taken_with = [c1]
+    assert [failure.rpartition(": ")[2] for failure in history_pairs_resolve(fragment).failures] == [
+        f"taken_with {c3} is no same pair of the arm naming it back"
+    ]
+
+
+def test_an_object_a_list_holds_is_not_the_row_where_the_list_is_cut_or_its_loop_may_leave_early(
+    tmp_path: Path,
+) -> None:
+    """BAG: the same lists, the row read ``can`` again -- and no call covering with another -- where the list loses
+    an element on the way (``pop``), is handed where it may (a call of the corpus), a loop over it may end before the
+    object's turn (``break``), or the turn never puts it in the list 221 hands (the ``else`` left empty)."""
+    for name, text, marker, owner, calls in (
+        (
+            "pop",
+            _bag_variant("        taskBuffer.updateJobs(upJobs, False)", "        upJobs.pop()\n        taskBuffer.updateJobs(upJobs, False)"),
+            "BAG_A2",
+            "FinisherThr.run",
+            ["BAG_C4"],
+        ),
+        (
+            "handed",
+            _bag_variant(
+                "        self.update_failed_jobs(failed_jobs)  # BAG_C5",
+                "        self.sort(failed_jobs, set())\n        self.update_failed_jobs(failed_jobs)  # BAG_C5",
+            ),
+            "BAG_A3",
+            "Plugin.subscribe",
+            ["BAG_C5"],
+        ),
+        (
+            "break",
+            _bag_variant("                n_finished += 1\n", "                n_finished += 1\n                if n_finished > 3:\n                    break\n"),
+            "BAG_A1",
+            "Setupper.update_jobs",
+            ["BAG_C1", "BAG_C2", "BAG_C3"],
+        ),
+    ):
+        pairs = _e2_pairs(text, tmp_path / name, marker, owner)
+        for call in calls:
+            pair = pairs[_line(text, call)]
+            assert (pair.row, pair.taken_with) == (HISTORY_ROW_CAN, []), (name, call)
+    two_ifs = _bag_variant("        else:\n            self.task_buffer.updateJobs([job], False)  # BAG_C9",
+                           "        if job.computingSite:\n            self.task_buffer.updateJobs([job], False)  # BAG_C9")
+    pairs = _e2_pairs(two_ifs, tmp_path / "two_ifs", "BAG_A5", "Plugin.either")
+    assert [pairs[_line(two_ifs, one)].taken_with for one in ("BAG_C8", "BAG_C9")] == [[], []]
+    empty = _bag_variant("                new_update_jobs.append(job)\n", "                pass\n")
+    pairs = _e2_pairs(empty, tmp_path / "empty", "BAG_A1", "Setupper.update_jobs")
+    assert [pairs[_line(empty, one)].taken_with for one in ("BAG_C1", "BAG_C2")] == [[], []]
+    assert pairs[_line(empty, "BAG_C3")].row != HISTORY_ROW_SAME
 
 
 def test_an_attribute_the_arm_sets_to_a_literal_decides_the_test_on_it_after_the_arm(tmp_path: Path) -> None:

@@ -631,7 +631,9 @@ class AfterPrint(BaseModel):
 #: :attr:`HistoryPair.row` where the history row is the arm's row: the writer
 #: is handed an attribute of the object the arm writes, bound alike at both; for
 #: an SQL arm, the very name its statement keys the row by, bound again on no way
-#: between the statement and the call.
+#: between the statement and the call.  On a way through a collection the
+#: caller puts the object in, the row the call writes on that way; the call runs
+#: with other rows on others, and *taken* is read along the way.
 HISTORY_ROW_SAME = "same"
 #: :attr:`HistoryPair.row` where the history row can be the arm's row: the
 #: arm's object, or its key, followed into the call reaches the writer's key.
@@ -731,6 +733,18 @@ class HistoryPair(BaseModel):
     object is given a new key between the point and the call (``retryJob``'s
     new ``PandaID``), the row is the new key's while the run's mark holds the
     old one: ``rekeyed`` says where.
+
+    **Through a collection.**  Where the caller puts the object in a list and
+    the call is handed the list, or one element of it a loop's turn holds
+    (setupper.update_jobs' 174, ``update_jobs.append(job)`` at 175, ``for job
+    in update_jobs:`` at 204, ``updateJobs([job], True)`` at 207), the row is
+    ``same`` where every step holds the object -- the list bound again and cut
+    on no way between, each loop leaving no turn early --, the row the call
+    writes on that way; ``taken`` is read along the way's positions (the
+    point, each fill, alias and turn), an ``if`` the ways part at kept as a
+    test, and the arm's calls whose ways together make up every way say so in
+    ``taken_with`` (207 and 210 under 205's ``if``, 221 through 213's fill in
+    its ``else``).
     """
 
     level: int = Field(description="0 for the arm's own function; n+1 for a caller of a level-n one.")
@@ -898,7 +912,11 @@ class HistoryPair(BaseModel):
             "updatedFlag:``; an attribute chain the way assigns a literal, with no call handed its root between, "
             "as well: updateJobs' ``job.jobStatus = \"finished\"`` before ``if job.jobStatus in [...]:``).  Above level 0, "
             "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
-            "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
+            "arm, the call into the next one down); a pair reached by several ways is taken only where each is.  A "
+            "same pair whose way goes through a collection is taken where each segment of the way -- from the point "
+            "to the fill, from a fill or an alias to the next, from a loop's turn holding the object to what it does "
+            "next, the last to the call -- runs on every way so read; *taken_if_landed* and *taken_if_changed* are "
+            "then the same as *taken*."
         ),
     )
     taken_if_landed: bool = Field(
@@ -961,14 +979,29 @@ class HistoryPair(BaseModel):
             "otherwise: post_process_tasks' 156, the next task's, covers nothing 165's value lands in (168)."
         ),
     )
+    taken_with: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where *taken* is False, a same pair at level 0 after the point: the lines of the arm's other same calls "
+            "(the same caller, writing the same history) with which this call runs on every way of the pass holding "
+            "the arm's object.  Their ways -- the point, then each position a way through a collection holds the "
+            "object anew at (*taken*) -- are alike up to one position and run on every way after it; from there each "
+            "runs under ``if`` tests, and every outcome of those tests satisfies one call's.  Each names the calls "
+            "whose tests differ from its own.  setupper.update_jobs' 174 (pin s): 207 and 210 run in 204's turn "
+            "holding the job under 205's ``if``, 221 through the fill at 213 in its ``else`` -- 207 and 210 with "
+            "[221], 221 with [207, 210].  Read for every same pair alike: a call under an ``if`` and one under its "
+            "``else``, each handed the object, cover too.  Empty otherwise."
+        ),
+    )
     taken_tests: list[str] = Field(
         default_factory=list,
         description=(
             "The tests *taken_if_landed* and *taken_if_changed* take as going the way to the call -- a row-count "
             "test's side saying the statement changed a row, a test the ways from that side decide, a value-change "
             "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``; with "
-            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair).  Empty where "
-            "both are False or *taken* is, and *taken_if_changed_with* empty."
+            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair); with "
+            "*taken_with*, the tests where the ways part, its own and the others'.  Empty where all are False or "
+            "*taken* is, and *taken_if_changed_with* and *taken_with* empty."
         ),
     )
     lands: list[int] = Field(

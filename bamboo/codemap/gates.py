@@ -1504,7 +1504,9 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
     that names no column of a class a table holds
     (:attr:`EntityNode.spec_class`) says where each reading stopped
     (:attr:`RunKey.stops`); one that names one may say where others stopped,
-    and a time stamp says none: a reader matches a history row by it.
+    and a time stamp says none: a reader matches a history row by it.  Calls
+    covering the arm's row together (:attr:`HistoryPair.taken_with`) are same
+    level-0 pairs of the arm, not taken, each naming the others back.
     """
     rows = {row.owner: row for row in fragment.reach_graph}
     prints = {node.owner: node for node in fragment.function_prints}
@@ -1569,6 +1571,18 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
                     failures += [f"{at}: {why}" for why in _row_via_unresolved(pair, rows, history_key)]
                 if pair.same_why and pair.row != HISTORY_ROW_CAN:
                     failures.append(f"{at}: same_why on a {pair.row or 'unread'} row")
+                # The calls covering the arm's row together name each other: each a same level-0 pair of the arm.
+                if pair.taken_with and (pair.row != HISTORY_ROW_SAME or pair.level or pair.taken):
+                    failures.append(f"{at}: taken_with on a pair not same, above level 0, or taken")
+                for line in pair.taken_with:
+                    if not any(
+                        other.level == 0
+                        and other.call == line
+                        and other.row == HISTORY_ROW_SAME
+                        and pair.call in other.taken_with
+                        for other in branch.history
+                    ):
+                        failures.append(f"{at}: taken_with {line} is no same pair of the arm naming it back")
                 failures += [f"{at}: {why}" for why in _rekeyed_unresolved(pair, rows, prints, history_key)]
                 if pair.carries and pair.row not in (HISTORY_ROW_SAME, HISTORY_ROW_CAN):
                     failures.append(f"{at}: carries on a {pair.row or 'unread'} row")

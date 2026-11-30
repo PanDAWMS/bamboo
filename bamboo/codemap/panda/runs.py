@@ -159,6 +159,7 @@ import re
 import string
 from collections import defaultdict, deque
 from functools import partial
+from itertools import product
 from typing import (
     Any,
     Callable,
@@ -352,6 +353,20 @@ class _WayStep(NamedTuple):
         if self.kind == _KEYED:
             return f"{self.owner}:{self.line} {self.path}"
         return f"{self.owner}:{self.line} {self.kind} {self.path}"
+
+
+class _Position(NamedTuple):
+    """Where a way through a collection holds the arm's object anew in the pair's caller (:meth:`_Reader._not_same`):
+    the fill putting it in, or an alias of the collection -- that statement --, or the turn of a loop over the
+    collection holding it -- its body's first statement, the *loop* read as going round once at least (the collection
+    holds the object).  The pair's taken is read from one to the next (:func:`_runs_where`)."""
+
+    at: ast.stmt
+    loop: Optional[Union[ast.For, ast.AsyncFor]] = None
+
+
+#: The tests a segment of a way runs under (:func:`_runs_where`): ``(the if, the side holding the segment's end)``.
+_Tests = tuple[tuple[ast.If, bool], ...]
 
 
 #: What builds a way, given the lines it is to run without (:meth:`_Reader._one_pass`).
@@ -1841,7 +1856,9 @@ class _Reader:
                 held.taken_if_changed = held.taken_if_changed and pair.taken_if_changed
                 if held is not pair:
                     held.taken_tests = sorted(set(held.taken_tests) | set(pair.taken_tests))
-                if held.taken or not (held.taken_if_landed or held.taken_if_changed or held.taken_if_changed_with):
+                if held.taken or not (
+                    held.taken_if_landed or held.taken_if_changed or held.taken_if_changed_with or held.taken_with
+                ):
                     held.taken_tests = []
         if recording:
             return True
@@ -1879,6 +1896,8 @@ class _Reader:
         # Per call line: the landed statements it covers where the value changed, with their tests
         # (taken_if_changed_with).
         covered: dict[int, tuple[dict[int, list[str]], Sequence[ast.stmt]]] = {}
+        # Per call line: each segment of the object's way and the tests it runs under (taken_with).
+        ways: dict[int, list[tuple[ast.stmt, _Tests]]] = {}
         for line, through in sorted(candidates.items()):
             site = mustprints._statement_at(func, line)
             if site is None or site is point:
@@ -2003,7 +2022,7 @@ class _Reader:
             # value its history is of (updateTask_JEDI's record under ``statusUpdated``), and the tests that takes --
             # of the call, as writes_taken is, whatever attribute the arm writes.
             attributes = frozenset(self.subject_of[write].rpartition(".")[2] for write in writes if write in self.subject_of)
-            row_said, row_why, held, start, steps, reached, same_why, row_ties = self._row(
+            row_said, row_why, held, start, steps, reached, same_why, row_ties, positions = self._row(
                 level,
                 owner,
                 func,
@@ -2017,6 +2036,35 @@ class _Reader:
                 writes,
                 step,
             )
+            # The object's way, position by position -- a way through a collection holds it anew at each fill, alias
+            # and turn --: the tests each segment runs under (:func:`_runs_where`), read for taken there and, at level
+            # 0, for the calls covering the arm's row together (taken_with).  A same way through a collection runs the
+            # call with other rows on other ways: its taken is read along the positions, never from the point to the
+            # call, and a segment no tests reach leaves it can.
+            if row_said == HISTORY_ROW_SAME and after and not before and (positions or (level == 0 and not taken)):
+                starts = [point, *(one.at for one in positions)]
+                ends = [*(one.at for one in positions), site]
+                turned = [one.loop for one in positions] + [None]
+                segments = [
+                    _runs_where(func, first, then, () if loop is None else (loop,))
+                    for first, then, loop in zip(starts, ends, turned, strict=True)
+                ]
+                if all(one is not None for one in segments):
+                    ways[line] = [(first, cast(_Tests, one)) for first, one in zip(starts, segments, strict=True)]
+                elif positions:
+                    unreached = next(then for then, one in zip(ends, segments, strict=True) if one is None)
+                    row_said, row_ties, same_why = (
+                        HISTORY_ROW_CAN,
+                        [],
+                        f"no way runs {owner}:{_line_of(unreached)} on the object's way",
+                    )
+            elif row_said == HISTORY_ROW_SAME and positions:
+                row_said, row_ties, same_why = HISTORY_ROW_CAN, [], "the call may run before the point"
+            if positions and row_said == HISTORY_ROW_SAME:
+                taken = not any(one for _first, one in ways[line])
+                taken_if_landed = taken_if_changed = taken
+                said = []
+                covering = {}
             # Where the call writes other objects' records too, only the writes the arm's object reaches count for
             # writes_taken and writes_taken_if_changed: the row is read on those (:meth:`_not_same`).
             counted = (
@@ -2095,6 +2143,7 @@ class _Reader:
             covered[line] = (covering, landed)
         if level == 0:
             _cover_together(pairs, covered)
+            _cover_ways(pairs, ways, self.funcs[owner][0] if owner in self.funcs else "")
         return pairs
 
     def _landed_above(
@@ -2255,9 +2304,10 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step] = None,
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie], list[_Position]]:
         """Whether the history row is the arm's row: ``(row, why, object, the path the way starts by, its steps, the
-        writes the object reaches, why a can way is not one the object must take, the row ties a same way used)``."""
+        writes the object reaches, why a can way is not one the object must take, the row ties a same way used, where
+        a same way through a collection holds the object anew in the caller)``."""
         direct = [call for call in through if call.to in self.writers]
         if level == 0 and direct and written is not None:
             row, why = self._in_place(func, point, site, line, direct, subject, written)
@@ -2268,12 +2318,12 @@ class _Reader:
                         owner, line, direct[0].to, held, held, {}
                     )
                 }
-                return row, why, ast.unparse(written), ast.unparse(written), [], reached, "", []
+                return row, why, ast.unparse(written), ast.unparse(written), [], reached, "", [], []
             if not row.startswith(ROW_ANOTHER):
-                return row, why, "", "", [], {}, "", []
+                return row, why, "", "", [], {}, "", [], []
             found = self._followed(level, owner, point, line, subject, arm, writes)
             if found[0] != HISTORY_ROW_CAN:
-                return row, why, "", "", [], {}, "", []
+                return row, why, "", "", [], {}, "", [], []
             return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
         found = self._followed(level, owner, point, line, subject, arm, writes)
         if (
@@ -2284,7 +2334,7 @@ class _Reader:
             and found[0] == HISTORY_ROW_CAN
             and self._keyed_in_place(func, site, line, direct, subject, arm)
         ):
-            return (HISTORY_ROW_SAME, "", *found[2:], "", [])
+            return (HISTORY_ROW_SAME, "", *found[2:], "", [], [])
         return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
 
     def _must(
@@ -2299,17 +2349,21 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step],
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie], list[_Position]]:
         """*found*, :meth:`_followed`'s, read ``same`` where its way is one the object must take
-        (:meth:`_not_same`), else with why not; and the row ties the same way used."""
+        (:meth:`_not_same`), else with why not; and the row ties the same way used, and where a way through a
+        collection holds the object anew."""
         if found[0] != HISTORY_ROW_CAN:
-            return (*found, "", [])
+            return (*found, "", [], [])
         row, _why, said, start, steps, reached = found
         ties: list[HistoryRowTie] = []
-        why = self._not_same(level, owner, func, point, site, subject, arm, writes, start, steps, reached, step, ties)
+        positions: list[_Position] = []
+        why = self._not_same(
+            level, owner, func, point, site, subject, arm, writes, start, steps, reached, step, ties, positions
+        )
         if why:
-            return (*found, why, [])
-        return HISTORY_ROW_SAME, "", said, start, steps, reached, "", ties
+            return (*found, why, [], [])
+        return HISTORY_ROW_SAME, "", said, start, steps, reached, "", ties, positions
 
     def _not_same(
         self,
@@ -2326,6 +2380,7 @@ class _Reader:
         reached: dict[str, _Reached],
         step: Optional[_Step],
         ties: list[HistoryRowTie],
+        positions: list[_Position],
     ) -> str:
         """Why the can way :meth:`_followed` found is not one the arm's object must take; empty where it is, the
         history row then the arm's: a write of *writes* is reached -- one it does not reach is another object's
@@ -2343,8 +2398,21 @@ class _Reader:
         keyed by the held name's key attribute, or by the held
         key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
         ``updateTask_JEDI`` at 949, which hands it on to the one that records ``taskSpec.jediTaskID`` at
-        task_complex_module.py:1570.  A returned object, an element, a fill, an alias bound otherwise
-        (TaskRefiner's ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
+        task_complex_module.py:1570.
+
+        A way through a collection the caller puts the object in (its *bag*) is one it must take where each step
+        holds it: the fill puts the held name itself in (``update_jobs.append(job)``, the step's path ``L[]``; the
+        name bound again on no way from the last position); an alias of the bag (``update_jobs = new_update_jobs``)
+        names it anew; a ``for`` over the bag holds the object by its target in the turn holding it, from its body's
+        first statement; the bag handed whole to a call is the callee's parameter, which its next step loops over or
+        hands on whole.  Between two of them the bag is bound again on no way and cut on none (:func:`_bag_cuts`),
+        and a loop over it -- the caller's or a callee's -- leaves no turn early (:func:`_leaves_early`).  Each fill,
+        alias and turn in the caller goes into *positions*: the pair's taken is read along them
+        (:meth:`_pairs_at`).  setupper.update_jobs' 174 puts the job in update_jobs at 175; 204's turn holding it hands
+        ``[job]`` at 207 or puts it in new_update_jobs at 213, which 214 names update_jobs and 221 hands whole to
+        updateJobs.  A collection a callee fills, one a display put in holds (storeJobs'
+        ``params_for_bulk_insert.append([job, ...])``), a returned object, an alias bound otherwise (TaskRefiner's
+        ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
         if not reached:
             return f"another write {sorted(writes)[0]}" if writes else "no write reached"
         if level:
@@ -2366,17 +2434,30 @@ class _Reader:
         ]
         here = owner
         past = -1
+        # The collection holding the object, in *here*: empty while a name holds it.
+        bag = ""
+        # The caller's loop whose turn holds the object by its target.
+        turn: Optional[Union[ast.For, ast.AsyncFor]] = None
         for index, one in enumerate(steps):
             if index <= past:
+                continue
+            if bag or (one.kind == BIND_FILL and one.owner == owner and here == owner):
+                found = self._bag_step(
+                    owner, func, point, held, bag, here, turn, firsts, one, steps[index + 1 : index + 2], positions
+                )
+                if isinstance(found, str):
+                    return found
+                held, bag, here, turn, firsts, skip = found
+                past = index + skip
                 continue
             if one.kind == _KEYED:
                 if _unversioned(one.path) not in (held, f"{held}.{key}"):
                     return f"keyed by {one.path} at {one.owner}:{one.line}"
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 return ""
             if one.kind == _CALL:
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 taken = _unversioned(one.path)
                 name, _dot, rest = taken.partition(".")
@@ -2407,7 +2488,7 @@ class _Reader:
                 selects = self._pack_selects(one) if one.owner == owner else ()
                 if where is None or (not selects and len(_own_binding_sites(where[1], name)) != 1):
                     return f"alias {name} bound otherwise"
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 if selects:
                     # resetDefinedJob's ``job.pack(res)``: ``job.PandaID`` holds what ``:PandaID`` held, ``pandaID``,
@@ -2453,6 +2534,108 @@ class _Reader:
                 continue
             return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
         return f"no key at {here}"
+
+    def _bag_step(
+        self,
+        owner: str,
+        func: ast.AST,
+        point: ast.stmt,
+        held: str,
+        bag: str,
+        here: str,
+        turn: Optional[Union[ast.For, ast.AsyncFor]],
+        firsts: list[ast.stmt],
+        one: _WayStep,
+        following: list[_WayStep],
+        positions: list[_Position],
+    ) -> Union[str, tuple[str, str, str, Optional[Union[ast.For, ast.AsyncFor]], list[ast.stmt], int]]:
+        """:meth:`_not_same`'s step *one* of a way through a collection: ``(the name holding the object, the
+        collection holding it, the function they are in, the caller's loop whose turn holds it, where the caller's
+        next step is read from, how many steps after *one* were read with it)``; else why the step is not one the
+        object must take.  *following* is the step after *one*, where there is one."""
+        where = func if here == owner else (self.funcs[here][1] if here in self.funcs else None)
+        at = self._statement(where, one.line) if where is not None else None
+        if where is None or at is None:
+            return f"{one.kind or 'a step'} at {one.owner}:{one.line} not read"
+        if not bag:
+            # ``update_jobs.append(job)``: the collection holds the object from here on.
+            name = _bag_name(one.path)
+            if not name or not _puts(at, name, held) or (not positions and firsts != [point]):
+                return f"{one.kind} at {one.owner}:{one.line}"
+            if self._held_moved(func, held, firsts, at, turn):
+                return f"{held} bound again between"
+            positions.append(_Position(at))
+            return held, name, here, turn, [at], 0
+        if here == owner:
+            if _bag_cut(func, bag, firsts[0], at):
+                return f"{bag} bound again or cut between {owner}:{_line_of(firsts[0])} and {one.line}"
+        elif _bag_cut_before(where, bag, at):
+            return f"{bag} bound again or cut in {here} before {one.line}"
+        if one.kind == BIND_ALIAS and here == owner:
+            # ``update_jobs = new_update_jobs``: the collection is named anew.
+            name = _bag_name(one.path)
+            if not name or not _aliases(at, name, bag):
+                return f"alias {one.path} at {one.owner}:{one.line}"
+            positions.append(_Position(at))
+            return held, name, here, turn, [at], 0
+        if one.kind == BIND_ELEMENT and here == owner:
+            # ``for job in update_jobs:``: the turn holding the object holds it by the loop's target.
+            loop = _loop_over(at, bag)
+            if loop is None or not _loop_target(loop) or _loop_target(loop) != _unversioned(one.path):
+                return f"element {one.path} at {one.owner}:{one.line}"
+            if _leaves_early(loop) or _bag_cut_in(func, bag, loop):
+                return f"the loop at {one.owner}:{one.line} may leave the object's turn unrun"
+            positions.append(_Position(loop.body[0], loop))
+            return _loop_target(loop), "", here, loop, [loop.body[0]], 0
+        if one.kind == _CALL:
+            # ``self.task_buffer.updateJobs(update_jobs, True)``: the callee's parameter is the collection.
+            parameter = _bag_name(one.path)
+            callee = self.funcs.get(one.callee)
+            then = following[0] if following else None
+            if (
+                not parameter
+                or callee is None
+                or then is None
+                or then.owner != one.callee
+                or not _hands_name(at, one.line, callee[1], parameter, bag)
+            ):
+                return f"handed as {one.path} at {one.owner}:{one.line}"
+            next_at = self._statement(callee[1], then.line)
+            if next_at is None:
+                return f"the step after {one.owner}:{one.line} not read"
+            if then.kind == BIND_ELEMENT:
+                loop = _loop_over(next_at, parameter)
+                if loop is None or not _loop_target(loop) or _loop_target(loop) != _unversioned(then.path):
+                    return f"element {then.path} at {then.owner}:{then.line}"
+                if (
+                    _bag_cut_before(callee[1], parameter, loop)
+                    or _leaves_early(loop)
+                    or _bag_cut_in(callee[1], parameter, loop)
+                ):
+                    return f"the loop at {then.owner}:{then.line} may leave the object's turn unrun"
+                return _loop_target(loop), "", one.callee, turn, firsts, 1
+            if then.kind == _CALL:
+                return held, parameter, one.callee, turn, firsts, 0
+            return f"{then.kind or 'a step'} at {then.owner}:{then.line}, the object in {parameter}"
+        return f"{one.kind or 'a step'} at {one.owner}:{one.line}, the object in {bag}"
+
+    def _held_moved(
+        self,
+        func: ast.AST,
+        held: str,
+        firsts: list[ast.stmt],
+        site: ast.stmt,
+        turn: Optional[Union[ast.For, ast.AsyncFor]],
+    ) -> bool:
+        """:meth:`_changed_between` of *held*; where *held* is the target of the loop whose turn holds the object
+        (*turn*, on a way through a collection), whether *site* is out of that turn or *held* bound again in it
+        between its first statement and *site* -- the loop's own binding of it is the turn's."""
+        if turn is not None and held == _loop_target(turn):
+            if not _under(site, turn):
+                return True
+            sites = [one for one in _own_binding_sites(func, held) if one is not turn]
+            return bool(sites) and _bound_between(turn.body[0], site, sites)
+        return self._changed_between(func, held, firsts, site)
 
     def _pack_selects(self, step: _WayStep) -> tuple[int, ...]:
         """The lines of the selects whose rows the pack at *step* reads, where *step* is an alias a pack ties
@@ -4362,7 +4545,9 @@ def _in_block(node: ast.AST, block: Sequence[ast.stmt]) -> bool:
     return any(node is one or _under(node, one) for one in block)
 
 
-def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = False) -> bool:
+def _every_way(
+    func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = False, turned: Sequence[ast.AST] = ()
+) -> bool:
     """Whether every way of the pass from *first* passes *then*: before the turn of a loop holding both ends
     (:func:`flow.passes_after` where the innermost loop around *first* is one; else one turn of each loop holding both,
     those around *first* alone going round as often as they may); else before the function ends, by a ``return``, a
@@ -4371,7 +4556,8 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
     the ways on which *first*'s write stands -- not one ending in a ``raise`` a handler of the function rolls back
     (:func:`transactions.rolled_back_raises`).  Read as :func:`flow.passes_after` reads: with the handlers a run at
     *first* entered and no other (:func:`flow.entered_at`), and ``False`` where no way from *first* comes to *then* so
-    read."""
+    read.  The loops *turned* go round once at least -- a loop over a collection that holds the arm's object, *then*
+    in its body -- read as :func:`reaching` reads a loop going round once: no way leaves it before its first turn."""
     loops = flow.loops_around(first)
     undone = transactions.rolled_back_raises(func) if standing else frozenset()
     ends = [
@@ -4387,7 +4573,7 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
         return False
     if holding and flow.turn_ends_short(first, then, holding[0], raised=raised):
         return False
-    return not reaching_end(func, [first], [then], entered=[first], once=holding, raised=raised)
+    return not reaching_end(func, [first], [then], entered=[first], once=[*holding, *turned], raised=raised)
 
 
 def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:
@@ -4402,26 +4588,224 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
     return _literals_decide(func, point, test.test, test)
 
 
-def _handed_display(call: ast.Call, callee: ast.AST, parameter: str, held: str) -> bool:
-    """Whether *call* hands *callee*'s *parameter* a list or tuple display whose one element is *held*: by keyword,
-    or by position (``self`` not counted for a method called on a receiver)."""
+def _handed_argument(call: ast.Call, callee: ast.AST, parameter: str) -> Optional[ast.expr]:
+    """What *call* hands *callee*'s *parameter*: by keyword, or by position (``self`` not counted for a method called
+    on a receiver); ``None`` where it hands nothing so read (a ``*`` argument at or before it)."""
     args = getattr(callee, "args", None)
     if not isinstance(args, ast.arguments):
-        return False
+        return None
     names = [one.arg for one in [*args.posonlyargs, *args.args]]
     if names and names[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
         names = names[1:]
     given: Optional[ast.expr] = next((one.value for one in call.keywords if one.arg == parameter), None)
     if given is None and parameter in names and names.index(parameter) < len(call.args):
-        given = call.args[names.index(parameter)]
         if any(isinstance(one, ast.Starred) for one in call.args[: names.index(parameter) + 1]):
-            return False
+            return None
+        given = call.args[names.index(parameter)]
+    return given
+
+
+def _handed_display(call: ast.Call, callee: ast.AST, parameter: str, held: str) -> bool:
+    """Whether *call* hands *callee*'s *parameter* a list or tuple display whose one element is *held*
+    (:func:`_handed_argument`)."""
+    given = _handed_argument(call, callee, parameter)
     return (
         isinstance(given, (ast.List, ast.Tuple))
         and len(given.elts) == 1
         and not isinstance(given.elts[0], ast.Starred)
         and ast.unparse(given.elts[0]) == held
     )
+
+
+def _hands_name(statement: ast.stmt, line: int, callee: ast.AST, parameter: str, name: str) -> bool:
+    """Whether a call of *statement* made at *line* hands *callee*'s *parameter* the name *name* itself
+    (:func:`_handed_argument`): ``updateJobs(update_jobs, True)``."""
+    for node in walk(statement):
+        if isinstance(node, ast.Call) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            given = _handed_argument(node, callee, parameter)
+            if isinstance(given, ast.Name) and given.id == name:
+                return True
+    return False
+
+
+#: Methods of a list, a set or a deque that keep every element it holds.
+_KEEPING = frozenset(
+    {"append", "add", "insert", "appendleft", "extend", "extendleft", "update", "sort", "reverse", "count", "index", "copy"}
+)
+#: Builtins that read a collection handed to them and change nothing in it.
+_READING = frozenset(
+    {
+        "len",
+        "list",
+        "tuple",
+        "set",
+        "frozenset",
+        "sorted",
+        "reversed",
+        "enumerate",
+        "iter",
+        "any",
+        "all",
+        "sum",
+        "min",
+        "max",
+        "zip",
+        "str",
+        "repr",
+        "bool",
+        "isinstance",
+        "id",
+    }
+)
+
+
+def _bag_name(path: str) -> str:
+    """The name a way's step puts the object in or holds its collection by: ``update_jobs`` of ``update_jobs@156[]``
+    or ``jobs[]``; empty where the path is not a name's one element."""
+    if not path.endswith("[]"):
+        return ""
+    name = _unversioned(path[:-2])
+    return name if name.isidentifier() else ""
+
+
+def _puts(statement: ast.AST, bag: str, held: str) -> bool:
+    """Whether *statement* puts the name *held* itself into the collection *bag* holds: ``bag.append(held)``,
+    ``add``, ``appendleft``, or ``insert``'s element."""
+    if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)):
+        return False
+    call = statement.value
+    called = call.func
+    if not (isinstance(called, ast.Attribute) and isinstance(called.value, ast.Name) and called.value.id == bag):
+        return False
+    if call.keywords:
+        return False
+    if called.attr in ("append", "add", "appendleft") and len(call.args) == 1:
+        element = call.args[0]
+    elif called.attr == "insert" and len(call.args) == 2:
+        element = call.args[1]
+    else:
+        return False
+    return isinstance(element, ast.Name) and element.id == held
+
+
+def _aliases(statement: ast.AST, name: str, bag: str) -> bool:
+    """Whether *statement* is ``name = bag``."""
+    return (
+        isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == name
+        and isinstance(statement.value, ast.Name)
+        and statement.value.id == bag
+    )
+
+
+def _loop_over(statement: ast.AST, bag: str) -> Optional[Union[ast.For, ast.AsyncFor]]:
+    """*statement* where it is a ``for`` over the collection *bag* holds, itself or ``enumerate`` of it."""
+    if not isinstance(statement, (ast.For, ast.AsyncFor)) or not statement.body:
+        return None
+    iterated = statement.iter
+    if isinstance(iterated, ast.Call) and _called(iterated) == "enumerate" and len(iterated.args) == 1:
+        iterated = iterated.args[0]
+    return statement if isinstance(iterated, ast.Name) and iterated.id == bag else None
+
+
+def _loop_target(loop: Union[ast.For, ast.AsyncFor]) -> str:
+    """The name a loop binds each element to: ``job`` of ``for job in jobs`` and of ``for i, job in
+    enumerate(jobs)``; empty for any other target."""
+    target = loop.target
+    if (
+        isinstance(loop.iter, ast.Call)
+        and _called(loop.iter) == "enumerate"
+        and isinstance(target, ast.Tuple)
+        and len(target.elts) == 2
+    ):
+        target = target.elts[1]
+    return target.id if isinstance(target, ast.Name) else ""
+
+
+def _leaves_early(loop: Union[ast.For, ast.AsyncFor]) -> bool:
+    """Whether a turn of *loop* may end it, or the function, before the turns after it run: an own ``break``,
+    ``return`` or ``raise`` in its body -- a ``break`` of a loop inside it ends that loop only."""
+
+    def left(nodes: Sequence[ast.AST], inner: bool) -> bool:
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(node, (ast.Return, ast.Raise)) or (isinstance(node, ast.Break) and not inner):
+                return True
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                if left(node.body, True) or left(node.orelse, inner):
+                    return True
+                continue
+            if left(list(ast.iter_child_nodes(node)), inner):
+                return True
+        return False
+
+    return left(loop.body, False)
+
+
+def _bag_cuts(func: ast.AST, name: str) -> list[ast.AST]:
+    """The statements of *func* that may take an element out of the collection *name* holds, or hand it where one
+    may: a method of it but those keeping every element (:data:`_KEEPING`), an item or a slice stored or deleted, an
+    augmented assignment but ``+=`` and ``|=``, ``del`` of it, the name handed to a call but a builtin that only
+    reads it (:data:`_READING`)."""
+    found: list[ast.AST] = []
+    for node in walk(func):
+        if pathcond.enclosing_function(node) is not func:
+            continue
+        cut = False
+        if isinstance(node, ast.Call):
+            called = node.func
+            if (
+                isinstance(called, ast.Attribute)
+                and isinstance(called.value, ast.Name)
+                and called.value.id == name
+                and called.attr not in _KEEPING
+            ):
+                cut = True
+            handed = [
+                one.value if isinstance(one, ast.Starred) else one
+                for one in [*node.args, *(keyword.value for keyword in node.keywords)]
+            ]
+            if any(isinstance(one, ast.Name) and one.id == name for one in handed) and not (
+                isinstance(called, ast.Name) and called.id in _READING
+            ):
+                cut = True
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            cut = isinstance(node.value, ast.Name) and node.value.id == name
+        elif isinstance(node, ast.AugAssign):
+            cut = (
+                isinstance(node.target, ast.Name)
+                and node.target.id == name
+                and not isinstance(node.op, (ast.Add, ast.BitOr))
+            )
+        elif isinstance(node, ast.Delete):
+            cut = any(isinstance(target, ast.Name) and target.id == name for target in node.targets)
+        if cut and (statement := _site_statement(node)) is not None:
+            found.append(statement)
+    return found
+
+
+def _bag_cut(func: ast.AST, name: str, first: ast.AST, then: ast.AST) -> bool:
+    """Whether the collection *name* holds may be bound again or cut (:func:`_bag_cuts`) on a way from *first* to
+    *then* (:func:`_bound_between`), the two themselves aside."""
+    sites = [
+        one for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)] if one is not first and one is not then
+    ]
+    return bool(sites) and isinstance(first, ast.stmt) and isinstance(then, ast.stmt) and _bound_between(first, then, sites)
+
+
+def _bag_cut_before(func: ast.AST, name: str, statement: ast.AST) -> bool:
+    """Whether the collection the parameter *name* holds may be bound again or cut (:func:`_bag_cuts`) before
+    *statement* runs, *statement* itself aside."""
+    sites = [one for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)] if one is not statement]
+    return bool(sites) and bool(reaching(statement, sites))
+
+
+def _bag_cut_in(func: ast.AST, name: str, loop: ast.AST) -> bool:
+    """Whether a statement in *loop*'s body may cut the collection *name* holds (:func:`_bag_cuts`), or bind it."""
+    return any(_under(one, loop) for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)])
 
 
 def _changed_in_place(func: ast.AST, name: str, loop: ast.stmt) -> bool:
@@ -4805,6 +5189,77 @@ def _cover_together(
             if others:
                 pair.taken_if_changed_with = sorted(others)
                 pair.taken_tests = sorted(set(tests))
+
+
+def _runs_where(
+    func: ast.AST, start: ast.stmt, target: ast.stmt, turned: Sequence[ast.AST] = ()
+) -> Optional[_Tests]:
+    """The tests under which every way of the pass from *start* runs *target*, walked as :func:`_runs_on_every_way`
+    walks a call (no statement landed): each ``if`` holding *target* -- *start* itself among them where it is one,
+    its test read there -- that the literals every way from *start* binds do not decide is one, ``(the if, the side
+    holding target)``, outermost first; ``()`` where *target* runs on every way, ``None`` where it does on none so
+    read: a way leaving short of it whatever the tests say (a ``continue`` before it, a turn ended), a test decided
+    against it.  The loops *turned* go round once at least (:func:`_every_way`): *target* is then the first
+    statement of a loop over a collection holding the object."""
+    if target is start:
+        return ()
+    goal: ast.stmt = target
+    inner: list[tuple[list[ast.stmt], ast.stmt]] = []
+    tests: list[tuple[ast.If, bool]] = []
+    for node in pathcond.ancestors(target):
+        if node is func or not isinstance(node, ast.If) or _under(start, node):
+            break
+        arm = node.body if _in_block(goal, node.body) else node.orelse
+        on_body = arm is node.body
+        side = None if node is start else _decided_from(func, start, node)
+        if side is None:
+            tests.append((node, on_body))
+        elif side is not on_body:
+            return None
+        inner.append((arm, goal))
+        goal = node
+    if goal is not start and not _every_way(func, start, goal, turned=turned):
+        return None
+    if not all(arm[0] is held or _every_way(func, arm[0], held) for arm, held in inner):
+        return None
+    return tuple(reversed(tests))
+
+
+def _cover_ways(pairs: list[HistoryPair], ways: dict[int, list[tuple[ast.stmt, _Tests]]], file: str) -> None:
+    """:attr:`HistoryPair.taken_with` of the level-0 *pairs* of one arm: same pairs after the point, not taken,
+    writing the same history, whose ways -- *ways*, per call line: each segment's start and the tests it runs under
+    (:func:`_runs_where`) -- part at one position, equal before it and with no test after it, and whose tests there
+    make up every way: each outcome of those ``if`` s satisfies one pair's.  Each names the others whose tests
+    differ, and its taken_tests gain theirs and its own.  setupper.update_jobs' 174 (pin s): 207 and 210 run under
+    205's ``if``, the fill at 213 that 221 hands on under its ``else``."""
+    groups: dict[tuple[tuple[int, ...], tuple[str, ...]], list[tuple[HistoryPair, _Tests]]] = defaultdict(list)
+    for pair in pairs:
+        walked = ways.get(pair.call)
+        if walked is None or pair.level or pair.taken or pair.row != HISTORY_ROW_SAME or pair.order != HISTORY_AFTER:
+            continue
+        parted = next((index for index, (_start, tests) in enumerate(walked) if tests), None)
+        if parted is None or any(tests for _start, tests in walked[parted + 1 :]):
+            continue
+        key = (tuple(id(start) for start, _tests in walked[: parted + 1]), tuple(pair.history))
+        groups[key].append((pair, walked[parted][1]))
+    for members in groups.values():
+        ifs = sorted({id(node) for _pair, tests in members for node, _side in tests})
+        if len(members) < 2 or len(ifs) > 8:
+            continue
+        sides = [{(id(node), side) for node, side in tests} for _pair, tests in members]
+        if not all(
+            any(all((one, choice[ifs.index(one)]) in held for one, _side in held) for held in sides)
+            for choice in product((True, False), repeat=len(ifs))
+        ):
+            continue
+        for (pair, tests), held in zip(members, sides, strict=True):
+            others = [(other, said) for (other, said), theirs in zip(members, sides, strict=True) if theirs != held]
+            pair.taken_with = sorted({other.call for other, _said in others})
+            spelled = {
+                f"{file}:{node.lineno} {ast.unparse(node.test)} is {side}"
+                for node, side in [*tests, *(one for _other, said in others for one in said)]
+            }
+            pair.taken_tests = sorted(set(pair.taken_tests) | spelled)
 
 
 def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt]) -> bool:
