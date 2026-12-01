@@ -34385,3 +34385,79 @@ def test_p185_a_mover_that_moved_nothing_ends_with_its_stop_s_reading_as_why(tmp
                                                    "prepare did not move the row in the stay -- every pass of it"]], got
     assert got["not held"][:2] == ["stop", ["end", "stop"]], got
     assert got["answered"][:2] == ["end", ["not-needed", "end", "end"]], got
+
+
+def test_p188_a_closed_branch_keeps_the_reading_it_held(tmp_path):
+    """P188 (the investigator's u55).  (a) NJ-defined-stuck 10: a stuck mover P1 rules out (killJob) is no branch of
+    its caller's turns (C1), but they say why it did not run and are read beside it (``Rerun._turns_beside``): P9's
+    reader in its context mode on the stay's question, L2's question back after, a line said, the turns' Said returned
+    (None where they are not read).  (b) HT-pending-late 2: L4's END reads no U1, so G-5's reading of the moving run's
+    callers is said in it (``Rerun._moving_run_called``): the callers left, and the one dropped as G-5 says it.  None
+    where G-5 drops none, where one caller alone is listed, or where L4's next question is no callers'."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        lines = []
+        r.say = lambda line, *a, **k: lines.append(line)
+        t = RR.Turns(RR.Caller("p/copyArchive.py::main", [1179], 1, "none"), N(subject="JobSpec.jobStatus"), [1179],
+                     "the stay's")
+        seen = []
+        turns = RR.T.Said("in-parens", {"what": "16 turns"})
+        r._missed_q = "L2's"
+        r._combination_turns = lambda c, up, calls, context=False: (seen.append([r._missed_q, calls, context]), turns)[1]
+        got = {"beside": [RR.T.text(r._turns_beside(t, "p/jcm.py::killJob", "2026-11-14 21:50:15",
+                                                    "2026-11-15 10:17:38")), seen, r._missed_q, list(lines)]}
+        r._combination_turns = lambda c, up, calls, context=False: False
+        got["not read"] = r._turns_beside(t, "p/jcm.py::killJob", "a", "b")
+
+        # (b): G-5 on the moving run's callers, at L4's END
+        def way(value, route, end="constant"):
+            return N(end=end, value=value, why="", route=route, steps=())
+        ways = [way("'10'", ("pandajedi/jedidog/AtlasProdWatchDog.py:388",)),
+                way("'30'", ("pandajedi/jedidog/AtlasProdWatchDog.py:388",)),
+                way("", ("pandajedi/jedidog/TypicalWatchDogBase.py:43",), end="stop")]
+        RR.SR.param_ways = lambda owner, p: ways
+        found = [RR.Caller("pandajedi/jedidog/AtlasProdWatchDog.py::AtlasProdWatchDog.doActionForHighPrioPending",
+                           [388], 2, "none"),
+                 RR.Caller("pandajedi/jedidog/TypicalWatchDogBase.py::TypicalWatchDogBase.pre_action", [43], 2, "key",
+                           between=["pandajedi/jedicore/JediTaskBuffer.py:584"])]
+        listed = list(found)
+        RR.callers_of = lambda entries, cls, key, cols: list(listed)
+        r._key_columns = lambda subject, key: {"JediTaskSpec.jediTaskID"}
+        r._printed_parameters = lambda mover, run: {"timeLimit": "20"}
+        mover = "p/tcm.py::reactivatePendingTasks_JEDI"
+        callers = RR.Callers(mover, [], "JediTaskSpec.status", "7", ("a", "b"), "statement", ["e"], before="b")
+        mq = N(mover=mover, run=N())
+
+        def l4(then):
+            lines.clear()
+            said = r._moving_run_called(RR.Turned(mq, [], (None, None), {}, [], then))
+            return [RR.T.text(said) if said is not None else None, list(lines), r._missed_q]
+        got["called"] = l4(callers)
+        got["through O1"] = l4(RR.OtherRows(mover, "JediTaskSpec.status", "a", "b", "b", callers))[0]
+        r._printed_parameters = lambda mover, run: {"timeLimit": "10"}
+        got["none dropped"] = l4(callers)[0]
+        r._printed_parameters = lambda mover, run: {"timeLimit": "20"}
+        listed = found[:1]
+        got["one caller"] = l4(callers)[0]
+        listed = list(found)
+        got["no callers"] = l4(RR.T.Said("in-parens", {"what": "x"}))[0]
+        got["another mover"] = l4(RR.Callers("p/x.py::other", [], "JediTaskSpec.status", "7", ("a", "b"),
+                                             "statement", ["e"]))[0]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["beside"] == [" (16 turns)", [["the stay's", [1179], True]], "L2's", [
+        "  killJob: main's turns on the row's combination from 2026-11-14 21:50:15 to 2026-11-15 10:17:38, read beside "
+        "the history: why it did not hand it the row (P188)"]], got
+    assert got["not read"] is None, got
+    handed = ["'10'", "'30'"]
+    gone = ("AtlasProdWatchDog.doActionForHighPrioPending at [388]: not the caller of the run that moved it: its calls "
+            f"hand timeLimit {handed}, none the value the run printed for it (G-5)")
+    assert got["called"] == [" -- that pass called by TypicalWatchDogBase.pre_action at [43] (hop 2, through "
+                             f"pandajedi/jedicore/JediTaskBuffer.py:584) ({gone}) (P188)", [f"  {gone}"], "L2's"], got
+    assert got["through O1"] == got["called"][0], got
+    assert [got[k] for k in ("none dropped", "one caller", "no callers", "another mover")] == [None] * 4, got

@@ -12769,19 +12769,23 @@ class Rerun:
                     self.say(f"  {owner.split('::')[-1]}: {T.text(took)}")
                     entry["reasons"].append({"code": "takes-by-value", "record": took})
             # C1 (P179, the investigator's u43 Q5): a mover P1 rules out (its history) did not write the row in the
-            # stay: what its caller's turns did is not this question's
-            if asking.window and _turns_asked(bool(passes), way, entry["verdict"], unwritten):
+            # stay: its caller's turns are no branch of this question's.  P188 (a) (the investigator's u55,
+            # NJ-defined-stuck 10): they still say why it did not, and are read beside it
+            if asking.window and _turns_asked(bool(passes), way, entry["verdict"], None):
                 # P117 (the investigator's u29, walk B): no pass of it, and the statement handing it rows not settled at
                 # the moment read: its caller's turns on the row's combination over the stay, where its loop prints them
                 start = rest.window[0] if rest is not None and rest.window else asking.window[0]
-                if (turned := self._stuck_turns(q, owner, arms, writers, follow,
-                                                [s for s, v in mine if v == "not settled"],
-                                                (start, asking.window[1]))) is not None:
+                turned = self._stuck_turns(q, owner, arms, writers, follow, [s for s, v in mine if v == "not settled"],
+                                           (start, asking.window[1]))
+                if turned is not None and _turns_asked(bool(passes), way, entry["verdict"], unwritten):
                     told = T.Said("stuck-turns-read", {"caller": turned.caller.owner.split("::")[-1],
                                                        "start": start, "end": asking.window[1]})
                     self.say(f"  {owner.split('::')[-1]}: {T.text(told)}")
                     entry["reasons"].append({"code": "P117", "record": told})
                     ran.append(turned)
+                elif turned is not None and (beside := self._turns_beside(turned, owner, start,
+                                                                          asking.window[1])) is not None:
+                    entry["reasons"].append({"code": "P188", "record": beside})
             if passes:
                 ran.append(passes)
             elif entry["verdict"] == "not-searched":
@@ -16628,7 +16632,7 @@ class Rerun:
                     "why": why[0], "fill": list(tie.sites or [])}))
         return said
 
-    def _callers_by_printed(self, q: Callers, found: list[Caller]) -> list[Caller]:
+    def _callers_by_printed(self, q: Callers, found: list[Caller], told: list | None = None) -> list[Caller]:
         """Bundle G, G-5 (P28, out/gm/qk-design.md, tmaeno's OK 2026-11-17 16:0x): of the callers U1 lists, those every
         way of a parameter the mover printed comes in by from them ends at a literal other than the value its moving run
         printed (the map's ParameterFrom, :func:`sources.param_ways`, the way's route holding one of the caller's call
@@ -16643,7 +16647,7 @@ class Rerun:
         value there (the route's outermost call), not those that pass it on from other callers (TaskBuffer's 1190,
         which main's 1197 hands '51' through, is check_file_status_in_jedi's site between too).  A site between that
         no way of the parameter goes through keeps the caller.  The call lines one by one (P9) are read without the
-        sites between."""
+        sites between.  *told* (P188 (b)): a list the callers that go are added to, as said."""
         q2 = getattr(self, "_missed_q", None)
         if q2 is None or q2.mover != q.mover or q2.run is None:
             return found
@@ -16686,7 +16690,11 @@ class Rerun:
         if not kept:
             kept, dropped = [(c, "") for c in found], []
         for c, why in dropped:
-            self.say(f"  {c.owner.split('::')[-1]} at {c.lines}: not the caller of the run that moved it: {why} (G-5)")
+            gone = T.Said("not-the-caller-of-the-moving-run", {"caller": c.owner.split("::")[-1], "lines": str(c.lines),
+                                                                "why": why})
+            self.say(f"  {T.text(gone)}")
+            if told is not None:
+                told.append(gone)
         # P9 (the investigator's u9, NJ-defined-late and MJ-starting-late): of a caller's call lines, those every way
         # through which hands another literal did not make the run -- copyArchive's main calls killJobs from 21 lines,
         # the rebrokerage's handing code '51', the value killJob printed
@@ -18658,19 +18666,37 @@ class Rerun:
         on the asks no record answers."""
         func = t.caller.owner.split("::")[-1]
         self.start("U2", f"the turns of {func} on the row's combination")
+        got = self._turns_read(t)
+        if got is True:
+            return None
+        self.need(got if isinstance(got, T.Said) else T.Said("stuck-turns-not-read", {"caller": func}), False, "P9")
+        return None
+
+    def _turns_read(self, t: Turns, context: bool = False) -> bool | T.Said:
+        """:meth:`_combination_turns` on *t*'s caller, its selection's turn read on *t.q*."""
         kept = getattr(self, "_missed_q", None)
         self._missed_q = t.q
         try:
-            got = self._combination_turns(t.caller, t.up, t.calls)
+            return (self._combination_turns(t.caller, t.up, t.calls, context=True) if context
+                    else self._combination_turns(t.caller, t.up, t.calls))
         finally:
             if kept is None:
                 del self._missed_q
             else:
                 self._missed_q = kept
-        if got is True:
-            return None
-        self.need(got if isinstance(got, T.Said) else T.Said("stuck-turns-not-read", {"caller": func}), False, "P9")
-        return None
+
+    def _turns_beside(self, t: Turns, owner: str, start: str, end: str) -> T.Said | None:
+        """P188 (a) (the investigator's u55, NJ-defined-stuck 10; C1 had dropped it): a stuck value's mover P1 rules
+        out (its history: it did not write the row in the stay), handed rows by a caller's loop every turn of which
+        prints the row's combination (:class:`Turns`): that caller's turns over the stay say why it did not hand the
+        mover the row, and are read beside the mover, as P157 reads them beside L2 (:meth:`_combination_turns`'s
+        context mode) -- NJ-defined-stuck's copyArchive main, 16 turns on the combination, each printing 1133 and going
+        on to the next.  No branch, no END, no stop; an ask no record answers is kept.  The turns' Said, or None where
+        they are not read (its words said)."""
+        told = T.Said("stuck-turns-beside", {"caller": t.caller.owner.split("::")[-1], "start": start, "end": end})
+        self.say(f"  {owner.split('::')[-1]}: {T.text(told)}")
+        got = self._turns_read(t, context=True)
+        return got if isinstance(got, T.Said) else None
 
     def _stuck_turns(self, q: Stuck, owner: str, arms: dict, writers: list, follow, settled: list[str],
                      window: tuple[str, str]) -> Turns | None:
@@ -24871,12 +24897,42 @@ class Rerun:
             self._stop_unanswered(missed)
         if took is None:
             return self._turned_then(t)
+        called = self._moving_run_called(t)
         self.end(T.Said("took-it-at-its-first-pass-after-the-turn", {
             "func": bare, "where": where, "since": f"{start}", "turn": stamp, "false": words or "its terms, by turns",
             "before": len(before), "on": sorted({p[2].split(".")[0] for p in before}),
             "machine": took[2].split(".")[0], "first": at(took).partition(" from ")[2], "moved": f"{q.moved}",
-            "n": len(read), "logs": read, "premises": premises or ["none"]}))
+            "n": len(read), "logs": read, "called": called or "", "premises": premises or ["none"]}))
         return None
+
+    def _moving_run_called(self, t: Turned) -> T.Said | None:
+        """P188 (b) (the investigator's u55, HT-pending-late 2): L4's END reads no U1, so the callers U1 lists of the
+        mover (*t*'s ``then``, through O1's) are read here by G-5 alone (:meth:`_callers_by_printed`) for the run that
+        moved the row -- reactivatePendingTasks_JEDI's pass printing ``limit=20 min``, which AtlasProdWatchDog's
+        doActionForHighPrioPending at 388, handing 10 and 30 only, did not make: pre_action at 43 is left.  Said where
+        G-5 drops a caller and leaves another; None otherwise."""
+        c = t.then.then if isinstance(t.then, OtherRows) else t.then
+        if not isinstance(c, Callers) or c.mover != t.q.mover:
+            return None
+        found = callers_of(c.entries, c.subject.partition(".")[0], c.key, self._key_columns(c.subject, c.key))
+        if len(found) < 2:
+            return None
+        gone: list[T.Said] = []
+        kept = getattr(self, "_missed_q", None)
+        self._missed_q = t.q
+        try:
+            left = self._callers_by_printed(c, found, gone)
+        finally:
+            if kept is None:
+                del self._missed_q
+            else:
+                self._missed_q = kept
+        if not gone or not left:
+            return None
+        return T.Said("took-it-called-by", {
+            "callers": [f"{x.owner.split('::')[-1]} at {x.lines} (hop {x.hop}"
+                        + (f", through {', '.join(x.between)})" if x.between else ")") for x in left],
+            "gone": gone})
 
     def _landed_by_a_later_pass(self, t: Turned, q: Missed, start: datetime.datetime, turn: datetime.datetime,
                                 between: list, took: tuple | None) -> tuple[datetime.datetime, list[str], T.Said] | str:

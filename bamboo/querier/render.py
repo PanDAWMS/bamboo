@@ -717,7 +717,7 @@ TEMPLATES: dict[str, str] = {
     "ran-when-its-ordered-selection-took-it-within-the-cap": "{caller} ran on the row when {agent}'s selection took it within its cap: {where} returns at most {cap} row(s) ordered by {order} and began to return the row at {turn}; from then {full} selection(s) on {machines} machine(s) returned {cap} and their calls printed no turn of the row's ({lines:join=, }) -- {cap} rows ahead of it in that order -- and {empty} none; {machine}'s cycle {mark} returned {count} at {at} and its call printed the row's turn: the row ranked within the cap then, and the pass on it began at {first} (P48); premises: {premises:join=; }",
     "ran-when-the-first-selection-below-its-cap-took-it": "{caller} ran on the row when {agent}'s first selection below its cap took it: {where} returns at most {cap} row(s) and began to return the row at {turn}; from then {full} selection(s) on {machines} machine(s) returned {cap} (rows ahead of it) and {empty} none; {machine}'s cycle {mark} returned {count} at {at}, fewer than {cap}: every row selectable then, and the pass on it began at {first}; premises: {premises:join=; }",
     # L4: the mover's first pass after its statement turned for the row took it
-    "took-it-at-its-first-pass-after-the-turn": "{func} took the row at its first pass after {where} turned for it: {false} surely false for the row from the stay's start {since} to {turn}, so no pass of it that ended before then took it ({before} read, on {on:join=, }); no pass of it began between {turn} and its pass on {machine} from {first}, which took it at {moved}, on the {n} machine(s) its log was asked of ({logs:join=, }); premises: {premises:join=; }",
+    "took-it-at-its-first-pass-after-the-turn": "{func} took the row at its first pass after {where} turned for it: {false} surely false for the row from the stay's start {since} to {turn}, so no pass of it that ended before then took it ({before} read, on {on:join=, }); no pass of it began between {turn} and its pass on {machine} from {first}, which took it at {moved}, on the {n} machine(s) its log was asked of ({logs:join=, }){called}; premises: {premises:join=; }",
     "its-marks-hold-the-row-s-values": "the passes that may have selected the row are those whose marks hold the row's {pairs:join=, }, as the rows file holds them",
     "held-from-the-stay-s-start": "{column} held the value the stay began with: none of {arms:join=, } wrote it in the stay",
     "an-empty-selection-lost-the-rows": "the {n} selection(s) that returned none ran beside one of {callee} that took the same rows",
@@ -1172,6 +1172,10 @@ TEMPLATES: dict[str, str] = {
     "came-in-off": "; not by {stores:join=, }, a literal other than the row's value",
     "came-in-parts": "; with the fill's own part, a literal through an operator at {parts:join=, }",
     # P93: a caller handing the mover only objects filled from rows a select picked, which the select could not pick
+    # G-5: a caller whose calls hand a parameter the moving run printed only other literals
+    "not-the-caller-of-the-moving-run": "{caller} at {lines}: not the caller of the run that moved it: {why} (G-5)",
+    # P188 (b): L4's END, the callers G-5 leaves of the run that took the row
+    "took-it-called-by": " -- that pass called by {callers:join=, } ({gone:join=; }) (P188)",
     "handed-rows-refuse": ("{caller} at {lines}: not the caller of a pass on the row: its call hands {mover} only "
                            "objects filled from rows picked by {ties:join=; } (P93)"),
     "handed-rows-select": ("{element}{expression} at {at}, the rows of {select} (via {via:join=, }), which asks {subject} in "
@@ -1299,6 +1303,9 @@ TEMPLATES: dict[str, str] = {
     "stuck-turns-read": ("no pass of it is on the row and {caller}'s statement handing it rows is not settled then: "
                          "{caller}'s turns on the row's combination from {start} to {end} are read (P117)"),
     "stuck-turns-not-read": "{caller}'s turns on the row's combination are not read here, as said above (P117)",
+    # P188 (a): a mover P1 rules out, its caller's turns read beside it, no branch of them
+    "stuck-turns-beside": ("{caller}'s turns on the row's combination from {start} to {end}, read beside the history: "
+                           "why it did not hand it the row (P188)"),
     "combination-turns": ("P9: {where} turned on the row's combination by {head} ({cols}) {n} time(s) from {first} "
                           "to {last} on {machines:join=, }, the longest gap "
                           "between turns {gap}: {groups:join=; }; premise: one run of {caller} at a time on a machine, "

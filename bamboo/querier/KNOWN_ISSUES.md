@@ -5011,6 +5011,23 @@ STOP U2 -> STOP S1 "a mover with a run of the key in a log to hand" (pin d's mov
 hand stage of the five rests on the route.  NJ-defined-stuck's names killJob among the arms not holding the row.
 MJ-activated-stuck's stage 3, X before and after, ends on the site's side.  The asks are the same.
 
+*Changed (P188, 2026-12-01, the investigator's u55, delegated design):* C1's "no hand stage rests on the route" was
+wrong.  NJ-defined-stuck's stage 10 (what ends the stay: copyArchive's rebrokerage kill, its twelve hours from the
+row's birth falling inside the stay) rested on the END P9 branch C1 dropped: main's 16 turns on the row's combination,
+each printing 1133 and going on to the next.  P1 rules killJob out, which closes the branch but not its reason.  Now
+the turns of a mover P1 rules out are read beside it in S1 (`Rerun._turns_beside`: P9's reader in P157's context mode)
+-- no branch, no END, no stop; an ask no record answers is kept.  The same skip at L4: its END reads no U1, so G-5's
+reading of the moving run's callers (HT-pending-late's stage 2: the pass printing `limit=20 min` was not
+doActionForHighPrioPending's at 388, which hands 10 and 30) was no longer said.  L4's END now says it
+(`Rerun._moving_run_called`; G-5 hands the callers it drops to it).  Not done: other ENDs that read no U1 (P144's
+list read before the stay, O1's turn) still say no caller; the investigator's u55 found no case that lost one there.
+Measured: x5o (tree-QX105H = the map's x105 + this) against x5n (x105 + 74a5572; P187 and P187 (b) between reach none
+of the 69), 69 runs, 8 changed, 3 END lines changed; END 65, STOP 4 as before; the asks the same in each.  (a): five
+stuck cases say killJob's caller's turns beside it -- NJ-defined-stuck 16 turns, NJ-assigned-stuck 17 and
+MJ-defined-stuck 3, each printing the skip and going on; MJ-assigned-stuck and MJ-activated-stuck (pin d) find no line
+of 1129 holding the row's combination.  (b): HT-pending-late, NT-pending-late and MT-pending-late's L4 END name
+pre_action at 43 -- each moving pass printed limit=20 min, minPrio=None.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
