@@ -2221,6 +2221,18 @@ still have written the row, a value other than compact_dn; what it wrote is not 
 (3570, from the DN the API hands in) the map does not give for a mark's hole; not said.
 Measured: o1-nrtu1 / -nrtu2 (tree-QX104O = the map's x104 + 49939e3 + this) against m1-nrtu1 / -nrtu2, the only
 cases whose output holds a P160 run line: one line each; no END or STOP line moves; no asks before or after.
+*Changed (P160 (u), 2026-12-01, the investigator's walk-w46 2, NR-T userName 2, the map's RunKey.sources, delegated
+design):* P160 (t) named the mark's hole by its expression only; the stage asks where that value comes from (the
+submitter's DN shortened, or a name a production role handed in).  The map reads a run key's hole as it reads a
+guard's name (`RunKey.sources`, already in x104).  Now P160 says the hole's ways -- through a call, grouped by it and
+named by the reach graph's callee (CoreUtils.clean_user_id at 3570: None at 84, the values it makes at 113 / 114, or
+dn handed back at 119), or bound in the function (dn at 3572) -- and, for a way ending at the function's parameter,
+the ways that parameter comes in by (`sources.param_ways`: through TaskBuffer.py:1624, by get_dn at task_api.py:1531
+or 87; '' at common.py:148, or a call's value at CoreUtils.py:126, not read on) (`hole_ways_said`).  What 113 / 114
+are made of the map does not record; not said.
+Measured: x5n (tree-QX105E = the map's x105 + 29f68de + P186 + P166 (c) + this) against x5m, 69 runs: the NR-T
+userName pair's P160 run line (one each) says the hole's ways and how dn comes in; no other line moves by it, no END
+or STOP line moves, no asks before or after.
 *Changed (P159 (c) with RKU, 2026-11-30, the investigator's u44 Q4, MT-ready-stuck 4 / NT-ready-stuck 7, delegated
 design):* P159 (c) asked a span by the caller's mark holes tied to the selection's keys, every hole held to the
 row's value: "( id=7 ) label=... resource_type=MCORE".  The records show the global-share arm ran, where 264's queue

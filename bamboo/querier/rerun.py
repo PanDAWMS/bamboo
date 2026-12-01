@@ -381,6 +381,87 @@ def _value_way_said(source, arm: str = "") -> str:
     return f"{what} at {at}{by}" if at else f"{what}{by}"
 
 
+def _callee_at(at: str) -> str:
+    """P160 (u): the callee of the call at *at* (``file:line``) as the map's reach graph spells it
+    (``ReachCall.callee``: ``CoreUtils.clean_user_id`` at task_event_module.py 3570); "" where it gives none, or more
+    than one."""
+    file, _, line = at.rpartition(":")
+    if not line.isdigit():
+        return ""
+    n = int(line)
+    got = {str(c.callee) for node in getattr(mapdump.fragment(), "reach_graph", None) or []
+           if str(getattr(node, "owner", "")).partition("::")[0] == file
+           for c in getattr(node, "calls", None) or [] if c.line == n or n in (getattr(c, "lines", None) or [])}
+    return next(iter(got)) if len(got) == 1 else ""
+
+
+def _short_call(name: str) -> str:
+    """P160 (u): a call's source cut to its callee and what follows it, its arguments left out where it is long
+    (``re.sub(...).strip``)."""
+    i, j = name.find("("), name.rfind(")")
+    return f"{name[:i]}(...){name[j + 1:]}" if len(name) > 40 and 0 <= i < j else name
+
+
+def _hops_said(route: Iterable[str]) -> str:
+    """P160 (u): the calls of a way, in the map's order, each by its callee and place (``get_dn at task_api.py:1531``)."""
+    return " -> ".join(f"{_callee_at(h) or 'the call'} at {h.rsplit('/', 1)[-1]}" for h in route)
+
+
+def hole_ways_said(key: Any) -> str:
+    """P160 (u) (the investigator's walk-w46 2, NR-T userName stage 2; the map's ``RunKey.sources``, read as a guard's
+    name's ways): the ways the map reads a run key's hole by -- each source with its place, those that come through a
+    call grouped by it (its route) -- and, for a way ending at the function's parameter, the ways that parameter comes in
+    by (the map's ``ParameterFrom``, :func:`sources.param_ways`).  insertTaskParamsPanda's ``userName={}``, compact_dn:
+    by CoreUtils.clean_user_id at 3570 -- None at CoreUtils.py:84, two values it makes at 113 / 114 (of what is not
+    read), or the parameter dn it hands back at 119 --, or dn at 3572; dn by get_dn at task_api.py:1531 (submit) or 87
+    (retry), through TaskBuffer.py:1624.  "" where the map gives the hole no source."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    params: dict[tuple[str, str], None] = {}
+    for src in getattr(key, "sources", None) or []:
+        kind, name = str(getattr(src, "kind", "")), str(getattr(src, "name", ""))
+        route = tuple(str(r) for r in getattr(src, "route", None) or [])
+        places = [str(x) for x in [*(getattr(src, "at", None) or []), *(getattr(src, "chosen", None) or [])]]
+        at = places[0].rsplit("/", 1)[-1] if places else ""
+        if kind == "parameter":
+            params.setdefault((str(getattr(src, "site_owner", "") or ""), name), None)
+            what = f"the parameter {name}, handed back" if route else f"the parameter {name}"
+        elif kind == "call":
+            what = f"{_short_call(name)}()"
+        elif kind == "constant":
+            what = name
+        else:
+            what = f"the {kind} {name}"
+        groups.setdefault(route, []).append(f"{what} at {at}" if at else what)
+    if not groups:
+        return ""
+
+    def either(items: list[str]) -> str:
+        return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+    said = [f"by {_hops_said(route)}: {either(items)}" if route else either(items) for route, items in groups.items()]
+    text = "; or ".join(said)
+    for owner, name in params:
+        ways = SR.param_ways(owner, name) if owner else []
+        # the calls every way ends with, said once
+        tail: list[str] = list(ways[0].route) if ways else []
+        for w in ways:
+            while tail and list(w.route[len(w.route) - len(tail):]) != tail:
+                tail = tail[1:]
+
+        def end(w: SR.Way) -> str:
+            at = w.end_at.rsplit("/", 1)[-1]
+            return (f"{w.value} at {at}" if w.end == SR.CONSTANT and at else
+                    f"a call's value at {at}, not read on" if w.end == SR.STOP and w.why == "call" and at else
+                    f"{w.end} ({w.why})" + (f" at {at}" if at else ""))
+
+        ends = list(dict.fromkeys(end(w) + (f", by {_hops_said(w.route[:len(w.route) - len(tail)])}"
+                                            if len(w.route) > len(tail) else "") for w in ways))
+        through = f" through {_hops_said(tail)}" if tail else ""
+        text += (f"; {name} comes in{through} by {len(ends)} way(s) of the map's: {'; '.join(ends)}" if ends else
+                 f"; how {name} comes in the map does not read")
+    return text
+
+
 def task_jobs(data: dict, cls: str) -> tuple[dict, dict, dict]:
     """``(job_rows, job_statuslog, cut)`` S5 reads of the rows file: its ``job_rows`` and ``job_statuslog``
     (task/get_job_rows' form), or, where it has neither, its collection form (P115, the harness's rr6 rows-r1 of
@@ -11503,7 +11584,8 @@ class Rerun:
         said beside the row's *observed*, the hole named by its expression as the map's tie (P160 (t)): the same
         string, how the writer came to what it wrote not read; or another -- not "not the writer": the writer may
         write a value other than the hole's (insertTaskParamsPanda's 3583 keeps the params' own userName under a
-        production role), and what it wrote is not read.  The prints' lines
+        production role), and what it wrote is not read.  P160 (u): the hole's ways as the map reads them, and the
+        ways a parameter they end at comes in by (:func:`hole_ways_said`).  The prints' lines
         are asked alone, each read for its mark (P160 (s)), not their runs made whole.  An ask no record answers is kept
         without a stop, and said.  The table's other writers, whose marks hold no *subject*, are
         counted, where one was asked: not read.  A site whose tables hold the row's own class (getTasksToRefine_JEDI@1369's
@@ -11558,6 +11640,10 @@ class Rerun:
                 prints = R._prints_of(owner, sorted(lines))
                 holes = [(r.mark, i, str(getattr(k, "expression", "") or "")) for r in getattr(prints, "runs", None) or []
                          for i, k in enumerate(r.key or []) if subject in (k.columns or [])]
+                # P160 (u) (the investigator's walk-w46 2): each hole's ways, as the map reads them (RunKey.sources)
+                hole_ways = {str(getattr(k, "expression", "") or ""): hole_ways_said(k)
+                             for r in getattr(prints, "runs", None) or [] for k in r.key or []
+                             if subject in (k.columns or [])}
                 if not holes:
                     if owner not in copiers:
                         others.setdefault(how, set()).add(func)
@@ -11605,7 +11691,9 @@ class Rerun:
                     # keeps the params' own userName under a production role), and that way is not printed: the same
                     # string is said as the same string, another as not read, never as "not the writer"
                     same = value == observed
-                    hole = f"its mark's {expr}, which the map ties to {subject}" if expr else f"its mark, for {subject}"
+                    ways = f" ({hole_ways[expr]})" if hole_ways.get(expr) else ""
+                    hole = (f"its mark's {expr}{ways}, which the map ties to {subject}" if expr else
+                            f"its mark, for {subject}")
                     held = expr or "the mark's value"
                     out.append(f"{where}; its run naming the row's key at {at} on {machine} holds {value!r} in {hole}: "
                                + ("the row's value, the same string -- how the writer came to the value it wrote is not "

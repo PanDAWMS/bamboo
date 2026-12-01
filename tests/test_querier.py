@@ -33582,6 +33582,50 @@ def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_
     assert got["turns"] == [True, False, True, False], got
 
 
+def test_p160_u_a_hole_s_ways_and_the_ways_its_parameter_comes_in_by(tmp_path):
+    """P160 (u) (the investigator's walk-w46 2; the map's RunKey.sources, x105): a run key's hole is said with the
+    map's ways -- those through a call grouped by it, named by the reach graph's callee, a long call cut to its callee --
+    and, for a way ending at a parameter, the ways it comes in by, the calls every way ends with said once; a stop on a
+    call's value said as not read on; nothing where the map gives no source."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        call = lambda line, callee: N(line=line, lines=[], callee=callee)
+        RR.mapdump.fragment = lambda: N(reach_graph=[
+            N(owner="p/t.py::T.insert", calls=[call(3570, "CoreUtils.clean_user_id")]),
+            N(owner="p/api.py::submit", calls=[call(1531, "get_dn"), call(1536, "tb.insert")]),
+            N(owner="p/api.py::retry", calls=[call(87, "get_dn"), call(105, "tb.insert")]),
+            N(owner="p/c.py::get_dn", calls=[call(151, "CoreUtils.get_bare_dn")]),
+            N(owner="p/TB.py::TB.insert", calls=[call(1624, "proxy.insert")])])
+        src = lambda kind, name, route, at=(), chosen=(): N(kind=kind, name=name, route=list(route), at=list(at),
+                                                            chosen=list(chosen), site_owner="p/t.py::insert")
+        key = N(sources=[src("constant", "None", ["p/t.py:3570"], ["p/U.py:84"]),
+                         src("call", "re.sub(' [a-z][\\\\w]+@[\\\\w]+', '', username).strip", ["p/t.py:3570"],
+                             ["p/U.py:114"]),
+                         src("parameter", "dn", ["p/t.py:3570"], chosen=["p/U.py:119", "p/t.py:3570"]),
+                         src("parameter", "dn", [], chosen=["p/t.py:3572"])])
+        W = RR.SR.Way
+        asked = []
+        RR.SR.param_ways = lambda owner, name: asked.append((owner, name)) or [
+            W(RR.SR.CONSTANT, "''", "constant", ("p/api.py:1531", "p/api.py:1536", "p/TB.py:1624"), end_at="p/c.py:148"),
+            W(RR.SR.STOP, "", "call", ("p/c.py:151", "p/api.py:1531", "p/api.py:1536", "p/TB.py:1624"),
+              end_at="p/U.py:126"),
+            W(RR.SR.CONSTANT, "''", "constant", ("p/api.py:87", "p/api.py:105", "p/TB.py:1624"), end_at="p/c.py:148")]
+        got = {"said": RR.hole_ways_said(key), "asked": asked, "none": RR.hole_ways_said(N(sources=[]))}
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (
+        "by CoreUtils.clean_user_id at t.py:3570: None at U.py:84, re.sub(...).strip() at U.py:114 or the parameter "
+        "dn, handed back at U.py:119; or the parameter dn at t.py:3572; dn comes in through proxy.insert at "
+        "TB.py:1624 by 3 way(s) of the map's: '' at c.py:148, by get_dn at api.py:1531 -> tb.insert at api.py:1536; "
+        "a call's value at U.py:126, not read on, by CoreUtils.get_bare_dn at c.py:151 -> get_dn at api.py:1531 -> "
+        "tb.insert at api.py:1536; '' at c.py:148, by get_dn at api.py:87 -> tb.insert at api.py:105"), got
+    assert got["asked"] == [["p/t.py::insert", "dn"]] and got["none"] == "", got
+
+
 def test_p186_calls_taken_together_record_the_arm_each_named_to_the_last(tmp_path):
     """P186 (the map's taken_with, x105; setupper.update_jobs' 174 on pin s): calls each made on some ways of the pass
     holding the arm's object -- 207 and 210 under 205's if, 221 in its else -- that name each other record the arm
