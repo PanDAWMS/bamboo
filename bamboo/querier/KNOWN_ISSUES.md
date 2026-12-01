@@ -5049,6 +5049,55 @@ are not in the records (asked) (P159)", with 1 ask (role context: panda-PostProc
 less the slack); its other caller (the message processor's process) has no loop rows around its call, and adds nothing.
 The five P188 lines name the call they read (1179, 1197).  The asks are the same elsewhere.
 
+*Changed (P155 (c), 2026-12-01, the map's CN on the investigator's u55 1, NR-J gshare 1):* a container made empty whose
+way went through any call was not read by its puts (`sources._elements`); a way through calls that keep its elements --
+JobGenerator's `jobSpecList += tmpJobSpecList` at 1876, a copy -- is now, as the map's `heldfrom.elements_read` says
+(a map before x107 reads none).  It moved no case: NR-J gshare's H3 asks a run showing insertNewJob:3136 ran and reads
+its guard (`job.gshare in ("NULL", None, "")`) in no value way, so the generators' gshare stores the element read
+reaches are not read there.  That reader is not built (tmaeno, 12-01: the STOP cases first).
+
+*Changed (P159 (g), 2026-12-01, mine, NT-scouted-late on rr25's r6):* P159 (d) took the take's batch to be the last
+selection ending before the take (`agents.batch_of`, an agent's later pass); here the take is the SELECT itself
+(getTasksToBeFinished_JEDI locks the rows it returns, before the cycle's 'got N tasks'), so it found 14:33:06's
+selection, before the row could be selected, and read nothing.  Now the batch is the selection running across the
+take (`agents.batch_holding`: from the line before the SELECT to its count's line).  Part 2's reading follows no colon
+("after-a-colon" for P5's and "why is not read" alone).
+Measured with the parts below: x7f (tree-QX107F = the map's x107 + this) against x7a (x107 + a27fc26), 70
+runs, 6 changed, 4 END lines changed.  NT-scouted-late's END now reads start's 9 cycles for label user on 7 machines
+(14:34:08-14:35:04) that did not take the row, each condition of the SELECT true for it then (P159).
+
+*Changed (CN-2, U1's send rule and P158 (b), 2026-12-01, the map's CN-2 on the investigator's u55 2 / Q3,
+NJ-pending-late 6; the map's reading of the send):* the map's x107 marks a hole printing several values of its
+columns at once
+(`RunKey.listed`, `SkeletonHole.listed`: job_api.reassign's `reassign job_ids=[...]`, JobSpec.PandaID).  Its text is
+no one row's value: `mark_identities` gives each element, `mark_columns`, the stored-run and P158 caller mark texts,
+`hole_ties`, `key_marks` and the other-key reader leave it out (`listed_values`, `key_holds`); `prints_key` keeps it
+(a run is found by the key inside the list).  On x107 alone (x7a) U1 took job_api.kill at 557 -- the server end of
+copyArchive main's send at Client.py:273, its print now a key print -- for killJob's run's caller, and stopped on
+api_job.log: NJ-pending-late END -> STOP, NJ-defined-late, MJ-assigned-stuck (job_api.reassign at 602) and
+MJ-starting-late moved alike.  `callers_of` now reads the send: where an entry across a send has a hop on the sender's
+side that marks or prints the key, it picks there, and the endpoint's own entry leaves the endpoint out (its run is the
+server end of the sender's pass).  P158 (b): whether the request held the row's key is read at the endpoint
+(`_endpoint_held_key`): its listed run mark asked by the key around the row's making on every machine and read by
+element -- held, none, or not in the records (kept, stopping nothing).
+Measured: against x5p (x105 + a27fc26), NJ-defined-late, NJ-pending-late, MJ-starting-late and
+MJ-assigned-stuck end on the line they ended on before x107 (x7a's END -> STOP is gone; copyArchive main's branch reads
+the move again).  The endpoint stays a caller for a sender whose side neither marks nor prints the key -- on pin s
+add_sub main's send at 205 into kill at 557 -- and its log is asked by the key: not in the records, "not needed"
+where another branch reads the moving pass (NJ-defined-late, NJ-pending-late, MJ-starting-late); MJ-assigned-stuck's
+resetDefinedJob branch was and stays STOP, reassign at 602 asked beside K55's reassignJobs.  That caller does not say
+which sender it stands for (not built).  P158 (b) asks in NJ-pending-late and NJ-defined-stuck (reassign's runs whose
+mark at 584 lists the key; not in the records).  Asks: NJ-defined-late, MJ-assigned-stuck, MJ-starting-late 0 -> 1,
+NJ-pending-late 0 -> 2, NJ-defined-stuck 19 -> 20.
+
+*Changed (P189 (a), 2026-12-01, the investigator's walk-w49, NJ-activated-stuck 2):* S1 kept a mover with no arm of
+its own (K14) and no run found "not ruled out" even where every mover with an arm of its own was ruled out.  Every
+write of the value is an arm of one of S1's movers, so such a mover is now ruled out with them ("through ruled out"),
+where no mover ran and the search reached the whole window; its reach (copyArchive main's has 20 holes) is not read.
+P189 (b), add_sub main's arms persisted through archiveJobs, is pin s's gap alone (the map: `tbuf: Any` until PanDA
+#878): not built; the activated-stuck case on current PanDA (WJ-activated-stuck, pin 6f33ec80) replaces it.  It moves
+no case on x107 (every case with such a mover keeps an armed one open).  No run of x7f says it.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

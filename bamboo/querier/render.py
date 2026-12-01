@@ -490,8 +490,9 @@ TEMPLATES: dict[str, str] = {
     "cycles-beside-none-passed": ("; of {caller}'s cycles for label {label} on {machines} machine(s), none selected between "
                                   "the row's becoming selectable and the one that took it (P159)"),
     "cycles-beside-passed": ("; {n} cycle(s) of {caller} for label {label} on {on} machine(s) selected from {first} to "
-                             "{last} and did not take it, {callee} returning {counts:join=, } row(s): {why} (P159)"),
+                             "{last} and did not take it, {callee} returning {counts:join=, } row(s){why} (P159)"),
     "cycles-beside-why-not-read": "why is not read",
+    "after-a-colon": ": {what}",
     "the-step-ended-at": "and the step went on to {last}, {rest} s after",
     "the-step-s-end-not-read": "and where the step ended is not read ({callee}'s run under its own mark is not in the records)",
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",
@@ -994,7 +995,18 @@ TEMPLATES: dict[str, str] = {
     "sender-call-ran": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
                         "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } around its "
                         "making ({made}), from {lo} to {hi}: {n} on {machines} machine(s), and after its call: {after} -- "
-                        "the call ran; whether the request held the row's key is not read (P158)"),
+                        "the call ran{unread} (P158)"),
+    "endpoint-runs-asked": ("for {endpoint}'s runs whose mark at {line} ({mark!r}) lists the row's key, around its making "
+                            "({made}), on every machine (P158)"),
+    "endpoint-runs-not-recorded": ("{mover}'s key comes by a request to {endpoint}: its runs whose mark at {line} "
+                                   "({mark!r}) lists the row's key, from {lo} to {hi}, on every machine, asked: not in "
+                                   "the records yet (P158)"),
+    "endpoint-runs-none": ("{mover}'s key comes by a request to {endpoint}: no run of it from {lo} to {hi}, around the "
+                           "row's making ({made}), listed the row's key in its mark at {line} ({mark!r}), on every "
+                           "machine: no request then held it (P158)"),
+    "endpoint-run-held-key": ("{mover}'s key comes by a request to {endpoint}: {n} run(s) of it on {machines} machine(s) "
+                              "listed the row's key in its mark at {line} ({mark!r}), the first at {first}, around the "
+                              "row's making ({made}): a request then held it (P158)"),
     "sender-call-not-shown": ("its key comes by a request: {sender} sends it to {endpoint}, and {caller} calls that at "
                               "{calls}; {caller}'s lines under its mark at {line} holding the row's {columns:join=, } "
                               "around its making ({made}), from {lo} to {hi}: {n} on {machines} machine(s), none of a "
@@ -1279,6 +1291,9 @@ TEMPLATES: dict[str, str] = {
     "kept-rows-hidden": "the map could not read where all its rows go",
     "kept-nothing-reached": "no call it makes reaches a writer of another value within the two hops the map lists, and a write further down is not seen (KNOWN_ISSUES.md K14)",
     "no-arm-kept": "no arm of its own, kept: {kept:join=; }",
+    "no-arm-through-ruled-out": ("{was}, and no arm of its own: it moves the value only through what it calls or hands "
+                                 "its rows to, and every mover with an arm of its own ({armed}) is ruled out above, so "
+                                 "it is too (P189)"),
     "reach-own-arms": "reach: its def holds an arm moving it off by the map's junctions {own_arms}, though S1 counts none: kept",
     "reach-reaches-writers": "reach: reaches {n} writer(s) of another value: {names}",
     "reach-left-open": "reach: reaches no write of another value, but {holes} call(s) on the way are left open, e.g. {first_holes}",

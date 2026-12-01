@@ -435,6 +435,17 @@ def batch_of(picks: list[Pick], at: str, label: str, since: str) -> tuple[Pick |
     return pick, ""
 
 
+def batch_holding(picks: list[Pick], at: str, label: str) -> tuple[Pick | None, str]:
+    """P159 (g): the selection a take made inside the SELECT itself belongs to -- PostProcessor's
+    getTasksToBeFinished_JEDI locks the rows it returns, its run between the cycle's 'preparing tasks to be finished
+    for vo=... label=...' and 'got N tasks': of *picks* (one machine's) for *label*, the one whose SELECT ran across
+    *at*, from the line before it to its count's line.  It returned the row, so no bound on *since* is read."""
+    mine = [p for p in picks if (not label or p.label == label) and p.after and p.after[:23] <= at[:23] <= p.at[:23]]
+    if not mine:
+        return None, f"no selection ran across {at[:23]}"
+    return mine[0], ""
+
+
 @dataclass(frozen=True)
 class Lock:
     """C4: the selecting function skips a row locked less than *span* ago: its *term* compares the row's lock time with

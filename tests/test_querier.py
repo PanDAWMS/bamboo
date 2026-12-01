@@ -21431,6 +21431,123 @@ def test_p158_a_a_mover_whose_key_comes_by_a_request_is_read_at_the_sender_s_cal
     assert got["also-direct"] == [] and got["no-request"] == [] and got["made-before"] == [], got
 
 
+def test_p158_b_the_endpoint_s_listed_mark_says_whether_the_request_held_the_key(tmp_path):
+    """P158 (b) (the map's CN-2, x107; the investigator's u55 Q3, NJ-pending-late 6): where the endpoint's run mark
+    holds a hole the map reads as a list of the row's identity (``RunKey.listed``: job_api.reassign's ``reassign
+    job_ids=[...]``), its runs are asked by the key around the row's making and read by element: one listing the key
+    says the request held it (and the sender's caller line drops "not read"); a list holding only a longer number
+    that contains it is no match; none, or not in the records, said so.  CN-2's helpers: a listed hole's elements, a
+    listed mark column left out of mark_columns, each element an identity in mark_identities."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import render as T
+
+        MOVER, TB, EP = "p/m.py::M.resetDefinedJob", "p/tb.py::TB.reassignJobs", "p/api.py::reassign"
+        SENDER, CALLER = "p/c.py::reassign_jobs", "p/g.py::G.runImpl"
+        RR.MR.graph = lambda: object()
+        RR.MR.owners = lambda owner, record: [owner]
+        RR.MR.reaching = lambda o, depth: {TB, EP, SENDER} if o == MOVER else {CALLER} if o == SENDER else set()
+        def by_call(owner, depth=None, cut=None):
+            if owner == SENDER:
+                return [(N(how="sent", to=EP, line=296, lines=[296]), {EP: 1, TB: 2})]
+            if owner == CALLER:
+                return [(N(how="call", to=SENDER, line=895, lines=[895]), {SENDER: 1, EP: 2})]
+            return []
+        RR.MR.by_call = by_call
+        direct = {TB: {MOVER: 1}, EP: {TB: 1, MOVER: 2}}
+        RR.MR.reached = lambda starts, depth=None, cut=None: direct.get(starts[0], {})
+        RR.MR.callers = lambda f: {TB: {EP}, EP: {SENDER}, SENDER: {CALLER}}.get(f, set())
+        RR._identity_attrs = lambda cls: ["J.PandaID"] if cls == "J" else []
+        listed = N(columns=["F.PandaID", "J.PandaID"], listed=True)
+        def prints_of(owner, lines=None):
+            if owner == EP:
+                return N(runs=[N(line=584, mark="reassign job_ids={}", key=[listed])], log_files=["api.log"], statements=[])
+            return N(runs=[N(line=622, mark="<jediTaskID={} datasetID={}>",
+                             key=[N(columns=["J.jediTaskID"]), N(columns=["D.datasetID"])])],
+                     log_files=["g.log"], statements=[N(line=896, rows=[N(capture="exec")], runs=[622])])
+        RR.R._prints_of = prints_of
+        RR._print_values = lambda row, r, loose=False: [] if r.message.startswith(row.capture) else None
+        RR._after_calls = lambda owner, lines, calls: {896} & set(lines)
+        state = {"api": [], "missed": []}
+        def records_asked(names, asking, key):
+            if names == ["api.log"]:
+                state["asked"] = [list(asking.window), list(asking.strings), T.text(asking.why)]
+                return state["api"], state["missed"]
+            return [N(stamp="2026-01-01 07:37:58,000", machine="h5", message="exec 26 jobs with status=True",
+                      token="<jediTaskID=53 datasetID=101>")], []
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.lines, r.hop, r.unanswered, r.args = [], "L2", [], N(key="7001", subject="J.jobStatus")
+        r._rows_file_value = lambda cls, attr: {"jediTaskID": 53}.get(attr) if cls == "J" else None
+        r._made_at = lambda cls: "2026-01-01 07:37:57" if cls == "J" else None
+        r.files_of = lambda caller, logs, lines: logs
+        r.logs = N(names=lambda names: names)
+        r._records_asked = records_asked
+        windows = [N(window=("2026-01-01 07:37:57", "2026-01-01 08:30:00"))]
+        read = lambda: [T.text(s) for s in r._senders_judged(MOVER, "7001", windows, "J")]
+        api = lambda stamp, ids: N(stamp=stamp, machine="s1", message="", token=f"reassign job_ids={ids}")
+        state["api"] = [api("2026-01-01 07:38:01,000", "[17001, 7002]"), api("2026-01-01 07:38:02,500", "[7000, 7001]"),
+                        api("2026-01-01 09:00:00,000", "[7001]")]
+        got = {"held": read(), "asked": state["asked"]}
+        state["api"] = [api("2026-01-01 07:38:01,000", "[17001, 7002]")]
+        got["none"] = read()
+        state["missed"] = [("ask", "why")]
+        got["missed"] = [read(), len(r.unanswered)]
+        run = N(token="reassign job_ids=['7001', '7003']")
+        RR.R._prints_of = lambda owner, lines=None: N(runs=[N(line=584, mark="reassign job_ids={}", key=[listed])])
+        got["helpers"] = [RR.listed_values("[7000, 7001]"), RR.listed_values("('a',)"), RR.listed_values("x"),
+                          RR.key_holds(listed, "[17001]", "7001"), RR.key_holds(N(), "7001", "7001"),
+                          RR.mark_columns(EP, [584], run), RR.mark_identities(EP, 584, run)]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    end = "resetDefinedJob's key comes by a request to reassign: "
+    mark = "its mark at 584 ('reassign job_ids={}')"
+    assert got["held"][0] == (end + "1 run(s) of it on 1 machine(s) listed the row's key in " + mark + ", the first at "
+                              "2026-01-01 07:38:02,500, around the row's making (2026-01-01 07:37:57): a request then "
+                              "held it (P158)"), got
+    assert got["held"][1].endswith("-- the call ran (P158)"), got
+    assert got["asked"][:2] == [["2026-01-01 07:27:57", "2026-01-01 07:47:57"], ["7001"]], got
+    assert got["none"][0] == (end + "no run of it from 2026-01-01 07:27:57 to 2026-01-01 07:47:57, around the row's "
+                              "making (2026-01-01 07:37:57), listed the row's key in " + mark + ", on every machine: no "
+                              "request then held it (P158)"), got
+    assert got["missed"][0][0].endswith("on every machine, asked: not in the records yet (P158)"), got
+    assert got["missed"][1] == 1, got
+    assert got["helpers"] == [["7000", "7001"], ["a"], ["x"], False, True, {}, [["J", "7001"], ["J", "7003"]]], got
+
+
+def test_callers_of_a_send_s_endpoint_is_read_in_the_sender_s_pass(tmp_path):
+    """U2X (A) with x107's listed prints (the map's reading, 2026-12-01; NJ-pending-late's STOP on x7a): where an entry
+    crosses a send and a hop on the sender's side marks or prints the key, the caller is picked there, and the
+    endpoint's own entry leaves the endpoint out -- its run is the server end of the sender's pass.  With no such hop
+    on the sender's side, the endpoint is picked as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        defs = {"tb.py": ("TB", "killJobs", 1100), "api.py": ("api", "kill", 540), "cl.py": ("Client", "kill_jobs", 260),
+                "ca.py": ("ca", "main", 1)}
+        RR.R.def_holding = lambda rel, line: N(name=defs[rel][1], lineno=defs[rel][2]) if rel in defs else None
+        RR.R.owner_of = lambda rel, node: f"{rel}::{node.name}"
+        RR.prints_nothing = lambda owner, lines: False
+        RR.key_marks = lambda owner, line, cls, key: ()
+        prints = {"api.py::kill": True, "ca.py::main": True}
+        RR.prints_key = lambda owner, lines, columns: prints.get(owner, False)
+        base = "api.py:557 -> tb.py:1138"
+        RR.across_sends = lambda entries: {"ca.py:886 -> cl.py:273 -> " + base: "cl.py:273"}
+        pick = lambda: sorted([c.owner, c.lines, c.hop, c.how, c.sent] for c in RR.callers_of([base], "J", "7", {"J.PandaID"}))
+        got = {"sender prints": pick()}
+        prints["ca.py::main"] = False
+        got["sender silent"] = pick()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["sender prints"] == [["ca.py::main", [886], 4, "key", ["cl.py:273"]], ["tb.py::killJobs", [1138], 1, "none", []]], got
+    assert got["sender silent"] == [["api.py::kill", [557], 2, "key", []]], got
+
+
 def test_ask_roles_a_each_kept_ask_says_what_its_reading_did_with_it(tmp_path):
     """Ask roles (tmaeno's 2026-11-29 question, which asks no stage needs; the investigator's u44 Q6 sort): each ask
     the asks file holds says what the reading that kept it did with it -- ``stop`` (the walk stopped on it),
@@ -23879,6 +23996,31 @@ def test_p153_b_the_map_s_held_elements_is_told_the_read_s_later_steps_and_an_it
     got = json.loads(out.splitlines()[-1])
     assert got["new"] == [["[*]", ["[0]", "[1]"], True], ["[*]", None, False], ["[*]", [], False]], got
     assert got["old"] == [["[*]"], ["[*]"], ["[*]"]], got
+
+
+def test_p155_c_a_way_through_calls_keeping_the_elements_is_read_past_them(tmp_path):
+    """P155 (c) (the map's CN, x107; the investigator's u55 NR-J gshare 1): a container made empty whose way goes
+    through ``+=`` (JobGenerator 1876, ``jobSpecList += tmpJobSpecList``) or a copy is read by its puts, as the map's
+    ``heldfrom.elements_read`` says; one through a ``-`` or another call is not, nor any on a map without it."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import sources as SR
+
+        SR.heldfrom.held_elements = lambda source, step, rest=None, iterated=False: (["put"], False)
+        def src(*calls):
+            return N(made_empty="list", steps=[], changes=[N(kind="method")], iterated=False,
+                     through=[N(call=c, gives="copy" if c == "list" else "", after_steps=0) for c in calls])
+        got = {"plus": SR._elements(src("+"), ("[*]",)), "copy": SR._elements(src("list"), ("[*]",)),
+               "minus": SR._elements(src("-"), ("[*]",)), "call": SR._elements(src("f"), ("[*]",)),
+               "none": SR._elements(src(), ("[*]",))}
+        del SR.heldfrom.elements_read
+        got["old"] = SR._elements(src("+"), ("[*]",))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got == {"plus": [["put"], False], "copy": [["put"], False], "minus": None, "call": None,
+                   "none": [["put"], False], "old": None}, got
 
 
 def test_p153_c_a_values_beside_way_is_no_way_of_the_value(tmp_path):
@@ -33584,6 +33726,48 @@ def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_
     assert got["turns"] == [True, False, True, False], got
 
 
+def test_p189_a_a_mover_with_no_arm_is_ruled_out_with_every_armed_mover(tmp_path):
+    """P189 (a) (the investigator's walk-w49, NJ-activated-stuck 2): S1's mover with no arm of its own (K14) and no run
+    read -- copyArchive main, no run found -- is ruled out where no mover ran, the search reached the whole window,
+    and every mover with an arm of its own is ruled out: it moves the value only through them.  One with an arm of
+    its own and no run found, a run, an unsearched log, or a no-arm mover whose asks are unanswered keeps it open."""
+    out = _ok(_run(tmp_path, """
+        import json
+        import bamboo.querier.rerun as RR
+
+        def movers(*extra):
+            return [{"owner": "a::killJob", "verdict": "did-not-run", "reasons": [{"code": "K15"}]},
+                    {"owner": "a::FinisherThr.run", "verdict": "refused", "reasons": [{"code": "refused"}]},
+                    {"owner": "a::peekJob", "verdict": "reaches-no-write", "reasons": [{"code": "reach"}]},
+                    {"owner": "c::main", "verdict": "no-run-found", "reasons": [{"code": "K14"}, {"code": "K19"}]},
+                    *extra]
+        names = lambda es: [e["owner"] for e in es]
+        got = {"closed": names(RR._no_arm_closed(movers(), [], [])),
+               "armed open": names(RR._no_arm_closed(movers({"owner": "s::main", "verdict": "no-run-found",
+                                                             "reasons": [{"code": "K19"}]}), [], [])),
+               "ran": names(RR._no_arm_closed(movers(), [object()], [])),
+               "unsearched": names(RR._no_arm_closed(movers(), [], ["x"])),
+               "asks": names(RR._no_arm_closed(movers({"owner": "d::main", "verdict": "asks-unanswered",
+                                                       "reasons": [{"code": "K14"}]}), [], []))}
+        es = movers()
+        for e in RR._no_arm_closed(es, [], []):
+            e["verdict"] = "through-ruled-out"
+        got["end"] = RR.T.text(RR._every_mover_ruled_out(es, [], []))
+        got["said"] = RR.T.text(RR.T.Said("no-arm-through-ruled-out", {"was": "no run found", "armed": 3}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["closed"] == ["c::main"], got
+    assert got["armed open"] == got["ran"] == got["unsearched"] == [], got
+    # the no-arm mover whose asks are unanswered stays open; the one with no run found closes beside it
+    assert got["asks"] == ["c::main"], got
+    assert got["end"] == ("none of the 4 mover(s) moved it in the window: each is ruled out above (did not run 1, "
+                          "reaches no write 1, refused 1, through ruled out 1), for the reason said there"), got
+    assert got["said"] == ("no run found, and no arm of its own: it moves the value only through what it calls or hands "
+                           "its rows to, and every mover with an arm of its own (3) is ruled out above, so it is too "
+                           "(P189)"), got
+
+
 def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):
     """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
     the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row
@@ -34506,7 +34690,6 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
         others = [pick("m2", "2026-11-13 14:34:30.000", "49", "2026-11-13 14:34:29.000"),
                   pick("m3", "2026-11-13 14:34:50.000", "49", "2026-11-13 14:34:49.000")]
         RR.AG.selections = lambda records, cr, mode, name: ({"m1": [take], "m2": others[:1], "m3": others[1:]}, {})
-        RR.AG.batch_of = lambda chain, at, label, since: (take, "") if chain else (None, "no cycle there")
         passed = list(others)
         RR.AG.passed_over = lambda picks, first, label, since: list(passed)
         r.mode = "s"
@@ -34548,13 +34731,46 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
     assert got["stopped"] == [None, [["U2", "k1"], ["U2", "k2"]], [["k1", "context"], ["k2", "context"]], None], got
     assert got["read"] == ["said", []], got
     head = "; 2 cycle(s) of PostProcessor.start for label user on 2 machine(s) selected from 2026-11-13 14:34:29.000 to "
-    tail = "2026-11-13 14:34:50.000 and did not take it, getTasksToBeFinished_JEDI returning 49 row(s): "
-    assert got["refused"] == [head + tail + " (refused) (P159)", 80], got
+    tail = "2026-11-13 14:34:50.000 and did not take it, getTasksToBeFinished_JEDI returning 49 row(s)"
+    assert got["refused"] == [head + tail + ":  (refused) (P159)", 80], got
+    # part 2's reading is a sentence of its own, after no colon (P159 (g): ": ; the 9 selection(s)" on x7c)
     assert got["left"] == head + tail + " (left) (P159)", got
-    assert got["not read"] == head + tail + "why is not read (P159)", got
+    assert got["not read"] == head + tail + ": why is not read (P159)", got
     assert got["none"] == ("; of PostProcessor.start's cycles for label user on 3 machine(s), none selected between the "
                            "row's becoming selectable and the one that took it (P159)"), got
     assert got["no take"] is None, got
     assert got["unrecorded"] == ["; PostProcessor.start's cycles on every machine are not in the records (asked) (P159)",
                                  ["cycles"], ["context"]], got
     assert got["no loop"] is None, got
+
+
+def test_p159_g_a_take_inside_the_select_belongs_to_the_select_running_across_it(tmp_path):
+    """P159 (g) (NT-scouted-late on rr25's r6): PostProcessor's getTasksToBeFinished_JEDI takes the row inside the
+    cycle's SELECT, its 'got N tasks' printed after the take, so the take's batch is the selection running across it
+    -- not the last ending before it (batch_of's, which found 14:33:06's, before the row could be selected)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        from bamboo.querier import agents as AG
+
+        def pick(after, at, label="managed"):
+            return N(machine="m1", mark="", label=label, after=after, at=at, count="3")
+
+        earlier = pick("2026-11-13 14:33:05.900", "2026-11-13 14:33:06.370")
+        other = pick("2026-11-13 14:35:06.050", "2026-11-13 14:35:06.300", "user")
+        take = pick("2026-11-13 14:35:06.100", "2026-11-13 14:35:06.200")
+        later = pick("2026-11-13 14:37:06.100", "2026-11-13 14:37:06.200")
+        at = "2026-11-13 14:35:06.139"
+        name = lambda got: [{id(earlier): "earlier", id(other): "other", id(take): "take", id(later): "later"}.get(id(got[0])), got[1]]
+        print(json.dumps({"label": name(AG.batch_holding([earlier, other, take, later], at, "managed")),
+                          "any": name(AG.batch_holding([earlier, other, take, later], at, "")),
+                          "none": name(AG.batch_holding([earlier, later], at, "managed")),
+                          "no after": name(AG.batch_holding([pick("", "2026-11-13 14:35:06.200")], at, "managed")),
+                          "batch_of": name(AG.batch_of([earlier, take, later], at, "managed", "2026-11-13 14:34:02"))}))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["label"] == ["take", ""], got
+    assert got["any"] == ["other", ""], got
+    assert got["none"] == [None, "no selection ran across 2026-11-13 14:35:06.139"], got
+    assert got["no after"][0] is None, got
+    assert got["batch_of"][0] is None, got

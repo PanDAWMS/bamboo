@@ -1452,7 +1452,8 @@ def birth_arm(owner: str, branch, subject: str) -> bool:
 
 
 #: S1's verdicts (and L2's, spelled with hyphens) that rule a mover out: it did not move the row in the window
-RULED_OUT = ("did-not-run", "refused", "not-reached", "reaches-no-write", "write-refuses", "writes-only-it")
+RULED_OUT = ("did-not-run", "refused", "not-reached", "reaches-no-write", "write-refuses", "writes-only-it",
+             "through-ruled-out")
 
 
 def _ruled_out_said(history: Any) -> str:
@@ -1496,6 +1497,23 @@ def _history_held(entries: list) -> dict:
     P1's reading), by owner, to their reading."""
     return {str(e.get("owner")): r["record"] for e in entries if isinstance(e, dict)
             for r in (e.get("reasons") or []) if r.get("code") == "history" and r.get("record") is not None}
+
+
+#: P189 (a): the verdicts of a mover with no run read -- none found, none its logs could show -- that its writers' close
+NO_RUN_READ = ("no-run-found", "prints-nothing", "no-log", "unkeyed")
+
+
+def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
+    """P189 (a) (the investigator's walk-w49, NJ-activated-stuck 2): S1's movers with no arm of their own (K14: kept,
+    they move the value, if at all, through what they call or hand their rows to) and no run read, where no mover ran,
+    the search reached the whole window, and every mover with an arm of its own is ruled out (:data:`RULED_OUT`):
+    every write of the value is an arm of one of S1's movers, so such a mover moved nothing either.  Its reach is not
+    read (copyArchive main's has 20 holes).  None closed where any of that fails."""
+    no_arm = [e for e in entries if any(r.get("code") == "K14" for r in e.get("reasons") or [])]
+    armed = [e for e in entries if e not in no_arm]
+    if ran or unsearched or not no_arm or not armed or any(e.get("verdict") not in RULED_OUT for e in armed):
+        return []
+    return [e for e in no_arm if e.get("verdict") in NO_RUN_READ]
 
 
 def _every_mover_ruled_out(entries: list, ran: list, unsearched: list) -> T.Said | None:
@@ -4945,8 +4963,11 @@ def hole_ties(k: Any, keyed: set[str]) -> list[Tie]:
     (``RunKey.uses``) holds on the arms that use's read site adds the term under (:func:`_keys_tests`); a column with
     none (a declaration's, a binding's, a dump without uses) on every build.  A hole made of another value by string
     methods (``RunKey.transformed_from``) is read through them: JobGenerator.start's workqueue_name_nice, the queue's
-    name with '_' for ' ', JediTaskSpec.gshare where the queue is a global share."""
+    name with '_' for ' ', JediTaskSpec.gshare where the queue is a global share.  A listed hole (CN-2: several values
+    at once, getTasksToBeProcessed_JEDI's ``str(target_tasks)``) ties none: no row's one value is what it prints."""
     out: list[Tie] = []
+    if getattr(k, "listed", False):
+        return out
 
     def read(rk: Any, through: str) -> None:
         uses = [u for u in getattr(rk, "uses", None) or [] if getattr(u, "kind", "") == "term"]
@@ -5146,7 +5167,9 @@ def key_marks(owner: str, line: int, cls: str, key: str) -> tuple[str, ...]:
     reads the writer's runs of the key alone (F3, KNOWN_ISSUES.md K37).  None for a function marking no run by the
     class's key: doForPriorityMassage's "label=user"; changeTaskPriorityPanda's "<jediTaskID=...>" for a job."""
     ident = set(_identity_attrs(cls))
-    return marks_holding(owner, line, lambda k: bool(ident & set(k.columns)), key) if ident else ()
+    # CN-2: a listed hole (``reassign job_ids=[...]``) holds many rows' keys, its text never the key alone
+    return marks_holding(owner, line, lambda k: bool(ident & set(k.columns)) and not getattr(k, "listed", False),
+                         key) if ident else ()
 
 
 def _references_from(cls: str) -> list[tuple[str, str]]:
@@ -5316,12 +5339,28 @@ def mark_values(token: str, mark: str) -> list[str] | None:
     return [v.strip() for v in m.groups()] if m and len(parts) > 1 else None
 
 
+def listed_values(text: str) -> list[str]:
+    """CN-2 (the map's ``RunKey.listed`` / ``SkeletonHole.listed``, x107): the elements a hole printing several values
+    of its columns at once shows -- job_api.reassign's ``reassign job_ids=[7424..., 7425...]`` -- each without its
+    quotes; a text with no brackets is split at its commas."""
+    t = text.strip()
+    if t[:1] in "[({" and t[-1:] in "])}":
+        t = t[1:-1]
+    return [e for e in (x.strip().strip("'\"") for x in t.split(",")) if e]
+
+
+def key_holds(k: Any, printed: str, want: str) -> bool:
+    """Whether a run mark's hole *k* (the map's ``RunKey``) printing *printed* holds *want*: the value itself, or for a
+    listed hole (CN-2) one of its elements -- not the whole list's text."""
+    return want in listed_values(printed) if getattr(k, "listed", False) else printed == want
+
+
 def mark_identities(owner: str, line: int, run: Any) -> list[tuple[str, str]]:
     """Which rows *run*'s mark holds, as the map's runs of *owner*'s function read it: each hole whose columns hold a
     class's identity (the dump's tables, ``JobSpec.PandaID``), as the class with the value *run*'s token shows there --
-    whatever the hole's expression spells (``job.PandaID``, ``pandaID``).  Empty where no mark of the function's reads
-    in the token (a logger the caller hands in marks the run by the caller's: doBasicPostProcess's tmpLog), or none of
-    its holes holds an identity."""
+    whatever the hole's expression spells (``job.PandaID``, ``pandaID``); a listed hole (CN-2), each of its elements.
+    Empty where no mark of the function's reads in the token (a logger the caller hands in marks the run by the
+    caller's: doBasicPostProcess's tmpLog), or none of its holes holds an identity."""
     prints = R._prints_of(owner, [line])
     out: list[tuple[str, str]] = []
     for r in getattr(prints, "runs", None) or []:
@@ -5331,8 +5370,9 @@ def mark_identities(owner: str, line: int, run: Any) -> list[tuple[str, str]]:
         for k, v in zip(r.key, vs, strict=True):
             for column in k.columns or []:
                 cls = column.partition(".")[0]
-                if column in _identity_attrs(cls) and (cls, v) not in out:
-                    out.append((cls, v))
+                for one in listed_values(v) if getattr(k, "listed", False) else [v]:
+                    if column in _identity_attrs(cls) and (cls, one) not in out:
+                        out.append((cls, one))
     return out
 
 
@@ -5348,13 +5388,17 @@ def print_heads(owner: str, lines: list[int]) -> tuple[str, ...]:
 def mark_columns(owner: str, lines: list[int], run: Any) -> dict[str, str]:
     """What *run*'s mark holds, by the columns the map's runs of *owner*'s function name each hole's:
     ``insertNewJob < <JediTaskID=53004228 idPool=885 >`` holds 53004228 for ``JobSpec.jediTaskID`` (KNOWN_ISSUES.md
-    K67).  Empty where no mark of the function's reads in the token."""
+    K67).  A listed hole (CN-2: several values at once, getTasksToBeProcessed_JEDI's ``str(target_tasks)``) holds no one
+    value of its columns and is left out -- its list's text is no row's value, and a reader comparing it with the row
+    (:meth:`Rerun._another_rows_run`) read it as another.  Empty where no mark of the function's reads in the token."""
     out: dict[str, str] = {}
     for r in getattr(R._prints_of(owner, lines), "runs", None) or []:
         vs = mark_values(run.token, r.mark)
         if vs is None or len(vs) != len(r.key or []):
             continue
         for k, v in zip(r.key, vs, strict=True):
+            if getattr(k, "listed", False):
+                continue
             for col in k.columns or []:
                 out.setdefault(col, v)
     return out
@@ -6228,21 +6272,30 @@ def callers_of(entries: list[str], cls: str, key: str, columns: set[str]) -> lis
     it is the one a run shows: feed_contents_to_tasks, behind JediTaskBuffer's updateTaskStatusByContFeeder_JEDI.  An
     entry the map cut (``… N more``) names no site.  A caller is one def, not one name: datasetManager.py has seven
     ``run``, two of them (ActivatorThr's, ActivatorWithRuleThr's) calling activateJobs.  U2X (A): an entry whose
-    outermost hop is an endpoint a send enters goes on once past the send (:func:`across_sends`)."""
+    outermost hop is an endpoint a send enters goes on once past the send (:func:`across_sends`).  Where a hop on the
+    sender's side of the send (the sender and the hops outside it) marks or prints the key, that entry picks among
+    them, and the endpoint's own entry leaves the endpoint out: the endpoint's run is the server end of the sender's
+    pass, read in it (the map's x107 reads job_api.kill's job_ids as a key print, and NJ-pending-late's caller of
+    killJobs became kill at 557, whose log no record holds, before copyArchive main across Client.py:273)."""
     out: dict[tuple[str, int], Caller] = {}
     sends = across_sends(entries)
+    hops_of = {entry: _entry_hops(entry, cls, key, columns) for entry in [*entries, *sends]}
+    beyond: dict[str, list] = {}
+    deferred: set[str] = set()
+    for entry, send in sends.items():
+        hops = hops_of[entry]
+        k = next((i for i, h in enumerate(hops) if f"{h[1]}:{h[2]}" == send), None)
+        mine = hops[k:] if k is not None else []
+        if any(h[3] in ("marks", "key") for h in mine):
+            beyond[entry] = mine
+            deferred.add(entry.split(f"{send} -> ", 1)[1])
     for entry in [*entries, *sends]:
-        hops = []
-        for rel, line in reversed([(f, int(n)) for f, n in re.findall(r"([\w./-]+\.py):(\d+)", entry)]):
-            node = R.def_holding(rel, line)
-            if node is None:
-                break
-            owner = R.owner_of(rel, node)
-            silent = prints_nothing(owner, [line])
-            marks = () if silent else key_marks(owner, line, cls, key)
-            how = "silent" if silent else "marks" if marks else "key" if prints_key(owner, [line], columns) else "none"
-            hops.append((owner, rel, line, how, marks, node.lineno))
-        pick = next((h for kind in ("marks", "key", "none") for h in hops if h[3] == kind), None)
+        hops = hops_of[entry]
+        # the endpoint is the base entry's outermost site
+        outermost = ":".join(next(iter(re.findall(r"([\w./-]+\.py):(\d+)", entry)), ("", "")))
+        candidates = beyond.get(entry) or ([h for h in hops if f"{h[1]}:{h[2]}" != outermost] if entry in deferred
+                                           else hops)
+        pick = next((h for kind in ("marks", "key", "none") for h in candidates if h[3] == kind), None)
         if pick is None:
             continue
         n = hops.index(pick)
@@ -6253,10 +6306,26 @@ def callers_of(entries: list[str], cls: str, key: str, columns: set[str]) -> lis
             c.outer = sorted({*c.outer, (f"{sites[0][0]}:{sites[0][1]}", line)})
         c.marks = tuple(sorted({*c.marks, *marks}))
         c.between = sorted({*c.between, *(f"{r}:{n_}" for _, r, n_, _, _, _ in hops[:n])})
-        if (send := sends.get(entry)) and send in {f"{r}:{n_}" for _, r, n_, _, _, _ in hops[:n]}:
+        if (sent_to := sends.get(entry)) and sent_to in {f"{r}:{n_}" for _, r, n_, _, _, _ in hops[:n]}:
             c.across = sorted({*c.across, line})
-            c.sent = sorted({*c.sent, send})
+            c.sent = sorted({*c.sent, sent_to})
     return list(out.values())
+
+
+def _entry_hops(entry: str, cls: str, key: str, columns: set[str]) -> list[tuple[str, str, int, str, tuple, int]]:
+    """:func:`callers_of`'s hops of one ``called_from`` *entry*, inner first, up to the first site in no def: ``(owner,
+    file, line, how, marks, the def's line)``, *how* "silent", "marks", "key" or "none"."""
+    hops = []
+    for rel, line in reversed([(f, int(n)) for f, n in re.findall(r"([\w./-]+\.py):(\d+)", entry)]):
+        node = R.def_holding(rel, line)
+        if node is None:
+            break
+        owner = R.owner_of(rel, node)
+        silent = prints_nothing(owner, [line])
+        marks = () if silent else key_marks(owner, line, cls, key)
+        how = "silent" if silent else "marks" if marks else "key" if prints_key(owner, [line], columns) else "none"
+        hops.append((owner, rel, line, how, marks, node.lineno))
+    return hops
 
 
 def across_sends(entries: list[str]) -> dict[str, str]:
@@ -11447,7 +11516,9 @@ class Rerun:
             for run in getattr(found, "runs", None) or []:
                 held = []
                 for i, k in enumerate(run.key or []):
-                    column = next((x for x in getattr(k, "columns", None) or [] if x.startswith(f"{cls}.")), None)
+                    # CN-2: a listed hole prints many values, never the row's one alone: no text to ask it by
+                    column = None if getattr(k, "listed", False) else next(
+                        (x for x in getattr(k, "columns", None) or [] if x.startswith(f"{cls}.")), None)
                     if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
                         held.append((i, column, str(value)))
                 text = mark_text(run.mark, held)
@@ -12818,6 +12889,14 @@ class Rerun:
                 entry["reasons"].append({"code": "K39", "record": woken_line})
         self.result["movers"] = entries
         self._stop_unanswered(unanswered)
+        # P189 (a): a mover with no arm of its own moves the value only through S1's movers with arms; all ruled out,
+        # it is too
+        armed = sum(1 for e in entries if not any(r.get("code") == "K14" for r in e.get("reasons") or []))
+        for entry in _no_arm_closed(entries, ran, unsearched):
+            said = T.Said("no-arm-through-ruled-out", {"was": str(entry["verdict"]).replace("-", " "), "armed": armed})
+            self.say(f"  {entry['owner'].split('::')[-1]}: {T.text(said)}")
+            entry["verdict"] = "through-ruled-out"
+            entry["reasons"].append({"code": "P189", "record": said})
         if (ruled := _every_mover_ruled_out(entries, ran, unsearched)) is not None:
             # Q4: none ran, and every mover is ruled out by what is read above
             self.end(ruled)
@@ -15293,8 +15372,10 @@ class Rerun:
             for k, v in zip(r.key, vs, strict=True):
                 for column in getattr(k, "columns", None) or []:
                     cls = str(column).partition(".")[0]
-                    if str(v).strip() and PT.history_of_class(cls) is not None:
-                        found.append((cls, str(v).strip()))
+                    # CN-2: a listed hole names each of its elements' objects
+                    for one in listed_values(str(v)) if getattr(k, "listed", False) else [str(v).strip()]:
+                        if one and PT.history_of_class(cls) is not None:
+                            found.append((cls, one))
         found = list(dict.fromkeys(found))
         if len(found) != 1:
             return []
@@ -16747,6 +16828,9 @@ class Rerun:
             if vs is None or len(vs) != len(r.key or []):
                 continue
             for k, v in zip(r.key, vs, strict=True):
+                # CN-2: a listed hole's list is no other row's key
+                if getattr(k, "listed", False):
+                    continue
                 if set(getattr(k, "columns", None) or []) & own and str(v).strip() and str(v).strip() != q.key:
                     others.add(str(v).strip())
         return others.pop() if len(others) == 1 else None
@@ -17384,7 +17468,8 @@ class Rerun:
         machine from the stay's start to the move, read as (C) reads an agent's (:func:`agents.selections`): those for
         the row's label that selected before the one that took the row (:func:`agents.passed_over`) did not take it,
         and why is read as (C) reads it -- P5's terms surely false (:meth:`_passed_refused`), else part 2's cap, joined
-        keys and later steps (:meth:`_passed_left`).  For P8's END, the take its pass on *machine* from *at*.  A Said;
+        keys and later steps (:meth:`_passed_left`).  For P8's END, the take its pass on *machine* from *at*, inside
+        the cycle's SELECT (P159 (g), :func:`agents.batch_holding`: its count's line comes after the take).  A Said;
         None where no call of the caller into the mover sits in a loop with rows around it, or the take is not read.
         An ask no record answers is kept as context (the caller reads it through :meth:`_read_beside`)."""
         rel = c.owner.partition("::")[0]
@@ -17429,21 +17514,25 @@ class Rerun:
             qs.sort(key=lambda q: q.at)
         label = self._label_of(up.subject, crows.label)
         head |= {"label": label or "any", "machines": len(picks)}
-        take, why = AG.batch_of([q for q in picks.get(machine, []) if not label or q.label == label], at, label, since)
+        # P159 (g): the take is the SELECT's own run (the mover is the selection), so its batch is the one running across
+        # it -- not the last ending before it, as an agent's later pass reads it (batch_of)
+        take, miss = AG.batch_holding(picks.get(machine, []), at, label)
         if take is None:
-            self.say(f"(C) {sel.agent_name}'s cycles beside the take: the take on {machine.split('.')[0]} is not read: {why}")
+            self.say(f"(C) {sel.agent_name}'s cycles beside the take: the take on {machine.split('.')[0]} is not read: {miss}")
             return None
         passed = AG.passed_over(picks, take, label, since)
         if not passed:
             return T.Said("cycles-beside-none-passed", head)
         refused: T.Said | str = self._passed_refused(sel, passed, up)[0]
+        # P5's refusal or "not read" follows a colon; part 2's reading is a sentence of its own ("; the N selection(s)")
+        why: T.Said | str = T.Said("after-a-colon", {"what": refused}) if refused else ""
         if not refused:
-            left = self._passed_left(sel, passed, up, label)
-            refused = left[0]
+            left = self._passed_left(sel, passed, up, label)[0]
+            why = left or T.Said("after-a-colon", {"what": T.Said("cycles-beside-why-not-read")})
         return T.Said("cycles-beside-passed", {
             **head, "n": len(passed), "on": len({p.machine for p in passed}),
             "first": min(p.after or p.at for p in passed)[:23], "last": max(p.at for p in passed)[:23],
-            "counts": sorted({str(p.count) for p in passed}), "why": refused or T.Said("cycles-beside-why-not-read")})
+            "counts": sorted({str(p.count) for p in passed}), "why": why})
 
     def _caller_handed_none(self, c: Caller, up: Callers, fn: R.Function, keyed: list, blocked: Blocked, to_hand: list[str],
                      asking: W.Asking, holes: dict) -> bool:
@@ -22107,9 +22196,11 @@ class Rerun:
         inside the windows (its class's creation column, :meth:`_made_at`), and over :attr:`SENDER_EDGE` either side
         of its making: such a mark holds the row's values that are not its key (its task), so the one run of it tied
         to the row is the pass that made it -- a stay begun later (NJ-assigned-stuck's) is not read so, its answer
-        could not say the row was handed.  Whether the request held the row's key is not read: the endpoint's mark
-        ('reassign job_ids={}') ties no column.  An ask no record answers is kept, stopping nothing, and said.  A
-        premise: the run on the row's values at its making is the pass that made it."""
+        could not say the row was handed.  P158 (b) (the map's CN-2, x107; the investigator's u55 Q3): whether the
+        request held the row's key is read at the endpoint, where its run mark's hole is a list of the row's identity
+        (:meth:`_endpoint_held_key`: job_api.reassign's ``reassign job_ids=[...]``); else it is said not read.  An ask
+        no record answers is kept, stopping nothing, and said.  A premise: the run on the row's values at its making is
+        the pass that made it."""
         record = MR.graph()
         spans = [win for w in windows if (win := getattr(w, "window", None))]
         if record is None or not cls or not spans:
@@ -22135,6 +22226,12 @@ class Rerun:
         out: list[T.Said] = []
         mover = _bare(owner).rpartition("::")[2].rpartition(".")[2]
         for sender, endpoint in sorted(sends.items()):
+            # P158 (b): the endpoint's runs listing the row's key, read once, before its senders' callers
+            ends = {"mover": mover, "endpoint": _bare(endpoint).rpartition("::")[2], "made": made, "lo": lo, "hi": hi}
+            at_end = self._endpoint_held_key(endpoint, cls, key, ends)
+            if at_end is not None and at_end not in out:
+                out.append(at_end)
+            unread_key = "" if at_end is not None else "; whether the request held the row's key is not read"
             for caller in sorted(MR.reaching(sender, self.CALLER_MARK_DEPTH)):
                 calls = sorted({ln for call, reached in MR.by_call(caller, self.CALLER_MARK_DEPTH)
                                 if call.to == sender or sender in reached for ln in (call.lines or [call.line])})
@@ -22145,7 +22242,9 @@ class Rerun:
                 for run in getattr(found, "runs", None) or []:
                     held = []
                     for i, k in enumerate(run.key or []):
-                        column = next((c for c in getattr(k, "columns", None) or [] if c.startswith(f"{cls}.")), None)
+                        # CN-2: a listed hole is asked by the endpoint's reading below, not by the row's one value
+                        column = None if getattr(k, "listed", False) else next(
+                            (c for c in getattr(k, "columns", None) or [] if c.startswith(f"{cls}.")), None)
                         if column is not None and (value := self._rows_file_value(*column.split(".", 1))) is not None:
                             held.append((i, column, str(value)))
                     text = mark_text(run.mark, held)
@@ -22178,13 +22277,47 @@ class Rerun:
                     counted = {**head, "n": len(mine), "machines": len({r.machine for r in mine})}
                     after = _after_calls(caller, sorted(by_line), calls)
                     if after:
-                        out.append(T.Said("sender-call-ran", {**counted, "after": ", ".join(
+                        out.append(T.Said("sender-call-ran", {**counted, "unread": unread_key, "after": ", ".join(
                             _shown_print(ln, by_line[ln]) for ln in sorted(after))}))
                     else:
                         last = sorted(by_line, key=lambda ln: str(by_line[ln][-1].stamp))[-self.SENDER_LAST:]
                         out.append(T.Said("sender-call-not-shown", {**counted, "last": ", ".join(
                             _shown_print(ln, by_line[ln]) for ln in last)}))
         return out
+
+    def _endpoint_held_key(self, endpoint: str, cls: str, key: str, head: dict) -> T.Said | None:
+        """P158 (b) (the map's CN-2, x107; the investigator's u55 Q3, NJ-pending-late 6): whether a request to *endpoint*
+        held the row's key around its making (*head*'s ``lo`` .. ``hi``): the endpoint's run mark whose hole the map
+        reads as a list of *cls*'s identity (``RunKey.listed``: job_api.reassign's 584 ``reassign job_ids=[...]``,
+        JobSpec.PandaID), asked by the key in its logs on every machine and read by element (:func:`key_holds`).  A
+        line found: the request held it; none: no request then did (the mark prints the whole list); not in the
+        records: asked, kept, stopping nothing.  None where the endpoint has no such mark or log."""
+        try:
+            found = R._prints_of(endpoint)
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        ident = set(_identity_attrs(cls))
+        lo, hi = str(head["lo"]), str(head["hi"])
+        for run in getattr(found, "runs", None) or []:
+            listed = [i for i, k in enumerate(run.key or [])
+                      if getattr(k, "listed", False) and set(getattr(k, "columns", None) or []) & ident]
+            names = self.logs.names(self.files_of(endpoint, list(getattr(found, "log_files", None) or []), [run.line]))
+            if not listed or not names:
+                continue
+            facts = {**head, "line": run.line, "mark": run.mark}
+            asking = W.Asking((lo, hi), None, T.Said("endpoint-runs-asked", facts), strings=(key,))
+            got, missed = self._records_asked(names, asking, key)
+            if missed:
+                self._keep_unanswered(missed)
+                return T.Said("endpoint-runs-not-recorded", facts)
+            mine = sorted((r for r in got if lo <= str(r.stamp)[:19] <= hi
+                           and (vs := mark_values(str(r.token), run.mark)) is not None and len(vs) == len(run.key)
+                           and any(key_holds(run.key[i], vs[i], key) for i in listed)), key=lambda r: str(r.stamp))
+            if not mine:
+                return T.Said("endpoint-runs-none", facts)
+            return T.Said("endpoint-run-held-key", {**facts, "first": str(mine[0].stamp)[:23], "n": len(mine),
+                                                    "machines": len({r.machine for r in mine})})
+        return None
 
     def _caller_judged(self, caller: str, g, calls: list[int], mover: str, key: str, windows: list[W.Asking],
                        owners: Owners | None, cls: str = "") -> T.Said | None:

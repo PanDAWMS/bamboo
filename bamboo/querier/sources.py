@@ -146,8 +146,12 @@ def _elements(s: Any, rest: tuple[str, ...]) -> tuple[list[Any], bool] | None:
     value, for the whole -- (the map's ``heldfrom.held_elements``: each with the calls to its put and *s*'s route after
     its own, the changes that may change an element on it) and whether *s* stays a way too (a put not read; a mapping
     read by ``[*]`` or whole, whose keys no put's value holds); None where it does not, which reads *s* as before.  A
-    whole read also has the container's empty start (:func:`_start`)."""
-    if not getattr(s, "made_empty", "") or getattr(s, "steps", None) or getattr(s, "through", None):
+    whole read also has the container's empty start (:func:`_start`).  P155 (c) (the map's CN, x107): a way through
+    calls that keep the container's elements -- ``jobSpecList += tmpJobSpecList`` (JobGenerator 1876), a copy -- is
+    read past them, as the map's ``heldfrom.elements_read`` says; a map before it reads no way through any call."""
+    if not getattr(s, "made_empty", "") or getattr(s, "steps", None):
+        return None
+    if getattr(s, "through", None) and not _through_keeps_elements(s):
         return None
     if not rest:
         values, stays = held_elements(s, "[*]")
@@ -156,6 +160,13 @@ def _elements(s: Any, rest: tuple[str, ...]) -> tuple[list[Any], bool] | None:
     if not rest[0].startswith("["):
         return None
     return held_elements(s, rest[0], rest[1:])
+
+
+def _through_keeps_elements(s: Any) -> bool:
+    """P155 (c): whether every call *s*'s way goes through keeps the container's elements, by the map's
+    ``heldfrom.elements_read`` (CN, x107); False on a map that has none."""
+    read = getattr(heldfrom, "elements_read", None)
+    return bool(read(s)) if read is not None else False
 
 
 def held_elements(s: Any, step: str, rest: tuple[str, ...] | None = None) -> tuple[list[Any], bool]:
