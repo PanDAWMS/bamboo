@@ -10,6 +10,7 @@ from bamboo.codemap import calls as calls_mod
 from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.models import (
     LOG_FILES_FOLLOWED,
+    LOG_FILES_OF_MODULE,
     START_PROCESS,
     START_THREAD,
     ModuleDispatch,
@@ -114,6 +115,23 @@ def errors():
 def quiet():
     log = logging.getLogger("other")
     log.info("x")
+
+
+def serve():
+    def on_signal(sig):
+        log.info(f"got {sig}")
+
+    def shadowed():
+        log.info("x")
+        log = logging.getLogger("other")
+
+    def declared():
+        global log
+        log.info("x")
+
+    # Bound after the definitions: the nested function sees it when it runs.
+    log = get_logger()
+    return on_signal, shadowed, declared
 """
 
 
@@ -210,3 +228,19 @@ def test_a_standard_library_logger_s_stream_handler_names_its_stream_beside_the_
     assert (landing.files, landing.basis, landing.streams) == ([], LOG_FILES_FOLLOWED, ())
 
     assert PrintStatement(line=1, level="info", rows=[]).log_streams == []
+
+
+def test_a_nested_function_s_logger_is_read_where_its_enclosing_function_binds_it(tmp_path):
+    calls, _modules = _corpus(tmp_path, logs=LOGGING)
+    reader = logfile.LoggerFiles(calls, {}, {})
+
+    func, call = _logging_call(calls, "on_signal", "log.info")
+    landing = reader.of_call(f"{PACKAGE}/logs.py", func, call)
+    assert (landing.files, landing.basis, landing.streams) == ([], LOG_FILES_FOLLOWED, ("stdout",))
+
+    # Python's rule: a name the function binds is its own, though bound after the call; one it declares global is
+    # the module's.  Neither is serve's: nothing is followed.
+    for name in ("shadowed", "declared"):
+        func, call = _logging_call(calls, name, "log.info")
+        landing = reader.of_call(f"{PACKAGE}/logs.py", func, call)
+        assert (landing.basis, landing.streams) == (LOG_FILES_OF_MODULE, ()), name

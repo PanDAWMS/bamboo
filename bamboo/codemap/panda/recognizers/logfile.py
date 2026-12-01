@@ -557,6 +557,18 @@ class LoggerFiles:
                 self._parameter(trail, file, func, name, way)
             return
         if not values:
+            # A name a nested function reads and neither binds nor declares global is its enclosing function's, as
+            # Python reads it (pathcond.closure_scope, as Calls reads a name): master_systemd's end_master logs on
+            # main's tmp_log, AdderThread.run on add_main main's tmpLog.  Any of that function's bindings may be the
+            # one the nested function sees when it runs.
+            outer = (
+                None
+                if pathcond.holds(func, name) or name in pathcond.declared_names(func)[0]
+                else pathcond.closure_scope(func, name, pathcond.holds)
+            )
+            if outer is not None:
+                self._name(trail, file, outer, name, None, way)
+                return
             self._module_name(trail, file, name, way)
 
     def _module_name(self, trail: _Trail, file: str, name: str, way: _Way) -> None:
