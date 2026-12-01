@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from bamboo.querier import value_reach as VR
 
@@ -36,6 +37,31 @@ class Term:
     correlation: tuple[tuple[str, str], ...]  # (inner, outer) pairs, ``Class.attr`` each
     text: str
     tested: frozenset[str] = frozenset()  # the inner tree's subjects alone: what moving rows on changes
+    #: P19: the columns whose growth closes a NOT EXISTS term's compare -- ``L > R``'s right side (the map's
+    #: ``ValueTerm.columns``: nFilesFinished + nFilesFailed), ``L < R``'s left -- empty where none is read
+    closing: frozenset[str] = frozenset()
+    #: P96: the subquery's own tree (the map's ``RowsTerm.tree``), which :func:`row_holds` reads on a row's values
+    tree: Any = field(default=None, compare=False, hash=False)
+
+
+def closing_columns(polarity: str, tree) -> frozenset[str]:
+    """P19 (walk w4's W4-a): of a ``NOT EXISTS`` term, the columns whose growth makes its inner compare false for every
+    row -- ``nFilesToBeUsed > nFilesFinished + nFilesFailed`` closes as the right side grows: the value's columns the
+    map gives (``ValueTerm.columns``, or a column value's subject); ``L < R`` (or ``<=``) by its left side.  Empty for
+    another polarity, or where no compare's sides are read."""
+    if polarity.upper() != "NOT EXISTS":
+        return frozenset()
+    out: set[str] = set()
+    for n in _walk(tree):
+        if getattr(n, "node", "") != "compare":
+            continue
+        op = str(getattr(n, "op", ""))
+        if op in (">", ">="):
+            for v in getattr(n, "values", None) or []:
+                out |= set(getattr(v, "columns", None) or ([v.subject] if getattr(v, "kind", "") == "column" and v.subject else []))
+        elif op in ("<", "<=") and (subject := str(getattr(n, "subject", None) or "")):
+            out.add(subject)
+    return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -115,8 +141,72 @@ def subquery_terms(read_sites: Iterable, owner: str, subject: str, observed: str
                 pairs = _pairs(getattr(rows, "correlated", None) or [])
                 tested = frozenset(_subjects(getattr(rows, "tree", None)))
                 inner = tested | {i for i, _ in pairs}
-                out.setdefault((where, n.text), Term(where, VR.bare(site.owner), str(rows.op).upper(), inner, pairs, n.text, tested))
+                polarity = str(rows.op).upper()
+                out.setdefault((where, n.text), Term(where, VR.bare(site.owner), polarity, inner, pairs, n.text, tested,
+                                                     closing_columns(polarity, getattr(rows, "tree", None)),
+                                                     getattr(rows, "tree", None)))
     return list(out.values())
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Two values as SQL compares them here: numbers by value (``10`` and ``'10'``), else as text."""
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def _ordered(op: str, held: Any, value: Any) -> bool | None:
+    """``held <op> value`` for numbers; None where either side is no number."""
+    try:
+        x, y = float(held), float(value)
+    except (TypeError, ValueError):
+        return None
+    return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}.get(op)
+
+
+def row_holds(node: Any, values: dict[str, Any]) -> bool | None:
+    """P96 (walk w17): whether a row whose columns hold *values* (by attribute, lower case: ``nfilesused``) meets the
+    condition tree *node* (the map's ``ConditionNode``): True, False, or None where a term is not read -- a column not in
+    *values*, a value not settled or with a base (a clock, a parameter), an ``other`` term, a value made of columns
+    (``nFilesFinished + nFilesFailed``).  ``any`` holds where one item does, ``all`` where every one does; an unread
+    item leaves either unread unless another decides it.  A column holding NULL (None) meets only ``IS NULL``: SQL
+    compares NULL with nothing."""
+    kind = str(getattr(node, "node", ""))
+    if kind in ("any", "all"):
+        got = [row_holds(item, values) for item in getattr(node, "items", None) or []]
+        if kind == "all":
+            return False if False in got else None if None in got else True
+        return True if True in got else None if None in got else False
+    attr = str(getattr(node, "subject", "") or "").partition(".")[2].lower()
+    if kind == "other" or not attr or attr not in values:
+        return None
+    held = values[attr]
+    if kind in ("null", "not_null"):
+        return (held is None) == (kind == "null")
+    if held is None:
+        return False
+    if not getattr(node, "settled", False) or not getattr(node, "values", None):
+        return None
+    sides = []
+    for v in node.values:
+        if v.kind == "column":
+            other = str(getattr(v, "subject", "") or "").partition(".")[2].lower()
+            if other not in values or values[other] is None:
+                return None
+            sides.append(values[other])
+        elif v.kind in ("constant", "bind") and not v.base and v.constant != "":
+            sides.append(v.constant)
+        else:
+            return None
+    if kind == "equal":
+        return any(_same(held, s) for s in sides)
+    if kind == "unequal":
+        return not any(_same(held, s) for s in sides)
+    if kind == "compare":
+        got2 = {_ordered(str(getattr(node, "op", "")), held, s) for s in sides}
+        return got2.pop() if len(got2) == 1 else None
+    return None
 
 
 def carriers(junctions: Iterable, reach_graph: Iterable, inner: Iterable[str], status: str, depth: int = DEPTH) -> Carriers | None:
@@ -210,11 +300,70 @@ def current_stay(history: list[dict], until: datetime.datetime) -> tuple[str, st
     return str(value), f"{_when(rows[k]):%Y-%m-%d %H:%M:%S.%f}"[:23]
 
 
+def stay_site(history: list[dict], since: str) -> str:
+    """P79: the site the row was at as its stay from *since* began -- the ``computingSite`` of its history row at or
+    just before *since* (a job's statuslog rows carry it); "" where none is."""
+    at = _when({"time": since})
+    rows = [r for r in sorted(history, key=_when) if _when(r) <= at]
+    return str((rows[-1].get("computingSite") or "") if rows else "")
+
+
+def next_question(history: list[dict], since: str) -> tuple[str, str, str | None] | None:
+    """P79's next case (the harness's case question, cases/h): the stay the row was in at *since* -- its value, the
+    time of the history row that began it, as the statuslog has it to the microsecond (``time_extended``), and the
+    time of the first later row holding another value, or None where none does (the row holds it still: a stuck
+    question).  None where no row is at or before *since*.  *since* as the next question's words give it, to the
+    millisecond (:func:`longest_stay`): a row within that millisecond is at it."""
+    rows = sorted(history, key=_when)
+    at = _when({"time": since}) + datetime.timedelta(microseconds=999)
+    held = [i for i, r in enumerate(rows) if _when(r) <= at]
+    if not held:
+        return None
+    k = held[-1]
+    value = rows[k].get("status")
+    while k > 0 and rows[k - 1].get("status") == value:
+        k -= 1
+    later = next((r for r in rows[k:] if r.get("status") != value), None)
+    return (str(value), f"{_when(rows[k]):%Y-%m-%d %H:%M:%S.%f}",
+            f"{_when(later):%Y-%m-%d %H:%M:%S.%f}" if later is not None else None)
+
+
+def longest_overlap(history: list[dict], start: datetime.datetime,
+                    at: datetime.datetime) -> tuple[float, str, str, str] | None:
+    """P79a (walk w22): of a row's stays -- a value held without a break, its own rows merged -- the one overlapping
+    [*start*, *at*] longest, ``(seconds of overlap, value, its own since, its own until)``: the stay as the row's history
+    has it, not cut to the span (a job running since 22:55:16 for a task's stay from 23:48:12 is said from 22:55:16).
+    The last row's stay runs to *at*.  None where no stay overlaps the span."""
+    rows = sorted(history, key=_when)
+    if not rows:
+        return None
+    merged: list[list] = []
+    for r, nxt in zip(rows, [*rows[1:], None], strict=True):
+        a, b = _when(r), (_when(nxt) if nxt is not None else max(at, _when(r)))
+        v = str(r.get("status"))
+        if merged and merged[-1][0] == v and merged[-1][2] == a:
+            merged[-1][2] = b
+        else:
+            merged.append([v, a, b])
+    best = None
+    for v, a, b in merged:
+        ov = (min(b, at) - max(a, start)).total_seconds()
+        if ov > 0 and (best is None or ov > best[0]):
+            best = (ov, v, a, b)
+    if best is None:
+        return None
+    ov, v, a, b = best
+    return ov, v, f"{a:%Y-%m-%d %H:%M:%S.%f}"[:23], f"{b:%Y-%m-%d %H:%M:%S.%f}"[:23]
+
+
 def longest_stay(history: list[dict], start: datetime.datetime, at: datetime.datetime) -> tuple[str, str, str] | None:
     """The next question's (H-d): of the values a row held from *start* (or its first row, if later) to *at*, the one
     it held longest without a break, ``(value, since, until)``; None where it held none in that span.  The row's delay
     in reaching what it reached at *at* is the sum of its stays, and the longest is where the question goes on."""
     rows = sorted(history, key=_when)
+    if not rows:
+        # no row: no stay (and the zip below would pair the one None with nothing)
+        return None
     stays = []
     for r, nxt in zip(rows, [*rows[1:], None], strict=True):
         a, b = _when(r), (_when(nxt) if nxt is not None else at)

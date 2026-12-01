@@ -98,7 +98,7 @@ def _reach_index(fragment_id: int) -> dict[str, Any]:
 
 def _reach() -> dict[str, Any]:
     fragment = mapdump.fragment()
-    return _reach_index(id(fragment)) if fragment is not None else {}
+    return _reach_index(mapdump.key(fragment)) if fragment is not None else {}
 
 
 @functools.cache
@@ -125,7 +125,7 @@ def _caller(node: ast.AST, owner: str) -> tuple[str, int] | None | str:
             return "a way in is open"
     else:
         fragment = mapdump.fragment()
-        sites = [(o.partition("::")[0], ln) for o, ln in (_callers_in(id(fragment)).get(owner, []) if fragment else [])]
+        sites = [(o.partition("::")[0], ln) for o, ln in (_callers_in(mapdump.key(fragment)).get(owner, []) if fragment else [])]
     sites = sorted(set(sites))
     if not sites:
         return None

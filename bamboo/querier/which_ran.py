@@ -51,10 +51,11 @@ import datetime
 import functools
 import itertools
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from bamboo.codemap import evaluate as SE  # noqa: E402
 from bamboo.codemap import (  # noqa: E402
@@ -85,14 +86,20 @@ from bamboo.querier.records import LEADING_HOLE, Run  # noqa: E402
 def once_loops_of(fn, sn, run: Run, mode: str) -> dict[int, str]:
     """``rows.once_loops`` of *fn* in one call's run *run*: a row is not printed where rule 4 would read it as
     missing -- at a level the run prints, its absence trusted.  And the loops over objects one of whose rows in the
-    run printed the run's mark as the element's (:func:`keyed_loops`)."""
+    run printed the run's mark as the element's (:func:`keyed_loops`), and the loop each turn of which makes the run's
+    mark anew (:func:`per_turn_loop`, the map's RunStart.per_turn_of; walk W12-b): a run of that mark printing each
+    row once is one turn of it -- ContentsFeeder's 765 'unlock task with True', in the else of 733's ``not
+    runningTask``, read in the turn it printed."""
     def absent(stmt: ast.stmt) -> bool:
         row = fn.row_at(stmt)
         return (row is not None and not sn.present(row) and R.absence_trusted(row, run.log, mode)[0]
                 and run.would_print(row.level, row.func, row))
     if not sn.single_call():
         return {}
-    return R.once_loops(fn.node, absent) | keyed_loops(fn, sn, run)
+    per = per_turn_loop(fn, run)
+    turn = {id(node): "each turn makes the run's mark anew (the map's RunStart.per_turn_of)"
+            for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and per and node.lineno == per}
+    return R.once_loops(fn.node, absent) | keyed_loops(fn, sn, run) | turn
 
 
 def _names_key(token: str, value: str) -> bool:
@@ -161,6 +168,14 @@ def turn_parts(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
     sn = R.seen(fn, run, mode)
     keyed = keyed_loops(fn, sn, run)
     loops = [node for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and id(node) in keyed]
+    why = "whose rows print the run's mark as its element's"
+    if len(loops) != 1:
+        # W21 / P30 (walk w10's W10-d; the map's AR): a run whose mark's logger is made anew in each turn of a loop is
+        # that turn -- ContentsFeeder's `<jediTaskID={} gshare={}>` at 173, in the loop at 146, the same mark in every
+        # round on a machine
+        per = per_turn_loop(fn, run)
+        loops = [node for node in R.own_nodes(fn.node) if isinstance(node, (ast.For, ast.AsyncFor)) and node.lineno == per]
+        why = "each turn making the run's mark anew (the map's RunStart.per_turn_of)"
     if len(loops) != 1:
         return [run], ""
     loop = loops[0]
@@ -188,8 +203,21 @@ def turn_parts(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
         return [run], ""
     cuts = starts + [len(run.records)]
     parts = [run.part(a, b) for a, b in zip(cuts, cuts[1:], strict=False)]
-    return parts, (f"cut at the turns of the loop at {loop.lineno}, whose rows print the run's mark as its element's: "
+    return parts, (f"cut at the turns of the loop at {loop.lineno}, {why}: "
                    f"{len(parts)} pass(es), one starting where a record's row cannot run after the one before it in a turn")
+
+
+def per_turn_loop(fn: R.Function, run: Run) -> int | None:
+    """The line of the loop of *fn* each turn of which makes *run*'s mark anew (the map's ``RunStart.per_turn_of``,
+    AR): the run start whose mark *run*'s token holds; None where none says one, or no map dump is installed (it reads
+    the map's prints, ``mapdump.code_map``)."""
+    if not mapdump.installed():
+        return None
+    for start in getattr(R._prints_of(f"{fn.rel}::{fn.name}", [fn.node.lineno]), "runs", None) or []:
+        loop = getattr(start, "per_turn_of", 0) or 0
+        if loop and _mark_values(run.token, getattr(start, "mark", "") or "") is not None:
+            return int(loop)
+    return None
 
 
 def cut_passes(fn: R.Function, run: Run, mode: str) -> tuple[list[Run], str]:
@@ -499,8 +527,28 @@ def _cut(run: Run, cuts: list[int]) -> list[Run]:
     return held[1]
 
 
+@dataclass(frozen=True)
+class TurnSeen:
+    """P82's rest: a turn :func:`_passes` said -- the candidate whose loop it is (*owner*, *rel*, *func*, *lines* as
+    its :class:`Candidate`), and the log, machine and first record (*at*) of the callee's run read as the turn; *by*
+    the TurnRun's callee (``file::Class.name``, the map's), whose run it is (P137).  *turn* (P140): for the moving
+    pass, the run's first record holding the key, where its mark holds none -- the row's turn, said; *at* stays the
+    run's first record, which the list's reading is cut by."""
+    owner: str
+    rel: str
+    func: str
+    lines: tuple[int, ...]
+    log: str
+    machine: str
+    at: str
+    by: str = ""
+    turn: str = ""
+
+
 def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
-              called_at: Callable[[R.Function, Candidate], list[str]] | None = None) -> tuple[list[Run], list[str]]:
+              called_at: Callable[[R.Function, Candidate], list[str]] | None = None, key: str = "",
+              key_columns: frozenset[str] = frozenset(),
+              turned: list[TurnSeen] | None = None) -> tuple[list[Run], list[str]]:
     """``(passes, why the rest went)``: of the key's runs whose span holds *window*, the passes of *c*'s function the
     window is in and that hold the key -- what *c* is judged on (KNOWN_ISSUES.md K47).
 
@@ -518,13 +566,15 @@ def passes_at(c: Candidate, found: list[Run], window: tuple[str, str], logs: dic
 
     Where no pass is at the window and *c* writes its row by a call after its write (:attr:`Candidate.row_after`), the
     passes that ended before the row, from the row before on, are read instead (:func:`ends_before`, P37): *found*
-    holds the runs meeting that stretch too (:func:`before_stretch`)."""
+    holds the runs meeting that stretch too (:func:`before_stretch`).  The turns said (P82) go to *turned*, of the
+    first reading only: the one whose words are returned."""
     kept, why = _passes(c, [r for r in found if spans(r, window)], window, logs, mode, called_at,
-                        lambda p: at_window(p, window))
+                        lambda p: at_window(p, window), key, key_columns, turned)
     if kept or c.row_after is None:
         return kept, why
     since = c.row_after
-    before, _ = _passes(c, found, window, logs, mode, called_at, lambda p: ends_before(p, window, since))
+    before, _ = _passes(c, found, window, logs, mode, called_at, lambda p: ends_before(p, window, since), key,
+                        key_columns)
     return (before, why) if before else (kept, why)
 
 
@@ -536,15 +586,35 @@ def before_stretch(window: tuple[str, str], since: str) -> tuple[str, str]:
 
 
 def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[str, list[Run]], mode: str,
-            called_at: Callable[[R.Function, Candidate], list[str]] | None, near: Callable[[Run], bool]) -> tuple[list[Run], list[str]]:
-    """:func:`passes_at`'s reading, a pass taken where *near* holds of it."""
+            called_at: Callable[[R.Function, Candidate], list[str]] | None, near: Callable[[Run], bool],
+            key: str = "", key_columns: frozenset[str] = frozenset(),
+            turned: list[TurnSeen] | None = None) -> tuple[list[Run], list[str]]:
+    """:func:`passes_at`'s reading, a pass taken where *near* holds of it.  P82: a run of another function's mark that
+    is a turn of the candidate's loop for the key (:func:`turn_of`) is said as that turn, with where the candidate's
+    list is timed and whether its write waits for a lock (:func:`turn_notes`); each turn so said is put in *turned*
+    too, for the asks of its list's time (P82's rest)."""
     fn = R.function(c.rel, c.func, c.lines)
     kept: list[Run] = []
     why: list[str] = []
     others: dict[str, int] = {}
+    turns: list[str] = []
     for run in found:
         where = f"{run.machine.split('.')[0] or run.log.name} {run.token!r}"
         if not of_mover(run, c.owner):
+            if key and near(run) and (turn := turn_of(c.owner, run, key, key_columns)) is not None:
+                part, cut = turn_part(turn[1], run, mode, window)
+                if part is not None:
+                    others_ = turn_others(c.owner, turn[1])
+                    callee = turn[1].callee.split('::')[-1].split('.')[-1]
+                    turns.append(f"{where}: a turn of {c.func}'s loop at {turn[0].line} for the key at {part.first}, "
+                                 f"by {callee}'s run of it at {turn[1].lines} (the map's TurnRun; {cut})"
+                                 + (f", or a pass of another caller of {callee} ({'; '.join(others_[:3])}"
+                                    + (f"; and {len(others_) - 3} more" if len(others_) > 3 else "") + "): not told apart"
+                                    if others_ else "") + turn_notes(c.owner))
+                    if turned is not None:
+                        turned.append(TurnSeen(c.owner, c.rel, c.func, tuple(c.lines), run.log.name, run.machine,
+                                               part.first, str(turn[1].callee)))
+                    continue
             method = run.token.partition(" <")[0]
             others[method] = others.get(method, 0) + 1
             continue
@@ -562,9 +632,125 @@ def _passes(c: Candidate, found: list[Run], window: tuple[str, str], logs: dict[
             why.append(f"{where}: its pass at the window holds no record of the key, nor a run of it inside a call")
             continue
         kept += keyed
+    why += turns
     if others:
         why.append(f"{sum(others.values())} run(s) under another method's mark ({', '.join(sorted(others))})")
     return kept, why
+
+
+def turn_runs(owner: str) -> list[tuple[Any, Any]]:
+    """``(loop, TurnRun)`` for each call in a turn of *owner*'s loops into a function whose run is keyed by what the
+    call hands of the turn's target (the map's ``LoopTarget.keyed_runs``): reactivatePendingTasks_JEDI's loop at 4700
+    calls checkParentTask_JEDI at 4705, whose run's mark ``jediTaskID={} parent={}`` carries the turn's task."""
+    return [(lt, t) for lt in getattr(mapdump.fragment(), "loop_targets", None) or [] if R.named(lt.owner) == R.named(owner)
+            for t in getattr(lt, "keyed_runs", None) or []]
+
+
+def turn_of(owner: str, run: Run, key: str, key_columns: frozenset[str]) -> tuple[Any, Any] | None:
+    """P82 (u1 NT-registered-late 4, walk W4-b; the map's N): the ``(loop, TurnRun)`` of *owner*'s that *run* -- a run
+    of another function's mark -- is a turn of for the key: a TurnRun whose callee *run* is a run of, its mark holding
+    *key* in a hole whose columns are the row's key columns alone (*key_columns*, as ``Env.keys`` names them) and
+    whose parameter the call hands the turn's target.  checkParentTask_JEDI's ``parent={}`` holds a task's id as its
+    child's parent (columns jediTaskID and parent_tid): a run with the key there is the child's turn, not the row's.
+    None where none is."""
+    for lt, t in turn_runs(owner):
+        rel, _, qual = str(t.callee).partition("::")
+        callee = f"{rel}::{qual.rpartition('.')[2]}"
+        if not of_mover(run, callee) or run.token.partition(" <")[0] != callee.split("::")[-1]:
+            continue
+        for start in getattr(R._prints_of(callee, [t.run]), "runs", None) or []:
+            if getattr(start, "line", None) != t.run:
+                continue
+            values = _mark_values(run.token, start.mark)
+            holes = list(start.key or [])
+            if values is None or len(values) != len(holes):
+                continue
+            handed = set((t.keys or {}).keys())
+            for hole, value in zip(holes, values, strict=True):
+                columns = {str(c).partition(".")[2] for c in hole.columns or []}
+                if (value == key and columns and columns <= set(key_columns)
+                        and str(getattr(hole, "parameter", "")).rpartition(".")[2] in handed):
+                    return lt, t
+    return None
+
+
+def turn_part(t: Any, run: Run, mode: str, window: tuple[str, str]) -> tuple[Run | None, str]:
+    """P82: the pass of *run* -- a run of the TurnRun *t*'s callee -- nearest the window among those with a record
+    within EDGE of it, the callee's run cut at its entry row (``rows.passes``), with a word on the cut; a run the entry
+    row does not cut gives its records within EDGE; ``(None, word)`` where no record is.  One mark the same in every
+    turn (checkParentTask_JEDI's ``jediTaskID={} parent={}``) glues a day's calls for one task into one run: its first
+    record is not the turn at the window (u26: NT-registered-late's run began 19 h before it).  A turn ends before the
+    row's write lands (the write's commit closes the loop's transaction), so a pass is read near the window, not
+    spanning it as :func:`at_window` asks of the candidate's own passes."""
+    rel, _, qual = str(t.callee).partition("::")
+    fn = R.function(rel, qual.rpartition(".")[2], within=[int(t.run)] if getattr(t, "run", None) else [])
+    parts, how = R.passes(fn, run, mode)
+    lo, hi = (datetime.datetime.fromisoformat(window[0][:19]) - EDGE).isoformat(" "), (
+        datetime.datetime.fromisoformat(window[1][:19]) + EDGE).isoformat(" ")
+    if len(parts) > 1:
+        at = [p for p in parts if any(lo <= r.stamp[:19] <= hi for r in p.records)]
+        if not at:
+            return None, how
+        mid = window[0][:19]
+        return min(at, key=lambda p: abs(datetime.datetime.fromisoformat(p.first[:19].replace(",", "."))
+                                         - datetime.datetime.fromisoformat(mid))), how
+    near_ix = [i for i, r in enumerate(run.records) if lo <= r.stamp[:19] <= hi]
+    if not near_ix:
+        return None, how
+    return (run.part(near_ix[0], near_ix[-1] + 1),
+            f"{how}; the turn read from its records within {EDGE.seconds // 60} min of the window")
+
+
+def _mark_values(token: str, mark: str) -> list[str] | None:
+    """The values *token* holds in the holes of *mark*, in order (``rerun.mark_values``)."""
+    parts = mark.split("{}")
+    m = re.search("(.+?)".join(re.escape(p) for p in parts) + r"\s*>?\s*$", token)
+    return [v.strip() for v in m.groups()] if m and len(parts) > 1 else None
+
+
+def turn_others(owner: str, t: Any) -> list[str]:
+    """P82 (walk w17): the TurnRun *t*'s callee's other callers by the map's calls (:func:`map_reach.callers`), each
+    with its own callers: a run of the callee holding the key is the turn of *owner*'s loop only where none of them
+    made it.  checkParentTask_JEDI's ``jediTaskID={} parent={}`` is printed alike by reactivatePendingTasks_JEDI's turn
+    at 4705 and by JediTaskBuffer.checkParentTask_JEDI's callers (TaskRefiner's, ContentsFeeder's and AtlasProdWatchDog's
+    passes): NT-registered-late's 03:25:25,272 fell between TaskRefiner's take and its update on the same machine.  A
+    caller whose def holds a call of the turn's own route is the turn's.  Each with at most three of its callers named;
+    the sentence names three of these (push_task_status_message has 21).  Empty where the loop's function is the only
+    caller."""
+    on_route = {(f, int(n)) for f, n in (str(x).rsplit(":", 1) for x in getattr(t, "route", None) or [])}
+    out = []
+    for caller in sorted(MR.callers(str(t.callee))):
+        rel = caller.partition("::")[0]
+        if R.named(caller) == R.named(owner) or any(
+                f == rel and (node := R.def_holding(rel, n)) is not None and R.owner_of(rel, node) == caller
+                for f, n in on_route):
+            continue
+        ups = sorted(x.split("::")[-1] for x in MR.callers(caller))
+        more = f" and {len(ups) - 3} more" if len(ups) > 3 else ""
+        out.append(caller.split("::")[-1] + (f", called by {', '.join(ups[:3])}{more}" if ups else ""))
+    return out
+
+
+def turn_notes(owner: str) -> str:
+    """P82: what the map says of *owner*'s pass beside its turn -- where its list's time is printed (a read site's
+    ``timed_by``: 4663 'start' before the select at 4695, nothing on the database or I/O between) and which of its
+    writes may wait for another transaction's lock on the row, inside which transaction (``MapFragment.transactions``:
+    4729's UPDATE, no NOWAIT, in one transaction from 4694 to 4749)."""
+    fragment = mapdump.fragment()
+    out = []
+    for rs in getattr(fragment, "read_sites", None) or []:
+        if R.named(rs.owner) == R.named(owner):
+            for tb in getattr(rs, "timed_by", None) or []:
+                out.append(f"its list's time printed at {tb.line} ({tb.where} the select at {rs.anchor.line_start}, the "
+                           "map's timed_by)")
+    for tx in getattr(fragment, "transactions", None) or []:
+        if R.named(tx.owner) != R.named(owner):
+            continue
+        waits = [r for r in tx.runs or [] if getattr(r, "lock", "") == "wait"]
+        for r in waits:
+            out.append(f"its {r.verb} at {r.line} may wait for another transaction's lock on the row, inside one "
+                       f"transaction from {list(r.begins)} to {list(r.ends)} (the map's transactions)")
+    return ("; " + "; ".join(out)) if out else ""
 
 
 @dataclass
@@ -579,6 +765,10 @@ class Candidate:
     #: history pairs, order ``after``): the time of the row before ("" where none), from which a pass that ended
     #: before the row is read where none is at it (:func:`ends_before`); None for any other candidate
     row_after: str | None = None
+    #: P37b: where its write of the subject is a statement it stores to run later (the map's RowSave.deferred), that
+    #: said -- its statement, the store and its runner(s) -- and the runners (``file::function:line``); empty otherwise
+    stored: str = ""
+    stored_by: list[str] = field(default_factory=list)
 
     @property
     def owner(self) -> str:
@@ -620,6 +810,8 @@ class Judgement:
     #: where rule R chose the one write shown of several left in the pass (P34): the others, which may have written it
     #: last in that pass (``changed.Change.others``)
     pass_writes: list[str] = field(default_factory=list)
+    #: the turns said of the candidates left unexamined (P82's rest: :class:`TurnSeen`)
+    turns: list[TurnSeen] = field(default_factory=list)
 
     def count(self, kind: str) -> int:
         return sum(1 for v in self.verdicts if v.kind == kind)
@@ -673,6 +865,13 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
     ``execute`` says nothing about ``update_outputs``'s -- so it is put only
     for *local_to* (``module::function``), by that function's own rows, for a
     question about that function (rule 17).
+
+    P173: a record of another row's turn says nothing of the row's -- one whose hole the map names the question's key
+    column by holds another value than the key (:func:`other_rows_turn`) puts no row's hole, nor a local where the print
+    sits in a loop (a turn's): prepareTasksToBeFinished_JEDI's 3909 prints ``jediTaskID={jediTaskID}
+    status={taskSpec.status} ...`` once for each task of the pass's list, and only the key's turn tells the row's
+    status.  A local printed out of any loop is the pass's whatever row the line names: setupper's 205 ``PandaID:
+    {tag_job.PandaID} ... took {reg_time.seconds}sec`` names the batch's first job.
     """
     seen_values: dict[str, set[str]] = {}
     where: dict[str, str] = {}
@@ -680,7 +879,9 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
     for sn in R.claim(seens):
         own = class_of(sn.fn)
         for row in sn.fn.rows:
+            in_loop: bool | None = None
             for i, _, _ in sn.hits.get(row.line, ()):
+                other: bool | None = None
                 for expr, value in row.capture(sn.run.records[i]).items():
                     about_row = "<" in env.canonical(expr)
                     of_class = cls is not None and own == cls and expr.startswith("self.")
@@ -690,6 +891,13 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
                     )
                     if not (about_row or of_class or own_local):
                         continue
+                    if own_local and not about_row and in_loop is None:
+                        in_loop = bool(R.loops_over(row.stmt, sn.fn.node))
+                    if about_row or (own_local and in_loop):
+                        if other is None:
+                            other = other_rows_turn(row, sn.run.records[i], env)
+                        if other:
+                            continue
                     seen_values.setdefault(expr, set()).add(value.strip())
                     where.setdefault(expr, f"hole of {sn.fn.shown}:{row.line} at {sn.run.records[i].span}")
                     printers.setdefault(expr, set()).add(sn.fn.owner)
@@ -703,6 +911,30 @@ def stable_holes(seens: list[R.Seen], env: E.Env, cls: str | None = None, local_
             env.put_hole(expr, next(iter(values)), where[expr], printers[expr])
             put[expr] = next(iter(values))
     return put
+
+
+def other_rows_turn(row: R.Row, record: Any, env: E.Env) -> bool:
+    """P173: whether *record*, a line of the print *row*, is of another row's turn -- a hole the map names the
+    question's key column by (its ``columns`` hold the question's class's key column, ``Env.written`` / ``Env.keys``)
+    holds a value, none of the key's (:func:`_key_values`), as the map's rows read the record back (whole first).  A
+    hole sharing its capture group holds no value of its own (P126) and decides nothing; False where no row reads the
+    record, no such hole is, or no key is read."""
+    keys = _key_values(env)
+    cls = (env.written or "").partition(".")[0]
+    if not keys or not cls or not env.keys:
+        return False
+    columns = {f"{cls}.{k}" for k in env.keys}
+    for m in row.map_rows:
+        for whole in (True, False):
+            read = trace.hole_values(m, record.text, record.token, whole=whole)
+            if read is None:
+                continue
+            shared = Counter(g for g in (getattr(h, "group", None) for h in m.holes) if g is not None)
+            held = [str(v).strip().strip("'\"") for h, v in zip(m.holes, read[0], strict=False)
+                    if v is not None and columns & set(getattr(h, "columns", None) or ())
+                    and shared.get(getattr(h, "group", None), 0) < 2]
+            return bool(held) and not keys & set(held)
+    return False
 
 
 def constant_on_way(fn: R.Function, printed: list[int], test_line: int,
@@ -758,8 +990,37 @@ def constant_on_way(fn: R.Function, printed: list[int], test_line: int,
     return bindings[b], b, min(line for _, line in pairs)
 
 
+def last_before_test(fn: R.Function, place: int, test_line: int, others: list[int]) -> bool | None:
+    """P149 (the investigator's u38 W30, NT-toabort-late 10; the map's PB, ``TurnPrints.leads``): whether the test at
+    *test_line* of *fn* reads what the binding at *place* left, in a turn the binding ran in -- the test cannot run
+    before it in the turn (``flow.runs_after``), and none of *others*, the bindings of another value, can run after
+    it and before the test (``flow.runs_between``) -- the turn the innermost loop holding both, it and every loop
+    around it gone round once -- as :func:`constant_on_way` reads it from the other side.  JobGenerator runImpl's 705
+    ``goForward = False`` and 761's
+    ``if goForward:``: 632's ``goForward = True`` runs only as the turn begins.  None where a line holds no
+    statement of *fn*."""
+    node = getattr(fn, "node", None)
+    if not isinstance(node, ast.AST):
+        return None
+    test, site = R.statement_at(node, test_line), R.statement_at(node, place)
+    sites = [s for o in others if (s := R.statement_at(node, o)) is not None]
+    if test is None or site is None or len(sites) != len(others):
+        return None
+    holding_test = {id(a) for a in pathcond.ancestors(test)}
+    # every loop holding both, each gone round once: a way out of the innermost one's turn leaves the turn (runImpl's
+    # 613 in 607 in 588 -- with 613 alone, 607's next turn reaches 705 again after 761)
+    once = [a for a in pathcond.ancestors(site) if isinstance(a, R.LOOPS) and id(a) in holding_test]
+    try:
+        if flow.runs_after(test, site, [], once=once):
+            return False
+        return not any(flow.runs_between(site, test, o, [], once=once) for o in sites)
+    except ValueError:
+        return None
+
+
 def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.stmt], env: E.Env,
-                   several: dict[str, list[Any]] | None = None) -> dict[str, str]:
+                   several: dict[str, list[Any]] | None = None,
+                   truths: dict[str, bool] | None = None) -> dict[str, str]:
     """Put in *env* each bare local (``{N}`` or ``{str(N)}``) that a row of *fn* printed before *stmt* on every path to
     it (*before*, :func:`rows.must_rows`) -- a record of the row placed in the run (``Seen.unambiguous``) -- with one
     value in every record of the run the row reads, where the value shown is the one *stmt* reads: the value the
@@ -780,9 +1041,21 @@ def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.
 
     *several*, where handed: each name whose ways give more than one value, with those values, put nowhere -- a reader
     of one test may take its answer where every value gives the same (J, :func:`_truth`).  killJob's ``code=None``
-    is None or the text "None", and ``code in ['2', '4']`` is false under both."""
-    values: dict[str, set[str]] = {}
-    last: dict[str, tuple[ast.stmt, str, str]] = {}
+    is None or the text "None", and ``code in ['2', '4']`` is false under both.
+
+    A hole ``{len(N)}`` of a bare local (P50, out/gm/qk-design.md D-3): its text, a count, is put as ``len(N)``'s, and
+    where *truths* is handed, N's truth goes in it under N -- its length not 0, the premise that N's class has no
+    ``__bool__`` of its own -- as :func:`evaluate.truth` reads an atom out of its ``fixed``; no value of N is put, so
+    nothing else of N is read off it.  N, a container, must not be changed in place on the way whatever its text.
+    AtlasProdTaskBroker's runImpl prints ``{len(nucleusList)} candidates passed data check`` at 528, and ``if not
+    nucleusList:`` at 530 reads its 0.
+
+    Of the rows printing a name, only the last before *stmt* is read, each of its records in the run showing one
+    value: the way from it to *stmt* is what ``held_since`` reads, so an earlier print shows an earlier value -- 317,
+    421 and 457 print ``len(nucleusList)`` too, each before a rebinding of it."""
+    # each name (or ``len(N)``) by each row's statement printing it: its name, its hole, the values its records in the
+    # run show, and where a placed one is
+    seen: dict[str, dict[int, tuple[ast.stmt, str, str, set[str], list[str]]]] = {}
     for s in before:
         row = fn.row_at(s)
         # a row is read only where the run places a record of it: a text two rows (or two functions) print alike is
@@ -792,22 +1065,36 @@ def printed_before(fn: R.Function, sn: R.Seen, stmt: ast.stmt, before: list[ast.
             continue
         for i, _, _ in sn.hits.get(row.line, ()):
             for expr, value in row.capture(sn.run.records[i]).items():
-                inner = re.fullmatch(r"str\((\w+)\)", expr)
-                name = inner[1] if inner else expr
+                inner = re.fullmatch(r"(str|len)\((\w+)\)", expr)
+                name = inner[2] if inner else expr
                 if not name.isidentifier() or env.canonical(name) != name or env.knows(name) or env.knows(expr):
                     continue
+                slot = expr if inner and inner[1] == "len" else name
+                at = seen.setdefault(slot, {}).setdefault(s.lineno, (s, name, expr, set(), []))
                 # every record the row reads counts against one value, the placed ones name the source
-                values.setdefault(name, set()).add(value.strip())
-                if i in placed and (name not in last or last[name][0].lineno < s.lineno):
-                    last[name] = (s, expr, f"hole of {fn.shown}:{row.line} at {sn.run.records[i].span}")
+                at[3].add(value.strip())
+                if i in placed:
+                    at[4].append(f"hole of {fn.shown}:{row.line} at {sn.run.records[i].span}")
     put: dict[str, str] = {}
-    for name, seen_values in values.items():
-        if len(seen_values) != 1 or name not in last:
+    for slot, rows_at in seen.items():
+        shown = [at for at in rows_at.values() if at[4]]
+        if not shown:
             continue
-        text = next(iter(seen_values))
-        s, expr, source = last[name]
+        s, name, expr, seen_values, sources = max(shown, key=lambda at: at[0].lineno)
+        if len(seen_values) != 1:
+            continue
+        text, source = next(iter(seen_values)), sources[-1]
         held = pathcond.held_since(fn.node, name, stmt, s)
         if held.others or not (held.raw or held.conversions):
+            continue
+        if slot != name:
+            # a count of N: N itself is not put, its truth is handed where asked
+            if not text.isdigit() or held.conversions or _changed_in_place(fn, name, s, stmt):
+                continue
+            env.put_printed(expr, text, source)
+            put[expr] = text
+            if truths is not None:
+                truths[name] = int(text) != 0
             continue
         if not _immutable_scalar(text) and _changed_in_place(fn, name, s, stmt):
             continue
@@ -1555,6 +1842,18 @@ def write_prints(owner: str) -> list:
     return held.get(_bare_owner(owner), [])
 
 
+def statement_named(text: str, wp: Any) -> bool:
+    """P38b: whether a printed statement *text* is *wp*'s by naming every column it binds (``mergewalltime=:walltime``,
+    an INSERT's column list; by the attribute, in any case; a bind's name, ``:walltime``, names none) -- where its text
+    is its own, not an object's ``valuesMap``, whose columns the text holds only as changed.  One function may print
+    several statements in one form, binding one name to different columns: setScoutJobData_JEDI's 1191 and 1221 both
+    read its scout write's record (``SET walltime=:walltime``) and its merge write's (``SET mergewalltime=:walltime``),
+    and only the merge write's names mergeWalltime (NR-T-53639338-mergeWalltime)."""
+    if getattr(wp, "object_map", "") or not wp.binds:
+        return False
+    return all(re.search(rf"(?<![\w:]){re.escape(w.column.rpartition('.')[2])}(?!\w)", text, re.I) for w in wp.binds)
+
+
 def _bare_owner(owner: str) -> str:
     return R.named(owner)
 
@@ -1578,7 +1877,8 @@ class PrintedBinds(NamedTuple):
 def printed_binds(fn: R.Function, sn: R.Seen, wp: Any, keys: set[str], raised_at: set[int] | None) -> PrintedBinds | None:
     """The one record of a print of *wp*'s statement with the map it runs with (``WritePrint.printed_by``) in the key's
     turn (:func:`key_turn`) -- or, the print in no loop, in a run that is one call -- placed there, cut as the map cuts
-    it; None where none is."""
+    it; None where none is.  The print's one record no other print of the function reads, or else (P38b) its one
+    record whose text names the statement's columns (:func:`statement_named`)."""
     for p in wp.printed_by:
         stmt = R.statement_at(fn.node, p.line)
         row = fn.row_at(stmt) if stmt is not None else None
@@ -1595,7 +1895,10 @@ def printed_binds(fn: R.Function, sn: R.Seen, wp: Any, keys: set[str], raised_at
             continue
         at = [i for i, _, _ in sn.hits.get(row.line, ()) if lo < i < hi]
         if len(at) != 1 or at[0] not in sn.unambiguous.get(row.line, ()):
-            continue
+            at = [i for i in at if (cut := sqltext.cut(sn.run.records[i].text, p.lead, p.gap)) is not None
+                  and statement_named(cut[0], wp)]
+            if len(at) != 1:
+                continue
         got = sqltext.cut(sn.run.records[at[0]].text, p.lead, p.gap)
         if got is None:
             continue
@@ -1748,7 +2051,10 @@ def printed_write_arms(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subj
     (``newTaskStatus = taskOldStatus``) gives 'scouting' there (4386 printed ``old:scouting``), 4469's ``SET
     status=oldStatus`` runs under ``newTaskStatus == 'dummy'``, false with the ``:status`` entry's
     ``newTaskStatus='running'``; 4434 is left.  updateTaskStatusByContFeeder_JEDI's 1380 printed no ``:oldStatus``,
-    which 1357 fills on every way from 1356 to it: 1356 did not run, and 1376 is left."""
+    which 1357 fills on every way from 1356 to it: 1356 did not run, and 1376 is left.
+
+    P38b: where the bind holds another value, the statement wrote that one there, not the observed: its kept arms are
+    excluded (out/gm/qk-design.md, H2-2's Q2, tmaeno's OK 2026-11-17 09:3x)."""
     keys = _key_values(env)
     for wp in write_prints(fn.owner):
         arms = set(wp.arms.get(subject) or ())
@@ -1758,7 +2064,19 @@ def printed_write_arms(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subj
             continue
         bind = binds.pop()
         shown = printed_binds(fn, sn, wp, keys, raised_at)
-        if shown is None or bind not in shown.binds or not _same_value(shown.binds[bind], observed):
+        if shown is None or bind not in shown.binds:
+            continue
+        if _value_match(shown.binds[bind], observed) is False:
+            for v in mine:
+                stmt = R.statement_at(fn.node, v.line)
+                if v.kind != "kept" or stmt is None or (
+                        shown.turn is not None and not any(lp is shown.turn.loop for lp in _loops_holding(stmt, fn.node))):
+                    continue
+                v.kind = "excluded"
+                v.reasons.append(f"P38b: row {shown.row.line} printed the map {wp.statement}'s statement ran with "
+                                 f"{shown.where}, {bind}={shown.binds[bind]!r}: it wrote that there, not {observed!r}")
+            continue
+        if not _same_value(shown.binds[bind], observed):
             continue
         for v in mine:
             stmt = R.statement_at(fn.node, v.line)
@@ -1832,7 +2150,13 @@ def hole_values(row: R.Row, record: Any, name: Any) -> list[str]:
     """What *record*, a line of the print *row*, holds in the hole the map's name *name* reads (``MustName``): an
     entry of its printed bind map (``sqltext.cut``: ``str(var_map)`` after the statement), or a hole of its logger's
     mark or of its message as the map's rows read them back (``trace.hole_values``, the record whole first), each
-    stripped of its quotes -- ``updateTask_JEDI < jediTaskID=53637838 >``'s ``taskSpec.jediTaskID``."""
+    stripped of its quotes -- ``updateTask_JEDI < jediTaskID=53637838 >``'s ``taskSpec.jediTaskID``.
+
+    P126 (the investigator's u30 W24, HT-scouting-late 2): a hole sharing its capture group with a neighbour (no
+    literal between them) holds no value of its own -- the group's text is theirs joined (``trace.hole_values``):
+    prepareTasksToBeFinished_JEDI's 4076 ``for jediTaskID={jediTaskID}{(f' since {errorDialog}' if ...)}`` printed
+    the key and ``since #ATM #KV action=set_exhausted ...`` as one.  Such a hole gives nothing; what its group's text
+    rules out is :func:`hole_holds_none_of`'s."""
     if name.part == MUST_PART_BIND:
         got = sqltext.cut(record.text)
         values = [got[1].get(name.bind)] if got is not None else []
@@ -1844,9 +2168,45 @@ def hole_values(row: R.Row, record: Any, name: Any) -> list[str]:
                 if read is None:
                     continue
                 holes, printed = (m.prefix_holes, read[1]) if name.part == MUST_PART_MARK else (m.holes, read[0])
-                values += [v for h, v in zip(holes, printed, strict=False) if h.expression == name.expression]
+                shared = Counter(g for g in (getattr(h, "group", None) for h in holes) if g is not None)
+                values += [v for h, v in zip(holes, printed, strict=False) if h.expression == name.expression
+                           and shared.get(getattr(h, "group", None), 0) < 2]
                 break
     return [str(v).strip().strip("'\"") for v in values if v is not None]
+
+
+def hole_holds_none_of(row: R.Row, record: Any, name: Any, keys: set[str]) -> bool:
+    """P126: whether *record*'s hole *name*, one sharing its capture group with a neighbour (no value of its own:
+    :func:`hole_values`), holds none of *keys*: the group's text holds the hole's value as its start where the hole is
+    the group's first, as its end where the last, within it else, so a text that does not start (end, hold) with a key
+    holds no key there.  MT-scouting-late's 4074 record ``for jediTaskID=53596312`` (an empty errorDialog, the group's
+    text the ID alone) holds another task's; HT-scouting-late's ``for jediTaskID=53640847 since #ATM ...`` starts
+    with the key and says nothing.  False where no map row reads the record, or the hole is alone in its group."""
+    if name.part == MUST_PART_BIND:
+        return False
+    for m in getattr(row, "map_rows", None) or ():
+        for whole in (True, False):
+            read = trace.hole_values(m, record.text, record.token, whole=whole)
+            if read is None:
+                continue
+            holes, printed = (m.prefix_holes, read[1]) if name.part == MUST_PART_MARK else (m.holes, read[0])
+            for h, text in zip(holes, printed, strict=False):
+                group = getattr(h, "group", None)
+                mates = [x for x in holes if group is not None and getattr(x, "group", None) == group]
+                if h.expression != name.expression or len(mates) < 2 or text is None:
+                    continue
+                said, at = str(text).strip(), mates.index(h)
+                return not any(said.startswith(k) if at == 0 else said.endswith(k) if at == len(mates) - 1 else k in said
+                               for k in keys)
+            return False
+    return False
+
+
+def _holds_another(row: R.Row, record: Any, name: Any, keys: set[str]) -> bool:
+    """P36's test of one record: its hole *name* holds a value, none of *keys*; or (P126) it holds no value of its
+    own and its group's text cannot hold a key there (:func:`hole_holds_none_of`)."""
+    vals = hole_values(row, record, name)
+    return not keys & set(vals) if vals else hole_holds_none_of(row, record, name, keys)
 
 
 def after_key_others(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subject: str, env: E.Env) -> None:
@@ -1877,8 +2237,7 @@ def after_key_others(fn: R.Function, sn: R.Seen, verdicts: list[Verdict], subjec
                         or not R.loops_over(stmt, fn.node) <= R.loops_over(row.stmt, fn.node)):
                     continue
                 at = [i for i, _, _ in sn.hits.get(row.line, ())]
-                held = [hole_values(row, sn.run.records[i], n) for i in at for n in names]
-                if held and all(vals and not keys & set(vals) for vals in held):
+                if at and all(_holds_another(row, sn.run.records[i], n, keys) for i in at for n in names):
                     v.kind = "excluded"
                     v.reasons.append(f"P36: row {p.line} prints the written row's {names[0].column} after it on every way, "
                                      f"and its {len(at)} record(s) in the run hold another than the key's: it wrote no "
@@ -2173,6 +2532,21 @@ def callers_guards(fn: R.Function) -> list[tuple[str, str]]:
 EMPTY = {"{}", "[]", "()", "set()", ""}
 
 
+def _self_calls(cls: ast.ClassDef) -> dict[str, list[ast.Call]]:
+    """``self.<name>(...)`` calls anywhere in *cls*, by name, in ``ast.walk``'s order: walked once and kept on the class
+    node, as rows.statement_at keeps its index (callee_values asked it of every pass, a walk of the whole class each:
+    NT-throttled-late's 635, ~37 s of 242 under a profile)."""
+    index = getattr(cls, "self_calls", None)
+    if index is None:
+        index = {}
+        for n in ast.walk(cls):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "self"):
+                index.setdefault(n.func.attr, []).append(n)
+        cls.self_calls = index  # type: ignore[attr-defined]
+    return cast("dict[str, list[ast.Call]]", index)
+
+
 def callee_values(fn: R.Function, run: Run, mode: str) -> dict[str, tuple[str, str]]:
     """``param -> (printed value, where)`` from the one ``self.<fn>(...)`` call in its class.
 
@@ -2183,15 +2557,7 @@ def callee_values(fn: R.Function, run: Run, mode: str) -> dict[str, tuple[str, s
     cls = next((a for a in pathcond.ancestors(fn.node) if isinstance(a, ast.ClassDef)), None)
     if cls is None:
         return {}
-    calls = [
-        n
-        for n in ast.walk(cls)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == fn.name
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "self"
-    ]
+    calls = _self_calls(cls).get(fn.name, [])
     if len(calls) != 1:
         return {}
     call = calls[0]
@@ -2243,7 +2609,7 @@ def appended_turns(fn: R.Function, line: int) -> list[tuple[ast.For | ast.AsyncF
         return []
     lo, hi = fn.node.lineno, getattr(fn.node, "end_lineno", None) or fn.node.lineno
     out: list[tuple[ast.For | ast.AsyncFor, int, str]] = []
-    for s in _handed_in(id(fragment)).get((fn.rel, line), []):
+    for s in _handed_in(mapdump.key(fragment)).get((fn.rel, line), []):
         if not getattr(s, "made_empty", "") or len(s.route) != 1 or not lo <= (s.line or 0) <= hi or not s.changes:
             continue
         sites: list[tuple[ast.For | ast.AsyncFor, int, str]] = []
@@ -2602,6 +2968,7 @@ def judge(
     called_at: Callable[[R.Function, Candidate], list[str]] | None = None,
     holds_write: bool = False,
     keeps: CH.Keeps | None = None,
+    key: str = "",
 ) -> Judgement:
     """*called_at* says where a function calls on, by the map, into a candidate's function: the ``file:line`` of every
     call from which it goes on there.  Given it, and no *question_run*, runs of the key in several logs are read as
@@ -2617,6 +2984,7 @@ def judge(
     seens: dict[str, R.Seen] = {}
     runs_of: dict[str, Run | None] = {}
     why_not: dict[str, str] = {}
+    turned: list[TurnSeen] = []
     for c in candidates:
         run = c.run
         if run is None:
@@ -2629,7 +2997,9 @@ def judge(
                 stretch = before_stretch(window, c.row_after) if window is not None and c.row_after is not None else None
                 found = [r for r in logs[name] if window is None or spans(r, window) or (stretch and spans(r, stretch))]
                 if found and window is not None:
-                    found, dropped = passes_at(c, found, window, logs, mode, called_at)
+                    found, dropped = passes_at(c, found, window, logs, mode, called_at, key=key,
+                                               key_columns=frozenset(env.keys) if env is not None else frozenset(),
+                                               turned=turned)
                     if not found:
                         reasons.append(f"{name}: no pass of the key at {window}: {'; '.join(dropped)}")
                         continue
@@ -2637,9 +3007,13 @@ def judge(
                     run = run_holding(c, found, mode)
                     if run is not None:
                         if window is not None and not spans(run, window):
-                            p_notes.append(f"ROW AFTER: {c.func}'s pass {run.first}..{run.last} ended before the row at "
-                                           f"{window[0]}: the map has its history call after its write, and no pass of "
-                                           f"it is at the row (P37)")
+                            p_notes.append(
+                                f"ROW STORED: {c.func}'s pass {run.first}..{run.last} ended before the row at "
+                                f"{window[0]}: {c.stored}, so the row is that run's time, not the pass's (P37b)"
+                                if c.stored else
+                                f"ROW AFTER: {c.func}'s pass {run.first}..{run.last} ended before the row at "
+                                f"{window[0]}: the map has its history call after its write, and no pass of "
+                                f"it is at the row (P37)")
                         break
                     reasons.append(f"none of the key's {len(found)} runs in {name} at {window[0] if window else 'any time'} holds a row of it")
                     continue
@@ -2962,5 +3336,8 @@ def judge(
         read = sorted({f"{v.candidate.func}:{v.line}" for v in left if v.kind != "unexamined"})
         how = f"{len(left)} left: " + ", ".join(read) if read else f"{len(left)} left, all unexamined"
     notes = join_notes + [f"MAP: {m}" for m in sorted(map_findings)] + p_notes
-    return Judgement(verdicts, chosen, how, bracket, notes, runs_of, question_run if joined else None, pass_writes)
+    # a turn is said only of a candidate no log gave a run of (its words are why_not's)
+    turns = [t for t in turned if runs_of.get(t.owner) is None]
+    return Judgement(verdicts, chosen, how, bracket, notes, runs_of, question_run if joined else None, pass_writes,
+                     turns)
 

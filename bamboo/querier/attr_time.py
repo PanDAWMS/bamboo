@@ -51,33 +51,40 @@ class Arm:
     amount: object = field(default=None, compare=False)
     #: the branch's ``taken_back`` (the resets that take its change back; P41, ``which_ran.taken_back``), not compared
     taken_back: object = field(default=None, compare=False)
+    #: the map's branch itself, for what is read of it by its identity (a copy's clock, ``rerun._copied_offset``); None
+    #: where the map has none.  Not compared
+    branch: object = field(default=None, compare=False)
 
 
-def arms(fragment, subject: str, readings: list, born: Callable[[str, object], bool] | None = None) -> list[Arm]:
+def arms(fragment, subject: str, readings: list, born: Callable[[str, object], bool] | None = None,
+         every: bool = False) -> list[Arm]:
     """Each line of *readings* (H1's writers of *subject*) with the junction branch the map has for it.  A reading's
     owner is ``file::function``, a junction's ``file::Class.function``: they are matched by the file, the function's
-    name and the line.  *born* says whether a junction's branch (its owner, the branch) makes the row."""
-    branches: dict[tuple[str, str, int], tuple[str, Any]] = {}
+    name and the line.  *born* says whether a junction's branch (its owner, the branch) makes the row.  A line the map
+    gives several branches (getTasksToExecCommand_JEDI's 4442, one per command's 'doing' value) is its first; with
+    *every*, an arm per branch (Q1: P1 reads each)."""
+    branches: dict[tuple[str, str, int], list[tuple[str, Any]]] = {}
     for j in (fragment.junctions if fragment else []):
         if j.subject != subject:
             continue
         file, _, qual = j.owner.partition("::")
         for b in j.branches:
-            branches.setdefault((file, qual.rpartition(".")[2], b.line), (j.owner, b))
+            branches.setdefault((file, qual.rpartition(".")[2], b.line), []).append((j.owner, b))
     out = []
     for r in readings:
         file, _, func = r.owner.partition("::")
         for line in r.lines:
-            owner, b = branches.get((file, func.rpartition(".")[2], line), (None, None))
-            if b is None:
+            found = branches.get((file, func.rpartition(".")[2], line))
+            if not found:
                 out.append(Arm(r.owner, line, None, (), "the map has no branch of it"))
                 continue
-            pairs = b.history or []
-            placed = tuple(p for p in pairs if p.row in ON_THE_ROW)
-            why = "" if placed else _unplaced(pairs, b.history_hole)
-            out.append(Arm(r.owner, line, b.outcome, placed, why, bool(born and born(cast(str, owner), b)),
-                           tuple(getattr(b, "after_prints", None) or ()), getattr(b, "amount", None),
-                           getattr(b, "taken_back", None)))
+            for owner, b in found if every else found[:1]:
+                pairs = b.history or []
+                placed = tuple(p for p in pairs if p.row in ON_THE_ROW)
+                why = "" if placed else _unplaced(pairs, b.history_hole)
+                out.append(Arm(r.owner, line, b.outcome, placed, why, bool(born and born(cast(str, owner), b)),
+                               tuple(getattr(b, "after_prints", None) or ()), getattr(b, "amount", None),
+                               getattr(b, "taken_back", None), b))
     return out
 
 
@@ -85,7 +92,7 @@ def creation_of(fragment, cls: str) -> str:
     """*cls*'s attribute set as its row is made and never after, by the map's tables (``TableRecord.creation``:
     ``JediTaskSpec.creationDate``, ``JobSpec.creationTime``), bare; "" where no table of the class names one, or its
     tables name two."""
-    found = {c for t in (fragment.tables if fragment else []) if cls in (t.rows_of, t.spec_class) for c in t.creation}
+    found = {c for t in (getattr(fragment, "tables", None) or []) if cls in (t.rows_of, t.spec_class) for c in t.creation}
     return found.pop().partition(".")[2] if len(found) == 1 else ""
 
 
@@ -103,9 +110,18 @@ def now_valued(found: list[Arm]) -> bool:
     return bool(found) and all(a.outcome in NOW for a in found)
 
 
+#: What :func:`recorded_values` gives for a history write whose row can record a value no arm of it names.
+ANY_RECORDED = "runtime(?)"
+
+
 def recorded_values(fragment) -> dict[str, list[str]]:
-    """``owner:line`` of each history write -> the values its row can record (:class:`HistoryCall`)."""
-    return {f"{n.owner}:{h.line}": list(h.values) for n in (fragment.reach_graph if fragment else []) for h in (n.history or [])}
+    """``owner:line`` of each history write -> the values its row can record (:class:`HistoryCall`): its ``values``,
+    and :data:`ANY_RECORDED` besides where a way to the call passes no arm of the subject (``passed``: the row records
+    what the object came in with or was given elsewhere) or the values are not read (``hole``).  updateTask_JEDI's 1570
+    records no value of its own (``[]``, passed): a pass reaching it and killChildTasks_JEDI's 1581 ('aborting') can
+    write any row, not the 'aborting' ones alone."""
+    return {f"{n.owner}:{h.line}": list(h.values) + ([ANY_RECORDED] if getattr(h, "passed", False) or getattr(h, "hole", "") else [])
+            for n in (fragment.reach_graph if fragment else []) for h in (n.history or [])}
 
 
 def row_writers(found: list[Arm], states: list[dict], values: dict[str, list[str]]) -> list[tuple[dict, list[Arm]]]:
@@ -116,7 +132,7 @@ def row_writers(found: list[Arm], states: list[dict], values: dict[str, list[str
     by_row: dict[int, list[Arm]] = {}
     for a in found:
         for p in a.placed:
-            recorded = [v for w in p.writes for v in values.get(w, ["runtime(?)"])]
+            recorded = [v for w in p.writes for v in values.get(w, [ANY_RECORDED])]
             literal = bool(recorded) and not any(v.startswith("runtime(") for v in recorded)
             for i, s in enumerate(states):
                 if (not literal or s["status"] in recorded) and a not in by_row.get(i, []):
@@ -132,7 +148,7 @@ def after_on_row(found: list[Arm], state: dict, values: dict[str, list[str]]) ->
     after: dict[str, bool] = {}
     for a in found:
         for p in a.placed:
-            recorded = [v for w in p.writes for v in values.get(w, ["runtime(?)"])]
+            recorded = [v for w in p.writes for v in values.get(w, [ANY_RECORDED])]
             if recorded and not any(v.startswith("runtime(") for v in recorded) and state.get("status") not in recorded:
                 continue
             after[a.owner] = after.get(a.owner, True) and getattr(p, "order", "") == "after"

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import inspect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -98,6 +99,33 @@ MADE_EMPTY = "made-empty"
 PUT = "put"
 #: the constants no literal a run prints is: a part of one, a container's empty start, a put into it
 NO_LITERAL = (THROUGH, MADE_EMPTY, PUT)
+#: P148 (the map's through notice, 2026-11-28): a way of a parameter, a field, rows or an object whose calls outside
+#: the corpus (``HeldThrough``) make a new value of its end's -- one computed from it, a text holding it as a part (an
+#: f-string, a ``%`` on a text), a part of it: it stops there, its end's value not the value read
+MADE_OF_IT = "made-of-its-end"
+#: what a call outside the corpus gives that is the value itself (the map's ``HeldThrough.gives``): a copy, the same
+#: value as another type, the value read again out of a text; ``text`` is so only from a call making the whole value
+#: a text (``json.dumps``, ``str``), not an f-string's (``f''``) or a ``%``'s, whose text holds it as one part
+HOLDS_THE_VALUE = ("copy", "converted", "decoded")
+PART_TEXTS = ("f''", "%")
+
+
+def holds_its_end(s: Any, steps: tuple[str, ...] = ()) -> bool:
+    """P148: whether the map's source *s*'s way holds its end's value -- every call outside the corpus it goes through
+    (``through``) gives the value itself (:data:`HOLDS_THE_VALUE`), or the whole of it as a text from a call.  A way
+    through ``max_walltime * 2``, ``len(...)``, ``f'{self.vo}/...'`` or a regex group of it holds a value made of its
+    end's, not that value: its reader applies the call or stops there (:data:`MADE_OF_IT`).  A ``+`` that joins
+    sequences (``added``) is passed where the read takes an element (*steps* after the source's own): an element of
+    the joined sequence is one of a side's, read without the ``+`` (the map's model) -- JobSpec.__setstate__'s
+    ``state[i]`` of ``job_state + [...]``."""
+    element = bool(rest := (*tuple(getattr(s, "steps", None) or ()), *steps)) and rest[0].startswith("[")
+    for t in getattr(s, "through", None) or ():
+        gives = str(t.get("gives", "") if isinstance(t, dict) else getattr(t, "gives", ""))
+        call = str(t.get("call", "") if isinstance(t, dict) else getattr(t, "call", ""))
+        if gives in HOLDS_THE_VALUE or (gives == "text" and call not in PART_TEXTS) or (gives == "added" and element):
+            continue
+        return False
+    return True
 
 
 def element_kept(change: Any, steps: tuple[str, ...]) -> bool:
@@ -118,16 +146,47 @@ def _elements(s: Any, rest: tuple[str, ...]) -> tuple[list[Any], bool] | None:
     value, for the whole -- (the map's ``heldfrom.held_elements``: each with the calls to its put and *s*'s route after
     its own, the changes that may change an element on it) and whether *s* stays a way too (a put not read; a mapping
     read by ``[*]`` or whole, whose keys no put's value holds); None where it does not, which reads *s* as before.  A
-    whole read also has the container's empty start (:func:`_start`)."""
-    if not getattr(s, "made_empty", "") or getattr(s, "steps", None) or getattr(s, "through", None):
+    whole read also has the container's empty start (:func:`_start`).  P155 (c) (the map's CN, x107): a way through
+    calls that keep the container's elements -- ``jobSpecList += tmpJobSpecList`` (JobGenerator 1876), a copy -- is
+    read past them, as the map's ``heldfrom.elements_read`` says; a map before it reads no way through any call."""
+    if not getattr(s, "made_empty", "") or getattr(s, "steps", None):
+        return None
+    if getattr(s, "through", None) and not _through_keeps_elements(s):
         return None
     if not rest:
-        values, stays = heldfrom.held_elements(s, "[*]")
+        values, stays = held_elements(s, "[*]")
         # nothing done to it: the empty start is all it holds
         return values, stays and bool(getattr(s, "changes", None))
     if not rest[0].startswith("["):
         return None
-    return heldfrom.held_elements(s, rest[0])
+    return held_elements(s, rest[0], rest[1:])
+
+
+def _through_keeps_elements(s: Any) -> bool:
+    """P155 (c): whether every call *s*'s way goes through keeps the container's elements, by the map's
+    ``heldfrom.elements_read`` (CN, x107); False on a map that has none."""
+    read = getattr(heldfrom, "elements_read", None)
+    return bool(read(s)) if read is not None else False
+
+
+def held_elements(s: Any, step: str, rest: tuple[str, ...] | None = None) -> tuple[list[Any], bool]:
+    """The map's ``heldfrom.held_elements`` on the source *s* for the element step *step*, told the read's steps after
+    it (*rest*; None for a read of the container whole) and whether *s*'s way took the step by iterating the container
+    (``HeldSource.iterated``).  P153 (the map's KS and UC, x94): a put's stop then keeps *s* only where the read can
+    reach its place -- TaskBuffer 476's stops at ``[1]['fileIDPool']`` / ``[1]['unprocessedMap']`` are not on the
+    bulk insert's ``[*][0][1]`` -- and a mapping's ``[*]`` iterated by ``.items()`` keeps it only where a change reaches
+    past its puts (getTasksToBeProcessed_JEDI's return_map at 3296).  A map before x94 takes the step alone: every
+    stop and every mapping's ``[*]`` keep *s*, as before."""
+    # the map's function as either map spells it: x94's takes the two by keyword, an older one has neither
+    held: Callable[..., tuple[list[Any], bool]] = heldfrom.held_elements
+    if rest is None or not {"rest", "iterated"} <= _parameters(held):
+        return held(s, step)
+    return held(s, step, rest=tuple(rest), iterated=bool(getattr(s, "iterated", False)))
+
+
+@functools.lru_cache(maxsize=8)
+def _parameters(fn: Callable[..., Any]) -> frozenset[str]:
+    return frozenset(inspect.signature(fn).parameters)
 
 
 def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[str, ...], bool]]:
@@ -137,7 +196,10 @@ def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[s
     the values at ``[i]`` are kept: one exactly there with the steps after ``[i]``, one deeper in it as a part of what
     the read takes.  A value saying no place is the put's value whole, read with the steps as before.
     getTasksToRefine_JEDI's 1340 puts ``(jediTaskID, None, 'registered', parent_tid)``: its ``[0]`` is the rows'
-    jediTaskID alone, not the constants (I-4, NR-T-53646395-assessmentTime)."""
+    jediTaskID alone, not the constants (I-4, NR-T-53646395-assessmentTime).  A place is read whole against the steps,
+    as :func:`_placed_parts` reads a source's: getTasksToBeProcessed_JEDI's return_list holds the task's
+    jobParamsTemplate at ``[1][*][0]``, which doGenerate's cloudName, read at ``[1][*][1]``, does not take (map lane 2,
+    2026-11-22; the first index alone had kept it as a part)."""
     after = rest[1:]
     index = after[0] if after else ""
     if not re.fullmatch(r"\[\d+\]", index):
@@ -147,10 +209,26 @@ def _placed(values: list[Any], rest: tuple[str, ...]) -> list[tuple[Any, tuple[s
         paths = [p for p in getattr(v, "paths", None) or [] if p not in ("", "()")]
         if not paths:
             out.append((v, after, False))
-        elif index in paths:
-            out.append((v, after[1:], False))
-        elif any(p.startswith(index) and p[len(index)] in ".[" for p in paths):
-            out.append((v, after[1:], True))
+            continue
+        for p in paths:
+            segs = _SEGMENT.findall(p)
+            if "".join(segs) != p:
+                # a place not spelled in segments: a part where it begins at the index, as before
+                if p.startswith(index) and p[len(index):len(index) + 1] in (".", "["):
+                    out.append((v, after[1:], True))
+                    break
+                continue
+            n = 0
+            same: bool | None = True
+            while n < len(segs) and n < len(after) and (same := _same_place(after[n], segs[n])):
+                n += 1
+            if n == len(segs):
+                out.append((v, after[n:], False))
+                break
+            if n == len(after) or same is None:
+                # the steps end inside the place, or a key neither side spells: a part of what the read takes
+                out.append((v, after[n:], True))
+                break
     return out
 
 
@@ -191,22 +269,23 @@ def _empties(change: Any) -> bool:
 _REORDERING = frozenset({"sort", "reverse"})
 
 
-def _truth_ways(s: Any, route: tuple[str, ...], level: tuple[Changed, ...] = ()) -> list[Way] | None:
+def _truth_ways(s: Any, route: tuple[str, ...], level: tuple[Changed, ...] = (),
+                each: tuple[str, ...] | None = None) -> list[Way] | None:
     """Q6's (a): the ways of a container made empty, *s* (its source, read whole), that a test reads for its truth
     alone (:func:`truth_only`): whether a put ran is what the test reads, not what it put.  Its empty start; each
     statement putting into it, of the map's changes of it and *level*'s (a field record's), placed at the put and
     through the calls it was made by, then *route*; and the container, where a change may take out of it or is not
     read.  None for any other source.  A change of what an element holds, or a store of an attribute, leaves it as
-    empty as it was."""
+    empty as it was.  The start and the container are at each place *each* of the source (:func:`places`, AT)."""
     if not getattr(s, "made_empty", "") or getattr(s, "steps", None) or getattr(s, "through", None):
         return None
     changes = [*(getattr(s, "changes", None) or ()), *(c.record for c in level if c.record is not None)]
-    here = next(iter(getattr(s, "at", None) or ()), "")
-    ways = [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here)]
+    each = places(s) if each is None else each
+    ways = [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here, empty_of=str(s.made_empty)) for here in each]
     ways += [Way(CONSTANT, "", PUT, (*reversed(tuple(getattr(c, "via", None) or ())), *route), end_at=c.at)
              for c in changes if _puts_into(c)]
     if any(_empties(c) for c in changes):
-        ways.append(Way(STOP, "", CONTAINER, route, end_at=here))
+        ways += [Way(STOP, "", CONTAINER, route, end_at=here) for here in each]
     return ways
 
 
@@ -260,14 +339,15 @@ def _guard_ends(term: str, s: Any, rel: str, keys: frozenset[str] | None, line: 
     :func:`item_step`).  For a container made empty (Q1): read whole, its empty start and the ends of each value its
     puts put, read in turn as parts of it; an element of it, the ends of each value a put put that the step may take,
     read with the steps after it -- and the container where a put is not read or it is a mapping, the changes left on
-    them those that are no put read."""
-    got = _elements(s, rest) if depth < 4 else None
+    them those that are no put read.  A source that does not hold its end (P148) is no container read: its puts are
+    not the value's."""
+    got = _elements(s, rest) if depth < 4 and holds_its_end(s, rest) else None
     first = _source_end(term, s, rel, keys, line, read=rest)
     if got is None:
-        return [first]
+        return _at_places(first, s)
     values, stays = got
     left = tuple(c for c in first.changes if c.record is None or not _put_read(c.record))
-    ends = [] if rest else [End(term, CONSTANT, MADE_EMPTY, first.at, changes=left)]
+    ends = [] if rest else [End(term, CONSTANT, MADE_EMPTY, e.at, changes=left) for e in _at_places(first, s)]
     for v in values:
         if not _cut(v):
             held = _guard_ends(term, v, rel, keys, line, depth + 1, rest[1:])
@@ -284,9 +364,11 @@ def as_part(w: Any) -> Any:
     return replace(w, value="", why=THROUGH) if isinstance(w, Way) else replace(w, why=THROUGH)
 
 
-def _start(s: Any, route: tuple[str, ...], rest: tuple[str, ...]) -> list[Way]:
-    """A container made empty read whole (no step, *rest* empty): its empty start, a constant no run prints (Q1)."""
-    return [] if rest else [Way(CONSTANT, "", MADE_EMPTY, route, end_at=next(iter(getattr(s, "at", None) or ()), ""))]
+def _start(s: Any, route: tuple[str, ...], rest: tuple[str, ...], each: tuple[str, ...] | None = None) -> list[Way]:
+    """A container made empty read whole (no step, *rest* empty): its empty start, a constant no run prints (Q1), at
+    each place *each* of the source (:func:`places`, AT)."""
+    return [] if rest else [Way(CONSTANT, "", MADE_EMPTY, route, end_at=here, empty_of=str(getattr(s, "made_empty", "")))
+                            for here in (places(s) if each is None else each)]
 
 
 _SEGMENT = re.compile(r"\[[^\]]*\]|\.\w+")
@@ -298,7 +380,15 @@ _CONSTANT_PLACE = re.compile(r"\[\d+\]|\[(['\"]).*\1\]|\.\w+")
 def _same_place(step: str, seg: str) -> bool | None:
     """K-4a: whether a read's *step* takes the place *seg* of a source's *paths*: an index and every index (``[*]``)
     are; two places each spelled by a constant are where they are spelled the same; else -- a key held in a name
-    (``[key]``), every element of what is not a list -- unknown."""
+    (``[key]``), every element of what is not a list -- unknown.
+
+    P153 (the investigator's u39, NR-J prodUserName 2): a place ``[key]`` is a dict's keys (the map's
+    ``heldfrom._KEY_STEP``, the path carry's ``KEY_STEP``), which no subscript by a key reads -- it takes the value at
+    the key -- as the map's own ``sqlwrite._same_step`` reads it.  TaskBuffer 476's kwargs dict holds its 8 keys at
+    ``[1][key]``: insertNewJob's ``user``, read at ``[*][1]['user']``, takes none of them.  Against ``[*]`` (a walk of
+    the dict may take its keys) or a read's own ``[key]``, unknown as before."""
+    if seg == "[key]" and step.startswith("[") and step not in ("[*]", "[key]"):
+        return False
     if step == seg == "[*]" or (step == "[*]" and _INDEX.fullmatch(seg)) or (seg == "[*]" and _INDEX.fullmatch(step)):
         return True
     if _CONSTANT_PLACE.fullmatch(step) and _CONSTANT_PLACE.fullmatch(seg):
@@ -362,7 +452,7 @@ def _containers_given() -> bool:
     """K-4a' (the map's (D), codemap-xliii c9136d7, x13zo): whether the installed dump gives a container the code spells
     with its elements a source of its own (``KEY_CONTAINER``), its elements' parts beside it."""
     fragment = mapdump.fragment()
-    return fragment is not None and _containers_in(id(fragment))
+    return fragment is not None and _containers_in(mapdump.key(fragment))
 
 
 def _is_container(s: Any) -> bool:
@@ -555,6 +645,14 @@ class Way:
     #: a way ending at the database by a statement's rows: the map's read site of that statement (I-4,
     #: ``Rerun._selection_false``); empty for any other way
     site: str = ""
+    #: a way ending at an object a constructor made (``KEY_OBJECT``): the map's changes of that object on the way
+    #: (``HeldSource.changes``: the stores a fill made, JobSpec.__setstate__'s ``*`` with its *via*), for P98's
+    #: reading of which store put an attribute's value; empty for any other way
+    held: tuple = dc_field(default=(), compare=False, hash=False, repr=False)
+    #: a way ending at a container made empty (:data:`MADE_EMPTY`): what it holds, the map's ``made_empty``
+    #: (``collection`` or ``mapping``; a mapping is the builtin ``{}`` or ``dict()``, the corpus's library containers
+    #: holding collections), for P128's reading of a test on it; empty for any other way
+    empty_of: str = dc_field(default="", compare=False, hash=False)
 
 
 def _made_of(s: Any) -> str:
@@ -607,7 +705,7 @@ def _index(fragment_id: int) -> tuple[dict, dict]:
 
 def _maps() -> tuple[dict, dict]:
     fragment = mapdump.fragment()
-    return _index(id(fragment)) if fragment is not None else ({}, {})
+    return _index(mapdump.key(fragment)) if fragment is not None else ({}, {})
 
 
 def call_end(rel: str, test_line: int, call: ast.Call) -> End | None:
@@ -658,6 +756,17 @@ def _receiver_only(test: ast.expr, name: str, ended: dict[int, End]) -> End | No
     return got[0] if got and all(e.end in (DATABASE, OUTSIDE) for e in got) else None
 
 
+def _at_places(e: End, s: Any) -> list[End]:
+    """AT: *e*, the end of a guard's source *s* placed by the source's own line (no site, no route the value came back
+    by: :func:`_source_end`), at each place of the source (:func:`places`): feed_contents_to_tasks' ``taskBroken =
+    True`` ends at 298, 453, 640 and 714, the map's *line* 714 one of them."""
+    each = places(s)
+    if (len(each) < 2 or getattr(s, "route", None)
+            or (getattr(s, "site_owner", "") and getattr(s, "site_line", None))):
+        return [e]
+    return [replace(e, at=at) for at in each]
+
+
 def _source_end(term: str, s: Any, rel: str, keys: frozenset[str] | None = None, line: int = 0,
                 read: tuple[str, ...] = ()) -> End:
     """Where the way of a guard's source *s* ends, in *rel*, *read* the steps the test takes past it (an element,
@@ -675,6 +784,10 @@ def _source_end(term: str, s: Any, rel: str, keys: frozenset[str] | None = None,
     back["changes"] = tuple(_changed(c, before=f"{rel}:{line}" if line else "")
                             for c in getattr(s, "changes", None) or ()
                             if change_counts(c, off) and element_kept(c, (*taken, *read)))
+    if not holds_its_end(s, read) and s.kind != M.KEY_CONSTANT:
+        # P148: a value made of the end's (a computed call, an operator, an f-string's text): not read up the callers,
+        # nor as the column or the field; a constant's way is a THROUGH one below, as before
+        return End(term, STOP, MADE_OF_IT, at, **back)
     if s.kind in (M.KEY_ROWS, M.KEY_SEQUENCE, M.KEY_DATABASE):
         return End(term, DATABASE, s.kind, at, **back)
     if s.kind == M.KEY_CONSTANT:
@@ -689,18 +802,22 @@ def _source_end(term: str, s: Any, rel: str, keys: frozenset[str] | None = None,
     return End(term, STOP, s.kind, at, made_of=_made_of(s), **back)
 
 
-def caught_name(fn: R.Function, s: Any) -> ast.ExceptHandler | None:
-    """K: the ``except`` handler of *fn* whose name the guard's source *s* is, read with a field step (``e.fatal``):
-    the map's object of the class caught (its *site_owner*) placed at the handler's own line (EXF); None for any other
-    source.  The handler is told by where the map places the object, not by its name's spelling."""
+def caught_names(fn: R.Function, s: Any) -> list[ast.ExceptHandler]:
+    """K: the ``except`` handlers of *fn* whose name the guard's source *s* is, read with a field step (``e.fatal``):
+    the map's object of the class caught (its *site_owner*) placed at each handler's own line (EXF) -- one per place
+    of the source (:func:`places`, AT); none where a place is not such a handler, or for any other source.  The
+    handler is told by where the map places the object, not by its name's spelling."""
     steps = tuple(getattr(s, "steps", None) or ())
     if s.kind != M.KEY_OBJECT or not getattr(s, "site_owner", "") or not steps or not steps[0].startswith("."):
-        return None
-    rel, _, ln = next(iter(getattr(s, "at", None) or ()), "").rpartition(":")
-    if rel != fn.rel or not ln.isdigit():
-        return None
-    return next((h for h in ast.walk(fn.node) if isinstance(h, ast.ExceptHandler) and h.name and h.lineno == int(ln)),
-                None)
+        return []
+    handlers = {h.lineno: h for h in ast.walk(fn.node) if isinstance(h, ast.ExceptHandler) and h.name}
+    out: list[ast.ExceptHandler] = []
+    for at in places(s):
+        rel, _, ln = at.rpartition(":")
+        if rel != fn.rel or not ln.isdigit() or int(ln) not in handlers:
+            return []
+        out.append(handlers[int(ln)])
+    return out
 
 
 @functools.cache
@@ -722,13 +839,13 @@ def handler_classes(fn: R.Function) -> dict[int, str]:
     an object of it placed at the handler (EXF: the handler's name some guard reads) -- the handler's fact, whichever
     guard's record holds it."""
     fragment = mapdump.fragment()
-    placed = _objects_placed(id(fragment)) if fragment is not None else {}
+    placed = _objects_placed(mapdump.key(fragment)) if fragment is not None else {}
     return {h.lineno: placed[(fn.rel, h.lineno)] for h in ast.walk(fn.node)
             if isinstance(h, ast.ExceptHandler) and (fn.rel, h.lineno) in placed}
 
 
 def caught_ends(term: str, s: Any, h: ast.ExceptHandler, fn: R.Function, one: Any, choose: Choose | None) -> list[End]:
-    """K: the ends of a field of the exception the handler *h* names (*s*, :func:`caught_name`): the field's ways
+    """K: the ends of a field of the exception the handler *h* names (*s*, :func:`caught_names`): the field's ways
     (:func:`field_ways`), up to its class's ``__init__``'s parameter and the raises that hand it, each marked with the
     handler and the class caught (the run's traceback picks the raise, rerun); the changes the map says may be made to
     the object before the read on each."""
@@ -747,7 +864,7 @@ def _field_index(fragment_id: int) -> dict[tuple[str, str], Any]:
 
 def _field_froms() -> dict[tuple[str, str], Any]:
     fragment = mapdump.fragment()
-    return _field_index(id(fragment)) if fragment is not None else {}
+    return _field_index(mapdump.key(fragment)) if fragment is not None else {}
 
 
 def fields_read(test: ast.expr, source: Any, own: set[str]) -> list[str]:
@@ -876,6 +993,12 @@ def _line_of(at: str) -> tuple[str, int]:
     return rel, int(line)
 
 
+def _place_line(at: str) -> int:
+    """The line of a place ``file:line`` (:func:`places`); 0 where it holds none."""
+    line = at.rpartition(":")[2]
+    return int(line) if line.isdigit() else 0
+
+
 def _with_changes(ways: list[Way], changes: tuple[Changed, ...]) -> list[Way]:
     """*ways* with *changes* on each, after those already on it (G4)."""
     return [replace(w, changes=(*w.changes, *changes)) for w in ways] if changes else ways
@@ -957,6 +1080,11 @@ def _binding_ways(s: Any, b: Any, steps: tuple[str, ...], seen: frozenset, choos
     on = (*(_changed(c, before=b.at) for c in getattr(s, "changes", None) or []
             if change_counts(c, _keys_off(rest, keys) if choose is not None else None) and element_kept(c, rest)), *level)
     truth = truth and not rest
+    if not holds_its_end(s, steps):
+        # P148: a value made of the end's, as _param_source_ways stops it
+        if s.kind == M.KEY_CONSTANT:
+            return [Way(CONSTANT, "", THROUGH, (at,), changes=on, **back)]
+        return [Way(STOP, "", MADE_OF_IT, (at,), changes=on, **back)]
     if truth and (put := _truth_ways(s, (at,), level)) is not None:
         # Q6's (a): a test reading the container's truth alone reads its empty start and its puts, each placed at the
         # put, through the binding (the record's own changes among them)
@@ -1018,7 +1146,7 @@ def _calls_in(fragment_id: int) -> tuple[dict, dict]:
 
 def _callers() -> tuple[dict, dict]:
     fragment = mapdump.fragment()
-    return _calls_in(id(fragment)) if fragment is not None else ({}, {})
+    return _calls_in(mapdump.key(fragment)) if fragment is not None else ({}, {})
 
 
 @functools.cache
@@ -1042,7 +1170,7 @@ def sends_into(owner: str) -> tuple[str, ...]:
     source of its ``ParameterFrom`` records the map marks sent (``HeldSource.sent``, SND) -- job_api.kill's from
     Client.py:273, Client.kill_jobs's ``HttpClient.post``.  Empty where nothing is sent into it."""
     fragment = mapdump.fragment()
-    return _sends_in(id(fragment))[0].get(owner, ()) if fragment is not None else ()
+    return _sends_in(mapdump.key(fragment))[0].get(owner, ()) if fragment is not None else ()
 
 
 def def_line(owner: str) -> int:
@@ -1055,7 +1183,7 @@ def calls_into(rel: str, qual: str) -> list[tuple[str, tuple[int, ...]]]:
     the map's ``ReachNode.calls``), with the lines of those calls: into Client.kill_jobs, copyArchive's main at 19 lines
     and add_sub's main at 205."""
     fragment = mapdump.fragment()
-    return list(_sends_in(id(fragment))[1].get((rel, qual), [])) if fragment is not None else []
+    return list(_sends_in(mapdump.key(fragment))[1].get((rel, qual), [])) if fragment is not None else []
 
 
 def _by_the_path(sources: list, entered: tuple[str, ...]) -> tuple[list, list[str]]:
@@ -1086,6 +1214,11 @@ def take_cuts() -> list[str]:
     got = list(dict.fromkeys(_CUTS))
     _CUTS.clear()
     return got
+
+
+#: ``[the dump read, {param_ways' arguments: (its ways, the cuts its reading said)}]`` -- the dump held so that a new
+#: one is never taken for it
+_WAYS: list = [None, {}]
 
 
 @functools.cache
@@ -1129,56 +1262,101 @@ def _handed(owner: str, name: str, calls: tuple[str, ...], depth: int = 0) -> tu
     return True, values[0]
 
 
+def places(s: Any) -> tuple[str, ...]:
+    """AT (out/gm/qk-design.md): each place the way of the source *s* ends at, ``file:line`` -- the map's *at*, which
+    holds several where ways ending at one source at several lines are one (feed_contents_to_tasks' ``taskBroken =
+    True`` at 298, 453, 640 and 714); ``("",)`` where it holds none (a parameter's)."""
+    return tuple(getattr(s, "at", None) or ()) or ("",)
+
+
 def _cut(s: Any) -> str:
-    """CRO (ii) (the map's design, tmaeno "OK" 2026-11-11): where the way of the source *s* came back through calls (its
-    *route*, the innermost first), the line it leaves each callee by -- its own line (*at*), then each call's -- and
-    the tests on the way to it there (the map's GuardFroms whose *calls* hold that line; SBG), read with what the
-    route's calls hand the parameters they read (:func:`_handed`): an arm condition of that line false there rules the
-    way out, said (:func:`take_cuts`) and returned; '' where none is (a value not one constant keeps the way)."""
-    route = tuple(getattr(s, "route", None) or ())
-    at = next(iter(getattr(s, "at", None) or ()), "")
-    fragment = mapdump.fragment()
-    if not route or not at or fragment is None:
+    """CRO (ii): whether the way of the source *s* is ruled out at every place it ends at (:func:`_uncut`), each said
+    (:func:`take_cuts`) and returned; '' where a place is left, none said -- a reader taking the source whole keeps
+    the ways to every place."""
+    before = len(_CUTS)
+    whys: list[str] = []
+    if _uncut(s, whys):
+        del _CUTS[before:]
         return ""
+    return "; ".join(whys)
+
+
+def _uncut(s: Any, whys: list[str] | None = None) -> tuple[str, ...]:
+    """CRO (ii) (the map's design, tmaeno "OK" 2026-11-11): the places of the source *s* (:func:`places`) its way is
+    not ruled out at.  Where it came back through calls (its *route*, the innermost first), the line it leaves each
+    callee by -- each place it ends at in the innermost (AT), then each call's -- and the tests on the way to it there
+    (the map's GuardFroms whose *calls* hold that line; SBG), read with what the route's calls hand the parameters
+    they read (:func:`_handed`): an arm condition of a place false there rules out the way to that place, one of a
+    call's the way to every place.  Each way ruled out is said (:func:`take_cuts`); a value not one constant keeps
+    the way.  *whys*, where given, gets what rules out each way ruled out."""
+    route = tuple(getattr(s, "route", None) or ())
+    each = places(s)
+    fragment = mapdump.fragment()
+    if not route or not each[0] or fragment is None:
+        return each
+    guarded = _guarded(mapdump.key(fragment))
+    said = whys if whys is not None else []
+    kept: list[str] = []
+    for at in each:
+        why = _cut_at(at, route, 0, guarded)
+        if why:
+            _CUTS.append(f"{at} by {' -> '.join(route)}: {why}")
+            said.append(why)
+        else:
+            kept.append(at)
+    for k, place in enumerate(route[:-1], start=1):
+        if not kept:
+            break
+        why = _cut_at(place, route, k, guarded)
+        if why:
+            _CUTS.append(f"{', '.join(kept)} by {' -> '.join(route)}: {why}")
+            said.append(why)
+            return ()
+    return tuple(kept)
+
+
+def _cut_at(place: str, route: tuple[str, ...], k: int, guarded: dict) -> str:
+    """CRO (ii) at one line *place* the way leaves a callee by (*k* 0: where it ends; else the call ``route[k-1]``):
+    the arm condition there that the constants the route's calls from ``route[k]`` on hand make false, said with
+    them; '' where none is."""
     from bamboo.codemap import evaluate as EV
     from bamboo.codemap import pathcond
 
-    guarded = _guarded(id(fragment))
-    for k, place in enumerate((at, *route[:-1])):
-        rel, _, ln = place.rpartition(":")
-        if not ln.isdigit() or (rel, int(ln)) not in guarded:
-            continue
+    rel, _, ln = place.rpartition(":")
+    if not ln.isdigit() or (rel, int(ln)) not in guarded:
+        return ""
+    try:
+        node = R.def_holding(rel, int(ln))
+    except (OSError, SyntaxError):
+        return ""
+    owner = R.owner_of(rel, node) if node is not None else ""
+    on = [g for g in guarded[(rel, int(ln))] if g.owner == owner]
+    if not on or node is None:
+        return ""
+    env = EV.Env()
+    for g in on:
+        placed, unread = _ways_of_the_value(g.sources)
+        # a parameter's handed constant is the name's value only as a literal's is: with no step or through on the
+        # way (P148: len(p), f"{p}" are values made of it)
+        got = [(True, ast.literal_eval(x.name)) if x.kind == M.KEY_CONSTANT and not getattr(x, "steps", None)
+               and not getattr(x, "through", None) and _literal(x.name)
+               else _handed(owner, x.name, route[k:]) if x.kind == M.KEY_PARAMETER and not getattr(x, "steps", None)
+               and not getattr(x, "through", None) else (False, None)
+               for x, _left in placed]
+        if got and not unread and all(ok for ok, _v in got) and all(repr(v) == repr(got[0][1]) for _ok, v in got):
+            env.put(g.name, got[0][1], route[k])
+    if not env.values:
+        return ""
+    stmt = R.statement_at(node, int(ln))
+    for guard in pathcond.arm_condition(stmt) if stmt is not None else []:
+        text = re.sub(r"\s+\[at \d+\]$", "", guard)
         try:
-            node = R.def_holding(rel, int(ln))
-        except (OSError, SyntaxError):
+            test = ast.parse(text, mode="eval").body
+        except SyntaxError:
             continue
-        owner = R.owner_of(rel, node) if node is not None else ""
-        on = [g for g in guarded[(rel, int(ln))] if g.owner == owner]
-        if not on or node is None:
-            continue
-        env = EV.Env()
-        for g in on:
-            placed, unread = _ways_of_the_value(g.sources)
-            got = [(True, ast.literal_eval(x.name)) if x.kind == M.KEY_CONSTANT and not getattr(x, "steps", None)
-                   and not getattr(x, "through", None) and _literal(x.name)
-                   else _handed(owner, x.name, route[k:]) if x.kind == M.KEY_PARAMETER else (False, None)
-                   for x, _left in placed]
-            if got and not unread and all(ok for ok, _v in got) and all(repr(v) == repr(got[0][1]) for _ok, v in got):
-                env.put(g.name, got[0][1], route[k])
-        if not env.values:
-            continue
-        stmt = R.statement_at(node, int(ln))
-        for guard in pathcond.arm_condition(stmt) if stmt is not None else []:
-            text = re.sub(r"\s+\[at \d+\]$", "", guard)
-            try:
-                test = ast.parse(text, mode="eval").body
-            except SyntaxError:
-                continue
-            if EV.truth(test, {}, env) is False:
-                held = ", ".join(f"{n}={v.value!r}" for n, v in env.values.items())
-                why = f"{text!r} false at {place} ({held} by {route[k]})"
-                _CUTS.append(f"{at} by {' -> '.join(route)}: {why}")
-                return why
+        if EV.truth(test, {}, env) is False:
+            held = ", ".join(f"{n}={v.value!r}" for n, v in env.values.items())
+            return f"{text!r} false at {place} ({held} by {route[k]})"
     return ""
 
 
@@ -1188,16 +1366,28 @@ def identity_attrs(cls: str) -> list[str]:
     return next((t.identity_attrs for t in (getattr(fragment, "tables", None) or []) if t.spec_class == cls and t.identity_attrs), [])
 
 
-def _returned_row(s: Any, keys: frozenset[str] | None) -> tuple[Changed, ...] | None:
+def _returned_row(s: Any, keys: frozenset[str] | None,
+                  each: tuple[str, ...] | None = None) -> tuple[Changed, ...] | None:
     """Q4 (out/gm/qk-design.md): where the source *s* is an object a callee built and returned (its *route*; the map's
     *at* the statement building it there, ``job = JobSpec()`` at job_standalone_module 518), whether the callee fills
     it from one fetched row for what the read takes off it -- each field in *keys*, or, read for which object it is
     (no key), the fields its class's table names its identity by (``JobSpec.PandaID``) -- at every return of the name
     it builds it in, by the map's ``fills.row_fills`` (as :func:`_row_fills` reads a fill in the arm's own function):
     then the changes the fills say are on the way after them (G4), else None.  None too where the read takes the
-    value whole (*keys* None)."""
+    value whole (*keys* None).  Read at each place *each* of the source (:func:`places`, AT): None where one is not
+    so filled, the changes of all."""
+    made: list[Changed] = []
+    for at in places(s) if each is None else each:
+        got = _returned_row_at(s, keys, at)
+        if got is None:
+            return None
+        made += got
+    return tuple(dict.fromkeys(made))
+
+
+def _returned_row_at(s: Any, keys: frozenset[str] | None, at: str) -> tuple[Changed, ...] | None:
+    """:func:`_returned_row` at one place *at* of the source *s*."""
     route = getattr(s, "route", None)
-    at = next(iter(getattr(s, "at", None) or ()), "")
     rel, _, ln = at.rpartition(":")
     if s.kind != M.KEY_OBJECT or not route or keys is None or not ln.isdigit():
         return None
@@ -1258,7 +1448,26 @@ def param_ways(owner: str, parameter: str, seen: frozenset = frozenset(), entere
     adder_gen 226, among others.  With *entered*, only the ways that come in by those calls (S4b's (e): the calls the
     run's path entered *owner* by).  *steps* are what the read still takes off the parameter's value (Q2's (c)): each
     source is read with them (:func:`_param_source_ways`).  *truth*: the read takes the value's truth alone (Q6's (a),
-    :func:`truth_only`)."""
+    :func:`truth_only`).
+
+    Read once per arguments and dump, the ways the reading cut (:func:`_cut`, said by :func:`take_cuts`) said again
+    at each ask: NT-throttled-late asked it 9060 times for K-4b's persisted writes, 49 s of ~400 under a profile."""
+    fragment = mapdump.fragment()
+    if _WAYS[0] is not fragment:
+        _WAYS[:] = [fragment, {}]
+    key = (owner, parameter, seen, tuple(entered), tuple(steps), truth)
+    got = _WAYS[1].get(key)
+    if got is None:
+        before = len(_CUTS)
+        ways = _param_ways_read(owner, parameter, seen, tuple(entered), tuple(steps), truth)
+        got = _WAYS[1][key] = (tuple(ways), tuple(_CUTS[before:]))
+    else:
+        _CUTS.extend(got[1])
+    return list(got[0])
+
+
+def _param_ways_read(owner: str, parameter: str, seen: frozenset, entered: tuple[str, ...], steps: tuple[str, ...],
+                     truth: bool) -> list[Way]:
     params, _entries = _callers()
     pf = params.get((owner, parameter))
     if pf is None:
@@ -1296,18 +1505,29 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
     callee's test rules out on its call's constants is none (CRO (ii), :func:`_cut`).  A value a container read whole
     holds is a part of the value read: a literal there is not its value (:func:`as_part`).  *truth*: the read takes the
     value's truth alone, so a container made empty is read by its empty start and its puts (Q6's (a),
-    :func:`_truth_ways`)."""
-    if _cut(s):
+    :func:`_truth_ways`).  P153 (the map's UC2, ``HeldSource.values_beside``, x95): a mapping made empty whose ``[*]``
+    the build took by iterating it, its changes reaching no further than its puts, adds no value of its own beside the
+    ways its puts' values give (getTasksToBeProcessed_JEDI's return_map, 3296 pin s): it is no way."""
+    if getattr(s, "values_beside", False):
+        return []
+    each = _uncut(s)
+    if not each:
         return []
     route = tuple(s.route)
     rest = (*tuple(getattr(s, "steps", None) or ()), *steps)
     truth = truth and not rest
-    here = next(iter(getattr(s, "at", None) or ()), "")
+    here = each[0]
+    if not holds_its_end(s, steps):
+        # P148: the way's calls outside the corpus make a new value of its end's: a constant there is no literal's
+        # value, and a parameter, a field, rows or an object is not followed as the value
+        if s.kind == M.KEY_CONSTANT:
+            return [Way(CONSTANT, "", THROUGH, route, end_at=at) for at in each]
+        return [Way(STOP, "", MADE_OF_IT, route, end_at=at) for at in each]
     if _is_container(s):
         # K-4a' (the map's (D)): a step into a container the code spells takes the parts beside it (their places,
         # _ways_of_the_value), not the literal; read whole, a value made of the literal
-        return [] if rest else [Way(CONSTANT, "", THROUGH, route, end_at=here)]
-    if truth and (put := _truth_ways(s, route)) is not None:
+        return [] if rest else [Way(CONSTANT, "", THROUGH, route, end_at=at) for at in each]
+    if truth and (put := _truth_ways(s, route, each=each)) is not None:
         return put
     if (built := getattr(s, "elements", None)) and len(rest) > 1 and rest[0].startswith(".") and rest[1].startswith("["):
         # I-3 (Q6's (a), out/gm/qk-design.md's bundle I second half, tmaeno's OK 2026-11-17 20:3x): an object whose
@@ -1322,13 +1542,10 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
         values, stays = elements
         held = [w if not part else as_part(w) for v, steps_, part in _placed(values, rest)
                 for w in _param_source_ways(v, steps_, seen)]
-        return (_start(s, route, rest) + (held if rest else [as_part(w) for w in held])
-                + ([Way(STOP, "", CONTAINER, route, end_at=here)] if stays else []))
+        return (_start(s, route, rest, each) + (held if rest else [as_part(w) for w in held])
+                + ([Way(STOP, "", CONTAINER, route, end_at=at) for at in each] if stays else []))
     if s.kind == M.KEY_PARAMETER and s.site_owner:
         return [replace(w, route=w.route + route) for w in param_ways(s.site_owner, s.name, seen, steps=rest, truth=truth)]
-    if (made := _returned_row(s, _keys_off(rest, None))) is not None:
-        # Q4: an object a callee filled from one row and returned
-        return [Way(ROW, "", s.kind, route, changes=made, end_at=here)]
     name = s.name or ""
     if s.kind == M.KEY_SELF_FIELD and getattr(s, "site_owner", "") and name.startswith("self."):
         out: list[Way] = []
@@ -1341,21 +1558,38 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
         return out
     if _none_stepped(s, rest):
         return []
+    # AT: a way ending at the source itself ends at each of its places left, read there
+    return [w for at in each for w in _ends_at(s, at, route, rest)]
+
+
+def _ends_at(s: Any, here: str, route: tuple[str, ...], rest: tuple[str, ...]) -> list[Way]:
+    """The way of a ``ParameterFrom``'s source *s* that ends at it, at one of its places *here* (:func:`places`): an
+    object a callee filled from one row (Q4), a constant (bound at *here* where the call handing it is the route's
+    only one), the database, a clock, or a stop."""
+    name = s.name or ""
+    # the place's line (the map's *line* is one of the places: 714 of taskBroken's four)
+    line = _place_line(here) or getattr(s, "line", None) or 0
+    if (made := _returned_row(s, _keys_off(rest, None), (here,))) is not None:
+        # Q4: an object a callee filled from one row and returned
+        return [Way(ROW, "", s.kind, route, changes=made, end_at=here)]
     if s.kind == M.KEY_CONSTANT and (getattr(s, "through", None) or rest):
         # a part of the literal, or what a call outside the corpus makes of it (an item of range(3)): it ends at the
         # constant, but its value is not the literal's
         return [Way(CONSTANT, "", THROUGH, route, end_at=here)]
     if s.kind == M.KEY_CONSTANT:
         # bound in the caller where the call handing it is its only call (else in the callee it came back from)
-        return [Way(CONSTANT, s.name, s.kind, route, bound_at=(getattr(s, "line", None) or 0) if len(route) == 1 else 0,
-                    end_at=here)]
+        return [Way(CONSTANT, s.name, s.kind, route, bound_at=line if len(route) == 1 else 0, end_at=here)]
     if s.kind in (M.KEY_ROWS, M.KEY_SEQUENCE, M.KEY_DATABASE):
         return [Way(DATABASE, "", s.kind, route, end_at=here, site=name if s.kind == M.KEY_ROWS else "")]
-    if (s.kind == M.KEY_CALL and len(route) == 1 and getattr(s, "line", None)
-            and _clock_at(f"{route[0].rpartition(':')[0]}:{s.line}", s.name or "")):
+    if (s.kind == M.KEY_CALL and len(route) == 1 and line
+            and _clock_at(f"{route[0].rpartition(':')[0]}:{line}", s.name or "")):
         # a call in the caller the map reads as a clock (S2's (b)); one in a callee the value came back from is in a
         # file the record does not name, and stops as before
         return [Way(CLOCK, "", s.name, route, end_at=here)]
+    if s.kind == M.KEY_OBJECT:
+        # P58 (lane 2's B2, walk w31): the steps the read takes off the object stay on its way, so its own changes
+        # (held, keyed: 5481a50) can be picked by the step -- insertNewJob's user, .userName of the task made at 2130
+        return [Way(STOP, "", s.kind, route, end_at=here, held=tuple(getattr(s, "changes", None) or ()), steps=tuple(rest))]
     return [Way(STOP, "", s.kind, route, end_at=here)]
 
 
@@ -1363,6 +1597,13 @@ def _param_source_ways(s: Any, steps: tuple[str, ...], seen: frozenset, truth: b
 #: models.NONE_ADMITS once codemap-xxxix lands
 NONE_EXCLUDES = "excludes"
 NONE_ADMITS = "admits"
+
+
+def declared_annotation(owner: str, parameter: str) -> str:
+    """P159 (e): the annotation *owner*'s own signature gives *parameter* (the map's ``ParameterFrom.declared``):
+    ``bool | None``; "" where the map holds no record or says nothing."""
+    pf = _callers()[0].get((owner, parameter))
+    return str(getattr(getattr(pf, "declared", None), "annotation", "") or "")
 
 
 def _declared_none(owner: str, parameter: str) -> str:
@@ -1576,6 +1817,13 @@ def terms(fn: R.Function, owner: str, guards: list[tuple[str, list[ast.If]]], ch
                     if _cut(s):
                         # a callee's test rules the way out on its call's constants (CRO (ii))
                         continue
+                    item = item_step(one.test, g.name, fn.rel, one.lineno)
+                    if s.kind != M.KEY_CONSTANT and not holds_its_end(s, (item,) if item else ()):
+                        # P148: a value made of the end's (len(), an f-string's text) is not read as the field, the
+                        # container, the exception or the row -- the way stops, made of its end, before any of them
+                        ends += _at_places(_source_end(g.name, s, fn.rel, read_keys(one.test, g.name, fn.rel, one.lineno),
+                                                       one.lineno, read=(item,) if item else ()), s)
+                        continue
                     if s.kind == M.KEY_SELF_FIELD and getattr(s, "site_owner", "") and not getattr(s, "changes", None) and _field_froms():
                         read = fields_read(one.test, s, own)
                         if read or g.name == "self":
@@ -1591,10 +1839,12 @@ def terms(fn: R.Function, owner: str, guards: list[tuple[str, list[ast.If]]], ch
                                         choose=choose, at=(fn.rel, one.lineno),
                                         keys=read_keys(one.test, name, fn.rel, one.lineno), of_self=True, truth=truth))
                             continue
-                    if (h := caught_name(fn, s)) is not None:
+                    if hs := caught_names(fn, s):
                         # K: a field of the exception a handler names is what the raise that made it handed -- the
-                        # field's ways up to the raise sites, the run's traceback choosing among them (rerun)
-                        ends += caught_ends(g.name, s, h, fn, one, choose)
+                        # field's ways up to the raise sites, the run's traceback choosing among them (rerun); each
+                        # handler the name is bound by (AT)
+                        for h in hs:
+                            ends += caught_ends(g.name, s, h, fn, one, choose)
                         continue
                     item = item_step(one.test, g.name, fn.rel, one.lineno)
                     taken = (item,) if item else ()
@@ -1629,7 +1879,7 @@ def terms(fn: R.Function, owner: str, guards: list[tuple[str, list[ast.If]]], ch
                                                                               read_keys(one.test, g.name, fn.rel, one.lineno)))) is not None:
                         # Q4: an object a callee filled from one row and returned
                         e = replace(e, end=ROW, why=s.kind, changes=(*e.changes, *made))
-                    ends.append(_truth_param(e, truth_only(one.test, g.name)))
+                    ends += [_truth_param(x, truth_only(one.test, g.name)) for x in _at_places(e, s)]
                 ends += [End(g.name, STOP, getattr(st, "kind", "stop") or "stop", "") for st in g.stops]
                 # the term's own field (``self.job``): one term with its other ways
                 ends += fields.pop(g.name, [])

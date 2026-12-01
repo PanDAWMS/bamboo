@@ -48,7 +48,7 @@ def names(owner: str, line: int, subject: str, entity: str, elements: dict[str, 
     fragment = mapdump.fragment()
     if fragment is None:
         return None
-    found = _names(id(fragment), owner, line, subject, entity, tuple(sorted(elements.items())))
+    found = _names(mapdump.key(fragment), owner, line, subject, entity, tuple(sorted(elements.items())))
     return None if found is None else dict(found)
 
 

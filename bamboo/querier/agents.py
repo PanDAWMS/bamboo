@@ -31,7 +31,7 @@ import ast
 import datetime
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from bamboo.codemap import pathcond
 from bamboo.querier import rows as R
@@ -164,10 +164,29 @@ def _handed(site_fn: ast.AST, line: int, func: str) -> str | None:
 def selection_of(owner: str, line: int) -> tuple[Selection | None, str]:
     """C1 for the caller *owner* whose ``def`` is at *line*: the selecting call its worker's list comes from, or None
     with why not."""
+    sels, why = selections_of(owner, line)
+    words, n = _MADE.get((owner, line), ("", 0))
+    if n > 1:
+        return None, f"{words} is made at {n} place(s) in the map, not one"
+    if why:
+        return None, why
+    return sels[0], ""
+
+
+#: per caller and def line, the words for the parameter its worker's list is handed by
+#: (``JobGeneratorThread.__init__'s inputList``) and the number of places the map makes it at
+_MADE: dict[tuple[str, int], tuple[str, int]] = {}
+
+
+def selections_of(owner: str, line: int) -> tuple[list[Selection], str]:
+    """C1 for every place the worker's list is made (S3, out/gm/qk-design.md, batch S): ``([Selection], "")``, one for
+    each place the map makes the parameter at -- JobGeneratorThread's inputList, made by JobGenerator.start and by two
+    message processors, each of what getTasksToBeProcessed_JEDI returned -- or ``([], why)``.  A place whose list is
+    not read the one way (a local bound to a call) makes it ``([], why)`` too."""
     rel, func = owner.split("::", 1)
     holder = R.def_holding(rel, line)
     if holder is None:
-        return None, f"{func} is not read"
+        return [], f"{func} is not read"
     took = _takes(holder)
     if took is None:
         rec = SR.entered(owner, line)
@@ -178,41 +197,48 @@ def selection_of(owner: str, line: int) -> tuple[Selection | None, str]:
                 holder, rel = sfn, srel
                 break
     if took is None:
-        return None, (f"{func} takes no part of a worker's list (self.<field>.get()), nor is handed one by the map's "
-                      "calls into it")
+        return [], (f"{func} takes no part of a worker's list (self.<field>.get()), nor is handed one by the map's "
+                    "calls into it")
     qual = pathcond.qualified_name(holder)
     cls = f"{rel}::{qual.rpartition('.')[0]}" if "." in qual else ""
     ff = SR._field_froms().get((cls, took))
     params = [s for b in getattr(ff, "bindings", None) or [] for s in getattr(b, "sources", None) or []
               if getattr(s, "kind", "") == "parameter"]
     if len(params) != 1:
-        return None, f"{cls.split('::')[-1]}.{took} is not given by one parameter in the map ({len(params)})"
+        return [], f"{cls.split('::')[-1]}.{took} is not given by one parameter in the map ({len(params)})"
     p = params[0]
+    if not SR.holds_its_end(p):
+        # P148: a value a call outside the corpus makes of the parameter is not the parameter's list
+        return [], f"{cls.split('::')[-1]}.{took} is a value made of {p.name}, not it"
     pf = SR._callers()[0].get((p.site_owner, p.name))
     sources = getattr(pf, "sources", None) or []
-    made = [s for s in sources if getattr(s, "kind", "") == "object" and getattr(s, "at", None)]
+    made = [s for s in sources if getattr(s, "kind", "") == "object" and getattr(s, "at", None) and SR.holds_its_end(s)]
     others = tuple(sorted({a for s in sources if s not in made for a in (getattr(s, "at", None) or [])}))
-    if len(made) != 1:
-        return None, f"{p.site_owner.split('::')[-1]}'s {p.name} is made at {len(made)} place(s) in the map, not one"
-    mrel, _, mline = made[0].at[0].rpartition(":")
-    handed = made[0].route[-1].rpartition(":")[2] if made[0].route else mline
-    agent = R.def_holding(mrel, int(mline))
-    stmt = R.statement_at(agent, int(mline)) if agent is not None else None
-    call = next((n for n in ast.walk(stmt) if isinstance(n, ast.Call) and n.args), None) if stmt is not None else None
-    arg = call.args[0] if call is not None else None
-    if agent is None or not isinstance(arg, ast.Name):
-        return None, f"the list made at {made[0].at[0]} is not made of a local"
-    line_of = lambda b: getattr(b.site, "lineno", 0)  # noqa: E731
-    before = [b for b in pathcond.bindings(agent, arg.id) if not b.nested and line_of(b) < int(mline)]
-    if not before:
-        return None, f"{arg.id} at {made[0].at[0]} has no binding before it"
-    bound = max(before, key=line_of)
-    value = bound.value
-    if not isinstance(value, ast.Call):
-        return None, f"{arg.id} is bound at {mrel}:{line_of(bound)} to no call"
-    callee = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", "")
-    return Selection(cls, took, f"{mrel}::{pathcond.qualified_name(agent)}", mrel, int(mline), int(handed),
-                     line_of(bound), callee, others), ""
+    _MADE[(owner, line)] = (f"{p.site_owner.split('::')[-1]}'s {p.name}", len(made))
+    if not made:
+        return [], f"{p.site_owner.split('::')[-1]}'s {p.name} is made at 0 place(s) in the map, not one"
+    out: list[Selection] = []
+    for m in made:
+        mrel, _, mline = m.at[0].rpartition(":")
+        handed = m.route[-1].rpartition(":")[2] if m.route else mline
+        agent = R.def_holding(mrel, int(mline))
+        stmt = R.statement_at(agent, int(mline)) if agent is not None else None
+        call = next((n for n in ast.walk(stmt) if isinstance(n, ast.Call) and n.args), None) if stmt is not None else None
+        arg = call.args[0] if call is not None else None
+        if agent is None or not isinstance(arg, ast.Name):
+            return [], f"the list made at {m.at[0]} is not made of a local"
+        line_of = lambda b: getattr(b.site, "lineno", 0)  # noqa: E731
+        before = [b for b in pathcond.bindings(agent, arg.id) if not b.nested and line_of(b) < int(mline)]
+        if not before:
+            return [], f"{arg.id} at {m.at[0]} has no binding before it"
+        bound = max(before, key=line_of)
+        value = bound.value
+        if not isinstance(value, ast.Call):
+            return [], f"{arg.id} is bound at {mrel}:{line_of(bound)} to no call"
+        callee = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", "")
+        out.append(Selection(cls, took, f"{mrel}::{pathcond.qualified_name(agent)}", mrel, int(mline), int(handed),
+                             line_of(bound), callee, others))
+    return out, ""
 
 
 @dataclass(frozen=True)
@@ -407,6 +433,17 @@ def batch_of(picks: list[Pick], at: str, label: str, since: str) -> tuple[Pick |
     if pick.at[:23] < since[:23]:
         return None, f"the last selection before {at[:19]} ended at {pick.at[11:23]}, before the row could be selected ({since[:19]})"
     return pick, ""
+
+
+def batch_holding(picks: list[Pick], at: str, label: str) -> tuple[Pick | None, str]:
+    """P159 (g): the selection a take made inside the SELECT itself belongs to -- PostProcessor's
+    getTasksToBeFinished_JEDI locks the rows it returns, its run between the cycle's 'preparing tasks to be finished
+    for vo=... label=...' and 'got N tasks': of *picks* (one machine's) for *label*, the one whose SELECT ran across
+    *at*, from the line before it to its count's line.  It returned the row, so no bound on *since* is read."""
+    mine = [p for p in picks if (not label or p.label == label) and p.after and p.after[:23] <= at[:23] <= p.at[:23]]
+    if not mine:
+        return None, f"no selection ran across {at[:23]}"
+    return mine[0], ""
 
 
 @dataclass(frozen=True)
@@ -713,7 +750,9 @@ class CapTake:
     those of the row's label from the turn to it: *full* returned the cap, *empty* none.  Where the lines name no label,
     the row's is the *place*-th (from 0) of each cycle's *width* selections -- the only place *take*'s cycle returned
     rows at -- and *others* are the selections of cycles of another width in that time (another process's, another
-    label's); *place* is -1 where the lines name the label."""
+    label's); *place* is -1 where the lines name the label.  P48: where the statement orders its rows (*ordered*, its
+    ``ORDER BY``), *take* may return the cap -- the row ranked within it -- where its call printed the row's key in a
+    turn of the loop over those rows; each in *full* printed none."""
 
     take: Pick
     cap: int
@@ -722,6 +761,7 @@ class CapTake:
     place: int = -1
     width: int = 0
     others: tuple[Pick, ...] = ()
+    ordered: str = ""
 
 
 def _count(p: Pick) -> int | None:
@@ -729,7 +769,9 @@ def _count(p: Pick) -> int | None:
 
 
 def cap_take(picks: dict[str, list[Pick]], machine: str, first: str, turn: datetime.datetime, cap: int,
-             label: str) -> tuple[CapTake | None, str]:
+             label: str, ordered: str = "",
+             printed: Callable[[str, datetime.datetime, datetime.datetime], bool | None] | None = None
+             ) -> tuple[CapTake | None, str]:
     """M3(a)-cap: which selection took the row the pass on *machine* beginning at *first* moved on, where the selecting
     statement returns at most *cap* rows and began to return the row at *turn*: the machine's last selection of the
     row's label before *first* that returned some rows, fewer than *cap*; every one of the label's from *turn* to it, on
@@ -742,7 +784,15 @@ def cap_take(picks: dict[str, list[Pick]], machine: str, first: str, turn: datet
     a width with a selection of the row's place below the cap that did not take the row is not the row's.  Where one
     width is left it is read; where none or more than one, the take is not told.  NT-registered-late's aipanda081: the
     1-label process's cycles are not the row's (aipanda086's one-row selection did not take it), and the 4-label
-    process's last selection before the pass returned the cap, 999."""
+    process's last selection before the pass returned the cap, 999.
+
+    P48 (out/gm/qk-design.md, the P48 walk section): where the statement orders its rows (*ordered*) a selection returning the cap
+    takes the row where the row ranks within it, which its call says by printing the row's key in a turn of the loop
+    over the rows (*printed* of the call's machine and span, :func:`_call_span`: True / False / None where the
+    records do not say): the take may then return the cap, and
+    each selection of the row's from the turn returned the cap and printed no such line for it -- the cap rows ahead of
+    it in that order.  NT-registered-late: the 4-label process's 03:24:34 selection on aipanda081 returned 999 and
+    printed the task at 1378."""
     cycles: dict[tuple[str, str], list[Pick]] = {}
     for qs in picks.values():
         for q in qs:
@@ -763,10 +813,10 @@ def cap_take(picks: dict[str, list[Pick]], machine: str, first: str, turn: datet
         return None, f"no selection on {machine.split('.')[0]} from {turn:%H:%M:%S} to {first[11:19]} returned rows"
     widths = [] if label else sorted({width_of(q) for q in took}, reverse=True)
     if len(widths) <= 1:
-        found, why, _ = _cap_read(took[-1], picks, cycles, machine, turn, cap, label, began, "")
+        found, why, _ = _cap_read(took[-1], picks, cycles, machine, turn, cap, label, began, "", ordered, printed)
         return found, why
     reads = {w: _cap_read([q for q in took if width_of(q) == w][-1], picks, cycles, machine, turn, cap, label, began,
-                          " of them") for w in widths}
+                          " of them", ordered, printed) for w in widths}
     left = [w for w in widths if not reads[w][2]]
     ruled = "; ".join(f"cycles of {w} selection(s) are not: {reads[w][1]}" for w in widths if w not in left)
     if len(left) == 1:
@@ -781,14 +831,24 @@ def cap_take(picks: dict[str, list[Pick]], machine: str, first: str, turn: datet
 
 
 def _cap_read(take: Pick, picks: dict[str, list[Pick]], cycles: dict[tuple[str, str], list[Pick]], machine: str,
-              turn: datetime.datetime, cap: int, label: str, began, of: str) -> tuple[CapTake | None, str, bool]:
+              turn: datetime.datetime, cap: int, label: str, began, of: str, ordered: str = "",
+              printed: Callable[[str, datetime.datetime, datetime.datetime], bool | None] | None = None
+              ) -> tuple[CapTake | None, str, bool]:
     """:func:`cap_take` read on *take* as the last selection of the row's before the pass: ``(CapTake or None, why
     not, whether a selection of the row's place below the cap did not take it)`` -- the last only rules the place out
-    as the row's.  *of*: " of them" where *take* is read as one width's among others."""
+    as the row's.  *of*: " of them" where *take* is read as one width's among others.  *ordered* / *printed*: P48's
+    full take (:func:`cap_take`)."""
     n = _count(take)
-    if n is None or n >= cap:
+
+    def said(q: Pick) -> bool | None:
+        span = _call_span(q, cycles)
+        return None if printed is None or span is None else printed(q.machine, *span)
+
+    full_take = n is not None and n >= cap and bool(ordered) and said(take) is True
+    if n is None or (n >= cap and not full_take):
         return None, (f"the last selection{of} on {machine.split('.')[0]} before the pass returned {take.count} row(s), "
-                      f"not fewer than {cap}"), False
+                      f"not fewer than {cap}" + (", and its call printed no turn of the row's" if ordered and printed is not None
+                                                 and n is not None and n >= cap else "")), False
     place, width = -1, 0
     others: tuple[Pick, ...] = ()
     if label:
@@ -808,8 +868,28 @@ def _cap_read(take: Pick, picks: dict[str, list[Pick]], cycles: dict[tuple[str, 
         q = odd[0]
         return None, (f"{q.machine.split('.')[0]}'s selection at {q.at[11:23]} returned {q.count} row(s), fewer than "
                       f"{cap}, and did not take it"), True
+    if full_take and printed is not None:
+        # each full one before it printed no turn of the row's: the cap rows ahead of it in the order then
+        for q in before:
+            if _count(q) == cap and (was := said(q)) is not False:
+                return None, (f"{q.machine.split('.')[0]}'s selection at {q.at[11:23]} returned {cap} row(s), and "
+                              + ("its call printed a turn of the row's too" if was else
+                                 "whether its call printed a turn of the row's is not read")), False
     return CapTake(take, cap, tuple(q for q in before if _count(q) == cap), tuple(q for q in before if _count(q) == 0),
-                   place, width, others), "", False
+                   place, width, others, ordered if full_take else ""), "", False
+
+
+def _call_span(q: Pick, cycles: dict[tuple[str, str], list[Pick]]) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """P48: the span *q*'s call ran in on its machine -- after the count line before it in its cycle, or, the first
+    of its cycle, after the last count of the machine's previous cycle of the same width (the same process's), up to
+    its own count line.  None where no earlier count bounds it."""
+    cycle = cycles.get((q.machine, q.mark)) or [q]
+    i = next((k for k, c in enumerate(cycle) if c is q), 0)
+    if i > 0:
+        return when(cycle[i - 1].at), when(q.at)
+    ends = [when(c[-1].at) for (m, _), c in cycles.items() if m == q.machine and c is not cycle and len(c) == len(cycle)
+            and c and when(c[-1].at) < when(q.at)]
+    return (max(ends), when(q.at)) if ends else None
 
 
 def _defs_named(name: str) -> list[str]:
