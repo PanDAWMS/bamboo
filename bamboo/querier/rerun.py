@@ -1518,15 +1518,17 @@ def _ended_before(runs: list, since: datetime.datetime) -> str | None:
     return max(str(r.last) for r in runs)
 
 
-def _outside_only(entries: list, writers: list) -> list[tuple[str, list[str]]]:
+def _outside_only(entries: list, writers: list) -> list[tuple[str, list[str], bool]]:
     """P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): of S1's movers P1 rules out (``did-not-run``), those
     every ``called_from`` entry of which begins at an endpoint the map lists (``MapFragment.endpoints``) into which no
     call in the corpus sends (:func:`sources.sends_into`): what moves the value through them comes only on a request
     from outside PanDA -- get_jobs_db, entered at pilot_api's acquire_jobs alone (route pilot/acquire_jobs), which the
-    pilot calls.  ``(owner, the endpoints' routes)`` each; a mover with an entry beginning elsewhere, or one the map
+    pilot calls.  ``(owner, the endpoints' routes, whether it takes the row by its key)`` each -- P192 (b) (the
+    investigator's walk-w53, WJ 4): a request to one taking it by its key (updateJobStatus at pilot/update_job) must
+    already hold the key, so it is said after the others; a mover with an entry beginning elsewhere, or one the map
     cut, is none."""
     eps = {str(e.function): e for e in getattr(mapdump.fragment(), "endpoints", None) or []}
-    out: list[tuple[str, list[str]]] = []
+    out: list[tuple[str, list[str], bool]] = []
     for e in entries:
         if e.get("verdict") != "did-not-run":
             continue
@@ -1542,8 +1544,26 @@ def _outside_only(entries: list, writers: list) -> list[tuple[str, list[str]]]:
             route = f"{eps[fn].route} ({fn.rpartition('::')[2]})"
             routes += [route] if route not in routes else []
         if whole and routes:
-            out.append((e["owner"], routes))
+            out.append((e["owner"], routes, e.get("reached") == "key"))
     return out
+
+
+def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]]) -> T.Said:
+    """P192's END: Q4's *ruled*, then the movers :func:`_outside_only` gives -- those selecting the row first; those
+    taking it by its key after, on a request already holding it (alone, the first ones are they, so qualified)."""
+    first = [o for o in outside if not o[2]] or outside
+    after = [o for o in outside if o not in first]
+
+    def names(os: list) -> list[str]:
+        return [o.split("::")[-1] for o, _, _ in os]
+
+    def routes(os: list) -> list[str]:
+        return list(dict.fromkeys(r for _, rs, _ in os for r in rs))
+
+    return T.Said("every-mover-ruled-out-outside", {
+        "ruled": ruled, "movers": names(first), "routes": routes(first),
+        "holding": T.Said("outside-holding-the-key") if all(o[2] for o in first) else "",
+        "keyed": T.Said("outside-keyed", {"movers": names(after), "routes": routes(after)}) if after else ""})
 
 
 def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
@@ -12962,10 +12982,9 @@ class Rerun:
             if outside := _outside_only(entries, writers):
                 # P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): a mover that moves it on only on a request
                 # from outside PanDA did not run in the stay -- no request it served took the row: the stay ends at
-                # the outside, an END of its own kind (tmaeno, 11-29), Q4's reading its context
-                raise Stop(T.Said("every-mover-ruled-out-outside", {
-                    "ruled": ruled, "movers": [o.split("::")[-1] for o, _ in outside],
-                    "routes": list(dict.fromkeys(r for _, rs in outside for r in rs))}), OUTSIDE)
+                # the outside, an END of its own kind (tmaeno, 11-29), Q4's reading its context.  P192 (b) (walk-w53):
+                # one taking the row by its key is said after the others, its request already holding the key
+                raise Stop(_outside_said(ruled, outside), OUTSIDE)
             self.end(ruled)
             return None
         # every mover that ran and left the value is part of the answer: each goes on alone (tmaeno, 2026-10-13)

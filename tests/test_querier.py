@@ -33774,7 +33774,8 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
     at 16:37:09,145 before 16:37:19.781), the windows' slack on JEDI's.  P192 (3-4): of the movers P1 rules out, one
     whose every entry begins at an endpoint no PanDA code sends to moves the value only on a request from outside --
     get_jobs_db at pilot/acquire_jobs; one entered elsewhere too, an endpoint a corpus client sends to, a cut entry,
-    or a mover not ruled out by its history is none."""
+    or a mover not ruled out by its history is none.  P192 (b) (walk-w53): one taking the row by its key
+    (updateJobStatus at pilot/update_job) is said after those selecting it, on a request already holding the key."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -33790,25 +33791,30 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
                "none": RR._ended_before([], since)}
 
         eps = [N(function="p/pilot_api.py::acquire_jobs", route="pilot/acquire_jobs"),
+               N(function="p/pilot_api.py::update_job", route="pilot/update_job"),
                N(function="p/job_api.py::kill", route="job/kill")]
         RR.mapdump.fragment = lambda: N(endpoints=eps)
         defs = {("p/pilot_api.py", 231): "p/pilot_api.py::acquire_jobs", ("p/job_api.py", 557): "p/job_api.py::kill",
+                ("p/pilot_api.py", 300): "p/pilot_api.py::update_job",
                 ("p/copyArchive.py", 1179): "p/copyArchive.py::main"}
         RR.R.def_holding = lambda rel, line: N(name="x", key=(rel, line)) if (rel, line) in defs else None
         RR.R.owner_of = lambda rel, node: defs[node.key]
         RR.SR.sends_into = lambda fn: ("p/Client.py:273",) if fn == "p/job_api.py::kill" else ()
         writers = [N(owner="t::get_jobs_db", called_from=["p/pilot_api.py:231 -> p/TaskBuffer.py:782"]),
+                   N(owner="t::updateJobStatus", called_from=["p/pilot_api.py:300 -> p/TaskBuffer.py:900"]),
                    N(owner="t::killJob", called_from=["p/job_api.py:557 -> p/TaskBuffer.py:1138"]),
                    N(owner="t::archive", called_from=["p/pilot_api.py:231 -> p/T.py:1",
                                                       "p/copyArchive.py:1179 -> p/T.py:2"]),
                    N(owner="t::cut", called_from=["p/pilot_api.py:231 -> ... 3 more"]),
                    N(owner="t::open", called_from=["p/pilot_api.py:231 -> p/T.py:3"])]
-        movers = [{"owner": "t::get_jobs_db", "verdict": "did-not-run"}, {"owner": "t::killJob", "verdict": "did-not-run"},
+        movers = [{"owner": "t::updateJobStatus", "verdict": "did-not-run", "reached": "key"},
+                  {"owner": "t::get_jobs_db", "verdict": "did-not-run", "reached": "select"},
+                  {"owner": "t::killJob", "verdict": "did-not-run"},
                   {"owner": "t::archive", "verdict": "did-not-run"}, {"owner": "t::cut", "verdict": "did-not-run"},
                   {"owner": "t::open", "verdict": "refused"}]
         got["outside"] = RR._outside_only(movers, writers)
-        got["said"] = RR.T.text(RR.T.Said("every-mover-ruled-out-outside", {
-            "ruled": "none of the 2 mover(s) moved it", "movers": ["get_jobs_db"], "routes": ["pilot/acquire_jobs"]}))
+        got["said"] = RR.T.text(RR._outside_said("none of the 2 mover(s) moved it", got["outside"]))
+        got["keyed alone"] = RR.T.text(RR._outside_said("none of the 1 mover(s) moved it", got["outside"][:1]))
         got["p191"] = RR.T.text(RR.T.Said("runs-before-the-stay", {"n": 1, "last": "2026-11-30 16:37:09,145",
                                                                     "since": "2026-11-30 16:37:19,781"}))
         print(json.dumps(got))
@@ -33817,10 +33823,18 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
     assert got["before"] == "2026-11-30 16:37:09,145" and got["two"] == "2026-11-30 16:37:09,145", got
     # within the server's second, or on a JEDI machine within the windows' slack: not known to be before
     assert got["a second"] is None and got["jedi"] is None and got["none"] is None, got
-    assert got["outside"] == [["t::get_jobs_db", ["pilot/acquire_jobs (acquire_jobs)"]]], got
+    assert got["outside"] == [["t::updateJobStatus", ["pilot/update_job (update_job)"], True],
+                              ["t::get_jobs_db", ["pilot/acquire_jobs (acquire_jobs)"], False]], got
+    # the one selecting the row first; the one taking it by its key after, its request already holding the key
     assert got["said"] == ("none of the 2 mover(s) moved it; get_jobs_db move(s) it on only on a request from outside "
-                           "PanDA, entered at pilot/acquire_jobs, which no PanDA code sends: no request it served took "
-                           "the row in the stay, and what the requests asked is the outside's (P192)"), got
+                           "PanDA, entered at pilot/acquire_jobs (acquire_jobs); updateJobStatus only on such a request "
+                           "already holding the row's key, entered at pilot/update_job (update_job), which no PanDA code "
+                           "sends: no request it served took the row in the stay, and what the requests asked is the "
+                           "outside's (P192)"), got
+    assert got["keyed alone"] == ("none of the 1 mover(s) moved it; updateJobStatus move(s) it on only on a request "
+                                  "from outside PanDA already holding the row's key, entered at pilot/update_job "
+                                  "(update_job), which no PanDA code sends: no request it served took the row in the "
+                                  "stay, and what the requests asked is the outside's (P192)"), got
     assert got["p191"] == ("its 1 run(s) found in the window ended by 2026-11-30 16:37:09,145, before the stay began at "
                            "2026-11-30 16:37:19,781: none is a pass of the stay (P191)"), got
 

@@ -300,9 +300,13 @@ TEMPLATES: dict[str, str] = {
     "every-mover-ruled-out": ("none of the {n} mover(s) moved it in the window: each is ruled out above "
                               "({how:join=, }), for the reason said there"),
     # P192: Q4 where a mover moves it on only on a request from outside PanDA
-    "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside PanDA, "
-                                      "entered at {routes:join=, }, which no PanDA code sends: no request it served "
-                                      "took the row in the stay, and what the requests asked is the outside's (P192)"),
+    "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside "
+                                      "PanDA{holding}, entered at {routes:join=, }{keyed}, which no PanDA code sends: "
+                                      "no request it served took the row in the stay, and what the requests asked is "
+                                      "the outside's (P192)"),
+    # P192 (b): a mover taking the row by its key, entered only from outside -- its request already holds the key
+    "outside-holding-the-key": " already holding the row's key",
+    "outside-keyed": "; {movers:join=, } only on such a request already holding the row's key, entered at {routes:join=, }",
     # P191: a mover P1 rules out whose runs found in the window ended before the stay began
     "runs-before-the-stay": ("its {n} run(s) found in the window ended by {last}, before the stay began at {since}: "
                              "none is a pass of the stay (P191)"),

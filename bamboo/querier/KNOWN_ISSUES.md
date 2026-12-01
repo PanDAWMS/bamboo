@@ -5125,6 +5125,27 @@ task/reactivate, one of the ways out the hand's stage 3 lists (the kick, and the
 Not named: retryTask_JEDI, which a user's retry reaches through TaskCommando's command rows -- TaskCommando is a
 daemon, not an endpoint, and who writes the command row is not read here.
 
+*Changed (P192 (b), 2026-12-01, the investigator's walk-w53, WJ-activated-stuck 4):* P192's END named a mover taking
+the row by its key beside one selecting it, as if either request could take the row: updateJobStatus at
+pilot/update_job beside get_jobs_db at pilot/acquire_jobs, though a request to update_job names a job the pilot has
+already been handed.  The movers selecting the row are said first; those taking it by its key (S1's way "key") after,
+"only on such a request already holding the row's key" -- where all are such, the first clause says it
+(`_outside_said`).  Singles on tree-QX107I: WJ on the copy of x107j, "get_jobs_db move(s) it on only on a request
+from outside PanDA, entered at pilot/acquire_jobs (acquire_jobs); updateJobStatus only on such a request already
+holding the row's key, entered at pilot/update_job (update_job) ..."; NT-exhausted-stuck, reactivateTask's clause
+gains "already holding the row's key".  No other case reaches P192's END on x107.
+Not built (walk-w53 2, an END case, for tmaeno's next policy): NT-exhausted-stuck's END says the exit outside PanDA,
+not the one inside it closed by a time term -- kickExhaustedTasks_JEDI's `modificationTime<:timeLimit@1950`, true for
+the row from 11-24 15:20:22, which the movers' statements reading prints but no record carries to Q4 -- nor the
+user's retry: getTasksToExecCommand_JEDI@4339 takes only the rows its wakers write (sendCommandTaskPanda,
+insertTaskParamsPanda), whose callers the walk reads as task_api's endpoints (retry, kill, finish, incexec, ...);
+naming them is P192 read one step further, through a daemon mover's wakers.
+Not changed (walk-w53 1, P191's premise): the walk asks that P191 apply only to a mover whose runs all print the key,
+or a run in the stay that prints none is missed.  P191 rules the mover out by its history (K15), as P180 does where
+no run is found: a run of it in the stay, printed or not, changed no row there, as its history says.  P191 only stops
+following the runs found, all before the stay; a run in the stay printing no key is followed neither with P191 nor
+without it.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
