@@ -4430,6 +4430,60 @@ class SwallowingManager(BaseModel):
     )
 
 
+#: :attr:`ProcessStart.kind`: the target runs in a process of its own (``multiprocessing.Process``).
+START_PROCESS = "process"
+#: :attr:`ProcessStart.kind`: the target runs on a thread of its own, in its starter's process (``threading.Thread``).
+START_THREAD = "thread"
+
+
+class ProcessStart(BaseModel):
+    """Where a function of the corpus is started in a process, or on a thread, of its own.
+
+    A starter built with ``target=`` runs the target there once it is started --
+    ``multiprocessing.Process(target=self.run)`` in add_main's ``AdderThread.proc_launch`` --, and ``start()`` on an
+    object of a class built on one runs that class's ``run`` there.  The reach graph holds the first as an edge handing
+    the target (``handed``) and the second as a call on another thread (``thread``), and neither says which it is: a
+    process has a pid of its own, so a mark printing one (daemon_loop's ``worker_pid=``, AdderThread's ``pid=``) is the
+    process's, not its starter's.  A reader follows a function up the reach graph to the nearest start above it:
+    ``AdderThread.run`` is a process add_main's ``main`` starts.  Records only: no edge is moved.
+    """
+
+    owner: str = Field(
+        description="``<file>::<id>`` of the function building the starter or calling ``start()``, as the reach graph names it."
+    )
+    file: str
+    line: int = Field(description="The construction's line, or the ``start()`` call's.")
+    targets: list[str] = Field(description="The definitions run there, as the reach graph names them.")
+    kind: str = Field(description=f"{START_PROCESS!r} or {START_THREAD!r}: what the starter is built on.")
+    by: str = Field(
+        description="The starter: ``multiprocessing.Process`` or ``threading.Thread``, or ``<file>::<class>`` of a class built on one."
+    )
+
+
+class ModuleDispatch(BaseModel):
+    """Calls of a function of a module the code imports by a name it does not spell.
+
+    daemon_loop imports each daemon's script with ``importlib.import_module(f".{mod_name}", mod_package)``, the two
+    names from the deploy config, keeps it in ``module_map`` and calls ``the_module.main(argv=mod_argv, tbuf=tbuf,
+    lock_pool=lock_pool)``: which script runs is the config's, outside the corpus.  The calls stay unplaced -- placing
+    them would make daemon_loop a caller of every candidate --, and this record names the candidates by Python's own
+    rule: each module-level function of the corpus with the called name whose parameters take the calls' arguments.
+    There, each daemon script's ``main``: add_main's ``main`` runs in daemon_loop's run of the daemon whose
+    module it is.
+    """
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the calls, as the reach graph names it.")
+    file: str
+    lines: list[int] = Field(description="The calls on the module.")
+    function: str = Field(description="The name called on the module.")
+    imported_at: list[int] = Field(description="The lines of the imports the module comes from, in the same function.")
+    name: str = Field(description="The module's name handed to the import, as written: ``f'.{mod_name}'``.")
+    package: str = Field(default="", description="The package handed to it, as written: ``mod_package``; empty where none.")
+    candidates: list[str] = Field(
+        description="``<file>::<id>`` of each module-level function of the corpus with that name taking the calls' arguments."
+    )
+
+
 #: :attr:`HandlerMark.kind`: every way from the handler's entry to its exits passes one of its marks.
 HANDLER_MARKED = "marked"
 #: :attr:`HandlerMark.kind`: it has marks, and a way passes none of them.
@@ -7497,6 +7551,20 @@ class MapFragment(BaseModel):
             "functions and ``__exit__`` / ``__aexit__`` methods, and each ``suppress`` a ``with`` names."
         ),
     )
+    process_starts: list[ProcessStart] = Field(
+        default_factory=list,
+        description=(
+            "Where the corpus starts a function in a process or on a thread of its own (:class:`ProcessStart`); the "
+            "reach graph's edges into them stay as they are."
+        ),
+    )
+    module_dispatches: list[ModuleDispatch] = Field(
+        default_factory=list,
+        description=(
+            "Calls of a function of a module imported by a name the code does not spell, with the functions they can "
+            "run (:class:`ModuleDispatch`); the calls stay unplaced."
+        ),
+    )
     handler_marks: list[HandlerMark] = Field(
         default_factory=list,
         description=(
@@ -9484,6 +9552,15 @@ class PrintStatement(BaseModel):
         description=(
             f"How ``log_files`` was found: {LOG_FILES_FOLLOWED!r}, "
             f"{LOG_FILES_PARTLY!r} or {LOG_FILES_OF_MODULE!r}."
+        ),
+    )
+    log_streams: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The streams this call's lines are written to where its logger is the standard library's with a "
+            "``StreamHandler`` on one -- ``stdout`` or ``stderr`` of the process running it --, followed as "
+            "``log_files`` is: the daemon master's lines, written to its stdout and in no file the log API serves.  "
+            "Not in ``log_files``, which names files."
         ),
     )
     runs: list[int] = Field(

@@ -68,6 +68,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     orderdraw,
+    processes,
     promotion,
     putprints,
     putwrites,
@@ -771,6 +772,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # name, and the only route from an arm to the aggregate it decided on.
         self._consults = trigger.attach_calls(fragment.junctions, self._modules)
         lap("the trigger slice")
+        # Where the corpus's functions run: the processes and threads it starts, and the modules it runs by a name it
+        # does not spell (records only; no edge moves).
+        if self._calls is not None:
+            fragment.process_starts = processes.process_starts(self._calls, self._modules)
+            fragment.module_dispatches = processes.module_dispatches(self._calls, self._modules)
+        lap("processes")
         # The flow's premise, over the corpus: no with goes on past a raise in its body.
         fragment.managers_read, fragment.swallowing_managers = flow.swallowing_managers(
             (module.rel_path, module.tree) for module in self._modules
@@ -1269,6 +1276,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 landing = landings.get((found.owner, statement.line))
                 statement.log_files = landing.files if landing else list(own)
                 statement.log_files_basis = landing.basis if landing else LOG_FILES_OF_MODULE
+                statement.log_streams = list(landing.streams) if landing else []
             nodes.append(
                 FunctionPrintsNode(
                     name=FunctionPrintsNode.make_name(self.map_id, found.owner),
