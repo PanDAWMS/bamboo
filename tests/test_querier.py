@@ -33570,6 +33570,53 @@ def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_
     assert got["turns"] == [True, False, True, False], got
 
 
+def test_p186_calls_taken_together_record_the_arm_each_named_to_the_last(tmp_path):
+    """P186 (the map's taken_with, x105; setupper.update_jobs' 174 on pin s): calls each made on some ways of the pass
+    holding the arm's object -- 207 and 210 under 205's if, 221 in its else -- that name each other record the arm
+    together, the tests where the ways part kept; none where a named call is missing, where one named in turn does not
+    record (210 'can': 221 fails, so 207, naming 221, fails too), where none is named, or for an arm writing the held
+    value (a call writing only where the value changed)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        T205 = ["s.py:205 ok is False", "s.py:205 ok is True"]
+
+        def pair(call, with_, row=RR.HISTORY_ROW_SAME):
+            return N(order=RR.HISTORY_AFTER, writes=["p/j.py::J.archiveJob:1850"], taken=False, taken_if_landed=False,
+                     taken_if_changed=False, taken_if_changed_with=[], taken_with=with_, writes_taken=False,
+                     writes_taken_if_changed=True, row=row, caller="p/s.py::Setupper.update_jobs", call=call,
+                     point=174, writes_given=[], taken_tests=T205, writes_if_changed=["j.py:712 changed is True"])
+
+        RR.mapdump.fragment = lambda: None
+        got = {}
+        three = [pair(207, [221]), pair(210, [221]), pair(221, [207, 210])]
+        for name, placed, outcome in [("three", three, "'assigned'"),
+                                      ("221 missing", three[:2], "'assigned'"),
+                                      ("210 can", [three[0], pair(210, [221], "can"), three[2]], "'assigned'"),
+                                      ("no with", [pair(207, []), pair(221, [])], "'assigned'"),
+                                      ("held value", three, "'defined'")]:
+            RR.AT.arms = lambda frag, subject, ats, placed=placed, outcome=outcome, **kw: [
+                N(line=174, outcome=outcome, placed=placed)]
+            recs = RR.recorders("JobSpec.jobStatus", "p/s.py::update_jobs", 174, taken=True, held="defined",
+                                moved=True)
+            got[name] = [r.call for r in recs]
+            if name == "three":
+                got["apart"] = sorted({t for r in recs for t in r.apart})
+                got["if changed"] = sorted({t for r in recs for t in r.if_changed})
+        got["said"] = RR.T.text(RR.T.Said("history-recorded-together", {"tests": T205}))
+        print(json.dumps(got, default=str))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["three"] == [207, 210, 221], got
+    assert got["221 missing"] == [] and got["210 can"] == [] and got["no with"] == [] and got["held value"] == [], got
+    assert got["apart"] == ["s.py:205 ok is False", "s.py:205 ok is True"], got
+    assert got["if changed"] == ["j.py:712 changed is True"], got
+    assert got["said"] == (" -- one of them on each way of the pass holding the object, the ways parting at "
+                           "s.py:205 ok is False; s.py:205 ok is True (P186)"), got
+
+
 def test_q2_the_key_s_turn_one_deciding_test_and_one_add(tmp_path):
     """Q2 (the 12 STOPs with every hand stage ok, NT-running-late 5).  (a) An arm in a loop the pass went round more
     than once is read with the tests of the rows the pass printed in the turn whose target is the key: the map keys the

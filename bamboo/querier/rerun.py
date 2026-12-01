@@ -4103,6 +4103,9 @@ class Recorder:
     if_changed: tuple[str, ...] = ()
     #: P162: the writes persisting the object an arm keeps its value on, whose pairs these are (:func:`_kept_recorders`)
     persisted: tuple[str, ...] = ()
+    #: read with *taken*, P186 (the map's ``taken_with``): the call runs on some ways of the pass holding the object,
+    #: the arm's other calls it names on the rest; the tests where those ways part (``HistoryPair.taken_tests``)
+    apart: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4163,11 +4166,15 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
     too, its tests kept with the others.  P170 (*moved*: the question is whether the row moved, not whether the arm
     ran): such a call records an arm writing a value known at run time (``runtime(...)``, ``passthrough(...)``) as
     well -- a write of the held value moves nothing, and a write of another changes the value, which it records.
-    *arms* (Q1): the arms read, one branch each, in place of the line's first branch."""
+    *arms* (Q1): the arms read, one branch each, in place of the line's first branch.  P186 (the map's ``taken_with``,
+    setupper.update_jobs' 174, x105): a call made on some ways only, the arm's other calls it names on the rest --
+    every way of the pass holding the object runs one of them -- records the arm with them, the tests where the ways
+    part kept (``apart``)."""
     found: dict[tuple, list[int]] = {}
     landed: dict[tuple, bool] = {}
     given: dict[tuple, list[str]] = {}
     changed: dict[tuple, list[str]] = {}
+    apart: dict[tuple, list[str]] = {}
     by: dict[tuple, list[str]] = {}
     for a in AT.arms(mapdump.fragment(), subject, [_ArmAt(owner, (line,))]) if arms is None else arms:
         # every write of the arm changes the value: a literal other than the one held
@@ -4192,7 +4199,7 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
             read = _records_the_arm(p, moves, taken, own)
             if read is None:
                 continue
-            landed_only, changed_only, if_changed = read
+            landed_only, changed_only, if_changed, together = read
             methods: dict[str, list[int]] = {}
             for w in p.writes:
                 method, _, at = w.rpartition(":")
@@ -4209,11 +4216,14 @@ def recorders(subject: str, owner: str, line: int, taken: bool = False, held: st
                 tests += [t for t in [*((getattr(p, "taken_tests", None) or []) if changed_only else []),
                                       *((getattr(p, "writes_if_changed", None) or []) if if_changed else [])]
                           if taken and t not in tests]
+                parts = apart.setdefault(key, [])
+                parts += [t for t in ((getattr(p, "taken_tests", None) or []) if together else [])
+                          if taken and t not in parts]
                 ways = by.setdefault(key, [])
                 ways += [persisted] if persisted and persisted not in ways else []
     return [Recorder(caller, call, methods, tuple(points), landed[(caller, call, methods)],
                      tuple(given[(caller, call, methods)]), tuple(changed[(caller, call, methods)]),
-                     tuple(by.get((caller, call, methods), ())))
+                     tuple(by.get((caller, call, methods), ())), tuple(apart.get((caller, call, methods), ())))
             for (caller, call, methods), points in found.items()]
 
 
@@ -4232,42 +4242,64 @@ def _reads_back_its_row(branch: Any) -> bool:
     return back is not None and bool(getattr(back, "keys", None))
 
 
-def _records_the_arm(p: Any, moves: bool, taken: bool, others: list | tuple = ()) -> tuple[bool, bool, bool] | None:
-    """For :func:`recorders`: how the history pair *p* records the arm -- ``(landed only, changed only, if changed)``
-    -- or None where, read with *taken*, it does not record the arm's own row on every way it writes (*moves*: every
-    write of the arm changes the value).  Q3 (P90's task half, the map's HR-f): a call that does not run on every way
-    the value changed alone, but does with the arm's other calls its ``taken_if_changed_with`` names, records it
-    where it changed, each of those among *others* (the arm's pairs) writing the row (:func:`_covered_with`)."""
+def _records_the_arm(p: Any, moves: bool, taken: bool,
+                     others: list | tuple = ()) -> tuple[bool, bool, bool, bool] | None:
+    """For :func:`recorders`: how the history pair *p* records the arm -- ``(landed only, changed only, if changed,
+    together)`` -- or None where, read with *taken*, it does not record the arm's own row on every way it writes
+    (*moves*: every write of the arm changes the value).  Q3 (P90's task half, the map's HR-f): a call that does not
+    run on every way the value changed alone, but does with the arm's other calls its ``taken_if_changed_with`` names,
+    records it where it changed, each of those among *others* (the arm's pairs) writing the row (:func:`_covered_with`).
+    P186 (the map's ``taken_with``): one that does not run on every way of the pass holding the object alone, but does
+    with the arm's other calls it names, records it so (*together*), read as Q3's are."""
     on_every = getattr(p, "taken", False) is True
     landed_only = not on_every and getattr(p, "taken_if_landed", False) is True
     # BL T2 (the map's taken_if_changed): the call is made where the arm's statement changed the value (tests on the
     # value fetched before it, ``taken_tests``) -- the arm's pass, where every write of it changes the value (*moves*),
     # as writes_taken_if_changed is read
     changed_only = moves and not on_every and not landed_only and (getattr(p, "taken_if_changed", False) is True
-                                                                   or _covered_with(p, others))
+                                                                   or _covered_with(p, others, moves=moves))
+    # P186 (the map's taken_with, x105): every way of the pass holding the arm's object runs this call or one of the
+    # arm's other calls it names (setupper.update_jobs' 174: 207 and 210 under 205's if, 221 in its else)
+    together = (not on_every and not landed_only and not changed_only
+                and _covered_with(p, others, "taken_with", moves))
     # a pair whose row only can be the arm's ('can': on some way, an element among others) records a row the pass can
     # write, not the one it wrote: no recorder of the arm's row
     writes_every = getattr(p, "writes_taken", False) is True
     if_changed = moves and not writes_every and getattr(p, "writes_taken_if_changed", False) is True
-    if taken and not (p.row == HISTORY_ROW_SAME and (on_every or landed_only or changed_only)
+    if taken and not (p.row == HISTORY_ROW_SAME and (on_every or landed_only or changed_only or together)
                       and (writes_every or if_changed)):
         return None
-    return landed_only, changed_only, if_changed
+    return landed_only, changed_only, if_changed, together
 
 
-def _covered_with(p: Any, others: list | tuple) -> bool:
+def _covered_with(p: Any, others: list | tuple, field: str = "taken_if_changed_with", moves: bool = True) -> bool:
     """Q3: whether the history pair *p*'s ``taken_if_changed_with`` (the map's: the arm's other calls with which *p*'s
     covers every statement the value lands in, retryTask_JEDI's 5377 with [5391]) names calls each of which is a pair
     of the arm's among *others* -- the same caller, its row the arm's own, writing it on every way through it or where
-    the value changed."""
-    lines = list(getattr(p, "taken_if_changed_with", None) or [])
-    if not lines:
+    the value changed (*moves*: every write of the arm changes it).  P186: *field* ``taken_with`` likewise (207 with
+    [221], 221 with [207, 210]); and the calls those name in turn, to the last -- one left out would leave its ways
+    unrecorded while the others' are read as recording the arm."""
+    caller = getattr(p, "caller", None)
+
+    def records(q: Any) -> bool:
+        return (getattr(q, "caller", None) == caller and q.row == HISTORY_ROW_SAME
+                and (getattr(q, "writes_taken", False) is True
+                     or (moves and getattr(q, "writes_taken_if_changed", False) is True)))
+
+    todo = list(getattr(p, field, None) or [])
+    if not todo:
         return False
-    return all(any(getattr(q, "call", None) == line and getattr(q, "caller", None) == getattr(p, "caller", None)
-                   and q.row == HISTORY_ROW_SAME
-                   and (getattr(q, "writes_taken", False) is True
-                        or getattr(q, "writes_taken_if_changed", False) is True)
-                   for q in others) for line in lines)
+    seen = {getattr(p, "call", None)}
+    while todo:
+        line = todo.pop()
+        if line in seen:
+            continue
+        seen.add(line)
+        q = next((q for q in others if getattr(q, "call", None) == line and records(q)), None)
+        if q is None:
+            return False
+        todo += list(getattr(q, field, None) or [])
+    return True
 
 
 def _kept_recorders(subject: str, owner: str, arm: Any, records: Callable[[Any], bool]) -> list[tuple[Any, str]] | None:
@@ -23729,6 +23761,7 @@ class Rerun:
         given = sorted({g for r in recs for g in r.given})
         if_changed = sorted({t for r in recs for t in r.if_changed})
         persisted = sorted({w for r in recs for w in r.persisted})
+        apart = sorted({t for r in recs for t in r.apart})
         # P170: an arm read so only as a run-time value's: no row moved, not "no row written"
         # Q5: a line read back alone is no recorded arm; it is said apart
         only_back = sorted(set(back) - {ln for ln, rs in found.items() if rs})
@@ -23737,6 +23770,7 @@ class Rerun:
             "back": T.Said("history-reads-back", {"arms": only_back}) if only_back else "",
             "persisted": T.Said("history-kept-persisted", {"writes": persisted}) if persisted else "",
             "landed": T.Said("history-recorded-where-landed") if any(r.landed for r in recs) else "",
+            "together": T.Said("history-recorded-together", {"tests": apart}) if apart else "",
             "since": f"{since:%Y-%m-%d %H:%M:%S}", "end": "as_of" if stuck else "the move",
             "moved": f"{moved:%Y-%m-%d %H:%M:%S}",
             "given": T.Said("history-written-given", {"tests": given}) if given else "",

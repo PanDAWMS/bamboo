@@ -2035,6 +2035,20 @@ out by P1 ('moved no row') in 10 runs -- NT-finishing-late, NT-running-late, NT-
 NT-ready-late, NT-throttled-late, NT-ready-stuck, NT-exhausted-stuck, HT-pending-late, HT-scouting-late -- each with
 one mover fewer not ruled out (the HT pair's 'asks unanswered' too).  No END or STOP line moves; the asks are the
 same (one ask's reason in HT-scouting-late changes).
+*Changed (P186, 2026-12-01, the map's taken_with (codemap-xlviii, x105), NJ-defined-stuck 6, delegated design):* P1's
+recorders read no pair of setupper.update_jobs' 174 as recording it.  The job goes into update_jobs at 175, and each
+way of 204's turn holding it persists it by one call only -- 207 and 210 under 205's `if`, 221 (through 213's fill
+of new_update_jobs) in its `else` -- so none runs on every way alone, and the branch stayed open.  The map now says
+so (`HistoryPair.taken_with`: 207 and 210 with [221], 221 with [207, 210]; `taken_tests` both sides of 205).  Now a
+same pair whose `taken_with` names pairs of the arm's own -- the same caller, the arm's row, writing it on every way
+through or where it changed, and the calls those name in turn, to the last -- records the arm with them
+(`_covered_with`, shared with Q3's `taken_if_changed_with`, now read to the last for both); P1 says "one of them on
+each way of the pass holding the object, the ways parting at <tests>".  One named call missing, or not recording,
+leaves every pair of the group out.
+Measured: b1-nds (tree-QX105B = the map's x105 + 29f68de + this) against x5m-nds: NJ-defined-stuck STOP (S1, branch 1,
+update_jobs) -> END, asks the same.  x5n (tree-QX105E = this + P166 (c) + P160 (u)) against x5m (x105 + 29f68de), 69
+runs: END 64 -> 65, STOP 5 -> 4; in 14 job and task cases S1 now rules out update_jobs by P1 ('did not run', one
+mover fewer not ruled out); no other END or STOP line moves; the asks are the same.
 *Changed (Q5, 2026-11-30, the map's HP-5 notice 3, NJ-transferring-stuck 7; delegated design):* P1 failed on
 updateJobStatus's 227 (`jobStatus = oldJobStatus`), which has no recorder of its own: the map's `Branch.read_back`
 ties it to the pass's read of the row at 120 by the row's key, not locked, nothing between.  A read-back writes what

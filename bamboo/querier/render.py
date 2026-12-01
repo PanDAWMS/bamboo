@@ -1082,14 +1082,14 @@ TEMPLATES: dict[str, str] = {
     "saves-ruled-out": "; ruled out on the object's way: {saves:join=, } (P87)",
     # P1's value-free way (walk w6's W6-b, w7's q4): an arm whose every pass records a history row, none in the stay
     "history-shows-no-write": ("every pass of its arm(s) {arms:join=, } records the row's history after it ({calls:join=, })"
-                               "{persisted}{landed}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
+                               "{persisted}{landed}{together}{changed}, and the history{kept} holds no row from the stay's start ({since}) to {end} ({moved}): "
                                "it did not write the row in the stay{given}{back} (P1)"),
     # Q5: an arm writing back what its pass read of the row
     "history-reads-back": ("; {arms:join=, } write(s) back what its pass read of the row, which in this stay is the "
                            "held value (Q5)"),
     # P170: some arm writes a value known at run time, recorded where it changed the value
     "history-shows-no-move": ("every pass of its arm(s) {arms:join=, } that changed the value records the row's history "
-                              "after it ({calls:join=, }){persisted}{landed}{changed}, and the history{kept} holds no row "
+                              "after it ({calls:join=, }){persisted}{landed}{together}{changed}, and the history{kept} holds no row "
                               "from the "
                               "stay's start ({since}) to {end} ({moved}): it moved no row in the stay{given} -- a pass of "
                               "{same:join=, } writes a value known at run time, the stay's own, which moves nothing, or "
@@ -1101,6 +1101,9 @@ TEMPLATES: dict[str, str] = {
     "history-written-if-changed": (" where the value changed ({tests:join=; }), as a write of another value than the row "
                                    "held changes it (P90)"),
     "history-recorded-where-landed": " where its write changed the row",
+    # P186 (the map's taken_with): calls each made on some ways, one of them on each way of the pass
+    "history-recorded-together": (" -- one of them on each way of the pass holding the object, the ways parting at "
+                                  "{tests:join=; } (P186)"),
     "history-written-given": ", given {tests:join=; }",
     # P167 (d) (walk w35 b-3): a mover with no arm of its own whose every writer reached is closed
     "mover-not-needed-its-writers-closed": ("not needed: {mover} has no arm of its own, and every writer its reach reaches "
