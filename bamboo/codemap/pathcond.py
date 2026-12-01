@@ -1510,6 +1510,84 @@ def arm_condition(node: ast.AST) -> list[str]:
     return held + [one for one in exits_above(node) if one not in held]
 
 
+#: How a statement :func:`arm_condition` reads a test from stands to a node: an ``if`` holding it in its body or in
+#: its ``else``, or an early exit above it.
+_GUARD_BODY = "body"
+_GUARD_ELSE = "orelse"
+_GUARD_EXIT = "exit"
+
+
+def arm_condition_shown(
+    node: ast.AST, other: ast.AST, turn: Optional[ast.AST] = None
+) -> list[tuple[str, bool]]:
+    """:func:`arm_condition`'s entries for *node*, in its order, each with whether *other* running in one turn of the
+    loop *turn* -- in one run of the function where None -- shows it held.
+
+    An entry is shown where each statement it is read from stands to *other* as to *node* -- the same ``if`` holding
+    both in the same arm, or the same early exit above both -- and runs once in the turn: no loop holds the statement
+    but *turn* and the loops holding *turn*.  A loop inside the turn tests it again, and *other*'s pass of it need not
+    be the one *node* runs on.  By the statement, not the text: ``JobGeneratorThread.runImpl`` tests ``goForward`` at
+    638, 647 and 682, and a line under 638's shows nothing of 682's.  Its 700 (``brokerage failed``, under 682's ``if
+    goForward:``, 694's test and 696's ``else``, after the exits at 580 and 595) shows five of the six guards of
+    702's ``taskSpec.setOnHold()`` in a turn of 613's loop, all but 701's ``nSubmitSucceeded == 0``.
+
+    An entry two statements are read from -- two exits rendering one text, or an exit saying what an ``if`` around
+    *node* says -- is shown only where *other* runs under both: two ``if not check(job): return`` call ``check`` twice.
+    Nothing is shown for an *other* in another function, or with a *turn* that does not hold both.
+    """
+    entries = _arm_condition_statements(node)
+    func = enclosing_function(node)
+    if func is None or enclosing_function(other) is not func:
+        return [(text, False) for text, _statements in entries]
+    if turn is not None and not (
+        any(loop is turn for loop in loops_holding(node)) and any(loop is turn for loop in loops_holding(other))
+    ):
+        return [(text, False) for text, _statements in entries]
+    once: list[ast.AST] = [] if turn is None else [turn, *loops_holding(turn)]
+    others = _guard_statements(other)
+
+    def shown(statements: list[tuple[ast.stmt, str]]) -> bool:
+        return bool(statements) and all(
+            any(held is statement and way == side for held, way in others)
+            and all(any(loop is kept for kept in once) for loop in loops_holding(statement))
+            for statement, side in statements
+        )
+
+    return [(text, shown(statements)) for text, statements in entries]
+
+
+def _guard_statements(node: ast.AST) -> list[tuple[ast.stmt, str]]:
+    """The statements :func:`arm_condition` reads *node*'s tests from, each with how it stands to *node*."""
+    chain = {id(one) for one in (node, *ancestors(node))}
+    found: list[tuple[ast.stmt, str]] = [
+        (branch, _GUARD_BODY if any(id(one) in chain for one in branch.body) else _GUARD_ELSE)
+        for branch in _dominating_ifs(node)
+    ]
+    found.extend((statement, _GUARD_EXIT) for _implied, statement in _early_exit_ifs(node))
+    return found
+
+
+def _arm_condition_statements(node: ast.AST) -> list[tuple[str, list[tuple[ast.stmt, str]]]]:
+    """:func:`arm_condition`'s entries for *node*, each with the statements it is read from (:func:`_guard_statements`'
+    pairs): a path condition its ``if`` -- none where :func:`path_condition` left an ``if`` it could not render --
+    and an exit's text each exit rendering it, added to a path condition of the same text."""
+    held = path_condition(node)
+    ifs = [one for one in _guard_statements(node) if one[1] != _GUARD_EXIT]
+    entries: list[tuple[str, list[tuple[ast.stmt, str]]]] = (
+        [(text, [one]) for text, one in zip(held, ifs, strict=True)]
+        if len(held) == len(ifs)
+        else [(text, []) for text in held]
+    )
+    for text, exits in _exits_rendered(node).items():
+        ways = [(one, _GUARD_EXIT) for one in exits]
+        same = [statements for said, statements in entries if said == text]
+        for statements in same:
+            statements.extend(ways)
+        if not same:
+            entries.append((text, ways))
+    return entries
+
+
 def _names_in(expression: ast.AST) -> set[str]:
     return {node.id for node in walk(expression) if isinstance(node, ast.Name)}
 
