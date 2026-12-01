@@ -484,7 +484,14 @@ TEMPLATES: dict[str, str] = {
     "a-callee-run-is-the-caller-s": "each run of {callee} read is {caller}'s call: {n} other function(s) reach {callee} within 3 calls, and that one of them ran it on the row then is not excluded",
     "a-callee-marked-by-a-reference": "each run of {callee} read is marked by {attr}, which holds a {cls}'s key by the foreign key(s) the schema declares ({keys:join=; }): a run marked by the key is read as the key's (E-1)",
     "one-process-a-machine": "one process of {caller} on {machine}: the two runs are one pass of it",
-    "took-it-in-the-next-step": "{mover} took the row at {at} on {machine} in the step after {callee}'s in one pass of {caller}, which calls {callee} at {lines} before {mover} at {mover_lines}: the stay began in that step, at {began}, {rest}; its passes read by its callees: {passes:join=; }; premises: {premises:join=; }",
+    "took-it-in-the-next-step": "{mover} took the row at {at} on {machine} in the step after {callee}'s in one pass of {caller}, which calls {callee} at {lines} before {mover} at {mover_lines}: the stay began in that step, at {began}, {rest}; its passes read by its callees: {passes:join=; }{others}; premises: {premises:join=; }",
+    # P159 (d): the caller's cycles on the other machines, beside P8's END
+    "cycles-beside-not-recorded": "; {caller}'s cycles on every machine are not in the records (asked) (P159)",
+    "cycles-beside-none-passed": ("; of {caller}'s cycles for label {label} on {machines} machine(s), none selected between "
+                                  "the row's becoming selectable and the one that took it (P159)"),
+    "cycles-beside-passed": ("; {n} cycle(s) of {caller} for label {label} on {on} machine(s) selected from {first} to "
+                             "{last} and did not take it, {callee} returning {counts:join=, } row(s): {why} (P159)"),
+    "cycles-beside-why-not-read": "why is not read",
     "the-step-ended-at": "and the step went on to {last}, {rest} s after",
     "the-step-s-end-not-read": "and where the step ended is not read ({callee}'s run under its own mark is not in the records)",
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",
@@ -1305,7 +1312,7 @@ TEMPLATES: dict[str, str] = {
     "stuck-turns-not-read": "{caller}'s turns on the row's combination are not read here, as said above (P117)",
     # P188 (a): a mover P1 rules out, its caller's turns read beside it, no branch of them
     "stuck-turns-beside": ("{caller}'s turns on the row's combination from {start} to {end}, read beside the history: "
-                           "why it did not hand it the row (P188)"),
+                           "why it did not hand it the row by its call at {calls:join=, } (P188)"),
     "combination-turns": ("P9: {where} turned on the row's combination by {head} ({cols}) {n} time(s) from {first} "
                           "to {last} on {machines:join=, }, the longest gap "
                           "between turns {gap}: {groups:join=; }; premise: one run of {caller} at a time on a machine, "

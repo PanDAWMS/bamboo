@@ -7514,6 +7514,25 @@ class Rerun:
             n = len({ask.key for ask, _ in unanswered})
             raise Stop(T.at(self.hop, T.Said("ask-s-of-the-logs-not-in", {"n": n, "asks": self.args.asks})), "asks")
 
+    def _read_beside(self, read: Callable[[], Any]) -> Any:
+        """A reading said beside an answer, never its stop (P159 (d), P188; as P157's context mode is): its asks are
+        kept as context (:data:`ASK_CONTEXT`: the answer goes on without them), and a stop inside *read* ends that
+        reading alone -- None --, the asks kept for the stop kept as context too, not as a stop's."""
+        roles = self.__dict__.setdefault("ask_roles", {})
+        n, kept, held_role = len(self.__dict__.get("unanswered") or ()), dict(roles), self.__dict__.get("_ask_role")
+        self.__dict__["_ask_role"] = ASK_CONTEXT
+        try:
+            return read()
+        except Stop:
+            new = self.unanswered[n:]
+            del self.unanswered[n:]
+            roles.clear()
+            roles.update(kept)
+            self._keep_unanswered([(ask, why) for _, ask, why in new], ASK_CONTEXT)
+            return None
+        finally:
+            self.__dict__["_ask_role"] = held_role
+
     def ask_rows(self, rows: dict, why: str, place: str) -> None:
         """Keep *rows*, what the rows file does not have said as a fetch can answer it -- a collection of a row, the
         rows a call returned, or an SQL question -- for --rows-asks (the harness's rows ask, stage 1), with the *place*
@@ -17358,6 +17377,74 @@ class Rerun:
                   blocked.exit_line not in c.lines, "K55")
         return blocked
 
+    def _cycles_passed_beside(self, c: Caller, up: Callers, at: str, machine: str) -> T.Said | None:
+        """P159 (d) (the investigator's u44 Q8 walk, NT-scouted-late 3): where the mover is the selection its caller's
+        loop calls -- PostProcessor.start's getTasksToBeFinished_JEDI at 80, after 'preparing tasks to be finished for
+        vo={vo} label={prod_source_label}' and before 'got {len(task_list)} tasks' -- the caller's cycles on every
+        machine from the stay's start to the move, read as (C) reads an agent's (:func:`agents.selections`): those for
+        the row's label that selected before the one that took the row (:func:`agents.passed_over`) did not take it,
+        and why is read as (C) reads it -- P5's terms surely false (:meth:`_passed_refused`), else part 2's cap, joined
+        keys and later steps (:meth:`_passed_left`).  For P8's END, the take its pass on *machine* from *at*.  A Said;
+        None where no call of the caller into the mover sits in a loop with rows around it, or the take is not read.
+        An ask no record answers is kept as context (the caller reads it through :meth:`_read_beside`)."""
+        rel = c.owner.partition("::")[0]
+        callee = _bare(up.mover).rpartition("::")[2].rpartition(".")[2]
+        sel = crows = None
+        for line in sorted(c.lines):
+            s = AG.Selection("", "", c.owner, rel, 0, 0, line, callee)
+            try:
+                got_rows = AG.cycle_rows(s)
+            except (LookupError, ValueError, SyntaxError):
+                got_rows = None
+            if got_rows is not None:
+                sel, crows = s, got_rows
+                break
+        if sel is None or crows is None or up.before is None:
+            return None
+        strings = AG.ask_strings(list(crows.rows))
+        files = sorted({f for r in crows.rows for f in (r.log_files or [])})
+        if not strings or not files:
+            return None
+        since = up.window[0]
+        asking = W.Asking((W._down(W.when(since) - W.SLACK), up.before[:19]), None,
+                          T.Said("for-an-agent-s-cycles", {"agent": sel.agent_name, "callee": sel.callee,
+                                                           "strings": list(strings)}), strings=strings)
+        window = self.window(asking)
+        picks: dict[str, list] = {}
+        unanswered: list = []
+        for name in self.logs.names(files):
+            try:
+                records = self.logs.log(name, self.args.key, window, machine=None, strings=strings).records
+            except Unrecorded as e:
+                unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
+                continue
+            got, _ = AG.selections(records, crows, self.mode, name)
+            for m, qs in got.items():
+                picks.setdefault(m, []).extend(qs)
+        head: dict[str, Any] = {"caller": sel.agent_name, "callee": sel.callee}
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return T.Said("cycles-beside-not-recorded", head)
+        for qs in picks.values():
+            qs.sort(key=lambda q: q.at)
+        label = self._label_of(up.subject, crows.label)
+        head |= {"label": label or "any", "machines": len(picks)}
+        take, why = AG.batch_of([q for q in picks.get(machine, []) if not label or q.label == label], at, label, since)
+        if take is None:
+            self.say(f"(C) {sel.agent_name}'s cycles beside the take: the take on {machine.split('.')[0]} is not read: {why}")
+            return None
+        passed = AG.passed_over(picks, take, label, since)
+        if not passed:
+            return T.Said("cycles-beside-none-passed", head)
+        refused: T.Said | str = self._passed_refused(sel, passed, up)[0]
+        if not refused:
+            left = self._passed_left(sel, passed, up, label)
+            refused = left[0]
+        return T.Said("cycles-beside-passed", {
+            **head, "n": len(passed), "on": len({p.machine for p in passed}),
+            "first": min(p.after or p.at for p in passed)[:23], "last": max(p.at for p in passed)[:23],
+            "counts": sorted({str(p.count) for p in passed}), "why": refused or T.Said("cycles-beside-why-not-read")})
+
     def _caller_handed_none(self, c: Caller, up: Callers, fn: R.Function, keyed: list, blocked: Blocked, to_hand: list[str],
                      asking: W.Asking, holes: dict) -> bool:
         """I-2 (out/gm/qk-design.md's bundle I second half, tmaeno's OK 2026-11-17 20:3x), one rule for U2 whatever the
@@ -17688,12 +17775,15 @@ class Rerun:
                 step = early[0]
                 last = self._step_end(step[3], printing[step[3]][2], step[0], at, up.key)
                 premises.append(T.Said("one-process-a-machine", {"caller": func, "machine": step[2].split(".")[0]}))
+                # P159 (d): the caller's cycles on the other machines, beside it
+                others = self._read_beside(lambda: self._cycles_passed_beside(
+                    c, up, at, next(q[2] for q in mv if q[3] == mover)))
                 self.end(T.Said("took-it-in-the-next-step", {
                     "mover": mover.rpartition("::")[2], "at": at[:23], "machine": step[2].split(".")[0], "caller": func,
                     "callee": step[3].rpartition("::")[2], "lines": sorted(step[4]), "mover_lines": c.lines, "began": began,
                     "rest": T.Said("the-step-ended-at", {"last": last[:23], "rest": f"{(W.when(last) - W.when(began)).total_seconds():.1f}"})
                     if last else T.Said("the-step-s-end-not-read", {"callee": step[3].rpartition("::")[2]}),
-                    "passes": said, "premises": premises}))
+                    "passes": said, "others": others or "", "premises": premises}))
                 return True
         # C-2 (bundle C, W5; out/gm/qk-design.md, tmaeno's OK 2026-11-16 23:06): the passes said to be on the row are read
         # at the stay's edges as S2 and U2 read a mover's or a caller's own (BP', :meth:`_off_the_stay`), to the
@@ -18691,11 +18781,13 @@ class Rerun:
         prints the row's combination (:class:`Turns`): that caller's turns over the stay say why it did not hand the
         mover the row, and are read beside the mover, as P157 reads them beside L2 (:meth:`_combination_turns`'s
         context mode) -- NJ-defined-stuck's copyArchive main, 16 turns on the combination, each printing 1133 and going
-        on to the next.  No branch, no END, no stop; an ask no record answers is kept.  The turns' Said, or None where
+        on to the next.  No branch, no END, no stop; an ask no record answers is kept as context (:meth:`_read_beside`).  The turns' Said, or None where
         they are not read (its words said)."""
-        told = T.Said("stuck-turns-beside", {"caller": t.caller.owner.split("::")[-1], "start": start, "end": end})
+        # P188 (c) (the investigator's walk-w48 3): the call read named -- main calls killJob elsewhere too (1251)
+        told = T.Said("stuck-turns-beside", {"caller": t.caller.owner.split("::")[-1], "start": start, "end": end,
+                                             "calls": sorted(t.calls)})
         self.say(f"  {owner.split('::')[-1]}: {T.text(told)}")
-        got = self._turns_read(t, context=True)
+        got = self._read_beside(lambda: self._turns_read(t, context=True))
         return got if isinstance(got, T.Said) else None
 
     def _stuck_turns(self, q: Stuck, owner: str, arms: dict, writers: list, follow, settled: list[str],

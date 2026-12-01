@@ -2310,6 +2310,19 @@ Measured: n1-mrs / n1-nrs (tree-QX104N = the map's x104 + cfbe636 + P160 (s) + t
 only cases whose output holds P159 (e)'s reading: the term named is the merge term for all 4 rows (was the target_tasks
 term for 3); NT's second span 407 of 407 cycles; two lines each (the reading, and branch 1's END holding it); no END or
 STOP line moves.
+
+*Changed (P159 (d), 2026-12-01, the investigator's u44 Q8 walk, NT-scouted-late 3, delegated design):* P8's END
+(the mover took the row in the step after another's, in one pass of its caller) read only the moving machine's pass:
+PostProcessor.start on one machine, its prepareTasksToBeFinished_JEDI step holding the 64 s.  Whether the caller's
+cycles on the other machines selected in the stay, and why they did not take the row (getTasksToBeFinished_JEDI's
+`rownum<nTasks` with no order; `jediTaskID>=tabA.min_jediTaskID`, another table's), was not read.  Now, where the
+mover is the selection its caller's loop calls (start's 80, between 'preparing tasks ... label=' and 'got {n}
+tasks'), the caller's cycles on every machine from the stay's start (less the slack) to the move are read as (C)
+reads an agent's (`Rerun._cycles_passed_beside`: agents.cycle_rows on that call, selections, batch_of for the take,
+passed_over), and the cycles for the row's label that selected before the take are said in the END with their
+counts and why -- P5's refusal, else part 2's reading, else "not read".  Beside the END, never its stop:
+`Rerun._read_beside` keeps a reading's asks as context and turns a stop inside it into the reading's end alone (its
+asks kept as context).  P188 (a)'s turns are read through it too.
 *Changed (P131, 2026-11-25, the investigator's u32 NJ-defined-late 10, delegated design):* P14's producer reading went
 on to the producer row's longest stay over the question's span even where the producer held the value it had at the
 move since before the row was made: NJ-defined-late's build job finished four days before the job, and the next asked
@@ -5027,6 +5040,14 @@ stuck cases say killJob's caller's turns beside it -- NJ-defined-stuck 16 turns,
 MJ-defined-stuck 3, each printing the skip and going on; MJ-assigned-stuck and MJ-activated-stuck (pin d) find no line
 of 1129 holding the row's combination.  (b): HT-pending-late, NT-pending-late and MT-pending-late's L4 END name
 pre_action at 43 -- each moving pass printed limit=20 min, minPrio=None.
+*Changed (P188 (c), 2026-12-01, the investigator's walk-w48 3):* the line beside the mover named no call, and main
+calls killJob elsewhere too (1251, read apart by P95): "why it did not hand it the row" now ends "by its call at
+1179" (the calls the turns were read for).
+Measured (P159 (d) and P188 (c)): x5p (tree-QX105I = the map's x105 + this) against x5o (x105 + 88a332e), 69 runs,
+6 changed, 1 END line changed; END 65, STOP 4 as before.  NT-scouted-late's END adds "; start's cycles on every machine
+are not in the records (asked) (P159)", with 1 ask (role context: panda-PostProcessor.log, every machine, the stay
+less the slack); its other caller (the message processor's process) has no loop rows around its call, and adds nothing.
+The five P188 lines name the call they read (1179, 1197).  The asks are the same elsewhere.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

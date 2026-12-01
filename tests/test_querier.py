@@ -19686,6 +19686,8 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
 
             RR.mapdump._FRAGMENT[:] = [N(reach_graph=[])]
             RR.R.function = lambda rel, name, lines=(), within=(): N(node=N(name=name, lineno=61))
+            # P159 (d): the fixture's caller has no code to read its cycles' rows off
+            RR.AG.cycle_rows = lambda sel: None
             RR.pathcond.qualified_name = lambda node: "PostProcessor.start"
             reached = {"s/tcm.py::TCM.prepareTasksToBeFinished_JEDI": ({75}, 3),
                        "s/tcm.py::TCM.setScoutJobData_JEDI": ({75}, 4),
@@ -34402,6 +34404,7 @@ def test_p188_a_closed_branch_keeps_the_reading_it_held(tmp_path):
         r = RR.Rerun.__new__(RR.Rerun)
         lines = []
         r.say = lambda line, *a, **k: lines.append(line)
+        r.unanswered = []
         t = RR.Turns(RR.Caller("p/copyArchive.py::main", [1179], 1, "none"), N(subject="JobSpec.jobStatus"), [1179],
                      "the stay's")
         seen = []
@@ -34452,7 +34455,7 @@ def test_p188_a_closed_branch_keeps_the_reading_it_held(tmp_path):
     got = json.loads(out.splitlines()[-1])
     assert got["beside"] == [" (16 turns)", [["the stay's", [1179], True]], "L2's", [
         "  killJob: main's turns on the row's combination from 2026-11-14 21:50:15 to 2026-11-15 10:17:38, read beside "
-        "the history: why it did not hand it the row (P188)"]], got
+        "the history: why it did not hand it the row by its call at 1179 (P188)"]], got
     assert got["not read"] is None, got
     handed = ["'10'", "'30'"]
     gone = ("AtlasProdWatchDog.doActionForHighPrioPending at [388]: not the caller of the run that moved it: its calls "
@@ -34461,3 +34464,97 @@ def test_p188_a_closed_branch_keeps_the_reading_it_held(tmp_path):
                              f"pandajedi/jedicore/JediTaskBuffer.py:584) ({gone}) (P188)", [f"  {gone}"], "L2's"], got
     assert got["through O1"] == got["called"][0], got
     assert [got[k] for k in ("none dropped", "one caller", "no callers", "another mover")] == [None] * 4, got
+
+
+def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
+    """P159 (d) (the investigator's u44 Q8 walk, NT-scouted-late 3).  ``Rerun._read_beside``: a reading said beside an
+    answer keeps its asks as context, and a stop inside it ends that reading alone (None), its asks kept as context,
+    not as a stop's.  ``Rerun._cycles_passed_beside``: where the mover is the selection its caller's loop calls
+    (PostProcessor.start's getTasksToBeFinished_JEDI at 80), the caller's cycles on every machine are asked by their
+    rows' strings; not recorded, said so and asked; none passed over the row before the take, said; some passed, said
+    with how many, on how many machines, the counts, and why (P5's refusal, else part 2's, else "not read").  None
+    where no call sits in a loop with rows around it, or the take is not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        lines = []
+        r.say = lambda line, *a, **k: lines.append(line)
+        r.unanswered, r.hop = [], "U2"
+        r.args = N(key="7", asks="asks.jsonl")
+        ask = N(key="k1")
+
+        def stops():
+            r._keep_unanswered([(ask, "why")])
+            r._stop_unanswered([(N(key="k2"), "why")])
+        got = {"stopped": [r._read_beside(stops), [(h, a.key) for h, a, _ in r.unanswered],
+                           sorted((k[1], v) for k, v in r.ask_roles.items()), r.__dict__.get("_ask_role")]}
+        r.unanswered, r.ask_roles = [], {}
+        got["read"] = [r._read_beside(lambda: "said"), r.unanswered]
+
+        # the cycles
+        rows = (N(line=74, log_files=["panda-PostProcessor.log"]), N(line=87, log_files=["panda-PostProcessor.log"]))
+        crows = N(rows=rows, label="prod_source_label")
+        seen = []
+        RR.AG.cycle_rows = lambda sel: (seen.append(sel.call), crows if sel.call == 80 else None)[1]
+        RR.AG.ask_strings = lambda rs: (" tasks",)
+        pick = lambda m, at, count, after="": N(machine=m, mark="", label="user", after=after, at=at, count=count)
+        take = pick("m1", "2026-11-13 14:35:06.200", "3", "2026-11-13 14:35:06.100")
+        others = [pick("m2", "2026-11-13 14:34:30.000", "49", "2026-11-13 14:34:29.000"),
+                  pick("m3", "2026-11-13 14:34:50.000", "49", "2026-11-13 14:34:49.000")]
+        RR.AG.selections = lambda records, cr, mode, name: ({"m1": [take], "m2": others[:1], "m3": others[1:]}, {})
+        RR.AG.batch_of = lambda chain, at, label, since: (take, "") if chain else (None, "no cycle there")
+        passed = list(others)
+        RR.AG.passed_over = lambda picks, first, label, since: list(passed)
+        r.mode = "s"
+        r.window = lambda asking: asking.window
+        recorded = [True]
+
+        def log(name, key, window, machine=None, strings=()):
+            if not recorded[0]:
+                raise Unrecorded([(N(key="cycles"), "")])
+            return N(records=[])
+        r.logs = N(names=lambda files: list(files), log=log)
+        r._label_of = lambda subject, label: "user"
+        refused = [RR.T.Said("in-parens", {"what": "refused"})]
+        r._passed_refused = lambda sel, ps, up: (refused[0], [])
+        r._passed_left = lambda sel, ps, up, label: (RR.T.Said("in-parens", {"what": "left"}), [], [])
+        c = RR.Caller("pandajedi/jediorder/PostProcessor.py::PostProcessor.start", [80], 2, "none")
+        up = RR.Callers("p/tcm.py::getTasksToBeFinished_JEDI", [], "JediTaskSpec.status", "7",
+                        ("2026-11-13 14:34:02", "2026-11-13 14:35:06"), "statement", ["e"], before="2026-11-13 14:35:06")
+
+        def beside(machine="m1"):
+            said = r._read_beside(lambda: r._cycles_passed_beside(c, up, "2026-11-13 14:35:06.139", machine))
+            return RR.T.text(said) if said is not None else None
+        got["refused"] = [beside(), seen[-1]]
+        refused[0] = ""
+        got["left"] = beside()
+        r._passed_left = lambda sel, ps, up, label: ("", [], [])
+        got["not read"] = beside()
+        passed.clear()
+        got["none"] = beside()
+        got["no take"] = beside("m9")
+        recorded[0] = False
+        r.unanswered, r.ask_roles = [], {}
+        got["unrecorded"] = [beside(), [a.key for _, a, _ in r.unanswered], list(r.ask_roles.values())]
+        c2 = RR.Caller("pandajedi/jediorder/PostProcessor.py::PostProcessor.start", [75], 2, "none")
+        got["no loop"] = r._cycles_passed_beside(c2, up, "2026-11-13 14:35:06.139", "m1")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["stopped"] == [None, [["U2", "k1"], ["U2", "k2"]], [["k1", "context"], ["k2", "context"]], None], got
+    assert got["read"] == ["said", []], got
+    head = "; 2 cycle(s) of PostProcessor.start for label user on 2 machine(s) selected from 2026-11-13 14:34:29.000 to "
+    tail = "2026-11-13 14:34:50.000 and did not take it, getTasksToBeFinished_JEDI returning 49 row(s): "
+    assert got["refused"] == [head + tail + " (refused) (P159)", 80], got
+    assert got["left"] == head + tail + " (left) (P159)", got
+    assert got["not read"] == head + tail + "why is not read (P159)", got
+    assert got["none"] == ("; of PostProcessor.start's cycles for label user on 3 machine(s), none selected between the "
+                           "row's becoming selectable and the one that took it (P159)"), got
+    assert got["no take"] is None, got
+    assert got["unrecorded"] == ["; PostProcessor.start's cycles on every machine are not in the records (asked) (P159)",
+                                 ["cycles"], ["context"]], got
+    assert got["no loop"] is None, got
