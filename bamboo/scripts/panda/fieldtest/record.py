@@ -386,14 +386,33 @@ def rg_escaped(s: str) -> str:
     return "".join("\\" + c if c in RG_META else c for c in s)
 
 
+def overlaps(prefix: str, s: str) -> list[str]:
+    """The beginnings a line starting with *prefix* has where *s* starts inside *prefix*: *prefix* itself where *s*
+    lies in it, else the part of *prefix* before *s* followed by *s* where *s* goes on from the rest of *prefix*."""
+    out = []
+    for k in range(len(prefix)):
+        rest = prefix[k:]
+        if rest.startswith(s):
+            out.append(prefix)
+        elif s.startswith(rest):
+            out.append(prefix[:k] + s)
+    return list(dict.fromkeys(out))
+
+
 def continuation_pattern(wanted: dict[str, Stretches]) -> str:
-    """A line that starts with a stamp inside one of a string's stretches and holds that string, for each string."""
+    """A line that starts with a stamp inside one of a string's stretches and holds that string, for each string.
+
+    The string may start inside the stamp's beginning as well as after it: a hand ask of every line by its stamps
+    (``'2026-11-13 15:47:'``, rr25, 2026-12-01) holds its string at the line's head alone, and an arm that looked for
+    it after the beginning only matched nothing, an empty answer taken as read."""
     arms = []
     for s, stretches in sorted(wanted.items()):
-        starts = "|".join(
-            rg_escaped(p) for lo, hi in stretches for p in stamp_prefixes(lo, hi)
-        )
+        prefixes = [p for lo, hi in stretches for p in stamp_prefixes(lo, hi)]
+        starts = "|".join(rg_escaped(p) for p in prefixes)
         arms.append(f"(?:{starts}).*{rg_escaped(s)}")
+        heads = list(dict.fromkeys(h for p in prefixes for h in overlaps(p, s)))
+        if heads:
+            arms.append("(?:" + "|".join(rg_escaped(h) for h in heads) + ")")
     return "^(?:" + "|".join(arms) + ")"
 
 

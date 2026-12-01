@@ -1517,6 +1517,32 @@ def test_a_continuation_pattern_matches_a_stamped_line_in_its_strings_stretch_ho
     )
 
 
+def test_a_continuation_pattern_finds_a_string_that_is_part_of_the_stamp():
+    # rr25 (2026-12-01): a hand ask of every line by its minute stamps ('2026-11-13 15:47:') was cut inside each
+    # minute; the arm '(?:<stamp prefixes>).*<string>' looked for the string after the stamp's head only, matched
+    # nothing, and the empty answer was taken as read, so r7 kept each minute's first 17-43 s
+    minute, ten_s = "2026-11-13 15:47:", "2026-11-13 15:46:2"
+    m = re.compile(
+        R.continuation_pattern(
+            {
+                minute: [(t("2026-11-13 15:47:17"), t("2026-11-13 16:06:45"))],
+                ten_s: [(t("2026-11-13 15:46:27"), t("2026-11-13 16:06:50"))],
+                "5:53:0": [(t("2026-11-13 15:00:00"), t("2026-11-13 15:59:59"))],
+            }
+        )
+    )
+    assert m.search("2026-11-13 15:47:30,000 panda.log.adder: DEBUG    x")
+    assert m.search("2026-11-13 15:47:17,000 panda.log.adder: DEBUG    x")
+    assert m.search("2026-11-13 15:46:28,5 x")
+    assert m.search("2026-11-13 15:53:01,5 x")
+    assert m.search("2026-11-13 15:30:00,5 x at 15:53:07")
+    assert not m.search("2026-11-13 15:47:16,999 panda.log.adder: DEBUG    x")
+    assert not m.search("2026-11-13 15:48:00,000 panda.log.adder: DEBUG    x")
+    assert not m.search("2026-11-13 15:46:26,9 x")
+    assert not m.search("2026-11-13 15:46:30,0 x")
+    assert not m.search("2026-11-13 15:30:00,5 x")
+
+
 async def test_an_ask_already_recorded_is_refused(tmp_path):
     greps = {(SERVER[0], "panda-adder.log-20261014.gz"): [found()]}
     panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), greps)
