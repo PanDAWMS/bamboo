@@ -1743,6 +1743,16 @@ the probes named, and 13 branches end so.  NT-scouting-late ends (branch 2, setS
 on 1 branch of 5, not 2 (3, post_process_tasks); MT-scouting-late on 1 of 4, not 2 (2, setScoutJobData_JEDI);
 MT-scouting-stuck on 4 of 8, not 8 (3, 4, 7, 8); MT-ready-stuck on 1 of 4, not 4 (2, 3, 4); NT-ready-stuck on 1 of 3,
 not 3 (2, 3); NT-pending-stuck on 1 of 2, not 2 (1, reactivatePendingTasks_JEDI).
+*Changed (P166 (c), 2026-12-01, with P186, delegated design):* P166's branch line rebuilt P1's reading from a part of
+its facts: "<mover>'s arm(s) ... writing another value wrote no row in the stay: each records the row's history (...)".
+It dropped where the recorders write only where the value changed (and P186's calls taken together, "each" no longer
+true of one call), and it said "wrote no row" where P1 read only that no row moved (P170: an arm writing a value known
+at run time) -- 5 branch lines in 4 cases on x105 (NJ-transferring-stuck's process_job_report and updateJobStatus,
+MT-aborting-late's getTasksToExecCommand_JEDI, one each in MT-scouting-stuck and MT-exhausted-stuck).  Now the branch
+says P1's reading whole, as P1 said it: "<mover>: <P1's words>; what stopped its branch is not needed (<stop>)
+(P166)".  No END or STOP moves by it; the branch lines' words do.
+Measured: x5n (tree-QX105E = the map's x105 + 29f68de + P186 + this + P160 (u)) against x5m, 69 runs: the 30 P166
+lines of 13 cases say P1's reading whole, those 5 "it moved no row in the stay"; no END or STOP line moves by it.
 *Changed (P168, 2026-11-29, the investigator's u41 Q9 (4), NJ-merging-late 2, delegated design):* S4 walked the bindings
 of the name a guard reads itself, and stopped at a value fetched from a select (updateJobStatus's `oldJobStatus =
 res[3]` at 124: "a way on from oldJobStatus = res[3]"), though S3 had read the guard off the pass's print (194, "skip to

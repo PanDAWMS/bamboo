@@ -7676,12 +7676,12 @@ class Rerun:
                     closed.append((n, stop, i, history))
                     stopped.remove((n, stop, i))
         for n, stop, i, history in closed:
-            facts = getattr(history, "facts", None) or {}
+            # P166 (c): the branch says P1's reading whole, as P1 said it -- a pass of an arm writing a value known at
+            # run time moved no row, not "wrote none" (P170); the recorders where the value changed, or taken
+            # together (P186), with their tests
             ended = T.Said("mover-closed-by-history", {
-                "n": n, "mover": str(getattr(q.branches[n - 1], "owner", "")).split("::")[-1],
-                "arms": facts.get("arms") or [], "calls": facts.get("calls") or [], "since": facts.get("since", ""), "persisted": facts.get("persisted", ""),
-                "end": facts.get("end", ""), "moved": facts.get("moved", ""), "given": facts.get("given", ""),
-                "back": facts.get("back", ""), "stop": stop.said})
+                "n": n, "mover": str(getattr(q.branches[n - 1], "owner", "")).split("::")[-1], "history": history,
+                "stop": stop.said})
             self.say(f"==== {n}: {T.text(ended)}")
             self.ends.append((self.hop, ended))
             self.branches[i] = {**self.branches[i], "kind": "end", "record": _ends([(self.hop, ended)]), "code": None}

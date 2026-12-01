@@ -1118,10 +1118,8 @@ TEMPLATES: dict[str, str] = {
                                       "take it is read over the span its reading names, the rest of the stay not read for "
                                       "why: {why} (P185)"),
     "its-writers-ruled-out": "it has no arm of its own, and every writer its reach reaches did not: {writers:join=, }",
-    "mover-closed-by-history": ("{mover}'s arm(s) {arms:join=, } writing another value wrote no row in the stay: each "
-                                "records the row's history ({calls:join=, }){persisted}, and the history holds no row from "
-                                "{since} to "
-                                "{moved}{given}{back} (P1); what stopped its branch is not needed ({stop}) (P166)"),
+    # P166 (c): P1's reading as P1 says it -- no row written, or (P170) none moved
+    "mover-closed-by-history": "{mover}: {history}; what stopped its branch is not needed ({stop}) (P166)",
     # walk w34 e (u40 Q9 (c)): a caller branch of the mover that moved the row, beside the one that read the move
     # P155 (walk w34 d): H2's birth arms on the birth row alone
     # P155 (a) with P94: a birth arm writing its clock, the birth row not at the value's time
