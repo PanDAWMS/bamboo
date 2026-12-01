@@ -992,7 +992,9 @@ async def grep_log(
 
     Args:
         log_filename: a file under the server's logdir, ``panda-*.log`` or a
-            rotated ``panda-*.log-YYYYMMDD.gz``.
+            rotated ``panda-*.log-YYYYMMDD.gz``, or a process's stdout / stderr,
+            ``panda_<service>_std(out|err).log`` and its rotated files (the
+            server's ``is_log_file``, deployed 2026-12-01).
         fixed_strings: 1 to :data:`GREP_MAX_STRINGS`; one named twice is sent once.
         pattern: instead of *fixed_strings*: exactly one of the two.
         service, machine: exactly one; a service means every machine alive in it.
@@ -1064,7 +1066,9 @@ async def list_logs(
 
     Each machine's result is a list of ``{"name", "size", "mtime"}`` (mtime in
     UTC, ``YYYY-MM-DD HH:MM:SS``): every regular file under its logdir whose
-    name starts with ``panda-``, in the order of their names, cut at 1 MB
+    name starts with ``panda-`` or is a process's stdout / stderr
+    (``panda_<service>_std(out|err).log`` and its rotated files, from
+    2026-12-01), in the order of their names, cut at 1 MB
     (``truncated``).  A rotated file's mtime is its last write before it was
     rotated, not the rotation: its processes go on writing to it until
     postrotate stops them (up to 146 s past its mtime on 2026-10-14), and a

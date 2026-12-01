@@ -231,7 +231,11 @@ FMT = "%Y-%m-%d %H:%M:%S"
 ROUND = re.compile(r"^records-r(\d+)\.jsonl$")
 #: in a case's round directory: where a round of several cases kept the API answers they shared
 SHARED = "shared.json"
-DATED = re.compile(r"^(?P<log>panda-.+)-(?P<date>\d{8})(?P<gz>\.gz)?$")
+#: a log's day file: a panda-* log, or a process's stdout / stderr, panda_<service>_std(out|err).log, which the log API
+#: takes too (panda-server's is_log_file, deployed 2026-12-01: the daemon master writes its kills of a worker there)
+DATED = re.compile(
+    r"^(?P<log>panda-.+|panda_[a-z0-9]+_std(?:out|err)\.log)-(?P<date>\d{8})(?P<gz>\.gz)?$"
+)
 
 
 def utc_now() -> datetime.datetime:

@@ -226,6 +226,49 @@ async def test_a_rotated_file_covers_from_the_rotation_before_it_to_its_own_plus
     assert [x["offset"] for x in f["records"]] == [10]
 
 
+async def test_a_process_stdout_log_is_read_by_its_rotated_files_as_a_panda_log(
+    tmp_path,
+):
+    # panda-server's log API takes panda_<service>_std(out|err).log and its rotated files (is_log_file, deployed
+    # 2026-12-01): the daemon master writes its kills of a worker there, and a round reads its day files as any log
+    stdout = "panda_daemon_stdout.log"
+    files = [
+        entry(stdout, "2026-10-14 11:49:00", 50_000),
+        entry(f"{stdout}-20261013.gz", "2026-10-13 07:11:35"),
+        entry(f"{stdout}-20261014.gz", "2026-10-14 06:59:58"),
+        entry("panda-DBProxy.log-20261014.gz", "2026-10-14 07:00:01"),
+    ]
+    panda = FakePanda(
+        lists_with({SERVER[0]: files, SERVER[1]: []}),
+        {
+            (SERVER[0], f"{stdout}-20261014.gz"): [
+                found(rec(10, "2026-10-14 06:30:00,1 x 7339"))
+            ]
+        },
+    )
+    asks = [
+        ask(
+            stdout, ["7339"], ("2026-10-14 06:30:00", "2026-10-14 06:30:00"), SERVER[0]
+        ),
+        ask(
+            "panda-DBProxy.log",
+            ["7339"],
+            ("2026-10-14 06:30:00", "2026-10-14 06:30:00"),
+            SERVER[1],
+        ),
+    ]
+    _, (r, _) = await run(tmp_path, panda, asks)
+    (f,) = r["machines"][SERVER[0]]["files"]
+    assert f["file"] == f"{stdout}-20261014.gz" and f["status"] == "answered"
+    assert f["covers"] == ["2026-10-13 07:11:35", "2026-10-14 07:10:01"]
+    assert [x["offset"] for x in f["records"]] == [10]
+    assert (
+        R.DATED.match("panda_jedi_stderr.log-20261014")["log"]
+        == "panda_jedi_stderr.log"
+    )
+    assert not R.DATED.match("panda_server_access_log-20261014.gz")
+
+
 async def test_a_window_across_a_rotation_reads_both_files_and_the_tail_covers_from_its_first_stamp(
     tmp_path,
 ):
