@@ -394,6 +394,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: how a run a dispatch makes ends -- see RunEnd; a dump's section compare "
         "reads them"
     ),
+    "stream_redirects": (
+        "records beside the nodes, not nodes: service template lines sending a corpus script's stream to a file -- "
+        "see StreamRedirect; a dump's section compare reads them"
+    ),
     "handler_marks": (
         "records beside the nodes, not nodes: what each except handler prints when it is entered -- see "
         "HandlerMark; a dump's section compare reads them"

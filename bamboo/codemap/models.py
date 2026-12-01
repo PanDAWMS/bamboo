@@ -7591,6 +7591,14 @@ class MapFragment(BaseModel):
         default_factory=list,
         description="How each run a dispatch makes ends, as the function making it reads it (:class:`RunEnd`).",
     )
+    stream_redirects: list["StreamRedirect"] = Field(
+        default_factory=list,
+        description=(
+            "The service templates' lines starting a corpus script with a stream sent to a file "
+            "(:class:`StreamRedirect`); the stream prints of its process name the file (:attr:`PrintStatement"
+            ".log_files_from`)."
+        ),
+    )
     handler_marks: list[HandlerMark] = Field(
         default_factory=list,
         description=(
@@ -9585,8 +9593,16 @@ class PrintStatement(BaseModel):
         description=(
             "The streams this call's lines are written to where its logger is the standard library's with a "
             "``StreamHandler`` on one -- ``stdout`` or ``stderr`` of the process running it --, followed as "
-            "``log_files`` is: the daemon master's lines, written to its stdout and in no file the log API serves.  "
-            "Not in ``log_files``, which names files."
+            "``log_files`` is: the daemon master's lines, written to its stdout.  The file a stream goes to is "
+            "the service template's (:attr:`log_files_from`)."
+        ),
+    )
+    log_files_from: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<template>:<line>`` of each service template line starting a process this call runs in with one of "
+            ":attr:`log_streams` sent to a file (:class:`StreamRedirect`), whose name is then in ``log_files``: "
+            "``panda_daemon_stdout.log`` for the daemon master's lines."
         ),
     )
     runs: list[int] = Field(
@@ -10653,6 +10669,24 @@ class SignalHandler(BaseModel):
         default_factory=list, description="``<file>::<id>`` of each definition the handler expression names."
     )
     handler_text: str = Field(description="The handler expression as written: ``got_end_sig``, ``signal.SIG_IGN``.")
+
+
+class StreamRedirect(BaseModel):
+    """A service template of the corpus starting a corpus script with one of its streams sent to a file: the daemon
+    master's systemd unit, ``python -u .../pandaserver/daemons/master_systemd.py >>
+    /var/log/panda/panda_daemon_stdout.log 2>> /var/log/panda/panda_daemon_stderr.log``, is two.  Read as shell, a
+    line at a time, through the variables the template sets once (``$PROGNAME ... >> $LOGSTDOUT``); a stream sent to
+    another (``2>&1``) or into a pipe is none."""
+
+    template: str = Field(description="The template, from the source root: ``templates/systemd/....template``.")
+    line: int = Field(description="The line running the script with the redirect.")
+    entry: str = Field(description="The corpus file the script is.")
+    stream: str = Field(description="``stdout`` or ``stderr``.")
+    file: str = Field(description="The file's name, as a print's :attr:`PrintStatement.log_files` names files.")
+    path: str = Field(description="The file as the template writes it.")
+    at: list[int] = Field(
+        default_factory=list, description="The lines setting the variables the script or the file is given through."
+    )
 
 
 class AskedCall(BaseModel):

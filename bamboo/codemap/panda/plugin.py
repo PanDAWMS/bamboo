@@ -80,6 +80,7 @@ from bamboo.codemap.panda import (
     spreads,
     sql,
     sqltext,
+    streamfiles,
     timing,
     transactions,
     turncarry,
@@ -265,6 +266,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._glossed = 0
         self._flush_guards = 0
         self._roots: dict[str, Path] = {}
+        self._source_root: Optional[Path] = None
         self._version: str = ""
         self._modules: list[SourceModule] = []
         self._calls: Optional[calls_mod.Calls] = None
@@ -303,6 +305,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
         self._roots = self._resolve_roots(source_root)
+        self._source_root = source_root
         if not self._roots:
             raise FileNotFoundError(
                 "Neither pandaserver nor pandajedi found. Install the 'panda' "
@@ -1117,6 +1120,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 self._calls, self._modules, fragment.process_starts, fragment.module_dispatches, print_lines
             )
             processes.attach_kill_prints(fragment.process_kills, self._modules, print_lines)
+            # The file a process's stream lands in, where a service template starts its script with a redirect: the
+            # daemon master's stdout lines are in panda_daemon_stdout.log.
+            fragment.stream_redirects = streamfiles.redirects(self._source_root, self._modules)
+            if record is not None:
+                placed_streams = streamfiles.attach(
+                    fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) placed in their files",
+                    len(fragment.stream_redirects),
+                    placed_streams,
+                )
         lap("process ends")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
