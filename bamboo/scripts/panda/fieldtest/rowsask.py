@@ -14,8 +14,8 @@ writes the round's answers to ``rows-r<n>.json`` there, ``n`` one past the direc
   value}`` and ``"via": [{"from": "<row's class>.<column>", "to": "<class>.<column>"}]``, querier-nr).  Rows
   the row's own answer holds (:data:`~bamboo.scripts.panda.fieldtest.fetch.LINKS` ``held``: a job's
   ``Files``, asked by the attribute or by the link's pair) are read by the call reading the row by its key.
-  Else the ask names the element class: a joined class is read by ``db_read`` on its tables where the
-  joins' ``to`` columns hold the row's values; an attribute's, where its tables name a row by the row's key
+  Else the ask names the element class: a joined class is read by ``db_read`` on its tables, a query per
+  table, where the joins' ``to`` columns hold the row's values; an attribute's, where its tables name a row by the row's key
   among others (a task's datasets: ``JEDI_Datasets`` by ``datasetID`` and ``jediTaskID``), where that
   column holds the key.  An ask may name the attributes it reads (``"columns"``); the read asks them with
   the columns it selects by and, where histories follow, the class's key and creation column, and every
@@ -29,7 +29,16 @@ writes the round's answers to ``rows-r<n>.json`` there, ``n`` one past the direc
   ones the call's constants leave -- by them: the rows, and their number by status; the rows' histories
   follow once the rows are in.  An archive table is bounded by the read site's own clock term on the
   partition column (``modificationTime>(CURRENT_DATE-30)``) before the first pass, else by
-  :data:`~bamboo.scripts.panda.fieldtest.fetch.NO_CREATION`.
+  :data:`~bamboo.scripts.panda.fieldtest.fetch.NO_CREATION`.  A statement selecting a job's harvester workers
+  by the relation's ``PandaID`` (getWorkersForJob's, :data:`~bamboo.scripts.panda.fieldtest.fetch.JOB_WORKER_KEY`)
+  is read by job/get_worker_rows instead, once per job the call was handed: the same two tables, every
+  ``Harvester_Workers`` column (P80; no history follows, PanDA keeps none of a worker's status).
+  A statement selecting a task's jobs by ``JobSpec.jediTaskID`` whose ask names ``not_final_before`` (the
+  querier's P115: every job of the task not final at that time) is read, by the endpoints, through
+  task/get_job_rows from that second, every page in PandaID order: the jobs the call's tables could hand
+  over have since moved to jobsArchived4 or the archive, which the endpoint reads from ``since``.  A job not
+  final then was written final after it, and a write sets ``modificationTime``, the column the endpoint's
+  window is on: so the answer holds every such job, and others (a superset, which the querier takes).
 - ``sql`` -- an answer L3 lacks (``{"name", "sql", "binds", "question"}``), a window over the history no call
   reads: listed for a hand, whose answer goes in the records directory as ``hand-r<n>.json``
   (:func:`~bamboo.scripts.panda.fieldtest.rows.hand_answers`).
@@ -60,10 +69,14 @@ from bamboo.scripts.panda.fieldtest.fetch import (
     DEFAULT_VIA,
     HISTORY,
     JOB_ROW_COLUMNS,
+    JOB_WORKER_KEY,
+    JOB_WORKER_ROWS,
+    JOB_WORKER_TABLE,
     KEY_REQUEST,
     NO_CREATION,
     TASK_DATASET_ROWS,
     TASK_DATASET_TABLE,
+    TASK_JOB_ROWS,
     Parts,
     Record,
     Tables,
@@ -90,7 +103,13 @@ CALLS = {
     "jobs": lambda parts, request: parts.jobs(request["job_ids"]),
     "task": lambda parts, request: parts.task(request["task_id"]),
     TASK_DATASET_ROWS: lambda parts, request: parts.dataset_rows(request["task_id"]),
+    JOB_WORKER_ROWS: lambda parts, request: parts.job_workers(request["job_id"]),
+    TASK_JOB_ROWS: lambda parts, request: parts.job_rows(
+        request["task_id"], since=request.get("since")
+    ),
 }
+#: the column a statement selects a task's jobs by, which task/get_job_rows reads them by
+TASK_JOB_KEY = "JobSpec.jediTaskID"
 #: the row in the answer of a part reading a row by its key (fetch.KEY_REQUEST), from its request; None where none
 KEY_ANSWER = {
     "jobs": lambda response, request: job_of(response, request["job_ids"][0])[0],
@@ -142,7 +161,7 @@ def plan(line: dict, tables: Tables, sites: Sites, via: str = DEFAULT_VIA) -> Pl
     if kind == "collection":
         return _collection(ask, tables, via)
     if kind == "statement":
-        return _statement(ask, tables, sites)
+        return _statement(ask, tables, sites, via)
     if kind == "sql":
         return _sql(ask)
     if kind == "row":
@@ -202,10 +221,13 @@ def _joined(
     way: str = DEFAULT_VIA,
 ) -> Plan:
     """The rows of *element* a statement's joins name from the row: where the joins' ``to`` columns hold the row's
-    values (the ask's ``where``), each join named in ``via`` from the row's class to *element*."""
+    values (the ask's ``where``), each join named in ``via`` from the row's class to *element*.  The ``where`` may
+    hold more columns than the joins': the ask's own constants, which narrow the rows read to the ones it reads
+    (the querier's P14b: a producer's row by the constant its write sets, ``type: 'output'``), as equality terms
+    beside the joins'."""
     where = ask["where"]
     ends = {(p["from"].partition(".")[0], p["to"].partition(".")[0]) for p in via}
-    if ends != {(cls, element)} or {p["to"].partition(".")[2] for p in via} != set(
+    if ends != {(cls, element)} or not {p["to"].partition(".")[2] for p in via} <= set(
         where
     ):
         return Plan(
@@ -218,11 +240,18 @@ def _joined(
 def _read(
     ask: dict, element: str, by: dict, tables: Tables, way: str = DEFAULT_VIA
 ) -> Plan:
-    """The rows of *element* where the columns of *by* hold its values, in every table of the class: the ask's
-    ``columns`` with the ones it selects by, or every column; then their histories where a call reads a class's.
+    """The rows of *element* where the columns of *by* hold its values, in every table of the class, each table in
+    its own query (live tables first): the ask's ``columns`` with the ones it selects by, or every column; then
+    their histories where a call reads a class's.
+
+    db_read refuses a query whole when one of its tables cannot be read (no index on the columns asked, or past
+    the probe budget), so a query per table keeps the others' rows, and the table refused is laid as not read
+    (:func:`~bamboo.scripts.panda.fieldtest.rows.joined`).
 
     Read *way* ``endpoint``, a class whose one table is the one task/get_dataset_rows reads, asked by
-    ``jediTaskID`` alone, is read by that endpoint (every column, whatever the ask names)."""
+    ``jediTaskID`` alone, is read by that endpoint (every column, whatever the ask names); a task's jobs by
+    ``jediTaskID`` alone by task/get_job_rows, every page from the task's creation, then their histories, laid out as
+    a statement's (``job_rows``), the endpoint's columns."""
     read = tables.live[element] + tables.archive.get(element, ())
     if (
         way == "endpoint"
@@ -234,22 +263,34 @@ def _read(
             ask,
             [Call(TASK_DATASET_ROWS, "collection", {"task_id": int(by["jediTaskID"])})],
         )
+    job_cls, _, job_key = TASK_JOB_KEY.partition(".")
+    if way == "endpoint" and element == job_cls and set(by) == {job_key}:
+        # a task's jobs by its key: task/get_job_rows, every page, from the task's creation (no since), laid as
+        # a statement's and the task's fetch's are (job_rows, job_statuslog, counts), not as linked rows: the
+        # endpoint names no table and gives its own columns (P129's rest, HT-scouting-late's 1092 jobs, 2026-11-26)
+        _, _, rows_role, _ = COLUMNS[element]
+        return Plan(
+            ask,
+            [Call(TASK_JOB_ROWS, rows_role, {"task_id": int(by["jediTaskID"])})],
+            histories=element,
+            rows_role=rows_role,
+        )
     terms = [[c, "=", v] for c, v in sorted(by.items())]
     histories = element if element in HISTORY else None
     named = ask.get("columns")
     if named:
         follow = [tables.key[element], tables.created[element]] if histories else []
         named = list(dict.fromkeys([*named, *sorted(by), *follow]))
-    request = query(read, terms, **({"columns": named} if named else {}))
+    rest = {"columns": named} if named else {}
     return Plan(
         ask,
-        [Call("db_read", "collection", request)],
+        [Call("db_read", "collection", query((t,), terms, **rest)) for t in read],
         histories=histories,
         rows_role="collection" if histories else "",
     )
 
 
-def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
+def _statement(ask: dict, tables: Tables, sites: Sites, via: str = DEFAULT_VIA) -> Plan:
     got = [sites.at.get(s) for s in ask.get("site") or []]
     if not got or None in got:
         missing = [
@@ -265,6 +306,8 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
             why=f"the read sites select by {keys or 'no column'}, not by columns of one class",
         )
     (cls,) = classes
+    if {k.lower() for k in keys} == {JOB_WORKER_KEY.lower()}:
+        return _workers(ask)
     if cls not in COLUMNS:
         return Plan(ask, why=f"no columns are read of {cls}'s rows yet")
     own = tables.live.get(cls, ()) + tables.archive.get(cls, ())
@@ -284,8 +327,24 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
                 ask, why=f"no argument of {ask.get('method')} gives a value of {k}"
             )
         where.append([attr, "in", values])
-    read = list(ask["tables"])
     columns, counted, rows_role, counts_role = COLUMNS[cls]
+    if (
+        ask.get("not_final_before")
+        and via == "endpoint"
+        and [k.lower() for k in keys] == [TASK_JOB_KEY.lower()]
+    ):
+        before = datetime.datetime.strptime(ask["not_final_before"], PASS_TIME)
+        since_ = f"{before.replace(microsecond=0):%Y-%m-%d %H:%M:%S}"
+        return Plan(
+            ask,
+            [
+                Call(TASK_JOB_ROWS, rows_role, {"task_id": int(t), "since": since_})
+                for t in where[0][2]
+            ],
+            histories=cls,
+            rows_role=rows_role,
+        )
+    read = list(ask["tables"])
     live = [t for t in read if t in tables.live.get(cls, ())]
     arch = [t for t in read if t not in live]
     calls = []
@@ -310,6 +369,28 @@ def _statement(ask: dict, tables: Tables, sites: Sites) -> Plan:
                 )
             )
     return Plan(ask, calls, histories=cls, rows_role=rows_role)
+
+
+def _workers(ask: dict) -> Plan:
+    """A statement selecting a job's harvester workers by the relation's PandaID: job/get_worker_rows once per job
+    the call was handed, which reads the same two tables (the relation, then every Harvester_Workers column)."""
+    relation, _, column = JOB_WORKER_KEY.partition(".")
+    read = {t.lower() for t in ask.get("tables") or []}
+    if not read or not read <= {relation.lower(), JOB_WORKER_TABLE.lower()}:
+        return Plan(
+            ask,
+            why=f"the tables {ask.get('tables')} are not the ones job/get_worker_rows reads",
+        )
+    binds = {name.lower(): values for name, values in ask.get("binds", {}).items()}
+    jobs = sorted({int(v) for v in binds.get(column.lower(), []) if v != UNKNOWN})
+    if not jobs:
+        return Plan(
+            ask,
+            why=f"no argument of {ask.get('method')} gives a value of {JOB_WORKER_KEY}",
+        )
+    return Plan(
+        ask, [Call(JOB_WORKER_ROWS, "worker_rows", {"job_id": j}) for j in jobs]
+    )
 
 
 def _archive_bound(cls: str, found: list[dict], ask: dict, tables: Tables) -> list:
@@ -369,18 +450,29 @@ async def answer(line: dict, p: Plan, parts: Parts, tables: Tables) -> dict:
     ]
     if p.histories:
         role, key = p.rows_role, tables.key[p.histories]
-        found = [
-            r
-            for (r_role, _), a in zip(batch, got, strict=True)
-            if r_role == role
-            for _, r in rows_of(a) or []
-        ] + [
-            r
-            for c, response in called
-            if c.role == role
-            and c.part in KEY_ANSWER
-            and (r := KEY_ANSWER[c.part](response, c.request)) is not None
-        ]
+        found = (
+            [
+                r
+                for (r_role, _), a in zip(batch, got, strict=True)
+                if r_role == role
+                for _, r in rows_of(a) or []
+            ]
+            + [
+                r
+                for c, response in called
+                if c.role == role
+                and c.part in KEY_ANSWER
+                and (r := KEY_ANSWER[c.part](response, c.request)) is not None
+            ]
+            + [
+                r
+                for c, response in called
+                if c.role == role
+                and c.part == TASK_JOB_ROWS
+                and response.get("success")
+                for r in response.get("rows") or []
+            ]
+        )
         if ids := sorted({int(value_of(r, key)) for r in found}):
             created = made(tables.created[p.histories], found)
             await HISTORY[p.histories](ids, created, rec, parts)

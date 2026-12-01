@@ -337,6 +337,34 @@ async def test_task_dataset_rows_of_one_page_is_the_response_with_its_call():
         assert await PC.get_task_dataset_rows("40000001") == {**answer, "pages": 1, "calls": [answer]}
 
 
+async def test_job_worker_rows_is_one_call_by_job_id_and_its_response():
+    answer = {
+        "success": True,
+        "message": "",
+        "data": {
+            "rows": [
+                {
+                    "harvesterID": "h1",
+                    "workerID": 7,
+                    "status": "running",
+                    "pilotStartTime": None,
+                }
+            ],
+            "truncated": False,
+            "max_rows": 1000,
+            "as_of": _when("2026-11-22T09:00:00"),
+        },
+    }
+
+    def route(endpoint, data):
+        assert (endpoint, data) == ("job/get_worker_rows", {"job_id": 7424482728})
+        return answer
+
+    ctx, _ = _patched(route)
+    with ctx:
+        assert await PC.get_job_worker_rows("7424482728") == answer
+
+
 def _dataset_rows_server(n_datasets: int, max_rows: int, pages: bool = True):
     """task/get_dataset_rows as panda-server 47ed0e57 answers: datasetID order, at most max_rows a call,
     after_dataset_id for the next page (ignored by a server before it, *pages* false), each call its own moment."""

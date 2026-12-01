@@ -32,11 +32,24 @@ listed for a hand; a hand's answers in the records directory
 (``hand-r<n>.json``) are laid into the rows file's ``answers``
 (:func:`rows.hand_answers`).
 
+**Hops.**  A rows file built from answers also lays, as ``hops``, every hop
+case of the home's ``cases/h`` whose ``parent`` is the case's question (subject,
+key, observed): its question, its rows built the same way from its own answers
+and records directory, and that directory (:func:`lay_hops`; the querier's P79b
+walks an END's next question in the same run where they are laid).  A hop on
+another pin is not laid, and the rows file's ``about`` says so.  The hops'
+answers and record files go into the run's ``inputs_sha256``, and each round's
+``hop_records`` names the record files with their sha256.
+
 **A stay.**  A ``late`` question may name the stay it asks about: ``since``,
 the time_extended of the statuslog row that begins it (the case set's SQL
 answer, 2026-10-31).  A querier whose run tree takes ``--since``
 (querier-late) is handed it; one that does not runs as before, and the run's
-``argv`` says which.  A question of another kind names no stay.
+``argv`` says which.  A ``default`` question may name one too (the querier's
+P187, querier-x 388dc0d: who wrote the value in that stay, not in the one the
+row holds now); a querier before P187 refuses ``--since`` without ``--late``,
+so such a run fails rather than read another stay.  A ``stuck`` question
+names no stay.
 
 **Which code runs.**  A case names its pin, not a map: the map moves on that
 pin as the map session lands, and a case should not be edited for it.
@@ -106,6 +119,9 @@ RECORDS_GLOB = "records-r*.jsonl"
 ROWS_GLOB = "rows-r*.json"
 #: a hand's answers to the sql asks there (:func:`rows.hand_answers`)
 HAND_GLOB = "hand-r*.json"
+#: the hop cases a case's rows lay (:func:`lay_hops`), under the home: each names, as ``parent``, the question whose
+#: END named it (checks/case_set_h_make.py, P79b)
+HOP_CASES = Path("cases") / "h"
 
 #: the code that builds a dump and reads it: a dump goes with a run tree whose commit holds this code as the
 #: dump's own commit does
@@ -124,8 +140,10 @@ RESULT_VERSIONS = (1, 2, 3, 4)
 RESULT, ASKS, ROWS_ASKS = "result.json", "asks.jsonl", "rows-asks.jsonl"
 #: what a run tree's querier says where it takes the rows asks' file
 ROWS_ASKS_FLAG = "--rows-asks"
-#: what a run tree's querier says where it takes the stay a late question names
+#: what a run tree's querier says where it takes the stay a late or default question names
 SINCE_FLAG = "--since"
+#: the kinds of question that may name a stay (``since``): late (querier-late), default (P187)
+STAY_KINDS = ("late", "default")
 
 #: where a run's Neo4j is: a closed port (bamboo's settings take the environment over .env)
 NO_GRAPH = {"NEO4J_URI": "bolt://127.0.0.1:1"}
@@ -173,8 +191,10 @@ def load_case(path: Path) -> dict:
         raise FieldTestError(f"{path} lacks {lacking}")
     if case["question"].get("kind") not in KINDS:
         raise FieldTestError(f"{path}: question.kind must be one of {KINDS}")
-    if "since" in case["question"] and case["question"]["kind"] != "late":
-        raise FieldTestError(f"{path}: question.since names a stay of a late question")
+    if "since" in case["question"] and case["question"]["kind"] not in STAY_KINDS:
+        raise FieldTestError(
+            f"{path}: question.since names a stay of a late or default question"
+        )
     if not ({"rows", "answers"} & set(case["inputs"])):
         raise FieldTestError(f"{path}: inputs need rows, or answers to build them from")
     if case["inputs"].get("records") and case["inputs"]["logs"]:
@@ -357,6 +377,87 @@ def build_rows(
     return out
 
 
+def hops_of(home: Home, case: dict) -> list[dict]:
+    """The hop cases under *home* whose ``parent`` is *case*'s question (subject, key, observed), by file name."""
+    q = case["question"]
+    own = (q.get("subject"), str(q.get("key")), q.get("observed"))
+    found = []
+    for p in sorted((home.root / HOP_CASES).glob("*.json")):
+        hop = json.loads(p.read_text())
+        parent = hop.get("parent") or {}
+        if hop.get("name") != case["name"] and own == (
+            parent.get("subject"),
+            str(parent.get("key")),
+            parent.get("observed"),
+        ):
+            found.append(hop)
+    return found
+
+
+def querier_question(question: dict) -> dict:
+    """*question* (a case's) as the querier writes it in result.json's ``next``, which it matches a ``hops`` entry
+    to whole: a ``default`` case is the question the querier runs with neither ``--late`` nor ``--stuck``, its kind
+    ``asked`` (rerun.py; P123, 2026-11-26)."""
+    if question.get("kind") == "default":
+        return question | {"kind": "asked"}
+    return question
+
+
+def lay_hops(rows_file: Path, hops: list[dict], case: dict, pair: dict) -> list[dict]:
+    """Lay *hops* into *rows_file* as ``hops``: each one's question, its rows (built as the case's are, from its
+    answers and its records directory's rows answers, beside *rows_file*; or its own rows file) and its records
+    directory, as the querier is handed one by ``--records``; and its case's ``about`` (why that case and that pin:
+    a provisional pin's premise, P123's rr17), for the querier to carry.  A hop on another pin than *case*'s is not
+    laid, and the ``about`` says so.  A records directory no round has made yet is not named (the querier reads a path that is
+    not a directory as a file: NR-J-7424203630-gshare's run of 2026-11-27 05:51 UTC failed on it), and the ``about``
+    says so.  Returns the hops laid."""
+    if not hops:
+        return []
+    built = json.loads(rows_file.read_text())
+    laid, other, unmade = [], [], []
+    for hop in hops:
+        if hop["pin"] != case["pin"]:
+            other.append(f"{hop['name']} (pin {hop['pin']})")
+            continue
+        i = hop["inputs"]
+        records = i.get("records")
+        if records and not Path(records).is_dir():
+            unmade.append(f"{hop['name']} ({records})")
+            records = None
+        if "answers" in i:
+            hop_rows = build_rows(
+                Path(i["answers"]),
+                pair,
+                rows_file.with_name(f"hop-{hop['name']}.rows.json"),
+                Path(records) if records else None,
+            )
+        else:
+            hop_rows = Path(i["rows"])
+        laid.append(
+            {
+                "case": hop["name"],
+                "question": querier_question(hop["question"]),
+                "rows": json.loads(hop_rows.read_text()),
+                "records": [records] if records else [],
+                "about": hop.get("about", ""),
+                "inputs": [i["answers"] if "answers" in i else i["rows"]],
+            }
+        )
+    built["hops"] = [{k: v for k, v in h.items() if k != "inputs"} for h in laid]
+    if laid:
+        built["about"] += f"  Laid over it: hops {[h['case'] for h in laid]}."
+    if other:
+        built["about"] += "  Hops not laid, on another pin: " + "; ".join(other) + "."
+    if unmade:
+        built["about"] += (
+            "  Hops with no records directory made yet, laid with none: "
+            + "; ".join(unmade)
+            + "."
+        )
+    rows_file.write_text(json.dumps(built, indent=1) + "\n")
+    return laid
+
+
 def takes(pair: dict, flag: str) -> bool:
     """Whether the pair's querier takes *flag*: its rerun.py names it (``--rows-asks``, querier-ra; ``--since``,
     querier-late)."""
@@ -369,7 +470,8 @@ def command(
     home: Home, case: dict, out: Path, rows_asks: bool = False, since: bool = False
 ) -> list[str]:
     """The querier's command for *case*: the output *out*, and the result and the asks beside it, named here rather
-    than left to the querier's defaults; the stay a late question names where the querier takes it (*since*)."""
+    than left to the querier's defaults; the stay a late or default question names where the querier takes it
+    (*since*)."""
     q, i, m = case["question"], case["inputs"], case["modes"]
     args = [home.python, "-m", QUERIER_MODULE]
     if q["kind"] != "default":
@@ -520,6 +622,11 @@ def handed_of(case: dict) -> dict:
         and [
             {"path": _real(str(f)), "sha256": sha256(f)}
             for f in sorted(Path(records).glob(RECORDS_GLOB))
+        ],
+        "hop_records": [
+            {"path": _real(str(f)), "sha256": sha256(f)}
+            for d in i.get("hop_records") or []
+            for f in sorted(Path(d).glob(RECORDS_GLOB))
         ],
     }
 
@@ -685,14 +792,24 @@ def run_case(
     where = batch / case["name"]
     where.mkdir(parents=True, exist_ok=True)
     built = None
+    hops: list[dict] = []
+    laid: list[dict] = []
     if "rows" not in case["inputs"]:
+        hops = hops_of(home, case)
         built = build_rows(
             Path(case["inputs"]["answers"]),
             pair,
             where / "rows.json",
             Path(records) if records else None,
         )
-        case = case | {"inputs": case["inputs"] | {"rows": str(built)}}
+        laid = lay_hops(built, hops, case, pair)
+        case = case | {
+            "inputs": case["inputs"]
+            | {
+                "rows": str(built),
+                "hop_records": [d for h in laid for d in h["records"]],
+            }
+        }
     env = {k: pair[k] for k in ("PANDA_PIN", "BAMBOO_TREE", "MAP_DUMP")}
     env |= {"PYTHONPATH": pair["BAMBOO_TREE"], "PYTHONDONTWRITEBYTECODE": "1"}
     env |= NO_GRAPH
@@ -743,7 +860,14 @@ def run_case(
                 where / f"r{n + 1}" / "rows.json",
                 Path(records),
             )
-            case = case | {"inputs": case["inputs"] | {"rows": str(built)}}
+            laid = lay_hops(built, hops, case, pair)
+            case = case | {
+                "inputs": case["inputs"]
+                | {
+                    "rows": str(built),
+                    "hop_records": [d for h in laid for d in h["records"]],
+                }
+            }
     last = done[-1]
     run = {
         "case": str(path),
@@ -761,6 +885,12 @@ def run_case(
                 case["inputs"]["rows"],
                 *case["inputs"]["logs"],
                 *([case["inputs"]["answers"]] if built else []),
+                *(p for h in laid for p in h["inputs"]),
+                *(
+                    str(f)
+                    for d in case["inputs"].get("hop_records") or []
+                    for f in sorted(Path(d).glob(RECORDS_GLOB))
+                ),
             ]
         },
         "rounds": done,

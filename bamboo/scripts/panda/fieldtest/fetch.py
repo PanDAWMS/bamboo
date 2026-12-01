@@ -71,8 +71,9 @@ class Tables:
     ``jediTaskID``).  A table is spelled as PanDA's
     code spells it, as ``db_read`` takes it, in the order of its name.  A class
     the dump gives none of these, or no one family spelled one way, has no
-    entry.  The rules are the harness's reading of the dump, which the map
-    confirmed (to-map-28).
+    entry; spellings that differ only in case are one way (:func:`_spelled`).
+    The rules are the harness's reading of the dump, which the map confirmed
+    (to-map-28).
     """
 
     key: dict[str, str]
@@ -125,9 +126,18 @@ def _one(values) -> str | None:
 
 
 def _spelled(table: dict) -> str | None:
-    """The table as PanDA's code spells it besides the dump's name; None where the code spells it several ways."""
-    code = sorted(set(table["spellings"]) - {table["name"]})
-    return table["name"] if not code else code[0] if len(code) == 1 else None
+    """The table as PanDA's code spells it besides the dump's name; None where the code spells it several ways.
+
+    Spellings that differ only in case name one table: Oracle does not tell
+    them apart, and ``db_read`` takes a table name in any case (panda-server's
+    ``get_allowed_table`` lowercases it).  The first of them, sorted, is taken
+    (``filesTable_ARCH`` of ``filesTable_ARCH``, ``filesTable_Arch``,
+    ``filesTable_arch``)."""
+    name: str = table["name"]
+    code = sorted(set(table["spellings"]) - {name})
+    if not code:
+        return name
+    return code[0] if len({s.lower() for s in code}) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -195,6 +205,7 @@ class Parts:
     task_history: Callable[[int], Awaitable[dict]] = PC.get_task_status_history
     job_rows: Callable[..., Awaitable[dict]] = PC.get_task_job_rows
     dataset_rows: Callable[[int], Awaitable[dict]] = PC.get_task_dataset_rows
+    job_workers: Callable[[int], Awaitable[dict]] = PC.get_job_worker_rows
 
 
 @dataclass
@@ -352,6 +363,11 @@ TASK_JOB_ROWS = "task_job_rows"
 #: the part reading a task's datasets through task/get_dataset_rows (rowsask), and the one table it reads
 TASK_DATASET_ROWS = "task_dataset_rows"
 TASK_DATASET_TABLE = "JEDI_Datasets"
+#: the part reading the harvester workers of a job through job/get_worker_rows (rowsask, P80), the table its rows
+#: are of, and the relation's column a statement selects them by (getWorkersForJob's read site)
+JOB_WORKER_ROWS = "job_worker_rows"
+JOB_WORKER_TABLE = "Harvester_Workers"
+JOB_WORKER_KEY = "Harvester_Rel_Jobs_Workers.PandaID"
 
 
 async def _task_job_rows(

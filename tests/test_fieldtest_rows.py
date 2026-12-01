@@ -326,7 +326,8 @@ JOBS = {
     "jobsarchived4": "jobsArchived4",
     "jobsdefined4": "jobsDefined4",
 }
-#: the dump's tables of a job and a task (x13vii3k), and two the fetch has no single key or spelling for
+#: the dump's tables of a job and a task (x13vii3k), one with no single key, one spelled in two cases, and one
+#: spelled two ways
 DUMP = {
     "tables": [
         *(
@@ -367,6 +368,16 @@ DUMP = {
             "FileSpec",
             ["FileSpec.row_ID"],
             False,
+            [],
+            [],
+        ),
+        # spelled two ways that are not one name in another case
+        _table(
+            "jedi_events",
+            ["JEDI_Events", "JEDI_Event_Rows"],
+            "EventSpec",
+            [],
+            True,
             [],
             [],
         ),
@@ -836,8 +847,12 @@ def test_a_classs_key_tables_creation_and_archive_come_from_the_dumps_tables():
         TABLES.live["JediTaskSpec"] == ("JEDI_Tasks",)
         and not TABLES.archive["JediTaskSpec"]
     )
-    # a row named by two columns has no key; a table the code spells two ways gives its class no tables
-    assert "JediDatasetSpec" not in TABLES.key and "FileSpec" not in TABLES.live
+    # a row named by two columns has no key; a table the code spells two ways gives its class no tables, unless
+    # the ways differ only in case (one table to Oracle and to db_read): the first, sorted
+    assert "JediDatasetSpec" not in TABLES.key and "EventSpec" not in TABLES.live
+    assert TABLES.live["FileSpec"] == () and TABLES.archive["FileSpec"] == (
+        "filesTable_ARCH",
+    )
     assert FE.Tables.of({}) == FE.Tables({}, {}, {}, {}, {})
 
 
@@ -934,8 +949,15 @@ async def test_a_tasks_jobs_are_read_by_the_endpoint_unless_db_read_is_named():
     record = await FE.fetch(TASK_Q, TABLES, by_default.parts())
     await FE.fetch(TASK_Q, TABLES, by_name.parts(), via="db_read")
     assert FE.DEFAULT_VIA == record["via"] == "endpoint"
-    assert [c[0] for c in by_default.calls] == ["task", "job_rows", "task_history", "job_history"]
-    assert "db_read" in [c[0] for c in by_name.calls] and "job_rows" not in [c[0] for c in by_name.calls]
+    assert [c[0] for c in by_default.calls] == [
+        "task",
+        "job_rows",
+        "task_history",
+        "job_history",
+    ]
+    assert "db_read" in [c[0] for c in by_name.calls] and "job_rows" not in [
+        c[0] for c in by_name.calls
+    ]
 
 
 async def test_by_the_endpoint_a_tasks_jobs_are_one_read_from_its_creation_then_their_histories():

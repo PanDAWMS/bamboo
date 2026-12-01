@@ -422,9 +422,22 @@ def test_a_querier_takes_the_flags_its_rerun_names(tmp_path):
     assert F.takes(pair, F.ROWS_ASKS_FLAG) and not F.takes(pair, F.SINCE_FLAG)
 
 
-def test_a_stay_is_named_by_a_late_question_alone(tmp_path):
-    with pytest.raises(F.FieldTestError, match="names a stay of a late question"):
+def test_a_stay_is_named_by_a_late_or_default_question_not_a_stuck_one(tmp_path):
+    with pytest.raises(
+        F.FieldTestError, match="names a stay of a late or default question"
+    ):
         F.load_case(_case(tmp_path, question=dict(LATE, kind="stuck")))
+
+
+def test_a_default_questions_stay_is_handed_as_a_late_ones(tmp_path):
+    # P187 (querier-x 388dc0d): the default question names its stay by --since; a querier before it refuses
+    # --since without --late, so the run fails rather than read the first stay
+    home = _home(tmp_path)
+    case = F.load_case(_case(tmp_path, question=dict(LATE, kind="default")))
+    args = F.command(home, case, Path("/out.txt"), since=True)
+    assert args[args.index(F.SINCE_FLAG) + 1] == LATE["since"]
+    assert "--late" not in args and "--stuck" not in args
+    assert F.SINCE_FLAG not in F.command(home, case, Path("/out.txt"))
 
 
 def test_a_run_says_whether_it_read_what_it_was_handed():
@@ -913,6 +926,164 @@ def test_a_case_with_answers_runs_on_the_rows_file_built_from_them(
     assert "Left out: statuslog" in json.loads(built.read_text())["about"]
 
 
+def test_a_rows_file_built_from_answers_lays_the_hop_cases_whose_parent_is_the_case(
+    tmp_path, monkeypatch
+):
+    home = _home(tmp_path)
+    _querier_tree(_pair(tmp_path, home))
+    _write(home.root / "pairs", "current.json", {"abc-f2": "P"})
+
+    def build_rows(answers, pair, out, records=None):
+        held = sorted(f.name for f in records.glob("*")) if records else []
+        out.write_text(
+            json.dumps({"about": f"from {answers.name}", "records_dir": held})
+        )
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    path = _case(tmp_path)
+    case = json.loads(path.read_text())
+    del case["inputs"]["rows"]
+    case["inputs"]["answers"] = str(_write(tmp_path, "answers.json", "{}"))
+    path.write_text(json.dumps(case))
+    hop_dir = home.root / "cases" / "h"
+    hop_dir.mkdir(parents=True)
+    parent = {k: case["question"][k] for k in ("subject", "key", "observed")}
+
+    def hop(name, pin, parent):
+        records = tmp_path / f"records-{name}"
+        records.mkdir()
+        (records / "records-r1.jsonl").write_text("{}\n")
+        answers = _write(tmp_path, f"{name}.answers.json", "{}")
+        question = {
+            "kind": "late",
+            "subject": "JobSpec.jobStatus",
+            "observed": "running",
+            "key": name,
+        }
+        _write(
+            hop_dir,
+            f"{name}.json",
+            {
+                "name": name,
+                "question": question,
+                "parent": parent,
+                "inputs": {
+                    "logs": [],
+                    "answers": str(answers),
+                    "records": str(records),
+                },
+                "modes": {},
+                "pin": pin,
+            },
+        )
+        return question, records, answers
+
+    q1, rec1, ans1 = hop("HJ-1", "abc-f2", parent)
+    hop("HJ-2", "other", parent)  # on another pin: not laid, said
+    hop("HJ-3", "abc-f2", parent | {"key": "6"})  # another case's hop
+
+    rec = F.run_case(home, path, tmp_path / "batch")
+    rows = json.loads((tmp_path / "batch" / "C1" / "rows.json").read_text())
+    assert [h["case"] for h in rows["hops"]] == ["HJ-1"]
+    (h1,) = rows["hops"]
+    assert h1["question"] == q1 and h1["records"] == [str(rec1)]
+    # the hop's rows are built as the case's are, from its answers and its records directory
+    assert h1["rows"] == {
+        "about": f"from {ans1.name}",
+        "records_dir": ["records-r1.jsonl"],
+    }
+    assert "Laid over it: hops ['HJ-1']" in rows["about"]
+    assert "Hops not laid, on another pin: HJ-2 (pin other)" in rows["about"]
+    assert {str(ans1), str(rec1 / "records-r1.jsonl")} <= set(rec["inputs_sha256"])
+
+
+def test_a_default_hop_is_laid_with_the_querier_s_kind_asked(tmp_path, monkeypatch):
+    def build_rows(answers, pair, out, records=None):
+        out.write_text(json.dumps({"about": "hop"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    question = {
+        "kind": "default",
+        "subject": "JediTaskSpec.gshare",
+        "observed": "User Analysis",
+        "key": "5",
+    }
+    hop = {
+        "name": "HR-T-5-gshare",
+        "question": question,
+        "inputs": {"answers": str(_write(tmp_path, "a.json", "{}"))},
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    (h,) = json.loads(rows_file.read_text())["hops"]
+    # matched whole to result.json's next[].question, which says "asked" and no since
+    assert h["question"] == question | {"kind": "asked"}
+    assert hop["question"]["kind"] == "default"
+    assert F.querier_question({"kind": "late", "since": "t"}) == {
+        "kind": "late",
+        "since": "t",
+    }
+
+
+def test_a_hop_carries_its_case_s_about(tmp_path, monkeypatch):
+    def build_rows(answers, pair, out, records=None):
+        out.write_text(json.dumps({"about": "hop rows"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    hop = {
+        "name": "H2",
+        "about": "Pin abc, provisional: the stay straddles a deploy.",
+        "question": {"kind": "late", "subject": "S", "observed": "o", "key": "2"},
+        "inputs": {"answers": str(_write(tmp_path, "a.json", "{}"))},
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    (h,) = json.loads(rows_file.read_text())["hops"]
+    # the case's about, not its rows' (built from the fetch), so the querier can carry the pin's premise
+    assert h["about"] == hop["about"] and h["rows"]["about"] == "hop rows"
+    assert "inputs" not in h
+
+
+def test_a_hop_whose_records_directory_is_not_made_yet_is_laid_with_none(
+    tmp_path, monkeypatch
+):
+    seen = []
+
+    def build_rows(answers, pair, out, records=None):
+        seen.append(records)
+        out.write_text(json.dumps({"about": "hop"}))
+        return out
+
+    monkeypatch.setattr(F, "build_rows", build_rows)
+    rows_file = _write(tmp_path, "rows.json", {"about": "case."})
+    unmade = tmp_path / "records-h" / "H1"
+    hop = {
+        "name": "H1",
+        "question": {"kind": "late", "subject": "S", "observed": "o", "key": "1"},
+        "inputs": {
+            "answers": str(_write(tmp_path, "a.json", "{}")),
+            "records": str(unmade),
+        },
+        "pin": "abc",
+    }
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    built = json.loads(rows_file.read_text())
+    # the querier reads a path that is not a directory as a file, so none is named
+    assert built["hops"][0]["records"] == [] and seen == [None]
+    assert (
+        f"no records directory made yet, laid with none: H1 ({unmade})"
+        in built["about"]
+    )
+    unmade.mkdir(parents=True)
+    F.lay_hops(rows_file, [hop], {"pin": "abc"}, {})
+    assert json.loads(rows_file.read_text())["hops"][0]["records"] == [str(unmade)]
+
+
 def test_a_case_needs_rows_or_answers(tmp_path):
     path = _case(tmp_path)
     case = json.loads(path.read_text())
@@ -1186,9 +1357,19 @@ def test_rows_built_from_answers_lay_the_rows_steps_rounds_over_them(
         and "a hand's answers" in built["about"]
         and "hand-r2.json" in built["about"]
     )
-    # the joined rows go to linked, spelled as their class -- asked of the pin with the fetch's classes
-    assert [(e["class"], e["via"], e["asked"], e["rows"]) for e in built["linked"]] == [
-        ("JediDatasetSpec", via, [5], [{"datasetID": 11}])
+    # the joined rows go to linked, spelled as their class, each with its table -- asked of the pin with the
+    # fetch's classes
+    assert [
+        (e["class"], e["via"], e["asked"], e["tables"], e["rows"])
+        for e in built["linked"]
+    ] == [
+        (
+            "JediDatasetSpec",
+            via,
+            [5],
+            ["JEDI_Datasets"],
+            [{"datasetID": 11, "table": "JEDI_Datasets"}],
+        )
     ]
     assert asked_for == [*RB.ENTITY, "JediDatasetSpec"]
     alone = json.loads(F.build_rows(answers, pair, tmp_path / "plain.json").read_text())
