@@ -5172,6 +5172,14 @@ daemons.log (r9), the walk's elimination, which the kill's line makes a check.
 Measured (x8i -> x8j: tree-x108 with the querier at cbb71f6, then with P193; 26 sets, 72 runs): none changed -- on
 x108 the part asks nothing, and the first word read with its hole (`_hole_heads`) moves no other case's line.
 
+*Changed (CI, 2026-12-01, the map's CI-like run of T 5359b73):* `evaluate.pure` imported every helper's module at its
+first call, whatever name was asked, so a call no helper answers (`EventServiceUtils.isJumboJob`) imported
+panda-server.  The tests' corpus holds no panda-server modules and CI installs none: test_p52 and test_p83b failed
+there, and only the project venv's installed panda-server let them through (seven tests dodged it by filling `PURE`).
+`_PURE_AT` names each helper's corpus module and attribute; `pure` imports only an asked helper's module and returns
+None for any other name, importing nothing.  A real run reads the same functions for the helpers' names and None for
+the rest, as before.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

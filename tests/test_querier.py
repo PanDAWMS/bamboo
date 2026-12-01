@@ -377,6 +377,37 @@ def test_the_evaluator_is_the_maps_and_the_querier_hands_it_the_rows_a_run_read(
     assert derived == {}
 
 
+def test_a_call_no_helper_answers_imports_nothing_from_the_corpus(tmp_path):
+    # the tests' corpus holds no panda-server modules, and CI installs none: a call that names no helper must not
+    # import them (T 5359b73's CI-like run: two tests failed in the import of every helper at the first call)
+    out = _ok(
+        _run(
+            tmp_path,
+            """
+            import json
+            import sys
+
+            sys.modules["pandaserver"] = None  # as where panda-server is not installed: any import of it fails
+            from bamboo.querier import evaluate as E
+
+            unasked = E.pure("EventServiceUtils.isJumboJob")
+            try:
+                E.pure("EventServiceUtils.isMergeAtOS")
+                asked = "imported"
+            except ImportError:
+                asked = "import tried"
+            print(json.dumps([unasked, sorted(E.PURE), asked]))
+            """,
+        )
+    )
+    unasked, held, asked = json.loads(out)
+    # a name no helper answers is None, and nothing was imported for it
+    assert unasked is None
+    assert held == []
+    # a helper's name imports its module, from the corpus: here none can be
+    assert asked == "import tried"
+
+
 def test_what_a_local_holds_at_s_star_and_what_holes_decide_are_the_maps_readings(tmp_path):
     out = _ok(
         _run(

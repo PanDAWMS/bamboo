@@ -9,7 +9,7 @@ says:
   the question's own column one function printed answers another function's statement only where the map's records
   hold one object (:mod:`same_object`, KNOWN_ISSUES.md K63);
 * **helpers** are called from the local panda-server tree only when they are on
-  :data:`PURE`, a list of functions read one by one and found to have no
+  :data:`_PURE_AT`, a list of functions read one by one and found to have no
   effect (``getSerialNumber`` looks like a read and advances a sequence);
 * **the binding that took effect** is the one whose guards are not false,
   when exactly one is;
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import datetime
+import importlib
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -51,19 +52,18 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(CORPUS))
 
 
-def _pure() -> dict[str, Any]:
-    from pandaserver.dataservice import DataServiceUtils
-    from pandaserver.taskbuffer import EventServiceUtils
+#: the helpers read one by one and found to have no effect: a call's name -> the corpus module holding it and its
+#: name there.  Only the module of a name asked is imported, from the pinned corpus (first on sys.path above)
+_PURE_AT: dict[str, tuple[str, str]] = {
+    "DataServiceUtils.getDestinationSE": ("pandaserver.dataservice.DataServiceUtils", "getDestinationSE"),
+    "DataServiceUtils.getDistributedDestination": ("pandaserver.dataservice.DataServiceUtils",
+                                                   "getDistributedDestination"),
+    "DataServiceUtils.is_sub_dataset": ("pandaserver.dataservice.DataServiceUtils", "is_sub_dataset"),
+    "EventServiceUtils.isMergeAtOS": ("pandaserver.taskbuffer.EventServiceUtils", "isMergeAtOS"),
+}
 
-    return {
-        "DataServiceUtils.getDestinationSE": DataServiceUtils.getDestinationSE,
-        "DataServiceUtils.getDistributedDestination": DataServiceUtils.getDistributedDestination,
-        "DataServiceUtils.is_sub_dataset": DataServiceUtils.is_sub_dataset,
-        "EventServiceUtils.isMergeAtOS": EventServiceUtils.isMergeAtOS,
-    }
-
-
-PURE: dict[str, Any] = {}
+#: the helpers imported so far, and any a test puts here: a call's name -> the function
+PURE: dict[str, Callable[..., Any] | None] = {}
 
 #: a naive datetime's ``str``: what ``str(datetime)`` prints
 _DATETIME_TEXT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{6})?")
@@ -81,10 +81,15 @@ def datetime_text(printed: str) -> datetime.datetime | None:
 
 
 def pure(name: str) -> Callable[..., Any] | None:
-    """The helper of :data:`PURE` a call names, or None: what :class:`Env` hands the evaluator to run."""
-    if not PURE:
-        PURE.update(_pure())
-    return PURE.get(name)
+    """The helper a call names, or None: what :class:`Env` hands the evaluator to run.  Only a name of
+    :data:`_PURE_AT` imports its module, so a call no helper answers imports nothing: a corpus without
+    panda-server's modules (the tests') reads such a call as any other unknown one."""
+    if name not in PURE:
+        at = _PURE_AT.get(name)
+        if at is None:
+            return None
+        PURE[name] = getattr(importlib.import_module(at[0]), at[1])
+    return PURE[name]
 
 
 @dataclass
