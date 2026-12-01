@@ -27172,8 +27172,10 @@ def test_p17_the_selections_passed_over_and_the_take_fit_the_selecting_function_
         print(json.dumps({"said": T.text(said), "none": none is None, "asked": asked, "kept": len(r.unanswered)}))
         """))
     got = json.loads(out.splitlines()[-1])
+    # a sentence of its own after the worker's passes ("; "): kept's readings are joined with nothing between
+    # (walk-w56 5: NT-passed-late's "some at oncethe 75 selection(s)")
     assert got["said"] == (
-        "the 4 selection(s) passed over before it and the take at 2026-11-13 14:15:36,290 fit getTasksToBeFinished_JEDI's own "
+        "; the 4 selection(s) passed over before it and the take at 2026-11-13 14:15:36,290 fit getTasksToBeFinished_JEDI's own "
         "lock (lockedTime<:timeLimit, 0:10:00) set on the row between 2026-11-13 14:05:17 and 2026-11-13 14:05:36, which its "
         "take prints no key for: the selections then were aipanda088's from 2026-11-13 14:05:24,754 to 2026-11-13 14:05:26,001 "
         "(got 25), no pass of post_process_tasks on the row there after it before the take; aipanda082's from 2026-11-13 "
@@ -34900,6 +34902,12 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
         got["refused"] = [beside(), seen[-1]]
         refused[0] = ""
         got["left"] = beside()
+        # part 2's reading with its premises and what no log prints of the selections it leaves, as (C) says them
+        # (walk-w56 1: NT-scouted-late's END lacked the "not known" clause)
+        r._passed_left = lambda sel, ps, up, label: (RR.T.Said("in-parens", {"what": "left"}),
+                                                     [RR.T.Said("in-parens", {"what": "p1"}), RR.T.Said("in-parens", {"what": "p2"})],
+                                                     [RR.T.Said("which-left-it-out", {"n": 2, "alternatives": ["a", "b"]})])
+        got["left with"] = beside()
         r._passed_left = lambda sel, ps, up, label: ("", [], [])
         got["not read"] = beside()
         passed.clear()
@@ -34920,6 +34928,8 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
     assert got["refused"] == [head + tail + ":  (refused) (P159)", 80], got
     # part 2's reading is a sentence of its own, after no colon (P159 (g): ": ; the 9 selection(s)" on x7c)
     assert got["left"] == head + tail + " (left) (P159)", got
+    assert got["left with"] == (head + tail + " (left); premises:  (p1);  (p2); not known: what left the row out of each of "
+                                "the other 2 selection(s), one of a; b -- no log prints which (P159)"), got
     assert got["not read"] == head + tail + ": why is not read (P159)", got
     assert got["none"] == ("; of PostProcessor.start's cycles for label user on 3 machine(s), none selected between the "
                            "row's becoming selectable and the one that took it (P159)"), got

@@ -5180,6 +5180,15 @@ there, and only the project venv's installed panda-server let them through (seve
 None for any other name, importing nothing.  A real run reads the same functions for the helpers' names and None for
 the rest, as before.
 
+*Changed (P159 (d) and P17, 2026-12-01, the investigator's walk-w56, its audit of u64):* P159 (d)'s cycles beside
+P8's END took part 2's reading alone (`_passed_left`'s first item) and dropped its premises and what no log prints of
+the selections it leaves, which (C) says: NT-scouted-late's END said the 9 selections' terms true for the row and
+stopped, where NT-breaking-late's and NT-passed-late's say "not known: what left the row out ... -- no log prints
+which".  It says both now (`cycles-beside-premises`, `which-left-it-out`).  And P17's unprinted-lock reading
+(`kept-off-by-an-unprinted-lock`) began with no "; " where (C) joins its kept readings with nothing between:
+NT-passed-late's "some at oncethe 75 selection(s)".  Measured (x9k -> x9l, T 11c29b4's tree and this; 68 runs in
+both): those two changed, nothing else.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

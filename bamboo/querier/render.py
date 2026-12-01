@@ -501,7 +501,8 @@ TEMPLATES: dict[str, str] = {
     "cycles-beside-none-passed": ("; of {caller}'s cycles for label {label} on {machines} machine(s), none selected between "
                                   "the row's becoming selectable and the one that took it (P159)"),
     "cycles-beside-passed": ("; {n} cycle(s) of {caller} for label {label} on {on} machine(s) selected from {first} to "
-                             "{last} and did not take it, {callee} returning {counts:join=, } row(s){why} (P159)"),
+                             "{last} and did not take it, {callee} returning {counts:join=, } row(s){why:join=} (P159)"),
+    "cycles-beside-premises": "; premises: {premises:join=; }",
     "cycles-beside-why-not-read": "why is not read",
     "after-a-colon": ": {what}",
     "the-step-ended-at": "and the step went on to {last}, {rest} s after",
@@ -832,7 +833,7 @@ TEMPLATES: dict[str, str] = {
     "kick-callers-none-ran": "none of them ran in the logs read",
     "kick-callers-asked": "the logs of {asked:join=, } there are not in the records: asked",
     "for-the-kicks-callers": "for {caller}'s runs of {key} near the waker's write, from {start} to {end} (P77)",
-    "kept-off-by-an-unprinted-lock": "the {n} selection(s) passed over before it and the take at {take} fit {callee}'s own lock ({term}, {span}) set on the row between {lo} and {hi}, which its take prints no key for: the selections then were {selections:join=; } (P17)",
+    "kept-off-by-an-unprinted-lock": "; the {n} selection(s) passed over before it and the take at {take} fit {callee}'s own lock ({term}, {span}) set on the row between {lo} and {hi}, which its take prints no key for: the selections then were {selections:join=; } (P17)",
     "a-selection-that-may-have-locked": "{machine}'s from {after} to {at} (got {count}), {after_it}{process}",
     "then-said": "; {what}",
     "for-a-selection-s-calls": "for {callee}'s calls naming the row from {start} to {end}, on every machine (S3)",

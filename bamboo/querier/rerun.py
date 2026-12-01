@@ -17818,12 +17818,17 @@ class Rerun:
         passed = AG.passed_over(picks, take, label, since)
         if not passed:
             return T.Said("cycles-beside-none-passed", head)
-        refused: T.Said | str = self._passed_refused(sel, passed, up)[0]
+        refused, premises = self._passed_refused(sel, passed, up)
+        unknown: list[T.Said] = []
         # P5's refusal or "not read" follows a colon; part 2's reading is a sentence of its own ("; the N selection(s)")
-        why: T.Said | str = T.Said("after-a-colon", {"what": refused}) if refused else ""
+        why: list[T.Said | str] = [T.Said("after-a-colon", {"what": refused})] if refused else []
         if not refused:
-            left = self._passed_left(sel, passed, up, label)[0]
-            why = left or T.Said("after-a-colon", {"what": T.Said("cycles-beside-why-not-read")})
+            # as (C) says it (ran-when-an-agent-s-cycle-took-it): part 2's reading with its premises and what no log
+            # prints of the selections it leaves (walk-w56 1: NT-scouted-late's END lacked them)
+            left, premises, unknown = self._passed_left(sel, passed, up, label)
+            why = [left or T.Said("after-a-colon", {"what": T.Said("cycles-beside-why-not-read")})]
+        why += [T.Said("cycles-beside-premises", {"premises": premises})] if premises else []
+        why += unknown
         return T.Said("cycles-beside-passed", {
             **head, "n": len(passed), "on": len({p.machine for p in passed}),
             "first": min(p.after or p.at for p in passed)[:23], "last": max(p.at for p in passed)[:23],
