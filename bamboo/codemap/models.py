@@ -7565,6 +7565,32 @@ class MapFragment(BaseModel):
             "run (:class:`ModuleDispatch`); the calls stay unplaced."
         ),
     )
+    process_kills: list["ProcessKill"] = Field(
+        default_factory=list,
+        description=(
+            "Calls sending a process a signal, the process they reach and the ways into them (:class:`ProcessKill`); "
+            "the tests on those ways are read as an entered function's are (:class:`GuardFrom`)."
+        ),
+    )
+    signal_handlers: list["SignalHandler"] = Field(
+        default_factory=list,
+        description="Functions set to run when the process gets a signal (:class:`SignalHandler`).",
+    )
+    field_states: list["FieldState"] = Field(
+        default_factory=list,
+        description=(
+            "The fields of self, or keys of their entries, the tests of a class on a kill's ways read, with every "
+            "change of them (:class:`FieldState`)."
+        ),
+    )
+    process_ends: list["ProcessEnd"] = Field(
+        default_factory=list,
+        description="How each process a start runs ends, as its target says (:class:`ProcessEnd`).",
+    )
+    run_ends: list["RunEnd"] = Field(
+        default_factory=list,
+        description="How each run a dispatch makes ends, as the function making it reads it (:class:`RunEnd`).",
+    )
     handler_marks: list[HandlerMark] = Field(
         default_factory=list,
         description=(
@@ -10417,6 +10443,216 @@ class EnteredFrom(BaseModel):
     arms: list[int] = Field(default_factory=list, description="The lines of the junction branches it holds.")
     sites: list[EnteredSite] = Field(default_factory=list)
     open: list[EnteredOpen] = Field(default_factory=list)
+
+
+class KillWay(EnteredSite):
+    """One way into a function a kill is reached from, up the reach record (:attr:`ProcessKill.ways`): the call's
+    :class:`EnteredSite`, the function it goes into, and what it hands for the victim where that function reads the
+    victim from a parameter -- ``DaemonWorker.kill`` 409 hands ``kill_proc_tree`` ``self.process.pid`` for ``pid``."""
+
+    caller: str = Field(description="The caller as the reach graph names it (*owner* is as a junction's).")
+    to: str = Field(description="The function the call goes into, as the reach graph names it.")
+    handed: list[str] = Field(
+        default_factory=list,
+        description="``parameter=argument``, as written, for each parameter of *to* the victim is read from.",
+    )
+    prints: list[int] = Field(
+        default_factory=list, description="The caller's prints before the call in its block (``killing worker`` 667)."
+    )
+
+
+class ProcessKill(BaseModel):
+    """A call that sends a process a signal, and the process it is sent to, as far as the code says.
+
+    The calls: ``os.kill`` and ``os.killpg``, and ``send_signal`` / ``terminate`` / ``kill`` of a process object
+    (:data:`bamboo.codemap.callfacts.PROCESS_CLASSES`).  The victim is read back from the call's argument -- through
+    the function's bindings and the parameters its callers hand -- to the calling process itself (``os.getpid()``,
+    ``os.getpgrp()``), or to fields of an object holding a process (:attr:`fields`), and from those to the starts
+    that built it (:attr:`started`): daemons' ``kill_proc_tree`` 72 sends SIGKILL to ``DaemonWorker.process``, the
+    process ``DaemonWorker._make_process`` starts on ``daemon_loop``.  :attr:`ways` are every way the reach record
+    holds into the kill's function and up from there, each with the tests its call sits under: the master kills a
+    worker whose run passed its timeout (``_scheduler_cycle`` 675, under ``run_till_now > run_timeout``).
+    """
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    file: str
+    line: int
+    by: str = Field(
+        description=(
+            "``os.kill``, ``os.killpg``, or ``<module>.<class>.<method>`` of the process class the receiver is read "
+            "as; ``send_signal`` alone where the receiver is read as none and the corpus defines no method of it."
+        )
+    )
+    signal: str = Field(description="The signal as written; ``terminate`` / ``kill``: the one they send.")
+    signal_default: str = Field(
+        default="", description="Where *signal* is a parameter of the function, its default as written; else empty."
+    )
+    whom: str = Field(description="The victim as written: the pid or group handed, or the receiver.")
+    own: bool = Field(
+        default=False, description="The victim is the calling process or its group: ``os.getpid()``, ``os.getpgrp()``."
+    )
+    fields: list[str] = Field(
+        default_factory=list,
+        description="``<file>::<class>.<field>`` of each field of ``self`` the victim is read from, up the ways.",
+    )
+    made: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each construction of a process class the victim is read to: the process the code "
+            "built there (``matcher = subprocess.Popen(cmd)``); psutil's ``Process(pid)`` is read by its pid."
+        ),
+    )
+    started: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<owner>:<line>`` of each :class:`ProcessStart` the victim is: one built at a line of *made*, or one "
+            "whose starter a field of *fields* is bound to -- every binding of the field in its class's methods a "
+            "starter's construction."
+        ),
+    )
+    open: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line> <expression>`` of each value the victim is read from and not read further: a "
+            "parameter no way hands, a call's value, an element taken out of a container."
+        ),
+    )
+    ways: list[KillWay] = Field(default_factory=list)
+
+
+#: :attr:`ProcessExit.kind`: a ``break`` out of the loop holding a run, or out of the body's last loop -- the body goes
+#: on past the loop to its end.
+EXIT_BREAK = "break"
+#: :attr:`ProcessExit.kind`: a ``return``.
+EXIT_RETURN = "return"
+#: :attr:`ProcessExit.kind`: a ``raise`` no ``try`` of the function catches.
+EXIT_RAISE = "raise"
+#: :attr:`ProcessExit.kind`: the end of the body, reached.
+EXIT_END = "end"
+
+
+class ProcessExit(BaseModel):
+    """One way out: the statement taking it, the tests it is taken under, and the prints before it in its block --
+    the last lines a run going that way shows (:attr:`PrintStatement.line` of its function's)."""
+
+    kind: str = Field(description=f"{EXIT_BREAK!r}, {EXIT_RETURN!r}, {EXIT_RAISE!r} or {EXIT_END!r}.")
+    line: int
+    conditions: list[str] = Field(
+        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+    )
+    prints: list[int] = Field(default_factory=list, description="The prints before it in its own block.")
+
+
+class ProcessEnd(BaseModel):
+    """How a process a :class:`ProcessStart` starts ends, as its target's code says -- besides a signal
+    (:class:`ProcessKill`, :class:`SignalHandler`).
+
+    ``daemon_loop`` leaves its loop, the last statement of its body, by a ``break``: at its lifetime (print 162), on
+    the stop command (169), or from the handler around the daemon's run (278); and its body ends there.  Before the
+    loop it returns where it has no task buffer (129, 145).  Its other statements may raise, and the process ends there
+    with the traceback on stderr and no line of its own."""
+
+    start: str = Field(description="``<owner>:<line>`` of the :class:`ProcessStart`.")
+    target: str = Field(description="``<file>::<id>`` of the target, as the reach graph names it.")
+    exits: list[ProcessExit] = Field(
+        default_factory=list,
+        description=(
+            "Each ``return``, each ``raise`` no ``try`` of it catches, and the body's end -- its prints those after "
+            "the body's last loop."
+        ),
+    )
+    leaves: list[ProcessExit] = Field(
+        default_factory=list, description="The breaks out of the body's last loop: the body goes on to its end."
+    )
+    uncaught: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.reaching.may_raise`) "
+            "outside a ``try`` of it catching every exception."
+        ),
+    )
+
+
+class RunEnd(BaseModel):
+    """How a run a process's target makes in its loop ends, as the target reads it -- daemon_loop's
+    ``the_module.main(...)`` (:class:`ModuleDispatch`): it returns (``finish looping`` 269 after the loop's tests,
+    ``finish`` 274), or it raises into the handler around it (``failed to run daemon`` 278, then the worker's
+    ``break``)."""
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    file: str
+    line: int = Field(description="The call.")
+    returned: list[int] = Field(
+        default_factory=list,
+        description="The prints after the call in its block and in each block around it, up to the handler's ``try``.",
+    )
+    leaves: list[ProcessExit] = Field(
+        default_factory=list, description="The breaks out of the loop holding the call inside that ``try``."
+    )
+    handler: int = Field(default=0, description="The line of the ``except`` catching every exception; 0 where none.")
+    raised: list[ProcessExit] = Field(
+        default_factory=list, description="The ways the handler leaves, each with the prints before it in the handler."
+    )
+
+
+#: :attr:`FieldChange.how`: ``=`` to the field, to an entry of it, or to a key of an entry.
+CHANGE_STORE = "store"
+#: :attr:`FieldChange.how`: a method of the field's object changing it (``append``, ``remove``, ...).
+CHANGE_CALL = "call"
+#: :attr:`FieldChange.how`: a key of an entry built whole before it is put in the field.
+CHANGE_ENTRY = "entry"
+#: :attr:`FieldChange.how`: ``del`` of an entry.
+CHANGE_DELETE = "delete"
+
+
+class FieldChange(BaseModel):
+    """One statement of a method changing a field of ``self``, or a key of its entries (:class:`FieldState`)."""
+
+    owner: str = Field(description="``<file>::<id>`` of the method, as the reach graph names it.")
+    line: int
+    how: str = Field(description=f"{CHANGE_STORE!r}, {CHANGE_CALL!r}, {CHANGE_ENTRY!r} or {CHANGE_DELETE!r}.")
+    value: str = Field(description="The value stored, or the call, as written.")
+    conditions: list[str] = Field(
+        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+    )
+
+
+class FieldState(BaseModel):
+    """A field of ``self`` -- or a key of its entries -- that a test of a class on a kill's ways reads
+    (:class:`ProcessKill`), and every change of it the class's methods make: what a kill changes and what reads it
+    after.
+
+    DaemonMaster's re-queue test ``msg_ongoing or dem_running`` (691) reads two keys of ``self.dem_run_map``'s
+    entries, through locals bound to ``dem_run_attrs[...]``, itself bound to entries of the field; ``msg_ongoing`` is
+    stored True at the put (706) and False at each status (660), at a kill (614), in ``_stop_all_workers`` (738), and
+    in the entries ``_make_dem_run_map`` builds (599).  The spawn's test (722) reads ``len(self.worker_pool)``, which
+    ``_remove_worker`` changes."""
+
+    cls: str = Field(description="``<file>::<id>`` of the class.")
+    field: str
+    key: str = Field(default="", description="The key of its entries the tests read; empty for the field itself.")
+    tests: list[str] = Field(description="``<owner>:<line>`` of each test reading it.")
+    changes: list[FieldChange] = Field(default_factory=list)
+
+
+class SignalHandler(BaseModel):
+    """A function set to run when the process gets a signal: ``signal.signal(sig, handler)``.  ``daemon_loop`` sets
+    ``got_end_sig`` for ``END_SIGNALS`` (SIGINT, SIGHUP, SIGTERM): a worker the master sends SIGKILL -- which no
+    handler can catch -- ends with no line of its own."""
+
+    owner: str = Field(description="``<file>::<id>`` of the function setting it, as the reach graph names it.")
+    file: str
+    line: int
+    signals: list[str] = Field(
+        description=(
+            "The signals as written; for a loop name, each element of the list it runs over where that is a literal "
+            "list or a module's name bound once to one."
+        )
+    )
+    handler: list[str] = Field(
+        default_factory=list, description="``<file>::<id>`` of each definition the handler expression names."
+    )
+    handler_text: str = Field(description="The handler expression as written: ``got_end_sig``, ``signal.SIG_IGN``.")
 
 
 class AskedCall(BaseModel):

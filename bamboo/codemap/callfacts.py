@@ -423,6 +423,18 @@ STARTERS = frozenset({("threading", "Thread"), ("multiprocessing", "Process")})
 #: of it, and the call of the function is the construction's (a callable handed is taken as called).
 RUNNERS = STARTERS | {("threading", "Timer")}
 START, RUN, JOIN = "start", "run", "join"
+#: The library's calls sending a process a signal (:class:`~bamboo.codemap.models.ProcessKill`): ``os.kill(pid, sig)``
+#: and ``os.killpg(pgid, sig)`` -> the position of the signal; and the methods of a process object sending one, on the
+#: classes the standard library and psutil hold a process in -> the signal each sends, ``None`` for the one it is
+#: handed (``send_signal(sig)``): ``terminate()`` SIGTERM, ``kill()`` SIGKILL, as each documents them.
+KILL_FUNCTIONS = {("os", "kill"): 1, ("os", "killpg"): 1}
+PSUTIL_PROCESS = ("psutil", "Process")
+PROCESS_CLASSES = frozenset({("multiprocessing", "Process"), ("subprocess", "Popen"), PSUTIL_PROCESS})
+KILL_METHODS = {"send_signal": None, "terminate": "signal.SIGTERM", "kill": "signal.SIGKILL"}
+#: The calls naming the process itself or its group (:attr:`~bamboo.codemap.models.ProcessKill.own`).
+OWN_PROCESS = frozenset({("os", "getpid"), ("os", "getpgrp")})
+#: ``signal.signal(sig, handler)``: sets *handler* to run when the process gets *sig*.
+SIGNAL_SETTER = ("signal", "signal")
 
 #: The ``copy`` module's functions -> the method a class defines to be copied some other way: ``copy.copy(x)`` is an
 #: object of ``x``'s class -- typeshed states ``def copy(x: _T) -> _T`` -- unless that class defines the hook, and

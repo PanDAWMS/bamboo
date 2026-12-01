@@ -56,6 +56,7 @@ from bamboo.codemap.panda import (
     entered,
     exitkeeps,
     fieldsgiven,
+    fieldstate,
     flow,
     handedguards,
     handlermarks,
@@ -858,6 +859,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             endpoints.handlers(self._modules),
         )
         lap("ways in")
+        # Where a process is sent a signal, the process it reaches, and every way into the call with its tests (records
+        # beside; the tests' names are read below, as an entered function's are).
+        if self._calls is not None:
+            fragment.process_kills = processes.process_kills(
+                self._calls, self._modules, record, fragment.process_starts
+            )
+            fragment.signal_handlers = processes.signal_handlers(self._calls, self._modules)
+            # And what the classes on those ways test of their own fields, and every change of those: what a kill
+            # changes, and what reads it after.
+            fragment.field_states = fieldstate.field_states(
+                self._modules, processes.kill_owners(fragment.process_kills)
+            )
+        lap("kills")
         # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
         # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
         # rows, one transaction from 4694 to 4749).
@@ -892,7 +906,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             record,
             writes,
             reader=values,
-            entered=fragment.entered_froms,
+            entered=[*fragment.entered_froms, *processes.kill_ways(fragment.process_kills)],
             parameters=key_parameters,
             key_froms=fragment.key_froms,
             fields=runnable.condition_fields(
@@ -1095,6 +1109,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
         logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
         lap("prints")
+        # How a started process and a run its target dispatches end: each way out with its tests and the prints on it;
+        # and the prints before each call on a kill's ways.
+        if self._calls is not None:
+            print_lines = processes.printed_lines(fragment.function_prints)
+            fragment.process_ends, fragment.run_ends = processes.process_ends(
+                self._calls, self._modules, fragment.process_starts, fragment.module_dispatches, print_lines
+            )
+            processes.attach_kill_prints(fragment.process_kills, self._modules, print_lines)
+        lap("process ends")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
         # The random draws deciding the order of each container a function builds.
