@@ -1566,6 +1566,108 @@ def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]
         "keyed": T.Said("outside-keyed", {"movers": names(after), "routes": routes(after)}) if after else ""})
 
 
+def _kill_prints(kill: Any) -> list[tuple[Any, int]]:
+    """P193: of a kill's ways (``KillWay``: *caller* calls *to* at *line*, its ``prints`` before the call there), up
+    each way from the kill the nearest one that prints, with each print: the line printed at the kill's moment --
+    _scheduler_cycle's 667 before _kill_one_worker, its 718 before revive -- not one an outer frame printed once as it
+    began (master_systemd main's 48 before the master's run, the way on above them)."""
+    ways = list(kill.ways or [])
+    out: list[tuple[Any, int]] = []
+    seen: set[int] = set()
+    todo = [str(kill.owner)]
+    while todo:
+        to = todo.pop(0)
+        for w in ways:
+            if str(w.to) != to or id(w) in seen:
+                continue
+            seen.add(id(w))
+            if w.prints:
+                out += [(w, int(p)) for p in w.prints]
+            else:
+                todo.append(str(w.caller))
+    return out
+
+
+def _longest_literal(row: Any) -> str:
+    """P193: a print's longest stretch of literal text, by its shapes and the map's patterns (a ``str.format`` call is
+    one hole to the shapes built here; the map's pattern holds its text: 'killing worker since daemon')."""
+    texts = [t for shape in row.shapes for k, t in shape if k == "lit"]
+    for pattern in row.map_patterns:
+        texts += [re.sub(r"\\(.)", r"\1", seg, flags=re.S) for seg in R._MAP_HOLE.split(pattern)]
+    return max((t.strip() for t in texts), key=len, default="")
+
+
+def _mover_of(fn: Any) -> str:
+    """A function's owner as the map's records name it (``rel::Class.method``)."""
+    return f"{fn.rel}::{pathcond.qualified_name(fn.node)}" if getattr(fn, "node", None) is not None else str(fn)
+
+
+#: P193: how :func:`_process_tree` says a module dispatch on the way (daemon_loop's ``the_module.main``)
+DISPATCH_TO = "'s dispatch to "
+
+#: P193: ``{(id(fragment), target): tree}``, :func:`_process_tree` read once per dump
+_TREES: dict[tuple[int, str], dict[str, list[str]]] = {}
+
+
+def _process_tree(target: str) -> dict[str, list[str]]:
+    """P193 (the investigator's walk-w51, NJ-holding-late 3): the functions a process started on *target* runs, and
+    its descendants' -- the map's reach within one process (:func:`map_reach.reached`), the module mains a dispatch
+    there imports and calls (``module_dispatches``' candidates: daemon_loop's ``the_module.main``), and each process or
+    thread a function there starts (``process_starts``' targets: AdderThread.proc_launch's AdderThread.run) -- each
+    with the start sites from *target*'s process to its own, ``[]`` for *target*'s."""
+    fragment = mapdump.fragment()
+    key = (id(fragment), target)
+    if key in _TREES:
+        return _TREES[key]
+    starts = getattr(fragment, "process_starts", None) or []
+    dispatches = getattr(fragment, "module_dispatches", None) or []
+    # the reach record follows a start's handed target (proc_launch's Process(target=self.run) at 161) as a call: cut
+    # there, the target is entered as the process it starts
+    edges = {(str(s.owner), int(s.line), str(t)) for s in starts for t in s.targets or []}
+
+    def cut(node: tuple[str, str], call: Any) -> bool:
+        return (node[0], int(getattr(call, "line", 0) or 0), str(getattr(call, "to", ""))) in edges
+
+    out: dict[str, list[str]] = {}
+    todo: list[tuple[str, list[str]]] = [(target, [])]
+    while todo:
+        begin, chain = todo.pop(0)
+        for fn in MR.reached([begin], cut=cut):
+            if fn in out:
+                continue
+            out[fn] = chain
+            bare = _bare(fn)
+            for d in dispatches:
+                if _bare(str(d.owner)) == bare:
+                    todo += [(str(c), [*chain, f"{fn.rpartition('::')[2]}{DISPATCH_TO}{c}"]) for c in d.candidates or []]
+            for s in starts:
+                if _bare(str(s.owner)) == bare:
+                    todo += [(str(c), [*chain, f"{s.file}:{s.line} ({s.kind})"]) for c in s.targets or []]
+    _TREES[key] = out
+    return out
+
+
+def _kills_running(mover: str) -> list[tuple[Any, str, list[str]]]:
+    """P193: the map's kills (``process_kills``) of a process -- one started at a site the kill names
+    (``ProcessKill.started``: DaemonWorker._make_process:383, daemon_loop's) -- that runs *mover* in itself or in a
+    descendant (:func:`_process_tree`): ``(kill, the process's target, the start sites from it to *mover*'s)``."""
+    fragment = mapdump.fragment()
+    starts = getattr(fragment, "process_starts", None) or []
+    out: list[tuple[Any, str, list[str]]] = []
+    for kill in getattr(fragment, "process_kills", None) or []:
+        for site in kill.started or []:
+            owner, _, line = str(site).rpartition(":")
+            for s in starts:
+                if _bare(str(s.owner)) != _bare(owner) or str(s.line) != line:
+                    continue
+                for target in s.targets or []:
+                    tree = _process_tree(str(target))
+                    hit = next((c for fn, c in tree.items() if _bare(fn) == _bare(mover)), None)
+                    if hit is not None:
+                        out.append((kill, str(target), hit))
+    return out
+
+
 def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
     """P189 (a) (the investigator's walk-w49, NJ-activated-stuck 2): S1's movers with no arm of their own (K14: kept,
     they move the value, if at all, through what they call or hand their rows to) and no run read, where no mover ran,
@@ -16481,8 +16583,110 @@ class Rerun:
             first = mine[0]
             rest = (f", then {len(mine) - 1} more run(s) of the key there" if len(mine) > 1
                     else ", none of the key after it there" if whole else "")
-            out.append(f"{m}'s from {first.first[11:23]} to {first.last[11:23]}{rest} before the take at {nxt[11:23]}")
+            # P193: how the process the take's pass ran in ended, where the map's kills say and the records hold it
+            end = self._process_end(_mover_of(q.fn), str(first.machine or ""), first.last, nxt) if len(mine) == 1 else None
+            ended = f" -- {T.text(end)}" if end is not None else ""
+            out.append(f"{m}'s from {first.first[11:23]} to {first.last[11:23]}{rest} before the take at {nxt[11:23]}{ended}")
         return out
+
+    #: P193: how long after a pass's last record the end of the process it ran in is looked for, where no later take
+    #: bounds it (the master's cycle kills a worker within seconds of its timeout)
+    PROCESS_END_AFTER = datetime.timedelta(minutes=10)
+
+    def _process_end(self, mover: str, machine: str, last: str, until: str | None = None) -> T.Said | None:
+        """P193 (the investigator's walk-w51, NJ-holding-late 3): how the process a pass of *mover* ran in ended after
+        its last record (*last*, on *machine*) -- of the map's kills of a process running *mover* in itself or a
+        descendant (:func:`_kills_running`: kill_proc_tree on DaemonWorker.process, add_main's AdderThread.run a child
+        of daemon_loop's worker), the print nearest the kill on each way (:func:`_kill_prints`: _scheduler_cycle's 667
+        and 718) asked on that machine from *last* to the earlier of *until* (the next take) and
+        :attr:`PROCESS_END_AFTER` on, by the print's longest literal text, and the first line of one there read with
+        its holes' values: the process was killed there, by that way.  Where the way to *mover* goes through a module
+        dispatch (daemon_loop's ``the_module.main``), a line counts only where one of its values names the module
+        (``add_main``): which module a daemon runs is the deployed config's, not read, so the line's daemon is taken as
+        its module's name (a premise, said).  Asks the records do not answer are kept, and said.  None where the map
+        holds no such kill, or no way's print has a log to hand."""
+        kills = _kills_running(mover)
+        if not kills or not machine:
+            return None
+        lo = last[:19]
+        hi = min(x for x in (until[:19] if until else "", W._down(W.when(last) + self.PROCESS_END_AFTER)) if x)
+        seen: list[tuple[str, T.Said]] = []
+        unanswered: list = []
+        asked: set[str] = set()
+        for kill, target, chain in kills:
+            modules = [c.rpartition(DISPATCH_TO)[2].partition("::")[0].rpartition("/")[2].removesuffix(".py")
+                       for c in chain if DISPATCH_TO in c]
+            for way, line in _kill_prints(kill):
+                got = self._kill_print(str(way.caller), line, machine, lo, hi)
+                if got is None:
+                    continue
+                names, found, missed = got
+                unanswered += missed
+                asked |= set(names)
+                for stamp, text, holes in found:
+                    if modules and not set(modules) & {str(v).strip().strip("'\"") for v in holes.values()}:
+                        continue
+                    seen.append((stamp, T.Said("process-killed", {
+                        "at": stamp[:23], "machine": machine.split(".")[0],
+                        "print": f"{str(way.caller).rpartition('::')[2]}:{line}", "text": text,
+                        "values": [f"{e} = {v}" for e, v in holes.items()],
+                        "way": f"{str(way.caller).rpartition('::')[2]} at {way.line}",
+                        "conditions": list(way.conditions or []) or ["always"],
+                        "kill": f"{str(kill.owner).rpartition('::')[2]} at {kill.line}",
+                        "target": target.rpartition("::")[2],
+                        "under": T.Said("process-under", {
+                            "mover": mover.rpartition("::")[2].rpartition(".")[2], "chain": chain}) if chain else "",
+                        "named": T.Said("process-named-module", {"modules": modules}) if modules else ""})))
+        if seen:
+            return min(seen, key=lambda s: s[0])[1]
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return T.Said("process-end-asked", {"machine": machine.split(".")[0], "start": lo, "end": hi,
+                                                "n": len(unanswered)})
+        if asked:
+            return T.Said("process-end-not-printed", {"machine": machine.split(".")[0], "start": lo, "end": hi,
+                                                      "logs": sorted(asked)})
+        return None
+
+    def _kill_print(self, caller: str, line: int, machine: str, lo: str, hi: str
+                    ) -> tuple[list[str], list[tuple[str, str, dict[str, str]]], list] | None:
+        """P193: the lines of *caller*'s print at *line* on *machine* from *lo* to *hi*, asked by its longest literal
+        text in the files the map places it in: ``(logs asked, [(stamp, text, hole values)], asks unanswered)``; None
+        where the map places it in no file to hand, or it has no literal text to ask by."""
+        rel, _, qual = caller.partition("::")
+        statements = getattr(R._prints_of(caller, [line]), "statements", None) or []
+        st = next((s for s in statements if s.line == line), None)
+        if st is None:
+            return None
+        names = self.logs.names(self.files_of(caller, sorted(st.log_files or []), [line]))
+        if not names:
+            return None
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], within=[line])
+        except (LookupError, ValueError, SyntaxError):
+            return None
+        row = next((r for r in fn.rows if r.line == line), None)
+        literal = _longest_literal(row) if row is not None else ""
+        if row is None or len(literal.replace(" ", "")) < R.MIN_SHAPE:
+            return None
+        asking = W.Asking((lo, hi), machine, T.Said("after-the-pass-for-its-end", {
+            "print": f"{qual.rpartition('.')[2]}:{line}"}), strings=(literal,))
+        logs, unanswered = self._logs_at(literal, names, asking, None, lines=True)
+        found = []
+        for log in logs.values():
+            for rec in log.records:
+                if (rec.machine and rec.machine != machine) or not lo <= rec.stamp[:19] <= hi:
+                    continue
+                if row.matches(rec, self.mode)[0]:
+                    found.append((rec.stamp, rec.text, row.capture(rec)))
+        return names, sorted(found), unanswered
+
+    def _stopped_ends(self, q: Blocked) -> list[T.Said | None]:
+        """P193: for each pass of *q* that stopped in a call (P55), how the process it ran in ended
+        (:meth:`_process_end`), None where that is not read."""
+        mover = _mover_of(q.fn)
+        return [self._process_end(mover, str(getattr(p, "machine", "") or ""), str(p.last))
+                for p, s in zip(q.passes, q.stopped, strict=False) if s]
 
     def _which_way(self, fn: R.Function, rel: str, func: str, found: list, arms: list[Arm]) -> Blocked:
         """Which way each pass of *found* went -- an arm of *arms*, an exit of *fn*, or none of them -- and the one way
@@ -22553,8 +22757,19 @@ class Rerun:
         if q.stopped and all(q.stopped):
             # P55: every pass stopped in a call before what it set reached the row: no guard kept it, and what kept another
             # pass from taking the row between is the next question (the lock timeline, not built yet)
-            self.need(self._lock_timeline(q) or T.Said("every-pass-stopped-in-a-call", {
-                "n": len(q.passes), "func": fn.shown, "calls": sorted(set(q.stopped))}), None)
+            stopped = self._lock_timeline(q) or T.Said("every-pass-stopped-in-a-call", {
+                "n": len(q.passes), "func": fn.shown, "calls": sorted(set(q.stopped))})
+            # P193 (walk-w51, NJ-holding-late 3): why each pass stopped there -- the process it ran in was killed
+            process_ends = self._stopped_ends(q)
+            if process_ends and all(getattr(e, "kind", "") == "process-killed" for e in process_ends):
+                # a pass's end the lock timeline already says (its take's run) is pointed to, not said again
+                told = T.text(stopped)
+                self.end(T.Said("every-pass-stopped-killed", {"stopped": stopped, "ends": [
+                    T.Said("process-killed-above", {k: e.facts[k] for k in ("at", "machine")}) if T.text(e) in told else e
+                    for e in process_ends if e is not None]}))
+                return None
+            ended = [e for e in process_ends if e is not None]
+            self.need(T.Said("every-pass-stopped-ends", {"stopped": stopped, "ends": ended}) if ended else stopped, None)
         if q.unended and all(q.unended):
             # walk w6's W6-a: every pass's turn on the row did not end, so none moved it, and no guard is to be read
             self.end(T.Said("every-turn-unended", {"n": len(q.passes), "func": fn.shown,

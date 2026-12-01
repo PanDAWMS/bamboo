@@ -5146,6 +5146,32 @@ no run is found: a run of it in the stay, printed or not, changed no row there, 
 following the runs found, all before the stay; a run in the stay printing no key is followed neither with P191 nor
 without it.
 
+*Changed (P193, 2026-12-01, the investigator's walk-w51, NJ-holding-late 3):* S3 stopped where every pass of the mover
+stopped in a call before the value it set reached the row (P55, adder_gen.py:472) and said why the others were kept
+off (the lock), not why the pass stopped.  It is read now by how the process the pass ran in ended, by the map's
+DM-1 and DM-2 records: of the kills (`process_kills`) of a process that runs the mover in itself or a descendant
+(`_process_tree`: the reach cut at a process start, `module_dispatches`' candidates followed, `process_starts`'
+targets each a step -- daemon_loop's worker, add_main's AdderThread.run started at 161), the print nearest the kill
+on each way up (`_kill_prints`: _scheduler_cycle's 667 for the timeout kill, 718 for revive; not master_systemd
+main's 48, printed once as the master began) is asked on the pass's machine after its last record, to the earlier
+of the next take and 10 minutes on, by its longest literal text (`_longest_literal`: the map's pattern holds the
+text a `str.format` call hides here), and its first line there is read with its holes' values (`_process_end`).
+Each take's run in the lock timeline says it, and where every stopped pass's process is read killed, S3 ends
+"END ... the process each pass ran in was killed before its call returned" (P193).  Said as premises: the kill
+signals the process's descendants too (kill_proc_tree's psutil children; the map records whom it signals, not that),
+and a line's daemon is the module of that name (which module a daemon runs is the deployed config's, not read).  With
+it, `rows.Row.texts` reads a line whose first word holds a hole as the logger wrote it (K70's rule widened:
+`_hole_heads`, `_first_word`): the parser takes ``worker_pid=NNN`` of utils.py:667 for the token.
+The master's prints go to its stdout, which the map places in no file on x108; x109 (the map's LF: the service
+templates' redirects, `stream_redirects`) gives the master's 27 stream statements panda_daemon_stdout.log.  On a copy
+of dm2s with those files set and records answering the part's asks from rr27's lines (r10), NJ-holding-late ends:
+093's pass killed at 15:35:49,497 and 098's at 15:46:44,222, each "killing worker since daemon add_main took 721 sec ,
+exceeding its timeout 720 sec".  On x109 it asks the same 4 (667's and 718's literals on each pass's machine after
+its last record) and stays STOP until a records round holds them.  Not read: the run's own start and end in
+daemons.log (r9), the walk's elimination, which the kill's line makes a check.
+Measured (x8i -> x8j: tree-x108 with the querier at cbb71f6, then with P193; 26 sets, 72 runs): none changed -- on
+x108 the part asks nothing, and the first word read with its hole (`_hole_heads`) moves no other case's line.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

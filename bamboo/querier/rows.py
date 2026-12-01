@@ -680,6 +680,46 @@ def _map_usable(pattern: str) -> bool:
     return len(_map_text(pattern).replace(" ", "")) >= MIN_SHAPE
 
 
+def _first_word(pattern: str) -> str:
+    r"""A map pattern up to its first escaped blank outside a class (``worker_pid=[^\ ]*`` of ``worker_pid=[^\
+    ]*\ killing...``, the blank in ``[^\ ]`` not the one); "" where it has none."""
+    i, inside = 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            if pattern[i + 1] == " " and not inside:
+                return pattern[:i]
+            i += 2
+            continue
+        if c == "[" and not inside:
+            inside = True
+            i += 1 + (pattern[i + 1:i + 2] == "^")
+            i += pattern[i:i + 1] == "]"
+            continue
+        if c == "]" and inside:
+            inside = False
+        i += 1
+    return ""
+
+
+def _hole_heads(patterns: Iterable[str]) -> list[re.Pattern[str]]:
+    r"""P193: of map patterns, each first word -- up to the first escaped blank -- holding a hole, which
+    ``records.head_word`` leaves "", compiled to match a whole token: ``worker_pid=[^\ ]*``.  One with fewer than three
+    literal characters is left out, as it would take any token, and so is one this reading does not know."""
+    out: list[re.Pattern[str]] = []
+    for pattern in patterns:
+        head = _first_word(pattern)
+        if not head or head_word(pattern):
+            continue
+        try:
+            if len(_map_text(head).strip()) < 3:
+                continue
+            out.append(re.compile(head, re.S))
+        except (ValueError, re.error):
+            continue
+    return out
+
+
 def hole_literals(capture: str, group: int) -> tuple[str, str] | None:
     r"""The literal text right before and right after the *group*-th group of a map row's ``capture`` (every hole a
     group, :attr:`SkeletonHole.group`), escapes undone: ``("update_job(", ", ")`` for pilot_api's update_job 516,
@@ -761,6 +801,9 @@ class Row:
     compiled: dict[str, list[tuple[re.Pattern[str], int, str]]] = field(default_factory=dict, repr=False, compare=False)
     #: the first words of the map's patterns (``records.head_word``), made on the first ask (:meth:`texts`)
     heads: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: P193: the first words of the map's patterns that hold a hole (``worker_pid=[^\ ]*``), as patterns of a whole
+    #: token, made with :attr:`heads`
+    hole_heads: tuple[re.Pattern[str], ...] = field(default=(), repr=False, compare=False)
 
     def lands_in(self, name: str) -> bool:
         """Whether a line of this row can be in the log file *name*: yes where the map does not place it."""
@@ -831,10 +874,16 @@ class Row:
         ``7392812614`` and the message ``Finisher : Kill``, while the map's pattern begins at the space after the hole
         (KNOWN_ISSUES.md K53).  So for a print with no prefix that begins with a word: the parser takes the word,
         ``failed`` of ``self.logger.debug(f"failed to get taskSpec for jediTaskID={jediTaskID}")``
-        (ContentsFeeder.py:157), for the token, and the message alone holds no pattern of the row (K70)."""
+        (ContentsFeeder.py:157), for the token, and the message alone holds no pattern of the row (K70).  P193 (the
+        investigator's walk-w51, NJ-holding-late 3): a first word holding a hole is taken the same way -- the daemon
+        master's ``f"worker_pid={worker.pid} killing worker since daemon ..."`` (utils.py:667) is the token
+        ``worker_pid=NNN`` and the message ``killing worker ...``: its pattern's first word, ``worker_pid=[^\\ ]*``,
+        matching the whole token, the line is read as the logger wrote it too."""
         if self.heads is None:
             self.heads = frozenset() if self.map_prefixes else frozenset(w for p in self.map_patterns if (w := head_word(p)))
-        if record.token and (LEADING_HOLE.match(self.text) or record.token in self.heads):
+            self.hole_heads = () if self.map_prefixes else tuple(_hole_heads(self.map_patterns))
+        if record.token and (LEADING_HOLE.match(self.text) or record.token in self.heads
+                             or any(h.fullmatch(record.token) for h in self.hole_heads)):
             return [record.text, f"{record.token} {record.text}"]
         return [record.text]
 

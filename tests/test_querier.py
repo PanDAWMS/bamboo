@@ -33839,6 +33839,89 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
                            "2026-11-30 16:37:19,781: none is a pass of the stay (P191)"), got
 
 
+def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path):
+    """P193 (the investigator's walk-w51, NJ-holding-late 3): a pass that stopped in its call is read by how the process
+    it ran in ended.  The map's kills of a process running the mover, in itself or a descendant -- the reach cut at a
+    process start, a module dispatch followed, each start a step (daemon_loop's worker, add_main's AdderThread.run at
+    161) -- and on each way up from the kill the print nearest it (_scheduler_cycle's 667, not master_systemd main's
+    48), asked by its longest literal text, which the map's pattern holds where a str.format is one hole here.  A line
+    whose first word holds a hole (``worker_pid={pid} killing ...``) is the parser's token and message: read whole."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.querier.rows as R
+
+        pattern = "worker_pid=[^\\\\ ]*\\\\ killing\\\\ worker\\\\ since\\\\ daemon\\\\ [^\\\\ ]*\\\\ took"
+        got = {"first": R._first_word(pattern), "heads": [h.pattern for h in R._hole_heads([pattern])],
+               "bare hole": [h.pattern for h in R._hole_heads(["[^\\\\ ]*\\\\ took"])]}
+        row = R.Row("u.py", "c", ast.parse("x").body[0], "warning", "'worker_pid={pid} killing'.format(pid=p)",
+                    map_patterns=[pattern])
+        got["texts"] = row.texts(N(token="worker_pid=12", text="killing worker since daemon a took 3"))
+        got["other"] = row.texts(N(token="other=12", text="killing worker since daemon a took 3"))
+        got["literal"] = RR._longest_literal(N(shapes=[[("hole", "x")]], map_patterns=[pattern]))
+
+        way = lambda caller, line, to, prints: N(caller=caller, line=line, to=to, prints=prints, conditions=[])
+        ways = [way("u::W.kill", 409, "u::tree", []), way("u::M.one", 609, "u::W.kill", []),
+                way("u::M.revive", 771, "u::W.kill", []), way("u::M.cycle", 675, "u::M.one", [667]),
+                way("u::M.cycle", 719, "u::M.revive", [718]), way("u::M.run", 807, "u::M.cycle", []),
+                way("s::main", 73, "u::M.run", [48])]
+        kill = N(owner="u::tree", line=72, ways=ways, started=["u::W.make:383"])
+        got["prints"] = [(w.caller, p) for w, p in RR._kill_prints(kill)]
+
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        fragment = N(process_starts=[N(owner="u::W.make", line=383, file="u.py", kind="process", targets=["u::loop"]),
+                                     N(owner="a::main.T.launch", line=161, file="a.py", kind="process",
+                                       targets=["a::main.T.run"])],
+                     module_dispatches=[N(owner="u::loop", candidates=["a::main", "b::main"])],
+                     process_kills=[kill, N(owner="u::other", line=1, ways=[], started=["u::X.make:9"])])
+        RR.mapdump.fragment = lambda: fragment
+
+        def reached(starts, depth=None, cut=None):
+            (s,) = starts
+            out = {s: 0}
+            if s == "a::main":
+                out["a::main.T.launch"] = 1
+                if not cut(("a::main.T.launch", ""), N(line=161, to="a::main.T.run")):
+                    out["a::main.T.run"] = 2
+            if s == "a::main.T.run":
+                out["g::process_job_report"] = 1
+            return out
+        RR.MR.reached = reached
+        got["kills"] = [(k.owner, t, c) for k, t, c in RR._kills_running("g::process_job_report")]
+        got["none"] = RR._kills_running("g::elsewhere")
+
+        killed = RR.T.Said("process-killed", {
+            "at": "2026-11-13 15:46:44,222", "machine": "m2", "print": "M.cycle:667", "text": "killing worker",
+            "values": ["run = 721"], "way": "M.cycle at 675", "conditions": ["run > timeout"], "kill": "tree at 72",
+            "target": "loop", "under": RR.T.Said("process-under", {"mover": "process_job_report", "chain": ["a.py:161"]}),
+            "named": RR.T.Said("process-named-module", {"modules": ["a"]})})
+        got["said"] = RR.T.text(killed)
+        got["end"] = RR.T.text(RR.T.Said("every-pass-stopped-killed", {"stopped": "every pass stopped", "ends": [
+            RR.T.Said("process-killed-above", {"at": "2026-11-13 15:46:44,222", "machine": "m2"})]}))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["first"] == r"worker_pid=[^\ ]*" and got["heads"] == [got["first"]] and got["bare hole"] == [], got
+    assert got["texts"] == ["killing worker since daemon a took 3", "worker_pid=12 killing worker since daemon a took 3"]
+    assert got["other"] == ["killing worker since daemon a took 3"], got
+    assert got["literal"] == "killing worker since daemon", got
+    # the print nearest the kill on each way up, not the master's main's, printed once as it began
+    assert got["prints"] == [["u::M.cycle", 667], ["u::M.cycle", 718]], got
+    # the reach cut at the start, the dispatch followed: the mover in the worker's grandchild
+    assert got["kills"] == [["u::tree", "u::loop", ["loop's dispatch to a::main", "a.py:161 (process)"]]], got
+    assert got["none"] == [], got
+    assert got["said"] == ('its process ended at 2026-11-13 15:46:44,222 on m2: M.cycle:667 printed "killing worker" '
+                           "(run = 721) -- the map's kill at tree at 72, by way of M.cycle at 675 when run > timeout, "
+                           "signals the process loop runs in; process_job_report runs in a process under it (a.py:161), "
+                           "which the kill reaches as it signals that process's descendants too: the map records whom "
+                           "it signals, not that (a premise); the line's daemon is taken as the module of that name (a): "
+                           "which module a daemon runs is the deployed config's, not read (a premise)"), got
+    assert got["end"] == ("every pass stopped; the process each pass ran in was killed before its call returned: at "
+                          "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
+
+
 def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):
     """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
     the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row

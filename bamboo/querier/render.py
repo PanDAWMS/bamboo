@@ -544,6 +544,20 @@ TEMPLATES: dict[str, str] = {
     "the-row-s-value-as-fetched": "the row's {attr} as the rows file fetched it, no later write of another format over it",
     "waker-writes-unshown": "the writes {writes:join=, } print no row a run would show them by: an earlier one of theirs is not ruled out (C)",
     "every-pass-stopped-in-a-call": "every pass ({n}) of {func} in the window stopped in a call before the value it set reached the row ({calls:join=, }): what kept another pass from taking the row between -- a lock its caller takes, its selection -- is not read here (P55)",
+    # P193: why a pass stopped in its call -- how the process it ran in ended
+    "every-pass-stopped-killed": "{stopped}; the process each pass ran in was killed before its call returned: {ends:join=; } (P193)",
+    "every-pass-stopped-ends": "{stopped}; how the process each pass ran in ended: {ends:join=; } (P193)",
+    "process-killed": ("its process ended at {at} on {machine}: {print} printed \"{text}\" ({values:join=, }) -- the "
+                       "map's kill at {kill}, by way of {way} when {conditions:join= and }, signals the process {target} "
+                       "runs in{under}{named}"),
+    "process-named-module": ("; the line's daemon is taken as the module of that name ({modules:join=, }): which module "
+                             "a daemon runs is the deployed config's, not read (a premise)"),
+    "process-killed-above": "at {at} on {machine}, as said above",
+    "process-under": ("; {mover} runs in a process under it ({chain:join=, }), which the kill reaches as it signals that "
+                      "process's descendants too: the map records whom it signals, not that (a premise)"),
+    "process-end-asked": "how its process ended is asked of the records on {machine}, {start} .. {end} ({n} ask(s), kept)",
+    "process-end-not-printed": "no kill of its process is printed on {machine}, {start} .. {end} ({logs:join=, })",
+    "after-the-pass-for-its-end": "after the pass's last record, for {print}'s lines (P193)",
     "caller-called-mover-not-found": "{mover}'s pass on the row inside {caller}'s call at {line}: every pass of {caller} on the row called there, and no pass of {mover} holding the key was found; its run inside the call is not read (KNOWN_ISSUES.md K55)",
     "one-call-statement-at": "one statement calling at {site}, or two with the same guards ({n} found)",
     "caller-bare-mark-holds-the-key": "its runs' mark is the key alone, on every line",
