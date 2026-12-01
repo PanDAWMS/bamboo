@@ -170,6 +170,7 @@ from bamboo.querier.records import (
     keyed,
     runs_for,
 )
+from bamboo.querier.which_ran import CLOCK as LOG_CLOCK
 from bamboo.querier.which_ran import (
     Candidate,
     Moment,
@@ -1501,6 +1502,48 @@ def _history_held(entries: list) -> dict:
 
 #: P189 (a): the verdicts of a mover with no run read -- none found, none its logs could show -- that its writers' close
 NO_RUN_READ = ("no-run-found", "prints-nothing", "no-log", "unkeyed")
+
+
+def _ended_before(runs: list, since: datetime.datetime) -> str | None:
+    """P191: the last stamp of *runs* where every one ended before *since*, the stay's start on the database's clock --
+    its last record and the margin its machine's stamps are read within (:data:`which_ran.CLOCK` on the server's,
+    ``windows.SLACK`` on JEDI's, as ``which_ran.state_before`` reads them) before it; None where any did not, or none
+    is given."""
+    if not runs:
+        return None
+    for r in runs:
+        margin = W.SLACK if r.machine in r.log.jedi else LOG_CLOCK
+        if W.when(r.last) + margin >= since:
+            return None
+    return max(str(r.last) for r in runs)
+
+
+def _outside_only(entries: list, writers: list) -> list[tuple[str, list[str]]]:
+    """P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): of S1's movers P1 rules out (``did-not-run``), those
+    every ``called_from`` entry of which begins at an endpoint the map lists (``MapFragment.endpoints``) into which no
+    call in the corpus sends (:func:`sources.sends_into`): what moves the value through them comes only on a request
+    from outside PanDA -- get_jobs_db, entered at pilot_api's acquire_jobs alone (route pilot/acquire_jobs), which the
+    pilot calls.  ``(owner, the endpoints' routes)`` each; a mover with an entry beginning elsewhere, or one the map
+    cut, is none."""
+    eps = {str(e.function): e for e in getattr(mapdump.fragment(), "endpoints", None) or []}
+    out: list[tuple[str, list[str]]] = []
+    for e in entries:
+        if e.get("verdict") != "did-not-run":
+            continue
+        routes: list[str] = []
+        whole = bool(calls := _entries_of(writers, e["owner"]))
+        for entry in calls:
+            sites = re.findall(r"([\w./-]+\.py):(\d+)", entry)
+            node = R.def_holding(sites[0][0], int(sites[0][1])) if sites and "more" not in entry else None
+            fn = R.owner_of(sites[0][0], node) if node is not None else ""
+            if fn not in eps or SR.sends_into(fn):
+                whole = False
+                break
+            route = f"{eps[fn].route} ({fn.rpartition('::')[2]})"
+            routes += [route] if route not in routes else []
+        if whole and routes:
+            out.append((e["owner"], routes))
+    return out
 
 
 def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
@@ -3810,6 +3853,9 @@ class Passes:
     #: P70: where L2 read the mover's selection as holding for the row only in brief spans, the last take's end less
     #: SLACK, and why: its passes ending before it are said, not judged (``Rerun._last_take``)
     begin: tuple[str, T.Said] | None = None
+    #: P191: S1's runs of the mover found in the window (``Rerun._absence``), for whether every one ended before the
+    #: stay began (:func:`_ended_before`)
+    runs: list = field(default_factory=list)
 
 
 @dataclass
@@ -12840,6 +12886,20 @@ class Rerun:
                 self.say(f"  {owner.split('::')[-1]}: {_ruled_out_said(unwritten)} -- {T.text(unwritten)}")
                 entry["verdict"] = "did-not-run"
                 entry["reasons"].append({"code": "K15", "record": unwritten})
+            elif (unwritten is not None and passes and stay is not None
+                    and (before := _ended_before(passes.runs, stay.since)) is not None):
+                # P191 (the investigator's walk-w52, WJ-activated-stuck 1-2): the history holds no write of it in the
+                # stay, and every run of it found ended before the stay began -- resetJob's at 16:37:09 wrote the
+                # 'defined' before 16:37:19's 'activated' -- so none is a pass of the stay: it did not run there, as P1
+                # reads it, and its runs are no branch of the stay's question (they had made it a fork of one, ended
+                # with no END)
+                missed = []
+                said = T.Said("runs-before-the-stay", {"n": len(passes.runs), "last": before[:23],
+                                                       "since": _stamp(stay.since)})
+                self.say(f"  {owner.split('::')[-1]}: {_ruled_out_said(unwritten)} -- {T.text(unwritten)}; {T.text(said)}")
+                entry["verdict"] = "did-not-run"
+                entry["reasons"] += [{"code": "K15", "record": unwritten}, {"code": "P191", "record": said}]
+                passes = None
             elif unwritten is not None and passes:
                 entry["reasons"].append({"code": "history", "record": unwritten})
             unanswered += missed
@@ -12899,6 +12959,13 @@ class Rerun:
             entry["reasons"].append({"code": "P189", "record": said})
         if (ruled := _every_mover_ruled_out(entries, ran, unsearched)) is not None:
             # Q4: none ran, and every mover is ruled out by what is read above
+            if outside := _outside_only(entries, writers):
+                # P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): a mover that moves it on only on a request
+                # from outside PanDA did not run in the stay -- no request it served took the row: the stay ends at
+                # the outside, an END of its own kind (tmaeno, 11-29), Q4's reading its context
+                raise Stop(T.Said("every-mover-ruled-out-outside", {
+                    "ruled": ruled, "movers": [o.split("::")[-1] for o, _ in outside],
+                    "routes": list(dict.fromkeys(r for _, rs in outside for r in rs))}), OUTSIDE)
             self.end(ruled)
             return None
         # every mover that ran and left the value is part of the answer: each goes on alone (tmaeno, 2026-10-13)
@@ -13139,7 +13206,7 @@ class Rerun:
         if logs:
             entry["verdict"] = "ran"
             return Passes(owner, logs, list(arms.values()), key, searched, owners, subject=subject,
-                          entries=_entries_of(writers, owner)), missed
+                          entries=_entries_of(writers, owner), runs=self._mover_runs(found, owner, searched)), missed
         if way == "key" and rest is not None and rest.window is not None and self.logs.needs_window and not holes:
             # G-3 (P12, bundle G, tmaeno's OK 2026-11-17 16:0x): a writer taking the row by its key may have run as the
             # call that began the stay did -- setupper's activateJob at NJ-defined-late's start: the stay's start is
@@ -13156,7 +13223,7 @@ class Rerun:
                 self.say(f"  {name}: a run of its own at the stay's start, {lo} .. {hi} (G-3)")
                 entry["verdict"] = "ran"
                 return Passes(owner, hlogs, list(arms.values()), key, head, owners, subject=subject,
-                              entries=_entries_of(writers, owner)), missed
+                              entries=_entries_of(writers, owner), runs=self._mover_runs(hfound, owner, head)), missed
             self.say(f"  {name}: {'no run of its own at' if not hmissed else 'not recorded at'} the stay's start, "
                      f"{lo} .. {hi}, either (G-3)")
         entry["premises"] = self._premises(subject, key, owner, lines, to_hand, asking, searched, missed, holes, writers, rest, asked)
@@ -13274,6 +13341,11 @@ class Rerun:
         """The logs among *found* holding a run of *owner* in *asking*'s window (any run, for the door over files)."""
         window = asking.window if self.logs.needs_window else None
         return [name for name, rs in found.items() if any((window is None or spans(r, window)) and of_mover(r, owner) for r in rs)]
+
+    def _mover_runs(self, found: dict[str, list], owner: str, asking: W.Asking) -> list:
+        """P191: the runs of *owner* among *found* in *asking*'s window, :meth:`_runs_of`'s, each one."""
+        window = asking.window if self.logs.needs_window else None
+        return [r for rs in found.values() for r in rs if (window is None or spans(r, window)) and of_mover(r, owner)]
 
     def _premises(self, subject: str, key: str, owner: str, lines, to_hand: list[str], asking: W.Asking,
                   searched: W.Asking, missed: list, holes: dict, writers: list, rest: W.Asking | None,

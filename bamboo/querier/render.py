@@ -299,6 +299,13 @@ TEMPLATES: dict[str, str] = {
     "a-mover-with-a-run-to-hand": "a mover with a run of the key in a log to hand{window}{unsearched}",
     "every-mover-ruled-out": ("none of the {n} mover(s) moved it in the window: each is ruled out above "
                               "({how:join=, }), for the reason said there"),
+    # P192: Q4 where a mover moves it on only on a request from outside PanDA
+    "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside PanDA, "
+                                      "entered at {routes:join=, }, which no PanDA code sends: no request it served "
+                                      "took the row in the stay, and what the requests asked is the outside's (P192)"),
+    # P191: a mover P1 rules out whose runs found in the window ended before the stay began
+    "runs-before-the-stay": ("its {n} run(s) found in the window ended by {last}, before the stay began at {since}: "
+                             "none is a pass of the stay (P191)"),
     "in-parens": " ({what})",
     "not-searched-all-the-window": "; not searched all the window for {unsearched}",
     "a-pass-in-the-window-that-holds-the-key": "a pass of {func} in the window that holds the key: none of its {unkeyed} there prints it",

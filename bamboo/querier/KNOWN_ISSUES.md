@@ -5098,6 +5098,33 @@ P189 (b), add_sub main's arms persisted through archiveJobs, is pin s's gap alon
 #878): not built; the activated-stuck case on current PanDA (WJ-activated-stuck, pin 6f33ec80) replaces it.  It moves
 no case on x107 (every case with such a mover keeps an armed one open).  No run of x7f says it.
 
+*Changed (P191, 2026-12-01, the investigator's walk-w52, WJ-activated-stuck 1-2):* S1 followed a mover P1 rules out
+(no history row of it in the stay) as soon as a run of it was found in the window -- the window starts SLACK before the
+stay, so G-3 found resetJob's run at 16:37:09, the reassign that wrote 'defined' before 16:37:19's 'activated' -- and
+the fork of one ended with "reached the end", no END line.  Where every run found ended before the stay began, by the
+margin its machine's stamps are read within (which_ran's second on the server's machines, the windows' SLACK on
+JEDI's, as `which_ran.state_before`), the mover did not run in the stay (`_ended_before`, `Passes.runs`): did-not-run,
+its asks dropped as P180's.  A run within the margin, or any run on a JEDI machine within SLACK, is still followed.
+x7h (x7f's 70 runs): one changed.  NJ-transferring-stuck's updateJobStatus (2 runs found in the window, the last
+ending 08:49:25.742, the stay beginning 08:49:28.871) is out in S1 by it, and the U2 STOP its fork ended in is gone;
+the case's end is the same.  WJ (a single on x107j): resetJob is out by it.
+
+*Changed (P192, 2026-12-01, the investigator's walk-w52, WJ-activated-stuck 3-4):* Q4's END (every mover ruled out)
+said nothing of why the stay lasted where the value moves on only when a client outside PanDA asks.  Where a mover P1
+rules out has every `called_from` entry beginning at an endpoint the map lists (`MapFragment.endpoints`) into which no
+corpus call sends (`sources.sends_into`), S1 ends "END outside" (tmaeno's 11-29 rule), naming those movers and the
+endpoints' routes (`_outside_only`): on WJ, get_jobs_db at pilot/acquire_jobs and updateJobStatus at pilot/update_job.
+Not said: get_jobs_db's terms the request fills (memory, disk, walltime, resource type, the priority order) or the
+send after as_of (10:46:17, 62 s later), which the walk lists as context.  On x107j as built, WJ does not reach it:
+throttleUserJobs's history pair at 1725 is not taken (infoMap is a dict comprehension's value through .items(); asked
+of the map), so Q4 does not hold and S1 stops (two movers open, K19).  On a copy of the dump with that pair taken, WJ
+ends "END outside: none of the 32 mover(s) moved it ...; get_jobs_db, updateJobStatus move(s) it on only on a request
+from outside PanDA, entered at pilot/acquire_jobs (acquire_jobs), pilot/update_job (update_job) ... (P192)".
+x7h (x7f's 70 runs): one changed.  NT-exhausted-stuck's END is now "END outside", naming reactivateTask at
+task/reactivate, one of the ways out the hand's stage 3 lists (the kick, and the user's or operators' commands).
+Not named: retryTask_JEDI, which a user's retry reaches through TaskCommando's command rows -- TaskCommando is a
+daemon, not an endpoint, and who writes the command row is not read here.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
