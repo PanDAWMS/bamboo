@@ -6548,12 +6548,15 @@ def _when(text: str) -> datetime.datetime:
     return datetime.datetime.fromisoformat(text.replace(",", "."))
 
 
-def _stay_of(states: list[dict], observed: str, since: str | None) -> tuple[int | None, T.Said | str]:
+def _stay_of(states: list[dict], observed: str, since: str | None,
+             held_now: bool = False) -> tuple[int | None, T.Said | str]:
     """``(row, requirement)``: the statuslog row beginning the stay of *observed* a -late question asks about, or None
     and the requirement not met.  A value can come back many times (a task between pending and running), and the first
     stay is not the one a case picks (MT-exhausted-late asked the 240 h from 10-19, and means the 1.7 h of 10-29), so
     where there is more than one, *since* names it: the row's time_extended, or its time in a row with none (two rows
-    of one second differ only in time_extended: 'toretry' and 'exhausted' at 09:33:01)."""
+    of one second differ only in time_extended: 'toretry' and 'exhausted' at 09:33:01).  P187 (*held_now*, the default
+    question, why the row holds the value; the harness's AT case): with no *since*, where the statuslog's last row is
+    a stay of *observed* the row holds it now, in that stay -- the last, said as such (``the-stay-held-now``)."""
     stays = [n for n, s in enumerate(states) if s["status"] == observed]
     if not stays:
         return None, T.Said("a-statuslog-row-for", {"observed": observed})
@@ -6563,8 +6566,20 @@ def _stay_of(states: list[dict], observed: str, since: str | None) -> tuple[int 
             at = next((n for n in stays if not states[n].get("time_extended") and states[n]["time"] == since[:19]), None)
         return at, T.Said("a-stay-beginning-at", {"observed": observed, "since": since})
     if len(stays) > 1:
+        if held_now and stays[-1] == len(states) - 1:
+            return stays[-1], T.Said("the-stay-held-now", {"observed": observed, "stays": _stays_said(states, stays)})
         return None, T.Said("one-stay-or-since", {"observed": observed, "stays": _stays_said(states, stays)})
     return stays[0], ""
+
+
+def _rows_to(states: list[dict], since: str) -> list[dict] | None:
+    """P187: the statuslog's rows up to the one *since* names -- its time_extended, or its time in a row with none, as
+    :func:`_stay_of` names a stay -- for a value held beside the status at that row (``W.value_held`` reads the
+    stretch ending there); None where no row is named so."""
+    n = next((i for i, s in enumerate(states) if s.get("time_extended") == since), None)
+    if n is None:
+        n = next((i for i, s in enumerate(states) if not s.get("time_extended") and s["time"] == since[:19]), None)
+    return states[:n + 1] if n is not None else None
 
 
 def _stays_said(states: list[dict], stays: list[int]) -> T.Said:
@@ -9278,9 +9293,15 @@ class Rerun:
         # H2
         self.start("H2", "which ran")
         holding = PT.history_holding(subject) if state is None else None
+        # P187 (the harness's AT case): the stay the default question asks, named by --since
+        since = getattr(getattr(self, "args", None), "since", None)
         if holding is not None:
             # a value the history's rows hold beside the status: they say by when it was there, not which run wrote it
-            asking = W.value_held(self.data["statuslog"]["states"], attr, value, self._created(holding))
+            held = self.data["statuslog"]["states"]
+            if since:
+                # P187: the value held at the row --since names, read off the rows up to it (the stretch ending there)
+                held = self.need(T.Said("a-statuslog-row-at", {"since": since}), _rows_to(held, since))
+            asking = W.value_held(held, attr, value, self._created(holding))
             found = self.need(T.Said("a-statuslog-time-for", {"value": value, "asking_why": asking.why}), asking.window)
             if isinstance(found, str):  # a time from --hand
                 asking = W.Asking((found, found), None, T.Said("the-time-handed-for", {"value": value}))
@@ -9291,7 +9312,14 @@ class Rerun:
         else:
             if state is None:
                 states = self.data["statuslog"]["states"]
-                state = self.need(T.Said("a-statuslog-time-for-2", {"value": value}), next((s for s in states if s["status"] == value), None))
+                # P187: the stay --since names; with none, the one stay, or the one the row holds now (the last) --
+                # not the first of several, which answered another stay than the one the row holds
+                at, how = _stay_of(states, value, since, held_now=True)
+                if at is not None and isinstance(how, T.Said) and how.kind == "the-stay-held-now":
+                    self.say(f"  {T.text(how)}")
+                unmet = (how if at is None and isinstance(how, T.Said) and how.kind != "a-statuslog-row-for"
+                         else T.Said("a-statuslog-time-for-2", {"value": value}))
+                state = self.need(unmet, states[at] if at is not None else None)
                 if isinstance(state, str):  # a time from --hand
                     state = {"status": value, "time": state}
             tries = [(state, W.at_transition(state), None)]
@@ -28068,11 +28096,12 @@ def main() -> None:
     ap.add_argument("--result", default="", help="where the structured result is written (default: --out + .result.json)")
     ap.add_argument("--stuck", action="store_true", help="ask why nothing moved the observed value on")
     ap.add_argument("--late", action="store_true", help="ask why the observed value was moved on so late")
-    ap.add_argument("--since", default=None, help="with --late, the stay asked: the time_extended (or, in a row with none, the time) of "
-                                                  "the statuslog row that begins it; needed where the value has more than one stay")
+    ap.add_argument("--since", default=None, help="with --late or the default question, the stay asked: the time_extended (or, in a "
+                                                  "row with none, the time) of the statuslog row that begins it; needed where the "
+                                                  "value has more than one stay (and, asked by default, the row no longer holds it)")
     args = ap.parse_args()
-    if args.since and not args.late:
-        ap.error("--since names a stay of --late")
+    if args.since and args.stuck:
+        ap.error("--since names a stay of --late or of the default question")
     args.asks = args.asks or (f"{args.out}.asks.jsonl" if args.out else "asks.jsonl")
     args.result = args.result or (f"{args.out}.result.json" if args.out else "")
     # a run that does not finish leaves none of its files: a reader never takes an earlier run's for this one's

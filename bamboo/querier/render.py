@@ -415,6 +415,10 @@ TEMPLATES: dict[str, str] = {
     "a-statuslog-row-for": "a statuslog row for {observed!r}",
     "a-stay-beginning-at": "a stay of {observed!r} beginning at {since} (--since)",
     "one-stay-or-since": "one stay of {observed!r}, or --since naming the one asked: the statuslog holds {stays}",
+    # P187: the default question with no --since, the value's stay the row holds now
+    "the-stay-held-now": ("the stay of {observed!r} the row holds now, the last of the statuslog's {stays}; --since names "
+                          "another (P187)"),
+    "a-statuslog-row-at": "a statuslog row at {since} (--since)",
     "stays": "{n} stays: the first {first}, the last {last}, the longest that ended {longest}",
     "stay-on": "{begins} (on)",
     "stay-lasted": "{begins} ({hours:.2f} h)",

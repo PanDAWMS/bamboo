@@ -885,6 +885,20 @@ MT-defined-late's stay is the 65th of 71).  `--since` names the stay by the time
 one and no stay is named.  The cases carry it once the harness writes `question.since` and fieldtest hands it on.
 *Revisit:* when a question means every stay, or the longest, rather than one the case names.
 
+*Changed (P187, 2026-12-01, the harness's note on its AT case, delegated design):* the default question (who wrote the
+value) took, at H2, the first statuslog row of the observed value, and `--since` was refused without `--late`.  So on
+a value with several stays it answered the first, saying its time, with no way to name another -- though it asks why
+the row holds the value, which, where the row still holds it, is the last stay (the harness's two pin d MTE cases
+with several stays: both hold it in the last, and read the first).  A value held beside the status (oldStatus) was
+read over the last stretch only.  Now `--since` names the default question's stay too (refused with `--stuck`), by
+K43's rule; with none, the one stay, or of several the one the row holds now -- the statuslog's last row begins it --
+said ("the stay of <v> the row holds now, the last of the statuslog's N stays: ...; --since names another"); else a
+stop naming the stays, as -late's.  A held value is read over the rows up to the one `--since` names (`_rows_to`).
+Measured: none of x5n's 69 runs reaches it (its 16 default questions ask attributes, none a status, none with
+--since).  The harness's pin d MTE pair (their T138 job lines, x105d), single runs: on tree-QX105E (74a5572) both
+read the first stay (10-11, 10-12) and stop at H3; on tree-QX105F (this) each takes the stay the row holds now, said
+(2 and 3 stays), and stops at H2 on 6 asks each of the logs at that stay's row, not in the records.
+
 ### K48. L3 counts the rows held ahead at the move, some of their terms as they are now
 
 L3 (`Rerun.ordered`) reads a value that moved on late because the statement that took the row returns only the first

@@ -33582,6 +33582,52 @@ def test_q3_q4_c1_calls_covering_together_ruled_out_movers_end_s1_and_p1_closes_
     assert got["turns"] == [True, False, True, False], got
 
 
+def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):
+    """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
+    the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row
+    begins it) -- said so -- else a stop asking for --since, as --late's.  A value held beside the status is read over
+    the rows up to the one --since names.  --since is refused with --stuck alone."""
+    out = _ok(_run(tmp_path, """
+        import json, subprocess, sys
+        import bamboo.querier.rerun as RR
+        from bamboo.querier import windows as W
+
+        row = lambda st, t, te="", **kw: {"status": st, "time": t, **({"time_extended": te} if te else {}), **kw}
+        held = [row("finished", "2026-10-11 19:29:53"), row("toretry", "2026-10-12 01:00:00"),
+                row("finished", "2026-11-02 16:42:02", "2026-11-02 16:42:02.5")]
+        moved = [*held, row("done", "2026-11-03 00:00:00")]
+        got = {}
+        for name, states, since in [("held now", held, None), ("moved on", moved, None),
+                                    ("named", moved, "2026-10-11 19:29:53"), ("one", held[:2], None),
+                                    ("none", held, None)]:
+            at, how = RR._stay_of(states, "done" if name == "none" else "finished", since, held_now=True)
+            got[name] = [at, how.kind if hasattr(how, "kind") else how]
+        got["late"] = RR._stay_of(held, "finished", None)[0]
+        got["said"] = RR.T.text(RR._stay_of(held, "finished", None, held_now=True)[1])
+        old = [row("pending", "2026-11-17 10:00:00", oldStatus=None), row("running", "2026-11-17 11:00:00", oldStatus="x"),
+               row("pending", "2026-11-18 16:28:08", "2026-11-18 16:28:08.535207", oldStatus=None),
+               row("running", "2026-11-18 17:00:00", oldStatus="pending")]
+        to = RR._rows_to(old, "2026-11-18 16:28:08.535207")
+        got["rows to"] = [len(to or []), RR._rows_to(old, "2026-11-18 16:28:09")]
+        got["window"] = list(W.value_held(to, "oldStatus", None, None).window or [])
+        cmd = [sys.executable, "-m", "bamboo.querier.rerun", "--subject", "JediTaskSpec.status", "--observed", "x",
+               "--key", "1", "--log", "nope.log", "--rows", "nope.json", "--since", "2026-01-01 00:00:00"]
+        stuck = subprocess.run([*cmd, "--stuck"], capture_output=True, text=True)
+        plain = subprocess.run(cmd, capture_output=True, text=True)
+        got["stuck"] = [stuck.returncode, "names a stay of --late or of the default question" in stuck.stderr]
+        got["plain"] = "names a stay" in plain.stderr
+        print(json.dumps(got))
+    """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["held now"] == [2, "the-stay-held-now"] and got["moved on"] == [None, "one-stay-or-since"], got
+    assert got["named"] == [0, "a-stay-beginning-at"] and got["one"] == [0, ""], got
+    assert got["none"] == [None, "a-statuslog-row-for"] and got["late"] is None, got
+    assert got["said"].startswith("the stay of 'finished' the row holds now, the last of the statuslog's 2 stays: "), got
+    assert got["said"].endswith("; --since names another (P187)"), got
+    assert got["rows to"] == [3, None] and got["window"] == ["2026-11-17 11:00:01", "2026-11-18 16:28:08"], got
+    assert got["stuck"] == [2, True] and got["plain"] is False, got
+
+
 def test_p160_u_a_hole_s_ways_and_the_ways_its_parameter_comes_in_by(tmp_path):
     """P160 (u) (the investigator's walk-w46 2; the map's RunKey.sources, x105): a run key's hole is said with the
     map's ways -- those through a call grouped by it, named by the reach graph's callee, a long call cut to its callee --
