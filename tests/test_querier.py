@@ -33586,7 +33586,8 @@ def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path
     """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
     the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row
     begins it) -- said so -- else a stop asking for --since, as --late's.  A value held beside the status is read over
-    the rows up to the one --since names.  --since is refused with --stuck alone."""
+    the rows up to the one --since names.  --since is refused with --stuck alone.  P187 (b): an attribute asked so is
+    read at the row --since names, not at the rows file's reading (not for --late)."""
     out = _ok(_run(tmp_path, """
         import json, subprocess, sys
         import bamboo.querier.rerun as RR
@@ -33616,6 +33617,19 @@ def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path
         plain = subprocess.run(cmd, capture_output=True, text=True)
         got["stuck"] = [stuck.returncode, "names a stay of --late or of the default question" in stuck.stderr]
         got["plain"] = "names a stay" in plain.stderr
+        # P187 (b): the default question's subject with --since is read at the row it names
+        from types import SimpleNamespace as N
+        reads = []
+        for name, late, subject in [("asked", False, "JediTaskSpec.oldStatus"), ("late", True, "JediTaskSpec.oldStatus"),
+                                    ("other", False, "JediTaskSpec.status")]:
+            r = object.__new__(RR.Rerun)
+            r.args = N(subject="JediTaskSpec.oldStatus", since="2026-11-18 16:28:09.728924", late=late, stuck=False,
+                       read_at=None)
+            r.data = {"statuslog": {"as_of": "2026-12-01 05:49:47"}}
+            r._row_of = lambda cls: {}
+            r._read = lambda: (None, {})
+            reads.append(r._read_at(subject))
+        got["read at"] = reads
         print(json.dumps(got))
     """))
     got = json.loads(out.splitlines()[-1])
@@ -33626,6 +33640,7 @@ def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path
     assert got["said"].endswith("; --since names another (P187)"), got
     assert got["rows to"] == [3, None] and got["window"] == ["2026-11-17 11:00:01", "2026-11-18 16:28:08"], got
     assert got["stuck"] == [2, True] and got["plain"] is False, got
+    assert got["read at"] == ["2026-11-18 16:28:09.728924", "2026-12-01 05:49:47", "2026-12-01 05:49:47"], got
 
 
 def test_p160_u_a_hole_s_ways_and_the_ways_its_parameter_comes_in_by(tmp_path):

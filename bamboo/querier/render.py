@@ -419,6 +419,9 @@ TEMPLATES: dict[str, str] = {
     "the-stay-held-now": ("the stay of {observed!r} the row holds now, the last of the statuslog's {stays}; --since names "
                           "another (P187)"),
     "a-statuslog-row-at": "a statuslog row at {since} (--since)",
+    # P187 (b): an attribute asked at the row --since names
+    "value-held-at-since": ("the value {value!r} asked as held at {since} (--since): written by then, so no row or run "
+                            "after it is read for it (P187)"),
     "stays": "{n} stays: the first {first}, the last {last}, the longest that ended {longest}",
     "stay-on": "{begins} (on)",
     "stay-lasted": "{begins} ({hours:.2f} h)",

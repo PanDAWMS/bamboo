@@ -899,6 +899,14 @@ Measured: none of x5n's 69 runs reaches it (its 16 default questions ask attribu
 read the first stay (10-11, 10-12) and stop at H3; on tree-QX105F (this) each takes the stay the row holds now, said
 (2 and 3 stays), and stops at H2 on 6 asks each of the logs at that stay's row, not in the records.
 
+*Changed (P187 (b), 2026-12-01, the harness's AT oldStatus run on P187):* an attribute no history holds (oldStatus is
+none: the history holds attemptnr and reason beside JediTaskSpec.status) takes K37's path, whose rows and lifetimes
+end at when the rows file read the value -- with --since too, so 304 of the run's 901 asks were after the row it
+named (up to the fetch).  Now the default question's subject with --since is read at that row (`_read_at`): P142
+leaves out the statuslog rows after it, the lifetimes end there, and H2 says "the value <v> asked as held at <since>
+(--since): written by then, so no row or run after it is read for it".  Not for --late, whose --since begins a stay.
+Measured: none of the 69 reaches it (no default question passes --since); the harness's AT run is its case.
+
 ### K48. L3 counts the rows held ahead at the move, some of their terms as they are now
 
 L3 (`Rerun.ordered`) reads a value that moved on late because the statement that took the row returns only the first

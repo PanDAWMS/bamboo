@@ -9308,6 +9308,8 @@ class Rerun:
             tries: list[tuple[dict | None, W.Asking | None, list | None]] = [(state, asking, None)]
         elif state is None and PT.history(subject) is None:
             # an attribute no history records or holds: its writers' arms say when it took the value (K37)
+            if since and self._read_at(subject) == since:
+                self.say(f"  {T.text(T.Said('value-held-at-since', {'value': value, 'since': since}))}")
             tries = self._attribute_tries(subject, attr, value, readings)
         else:
             if state is None:
@@ -25013,9 +25015,18 @@ class Rerun:
     def _read_at(self, subject: str) -> str | None:
         """When the rows file read *subject*'s value: its cell's ``as_of``, or ``after``'s where the value went there
         (``held.split``), else when it read the statuslog; None where none says.  A read-on of a copied value (P83
-        (b1), ``args.read_at``) reads its subject's value at the copy: the row that copied it was made then."""
-        if (copied := getattr(getattr(self, "args", None), "read_at", None)) and subject == self.args.subject:
+        (b1), ``args.read_at``) reads its subject's value at the copy: the row that copied it was made then.  P187 (b):
+        the default question's subject with ``--since`` is read at the row it names."""
+        args = getattr(self, "args", None)
+        if (copied := getattr(args, "read_at", None)) and subject == self.args.subject:
             return cast("str", copied)
+        # P187 (b) (the harness's AT oldStatus run: 304 of its asks after the stay it named): the default question
+        # with --since asks the value the row held at the statuslog row it names -- written by then, so read then, not
+        # at the rows file's reading (P142's rows after it, and the lifetimes' ends)
+        since = getattr(args, "since", None)
+        if (since and subject == getattr(args, "subject", None) and not getattr(args, "late", False)
+                and not getattr(args, "stuck", False)):
+            return cast("str", since)
         cls, _, attr = subject.partition(".")
         cell = self._row_of(cls).get(attr)
         if isinstance(cell, dict) and cell.get("as_of"):
