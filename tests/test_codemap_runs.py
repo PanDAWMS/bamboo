@@ -9625,3 +9625,65 @@ def test_a_kept_recorder_under_a_flag_set_where_the_status_differed_is_taken_whe
     # A flag set wherever the row was read, changed or not, says nothing of a change.
     (unflagged,) = anyway.recorders
     assert (unflagged.call, unflagged.taken_if_changed) == (at("HP5_REC_A"), False)
+
+
+#: job_api.reassign's shape on pin s (the querier's u55 ask 2, NJ-pending-late): the mark prints the list of PandaIDs
+#: handed whole to TaskBuffer.reassignJobs, whose loop resets each element's job by its key.  ``others`` the same,
+#: but the loop goes over another list.
+_REASSIGN = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def reassign(self, job_ids):
+        tmp_log = LogWrapper(_logger, f"reassign job_ids={job_ids}")  # CN_MARK
+        tmp_log.debug("start")
+        self.reassign_jobs(job_ids)
+
+    def others(self, job_ids):
+        tmp_log = LogWrapper(_logger, f"others job_ids={job_ids}")  # CN_OTHERS
+        tmp_log.debug("start")
+        self.reassign_others(job_ids)
+
+    def reassign_jobs(self, ids):
+        tmp_log = LogWrapper(_logger, "reassignJobs")
+        tmp_log.debug(f"start for {len(ids)} IDs")
+        for tmp_id in ids:
+            ret = self.reset_job(tmp_id)
+            if ret is not None:
+                continue
+
+    def reassign_others(self, ids):
+        tmp_log = LogWrapper(_logger, "reassignOthers")
+        tmp_log.debug(f"start for {len(ids)} IDs")
+        for tmp_id in self.pending:
+            self.reset_job(tmp_id)
+
+    def reset_job(self, panda_id):
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:pid", {":s": "activated", ":pid": panda_id})
+        return self.cur.rowcount
+"""
+
+
+def test_a_marks_list_a_loop_hands_each_element_of_as_a_rows_key_is_a_list_of_that_column(tmp_path: Path) -> None:
+    """CN-2: ``reassign job_ids={job_ids}`` -- the list, handed whole to a function looping over it, whose target is
+    the job row's key where it is handed on -- is ``JobSpec.PandaID``, *listed*: a reader finds a row's key among
+    the printed values.  A loop over another list in the function the hole is handed to says nothing of it."""
+    fragment = _build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_REASSIGN)
+    keys = {
+        run.line: run.key
+        for node in fragment.function_prints
+        if node.owner.endswith(("Rows.reassign", "Rows.others"))
+        for run in node.runs
+    }
+    (mark,) = keys[_line(_REASSIGN, "CN_MARK")]
+    assert (mark.expression, mark.columns, mark.listed) == ("job_ids", ["JobSpec.PandaID"], True)
+    assert [stop.kind for stop in mark.stops] == ["no_caller"]
+    assert {use.column for use in mark.uses} == {"JobSpec.PandaID"}
+    (other,) = keys[_line(_REASSIGN, "CN_OTHERS")]
+    assert (other.columns, other.listed) == ([], False)
+    assert [stop.kind for stop in other.stops] == ["no_caller", "no_use"]

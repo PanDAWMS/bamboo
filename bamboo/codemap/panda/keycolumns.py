@@ -79,6 +79,7 @@ from typing import TYPE_CHECKING, Callable, Optional, cast
 from bamboo.codemap import callfacts, objects, pathcond, reach
 from bamboo.codemap import calls as C
 from bamboo.codemap.models import (
+    BIND_ELEMENT,
     KEY_USE_INSERT,
     KEY_USE_KEY,
     KEY_USE_TERM,
@@ -331,11 +332,37 @@ class Reader:
         """The columns of a class holding rows the elements of the list *owner* holds by the paths *held* are, read
         where they are used: a term whose bind is filled with a list holding them (:meth:`_used`'s *elements*), an
         ``IN`` list's, a new list among them -- reassignShare's ``jedi_task_ids`` handed to ``create_shards``, whose
-        shards it runs ``jediTaskID IN (...)`` with.  A bind of one element, a write's key, is not read.  Where the
-        walk stops short of a column it names none, and its stops are not kept: the value's own reading says them."""
+        shards it runs ``jediTaskID IN (...)`` with.  A bind of one element, a write's key, is not read there -- the
+        walk of elements is loose (BJ-6 (b)) -- but where a loop goes over the list held whole, its target is an
+        element, read forward as a value is (:meth:`_turned`).  Where the walk stops short of a column it names none,
+        and its stops are not kept: the value's own reading says them.  The columns found go into *listed* too."""
         found: set[str] = set()
         self._forward(owner, frozenset(path + "[]" for path in held), found, [], elements=True)
-        return sorted(one for one in found if self.holds_rows(one))
+        found |= self._turned(owner, held)
+        columns = sorted(one for one in found if self.holds_rows(one))
+        if self._listed is not None:
+            self._listed.extend(columns)
+        return columns
+
+    def _turned(self, owner: str, held: frozenset[str]) -> set[str]:
+        """The columns the targets of the loops over the list *owner* holds by the paths *held* are used as: in each
+        function the list is followed whole into (:func:`objects.follow`'s *held*), each ``for t in p`` over a path p
+        holding it whole (a :data:`BIND_ELEMENT` binding of ``p[]``) binds t to an element, and t's uses are read as
+        a value's (:meth:`_forward`): a write's key, a term's bind, the calls it is handed to.  job_api.reassign's
+        ``job_ids``, handed whole to ``TaskBuffer.reassignJobs``, whose ``for tmp_id in ids`` hands each to
+        ``resetJob`` and ``resetDefinedJob`` as the job row's key: ``JobSpec.PandaID``."""
+        found: set[str] = set()
+        for path in sorted(held):
+            reach = self.follow(owner, path, self._states)
+            for at, paths in sorted(reach.held.items()):
+                row = self.rows.get(at)
+                if row is None:
+                    continue
+                elements = {one + "[]" for one in paths}
+                for binding in row.bindings:
+                    if binding.how == BIND_ELEMENT and binding.path in elements and binding.name.isidentifier():
+                        self._forward(at, frozenset({binding.name}), found, [])
+        return found
 
     def _forward(
         self,

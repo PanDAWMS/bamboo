@@ -9715,10 +9715,11 @@ def _put_objects(
     ``storeJobs`` appends), or where its display holds nothing there at the rest of *other*'s, with the steps it is
     placed by, the expression placed and the ways of the value read there.  A put whose display holds nothing at
     either is no way of the object and left out; ``None`` where that is not read -- no such container, one kept
-    beside its puts, a put whose place is not known."""
-    from bamboo.codemap.panda.heldfrom import _puts_at
+    beside its puts, a put whose place is not known.  A container whose way goes through calls keeping its elements
+    is read as :func:`heldfrom.held_elements` reads it (:func:`heldfrom.elements_read`)."""
+    from bamboo.codemap.panda.heldfrom import _puts_at, elements_read
 
-    if not steps or not held.made_empty or held.steps or held.through or (other is not None and other[:1] != steps[:1]):
+    if not steps or not elements_read(held) or (other is not None and other[:1] != steps[:1]):
         return None
     puts = [one for one in held.changes if _puts_at(one, steps[0])]
     if not puts:

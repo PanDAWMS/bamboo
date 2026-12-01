@@ -1544,8 +1544,11 @@ def held_elements(
     then keeps *source* only where a change reaches past its puts (:func:`_key_kept`).  A way the build joined
     already -- its element step taken, kept beside the ways its puts' values give, its puts said without their values
     (:func:`_valueless`) -- is no container whole: it says by :attr:`HeldSource.values_beside` whether it adds a
-    value of its own."""
-    if not source.made_empty or source.steps or source.through or not step.startswith("["):
+    value of its own.
+
+    A way through calls keeping the container's elements is read too (:func:`elements_read`): an element of what
+    ``jobSpecList += tmpJobSpecList`` makes is one ``tmpJobSpecList`` was put, through no ``+``."""
+    if not elements_read(source) or not step.startswith("["):
         return [], True
     puts = [one for one in source.changes if _puts_at(one, step)]
     values = [
@@ -1569,6 +1572,25 @@ def held_elements(
         or _key_kept(source.made_empty, step, iterated, source.changes)
     )
     return values, stays
+
+
+def elements_read(source: HeldSource) -> bool:
+    """Whether :func:`held_elements` reads what *source*'s puts put: a container made empty, whole -- no steps --, its
+    way through no call but those keeping its elements, each handed it whole (:func:`_keeps_elements`), as the
+    build's own element step reads past them (:func:`_element_of_operation`).  ``JobGenerator.doGenerate``'s
+    ``tmpJobSpecList = []`` (1187), filled at 1846 and added to ``jobSpecList`` by ``+=`` at 1876: what
+    ``storeJobs`` takes an element of is a JobSpec 1846 put.  A reader asking an element of a container whole tests
+    this before it asks."""
+    return bool(source.made_empty) and not source.steps and all(_keeps_elements(one) for one in source.through)
+
+
+def _keeps_elements(through: HeldThrough) -> bool:
+    """Whether an element of what *through* makes of the value it is handed whole is one of the value's: an operator
+    a set or a sequence is made by (:data:`_ELEMENT_OPERATORS`) but a ``-`` -- the record does not say which side of
+    it the way is, and its right side's elements are none of its value's -- or a copy (:data:`THROUGH_COPY`)."""
+    return through.after_steps == 0 and (
+        through.gives == THROUGH_COPY or (through.call in _ELEMENT_OPERATORS and through.call != "-")
+    )
 
 
 def _stop_reached(stop: KeyStop, rest: Optional[Sequence[str]]) -> bool:

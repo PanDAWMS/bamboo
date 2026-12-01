@@ -10480,6 +10480,18 @@ class RunKey(BaseModel):
             f"[{RUN_KEY_TIME!r}] for a time stamp."
         ),
     )
+    listed: bool = Field(
+        default=False,
+        description=(
+            "Whether the hole prints several values of *columns* at once, as :attr:`SkeletonHole.listed` says of a "
+            "printed hole: a list the function makes and only appends to, a list a statement's ``IN`` list is filled "
+            "with, or one whose elements its uses read where the value names no column -- each element of it a row's "
+            "column, read where a loop over the list hands it on (:meth:`bamboo.codemap.panda.keycolumns.Reader."
+            "_turned`).  job_api.reassign's ``reassign job_ids={job_ids}`` is ``JobSpec.PandaID``, listed: "
+            "``TaskBuffer.reassignJobs`` resets each element's job.  A reader finds a row's value inside the printed "
+            "list."
+        ),
+    )
     stops: list[KeyStop] = Field(
         default_factory=list,
         description=(

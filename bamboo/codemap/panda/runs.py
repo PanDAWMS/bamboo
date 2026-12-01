@@ -836,13 +836,21 @@ class _Reader:
             return RunStart(**common, mark="", key=key)
         pieces = _pieces(expression, func)  # type: ignore[arg-type]
         mark = "".join(piece if isinstance(piece, str) else "{}" for piece in pieces)
-        # And which of the holes hold a parameter as handed: what a reader fills an amount's needs with from the mark.
-        key = [
-            self._key(piece, file, func).model_copy(update={"parameter": values.parameter_as_handed(piece, func)})
-            for piece in pieces
-            if not isinstance(piece, str)
-        ]
+        # And which of the holes hold a parameter as handed: what a reader fills an amount's needs with from the mark;
+        # and which print a list of their columns' values, as a printed hole's (:attr:`RunKey.listed`).
+        key = [self._mark_key(piece, file, func) for piece in pieces if not isinstance(piece, str)]
         return RunStart(**common, mark=mark, key=key)
+
+    def _mark_key(self, piece: ast.expr, file: str, func: ast.AST) -> RunKey:
+        """:meth:`_key` of a hole of a run's mark, with its elements read where the value names no column, as a
+        printed hole's (:meth:`attach_hole_columns`): job_api.reassign's ``reassign job_ids={job_ids}`` prints the
+        PandaIDs ``TaskBuffer.reassignJobs`` resets one by one."""
+        listing: list[str] = []
+        key = self._key(piece, file, func, listed=listing)
+        listed = bool(key.columns) and (
+            bool(listing) or keycolumns.listed(self.keys.types, file, func, piece, self.keys.calls)
+        )
+        return key.model_copy(update={"parameter": values.parameter_as_handed(piece, func), "listed": listed})
 
     def _run_calls(self, file: str, func: ast.AST, statement: ast.stmt) -> list[RunCall]:
         """Each route of calls into *func* and what it hands the parameters the tests *statement* runs under read.
@@ -938,7 +946,7 @@ class _Reader:
         *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`).  The strings made
         from parts the ways end at are read part by part (:attr:`RunKey.made`).  With *listed*, the columns a use
         reads the value as a list of are put in it, its elements read where the value names no column (a printed
-        list's: :attr:`FunctionHole.listed`; a mark's hole asks none)."""
+        list's, :attr:`SkeletonHole.listed`, and a mark's, :attr:`RunKey.listed`)."""
         made: list[MadeString] = []
         uses: list[KeyUse] = []
         transformed: list[RunKey] = []

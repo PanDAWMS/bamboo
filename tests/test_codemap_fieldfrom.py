@@ -22,7 +22,9 @@ from bamboo.codemap.models import (
     Branch,
     FieldFrom,
     GuardFrom,
+    HeldChange,
     HeldSource,
+    HeldThrough,
     JunctionNode,
     MapFragment,
     ParameterFrom,
@@ -727,6 +729,61 @@ def test_a_container_outside_the_corpus_holds_what_its_method_puts(
         assert not stays
     (one,) = [one for one in add.value if one.name == "1"]
     assert heldfrom.held_elements(one, "[0]") == ([], True)
+
+
+def _added_list(*through: HeldThrough, steps: tuple[str, ...] = ()) -> HeldSource:
+    """``JobGenerator.doGenerate``'s ``tmpJobSpecList = []`` (1187), filled at 1846 with the JobSpec made at 1197,
+    as storeJobs' ParameterFrom reads it on pin s: through *through*."""
+    job = HeldSource(kind="object", name="JobSpec", at=["JobGenerator.py:1197"], route=["JobGenerator.py:1846"])
+    put = HeldChange(at="JobGenerator.py:1846", kind="method", key="*", what="append", value=[job])
+    return HeldSource(
+        kind="unknown",
+        name="[]",
+        at=["JobGenerator.py:1187"],
+        route=["JobGenerator.py:771"],
+        made_empty="collection",
+        changes=[put],
+        through=list(through),
+        steps=list(steps),
+    )
+
+
+def test_an_element_of_a_list_a_plus_made_is_one_its_operand_was_put() -> None:
+    """CN-1 (the querier's u55 ask 1, NR-J gshare): ``jobSpecList += tmpJobSpecList`` (1876): storeJobs' element of the
+    list is a JobSpec 1846 put into ``tmpJobSpecList``, the way's ``+`` passed as the build's own element step passes
+    it -- and a copy's too -- but not a ``-``, whose right side holds none of its value's elements, nor a call making
+    another value of it."""
+    plus = HeldThrough(call="+", at="JobGenerator.py:1876", gives="added")
+    copied = HeldThrough(call="list", at="JobGenerator.py:1880", gives="copy")
+    for through in ((), (plus,), (plus, copied), (HeldThrough(call="|", at="x.py:1", gives="computed"),)):
+        source = _added_list(*through)
+        assert heldfrom.elements_read(source)
+        values, stays = heldfrom.held_elements(source, "[*]")
+        assert [(one.kind, one.name, one.at, one.route, one.through) for one in values] == [
+            ("object", "JobSpec", ["JobGenerator.py:1197"], ["JobGenerator.py:1846", "JobGenerator.py:771"], [])
+        ]
+        assert not stays
+    for through in (
+        HeldThrough(call="-", at="x.py:1", gives="computed"),
+        HeldThrough(call="len", at="x.py:1", gives="computed"),
+        HeldThrough(call="random.choice", at="x.py:1", gives="unknown"),
+        HeldThrough(call="+", at="x.py:1", gives="added", after_steps=1),
+    ):
+        source = _added_list(plus, through)
+        assert not heldfrom.elements_read(source)
+        assert heldfrom.held_elements(source, "[*]") == ([], True)
+    # an element of it taken already is no container whole
+    assert not heldfrom.elements_read(_added_list(plus, steps=("[0]",)))
+    assert heldfrom.held_elements(_added_list(plus, steps=("[0]",)), "[*]") == ([], True)
+    # The SQL slice's reading of a put's place asks the same: the put read through the +, not through a -.
+    trees = {"JobGenerator.py": ast.parse("\n" * 1845 + "tmpJobSpecList.append(jobSpec)\n")}
+    found = sqlwrite._put_objects(_added_list(plus), ["[*]"], None, trees)
+    assert found is not None
+    assert [(put.at, steps, ast.unparse(placed), [one.name for one in ways]) for put, steps, placed, ways in found] == [
+        ("JobGenerator.py:1846", ["[*]"], "jobSpec", ["JobSpec"])
+    ]
+    minus = HeldThrough(call="-", at="x.py:1", gives="computed")
+    assert sqlwrite._put_objects(_added_list(minus), ["[*]"], None, trees) is None
 
 
 def test_a_field_every_binding_of_which_holds_an_immutable_value_has_no_changes(
