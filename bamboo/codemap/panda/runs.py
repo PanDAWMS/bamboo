@@ -5821,13 +5821,123 @@ def _shaped(expression: ast.expr) -> Optional[_Shaped]:
     return None
 
 
+def _comprehended(expression: ast.expr) -> Optional[_Shaped]:
+    """A comprehension as a :class:`_Shaped` of its kind -- its items not known, so whether it holds one is not."""
+    if isinstance(expression, ast.DictComp):
+        return _Shaped("dict", None)
+    if isinstance(expression, (ast.ListComp, ast.SetComp)):
+        return _Shaped("list" if isinstance(expression, ast.ListComp) else "set", None)
+    return None
+
+
+def _built_shape(expression: ast.expr) -> Optional[_Shaped]:
+    """*expression* as a display (:func:`_shaped`) or a comprehension (:func:`_comprehended`)."""
+    shaped = _shaped(expression)
+    return shaped if shaped is not None else _comprehended(expression)
+
+
+def _items_shaped(caller: ast.AST, container: ast.expr, part: str, seen: frozenset[str]) -> Optional[_Shaped]:
+    """The shape of every *part* (``value`` of a dict, ``element`` of a sequence) of *container*, where every one
+    is a display or a comprehension: a display's own items, a comprehension's value or element expression, or a
+    local every binding of which is such a container (:func:`_named_shape`'s bindings)."""
+    if isinstance(container, ast.Name):
+        if container.id in seen:
+            return None
+        values = _bindings_of(caller, container.id)
+        if not values:
+            return None
+        shapes = [_items_shaped(caller, one, part, seen | {container.id}) for one in values]
+        return shapes[0] if all(one is not None for one in shapes) else None
+    items: list[ast.expr]
+    if part == "value" and isinstance(container, ast.Dict):
+        items = [one for key, one in zip(container.keys, container.values, strict=True) if key is not None]
+    elif part == "value" and isinstance(container, ast.DictComp):
+        items = [container.value]
+    elif part == "element" and isinstance(container, (ast.List, ast.Set, ast.Tuple)):
+        items = [one for one in container.elts if not isinstance(one, ast.Starred)]
+    elif part == "element" and isinstance(container, (ast.ListComp, ast.SetComp)):
+        items = [container.elt]
+    else:
+        return None
+    shapes = [_built_shape(one) for one in items]
+    return shapes[0] if shapes and all(one is not None for one in shapes) else None
+
+
+def _bindings_of(caller: ast.AST, name: str) -> list[ast.expr]:
+    """What *caller*'s own statements bind the local *name* to by ``=``; ``[]`` where it is a parameter or bound any
+    other way (an augmented assignment, a ``with``, an import, ``:=``, a ``del``) but by a loop."""
+    args = getattr(caller, "args", None)
+    if args is not None and name in {one.arg for one in [*args.posonlyargs, *args.args, *args.kwonlyargs]}:
+        return []
+    found: list[ast.expr] = []
+    for node in C.own_nodes(caller):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    found.append(node.value)
+                elif any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(target)):
+                    return []
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            if node.value is None:
+                return []
+            found.append(node.value)
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) and isinstance(node.target, ast.Name):
+            if node.target.id == name:
+                return []
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            if any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(node.optional_vars)):
+                return []
+        elif isinstance(node, ast.Delete):
+            if any(isinstance(one, ast.Name) and one.id == name for one in node.targets):
+                return []
+    return found
+
+
+def _named_shape(caller: ast.AST, name: str) -> Optional[_Shaped]:
+    """What the local *name* of *caller* holds, as :func:`_shaped` reads a display, where every way its own statements
+    bind it says: ``=`` a display or a comprehension, or a loop taking a container's values or elements every one of
+    which is (:func:`_items_shaped`) -- throttleUserJobs' ``for panda_id, job_info in job_info_map.items()`` over
+    ``{panda_id: {"computingSite": ...} for ...}``.  ``None`` where a way binds it otherwise, or none does."""
+    shapes: list[Optional[_Shaped]] = [_built_shape(one) for one in _bindings_of(caller, name)]
+    for node in C.own_nodes(caller):
+        if not isinstance(node, (ast.For, ast.AsyncFor)):
+            continue
+        target, over = node.target, node.iter
+        if isinstance(target, ast.Name) and target.id == name:
+            if isinstance(over, ast.Call) and isinstance(over.func, ast.Attribute) and not over.args:
+                part = {"values": "value"}.get(over.func.attr)
+                shapes.append(_items_shaped(caller, over.func.value, part, frozenset()) if part else None)
+            else:
+                shapes.append(_items_shaped(caller, over, "element", frozenset()))
+        elif isinstance(target, ast.Tuple) and any(
+            isinstance(one, ast.Name) and one.id == name for one in ast.walk(target)
+        ):
+            # ``for k, v in m.items()``: the second name takes the values.
+            if (
+                isinstance(over, ast.Call)
+                and isinstance(over.func, ast.Attribute)
+                and over.func.attr == "items"
+                and not over.args
+                and len(target.elts) == 2
+                and isinstance(target.elts[1], ast.Name)
+                and target.elts[1].id == name
+            ):
+                shapes.append(_items_shaped(caller, over.func.value, "value", frozenset()))
+            else:
+                shapes.append(None)
+    if not shapes or any(one is None for one in shapes):
+        return None
+    return shapes[0]
+
+
 def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, callee: ast.AST) -> dict[str, object]:
     """The literals the call of *callee* at *lines* of *caller* hands its parameters, and the callee's literal
     defaults for those it hands nothing: ``record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)``
-    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name, is not read.  A
-    display whose items are not all literals is read only as what it is (:class:`_Shaped`): updateJobStatus' call
-    handing ``infoMap={"computingSite": computingSite, ...}`` decides ``infoMap is not None``.  Empty where no one
-    call is found there or the call spreads ``*`` or ``**``."""
+    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name bound to no
+    display, is not read.  A display whose items are not all literals is read only as what it is (:class:`_Shaped`):
+    updateJobStatus' call handing ``infoMap={"computingSite": computingSite, ...}`` decides ``infoMap is not None``;
+    so does a name every binding of which holds one (:func:`_named_shape`: throttleUserJobs' ``infoMap=job_info``).
+    Empty where no one call is found there or the call spreads ``*`` or ``**``."""
     if not isinstance(callee, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return {}
     found = [
@@ -5862,6 +5972,8 @@ def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, call
             values[name] = ast.literal_eval(expression)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             shaped = _shaped(expression)
+            if shaped is None and isinstance(expression, ast.Name):
+                shaped = _named_shape(caller, expression.id)
             if shaped is not None:
                 values[name] = shaped
     return values

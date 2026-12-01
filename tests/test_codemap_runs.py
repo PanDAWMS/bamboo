@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -581,6 +582,14 @@ class DBProxy:
         job.jobStatus = "killed"  # TK_ARM24
         self.gated_note(job.PandaID, job.jobStatus, extra={"jobStatus": job.jobStatus, "computingSite": site})  # TK_H24
         self.gated_note(job.PandaID, job.jobStatus, extra=job_info)  # TK_H25
+
+    def kill_listed(self, job, rows):
+        job.jobStatus = "killed"  # TK_ARM25
+        info_map = {key: {"computingSite": site} for key, site in rows}
+        for key, info in info_map.items():
+            self.gated_note(job.PandaID, job.jobStatus, extra=info)  # TK_H26
+        for key in info_map:
+            self.gated_note(job.PandaID, job.jobStatus, extra=key)  # TK_H27
 
     def finish(self, job: JobSpec):
         job.jobStatus = "finished"  # A9
@@ -1263,6 +1272,64 @@ def test_a_call_handing_a_display_of_names_decides_a_test_of_none_on_it(tmp_path
     fragment = _proxy(tmp_path, ("DBProxy.kill_mapped", "TK_ARM24"))
     by_call = {pair.call: (pair.taken, pair.writes_taken) for pair in _branch(fragment, "TK_ARM24").history or []}
     assert by_call == {_line(PROXY, "TK_H24"): (True, True), _line(PROXY, "TK_H25"): (True, False)}
+
+
+def test_a_name_holding_a_comprehension_s_values_decides_a_test_of_none_on_it(tmp_path: Path) -> None:
+    """throttleUserJobs' shape (pin j job_standalone_module 1710-1728): ``extra=info`` where ``info`` takes the
+    values of a dict comprehension whose value is a display -- no ``None``, so the call writes, given the
+    configuration.  A loop over the same dict takes its keys: not read, the test stays open."""
+    fragment = _proxy(tmp_path, ("DBProxy.kill_listed", "TK_ARM25"))
+    by_call = {pair.call: pair.writes_taken for pair in _branch(fragment, "TK_ARM25").history or []}
+    assert by_call == {_line(PROXY, "TK_H26"): True, _line(PROXY, "TK_H27"): False}
+
+
+def test_a_name_is_read_as_a_display_only_where_every_binding_of_it_holds_one() -> None:
+    """A name handed is read by its function's own bindings (:func:`runs._named_shape`): an ``=`` to a display or a
+    comprehension, a loop over a dict's ``.items()`` / ``.values()`` or a sequence's elements, each holding one; a
+    parameter, a name also bound to something else, and a dict's keys are not read."""
+    caller = ast.parse(
+        textwrap.dedent(
+            """\
+            def f(rows, other, given):
+                info_map = {key: {"site": site} for key, site in rows}
+                for key, info in info_map.items():
+                    g(m=info)
+                for value in info_map.values():
+                    g(m=value)
+                listed = [{"a": 1} for _ in rows]
+                for one in listed:
+                    g(m=one)
+                built = {k: v for k, v in rows}
+                g(m=built)
+                mixed = {}
+                mixed = other
+                g(m=mixed)
+                g(m=other)
+                for key in info_map:
+                    g(m=key)
+                for one_more in [other]:
+                    g(m=one_more)
+                if rows:
+                    given = {}
+                g(m=given)
+            """
+        )
+    ).body[0]
+    callee = ast.parse("def g(m=None): pass").body[0]
+    calls = [node for node in ast.walk(caller) if isinstance(node, ast.Call) and ast.unparse(node.func) == "g"]
+    test = ast.parse("m is not None", mode="eval").body
+    decided = {
+        ast.unparse(call.keywords[0].value): pathcond.decided(
+            test, runs._handed_values(caller, [call.lineno], "g", callee)
+        )
+        for call in calls
+    }
+    assert {name: side for name, side in decided.items() if isinstance(side, bool)} == {
+        "info": True,
+        "value": True,
+        "one": True,
+        "built": True,
+    }
 
 
 def test_a_display_of_names_is_no_none_and_true_and_leaves_its_items_undecided() -> None:
