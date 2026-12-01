@@ -422,9 +422,22 @@ def test_a_querier_takes_the_flags_its_rerun_names(tmp_path):
     assert F.takes(pair, F.ROWS_ASKS_FLAG) and not F.takes(pair, F.SINCE_FLAG)
 
 
-def test_a_stay_is_named_by_a_late_question_alone(tmp_path):
-    with pytest.raises(F.FieldTestError, match="names a stay of a late question"):
+def test_a_stay_is_named_by_a_late_or_default_question_not_a_stuck_one(tmp_path):
+    with pytest.raises(
+        F.FieldTestError, match="names a stay of a late or default question"
+    ):
         F.load_case(_case(tmp_path, question=dict(LATE, kind="stuck")))
+
+
+def test_a_default_questions_stay_is_handed_as_a_late_ones(tmp_path):
+    # P187 (querier-x 388dc0d): the default question names its stay by --since; a querier before it refuses
+    # --since without --late, so the run fails rather than read the first stay
+    home = _home(tmp_path)
+    case = F.load_case(_case(tmp_path, question=dict(LATE, kind="default")))
+    args = F.command(home, case, Path("/out.txt"), since=True)
+    assert args[args.index(F.SINCE_FLAG) + 1] == LATE["since"]
+    assert "--late" not in args and "--stuck" not in args
+    assert F.SINCE_FLAG not in F.command(home, case, Path("/out.txt"))
 
 
 def test_a_run_says_whether_it_read_what_it_was_handed():

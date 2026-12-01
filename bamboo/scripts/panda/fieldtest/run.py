@@ -45,7 +45,11 @@ answers and record files go into the run's ``inputs_sha256``, and each round's
 the time_extended of the statuslog row that begins it (the case set's SQL
 answer, 2026-10-31).  A querier whose run tree takes ``--since``
 (querier-late) is handed it; one that does not runs as before, and the run's
-``argv`` says which.  A question of another kind names no stay.
+``argv`` says which.  A ``default`` question may name one too (the querier's
+P187, querier-x 388dc0d: who wrote the value in that stay, not in the one the
+row holds now); a querier before P187 refuses ``--since`` without ``--late``,
+so such a run fails rather than read another stay.  A ``stuck`` question
+names no stay.
 
 **Which code runs.**  A case names its pin, not a map: the map moves on that
 pin as the map session lands, and a case should not be edited for it.
@@ -136,8 +140,10 @@ RESULT_VERSIONS = (1, 2, 3, 4)
 RESULT, ASKS, ROWS_ASKS = "result.json", "asks.jsonl", "rows-asks.jsonl"
 #: what a run tree's querier says where it takes the rows asks' file
 ROWS_ASKS_FLAG = "--rows-asks"
-#: what a run tree's querier says where it takes the stay a late question names
+#: what a run tree's querier says where it takes the stay a late or default question names
 SINCE_FLAG = "--since"
+#: the kinds of question that may name a stay (``since``): late (querier-late), default (P187)
+STAY_KINDS = ("late", "default")
 
 #: where a run's Neo4j is: a closed port (bamboo's settings take the environment over .env)
 NO_GRAPH = {"NEO4J_URI": "bolt://127.0.0.1:1"}
@@ -185,8 +191,10 @@ def load_case(path: Path) -> dict:
         raise FieldTestError(f"{path} lacks {lacking}")
     if case["question"].get("kind") not in KINDS:
         raise FieldTestError(f"{path}: question.kind must be one of {KINDS}")
-    if "since" in case["question"] and case["question"]["kind"] != "late":
-        raise FieldTestError(f"{path}: question.since names a stay of a late question")
+    if "since" in case["question"] and case["question"]["kind"] not in STAY_KINDS:
+        raise FieldTestError(
+            f"{path}: question.since names a stay of a late or default question"
+        )
     if not ({"rows", "answers"} & set(case["inputs"])):
         raise FieldTestError(f"{path}: inputs need rows, or answers to build them from")
     if case["inputs"].get("records") and case["inputs"]["logs"]:
@@ -462,7 +470,8 @@ def command(
     home: Home, case: dict, out: Path, rows_asks: bool = False, since: bool = False
 ) -> list[str]:
     """The querier's command for *case*: the output *out*, and the result and the asks beside it, named here rather
-    than left to the querier's defaults; the stay a late question names where the querier takes it (*since*)."""
+    than left to the querier's defaults; the stay a late or default question names where the querier takes it
+    (*since*)."""
     q, i, m = case["question"], case["inputs"], case["modes"]
     args = [home.python, "-m", QUERIER_MODULE]
     if q["kind"] != "default":
