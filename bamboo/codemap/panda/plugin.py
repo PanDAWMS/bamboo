@@ -920,6 +920,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 entered=fragment.entered_froms,
             ),
         )
+        logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
         lap("guard sources")
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.

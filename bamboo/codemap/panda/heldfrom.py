@@ -6770,8 +6770,9 @@ def guard_froms(
 ) -> tuple[list[GuardFrom], list[ParameterFrom], list[SetFrom], list[WriteFrom], list[FieldFrom]]:
     """A :class:`GuardFrom` for each test on the way to each junction's arm, and to each site of *entered* (its
     :attr:`GuardFrom.calls`), and each name it reads (:func:`_names`); each of *writes*
-    (:func:`sqlwrite.extract`'s) whose column a guard's way ends at -- through the ParameterFroms -- its ways read as
-    the guards', and on a guard's way ending where one of its column's does, what may change the object between
+    (:func:`sqlwrite.extract`'s) whose column a guard's way ends at -- through the ParameterFroms -- or a read site's
+    statement returns (:func:`_selected_columns`), its ways read as the guards', and on a guard's way ending where one
+    of its column's does, what may change the object between
     (:func:`_after_reads`); a :class:`WriteFrom` for the object each arm writes and the value each passthrough arm
     hands on (:func:`_written`), read as the guards' names are; a :class:`ParameterFrom` for each parameter a
     way of any ends at, and those reach; and a :class:`FieldFrom` for each field of a ``self`` or an object a way of
@@ -6996,7 +6997,12 @@ def guard_froms(
                 if line not in guard.calls:
                     guard.calls.append(line)
     ended = _ended_columns(found.values(), reader.parameters)
-    sets = [one for one in writes if one.column in ended]
+    columns, tables = _selected_columns(read_sites, trees)
+    sets = [
+        one
+        for one in writes
+        if one.column in ended or one.column in columns or one.column.partition(".")[0] in tables
+    ]
     for one in sets:
         ways: list[_Way] = []
         for file, func, read in one._reads:
@@ -7992,6 +7998,38 @@ def _put(
         one.before.append(ref)
     if either and ref not in one.either:
         one.either.append(ref)
+
+
+def _selected_columns(read_sites: Iterable[ReadSiteNode], trees: dict[str, ast.AST]) -> tuple[set[str], set[str]]:
+    """The columns a read site's statement returns, ``table.column`` lowered as a :class:`SetFrom` names its column, and
+    the tables one returns columns of this reading cannot name: a hole (``{JediTaskSpec.columnNames()}``), a ``*``,
+    an expression but an aggregate, a select list not read (:func:`sqlwrite._select_lists`).  An aggregate returns its
+    column's (``MAX(attemptNr)``, a ``COUNT`` of the rows holding a value), ``COUNT(*)`` none.  A column written
+    there may be read back by a run, so its writes are read too, not only where a guard's way ends at it."""
+    from bamboo.codemap.panda.recognizers import sqlwrite
+
+    columns: set[str] = set()
+    tables: set[str] = set()
+    functions: dict[str, list[ast.AST]] = {}
+    for site in read_sites:
+        named = {one.rpartition(".")[2].lower() for one in site.tables}
+        file = site.anchor.file
+        if file not in functions:
+            tree = trees.get(file)
+            functions[file] = [node for node in walk(tree) if isinstance(node, _FUNCTIONS)] if tree is not None else []
+        func = _function_holding(functions[file], site.anchor.line_start)
+        lists = sqlwrite._select_lists(func, site) if func is not None else ()
+        if not lists:
+            tables |= named
+        for items in lists:
+            for item in items:
+                if item.kind == sqltext.ITEM_COLUMN:
+                    columns.add(f"{item.table}.{item.column}")
+                elif item.aggregate is None:
+                    tables |= {item.table} if item.table else named
+                elif item.aggregate.column:
+                    columns.add(f"{item.aggregate.table}.{item.aggregate.column}")
+    return columns, tables
 
 
 def _ended_columns(

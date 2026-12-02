@@ -10295,8 +10295,10 @@ SET_VALUES = (SET_BIND, SET_LITERAL, SET_COLUMN, SET_EXPRESSION, SET_OBJECT)
 
 
 class SetFrom(BaseModel):
-    """What one write gives a column a guard's way ends at, way by way, read back as :class:`GuardFrom` reads a name
-    -- for a reader asking whether the rows it fetches after a run hold what the guard read.
+    """What one write gives a column a guard's way ends at, or a read site's statement returns, way by way, read back
+    as :class:`GuardFrom` reads a name -- for a reader asking whether the rows it fetches after a run hold what the
+    guard read, or what a column it reads off a record was given (``setScoutJobData_JEDI`` 1222's
+    ``jedi_tasks.mergewalltime``, from ``getScoutJobData_JEDI``'s map at ``'walltime'``).
 
     ``TaskRefinerBase.extractCommon``'s guards read the task's parameters, a way ending at
     ``jedi_taskparams.taskparams``; ``registerTaskInOneShot_JEDI`` 5979 sets that column to ``:taskParams``, a way

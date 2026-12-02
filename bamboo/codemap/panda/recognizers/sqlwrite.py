@@ -1219,7 +1219,8 @@ def _set_froms(
     new_row: Optional[bool],
 ) -> None:
     """What *run* gives each column *statement*'s text writes (:class:`SetFrom`): a bind's values, and the values of
-    each bind an expression holds, read only where a guard's way ends at the column (:func:`heldfrom.guard_froms`)."""
+    each bind an expression holds, read only where a guard's way ends at the column or a read site returns it
+    (:func:`heldfrom.guard_froms`)."""
     for column, supplied in statement.columns.items():
         if supplied.kind == SET_BIND:
             keys: tuple[str, ...] = (supplied.text,)
@@ -1259,8 +1260,9 @@ def _object_set_froms(
 ) -> None:
     """What *run* gives each column of an object's class where it writes the object's map (:class:`SetFrom`, value
     ``object``): the field as the function assigns it before the map is made (:func:`_fields_at`), else as the
-    object holds it at the write, read only where a guard's way ends at the column.  A column the text spells
-    (*spelled*) is the text's; a table the text names by a variable (*table* empty) is each of the class's."""
+    object holds it at the write, read only where a guard's way ends at the column or a read site returns it.  A
+    column the text spells (*spelled*) is the text's; a table the text names by a variable (*table* empty) is each of
+    the class's."""
     obj, _made = found[0]
     obj_class = attributor.class_of(obj, func, owner_class)
     if obj_class is None:

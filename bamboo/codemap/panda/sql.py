@@ -74,6 +74,7 @@ from bamboo.codemap.pathcond import (
     bindings,
     carried_round,
     enclosing_function,
+    held_at,
     only_through,
     parted,
     reaching_definitions,
@@ -1898,27 +1899,40 @@ def _tests_inside(node: ast.AST, loop: ast.For) -> list[ast.expr]:
     return tests
 
 
-def at_key(value: ast.expr, name: str, key: str) -> ast.expr:
+def at_key(value: ast.expr, name: str, key: str, loop: Optional[ast.For] = None) -> ast.expr:
     """*value* as a pass of the loop puts it, the loop's key *name* read as *key*: ``param[key]`` is
-    ``param['transExitCode']``.  *value* itself where it does not read the key.  The new nodes hang where *value*
-    does, on its line, so a reader asking where they sit finds the put -- but the nodes every parsed tree shares
-    (:data:`pathcond.SHARED_NODES`), which keep no line or parent."""
-    if not any(isinstance(one, ast.Name) and one.id == name for one in walk(value)):
+    ``param['transExitCode']``; and, given the *loop* -- ``for k, v in d.items()`` -- its value ``v`` read as ``d`` at
+    *key* where only the loop gives it its value there (:func:`_item_value`): ``setScoutJobData_JEDI``'s
+    ``varMap[tmpScoutKey] = scoutVal`` puts ``scoutData['walltime']`` into ``:walltime``.  *value* itself where it
+    reads neither.  The new nodes hang where *value* does, on its line, so a reader asking where they sit finds the
+    put -- but the nodes every parsed tree shares (:data:`pathcond.SHARED_NODES`), which keep no line or parent --
+    and are kept on *value*, made once: a reader keyed by a node's id (``Calls.callees``) never meets a reused id."""
+    item, mapping = _item_value(value, loop)
+    if not any(isinstance(one, ast.Name) and one.id in (name, item) for one in walk(value)):
         return value
+    made: dict[tuple[str, str, int], ast.expr] = value.__dict__.setdefault("_at_keys", {})
+    held = made.get((name, key, id(loop)))
+    if held is not None:
+        return held
+
+    def put(node: ast.AST) -> Optional[ast.expr]:
+        if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+            return None
+        if node.id == name:
+            return ast.Constant(value=key)
+        if node.id == item and mapping is not None:
+            whole = ast.parse(ast.unparse(mapping), mode="eval").body
+            return ast.Subscript(value=whole, slice=ast.Constant(value=key), ctx=ast.Load())
+        return None
+
     copied = ast.parse(ast.unparse(value), mode="eval").body
     for parent in walk(copied):
         for field, child in ast.iter_fields(parent):
-            if isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, ast.Load):
-                setattr(parent, field, ast.Constant(value=key))
+            if isinstance(child, ast.AST) and (replaced := put(child)) is not None:
+                setattr(parent, field, replaced)
             elif isinstance(child, list):
-                child[:] = [
-                    ast.Constant(value=key)
-                    if isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Load)
-                    else one
-                    for one in child
-                ]
-    if isinstance(copied, ast.Name) and copied.id == name:
-        copied = ast.Constant(value=key)
+                child[:] = [put(one) or one if isinstance(one, ast.AST) else one for one in child]
+    copied = put(copied) or copied
     for one in walk(copied):
         if isinstance(one, SHARED_NODES):
             continue
@@ -1928,7 +1942,49 @@ def at_key(value: ast.expr, name: str, key: str) -> ast.expr:
             if not isinstance(child, SHARED_NODES):
                 child.parent = one  # type: ignore[attr-defined]
     copied.parent = getattr(value, "parent", None)  # type: ignore[attr-defined]
+    made[(name, key, id(loop))] = copied
     return copied
+
+
+def _item_value(value: ast.expr, loop: Optional[ast.For]) -> tuple[str, Optional[ast.expr]]:
+    """The name *loop*, ``for k, v in d.items()``, binds each value to, and ``d`` -- where *value* reads the name, the
+    loop is the one binding of it reaching each read (:func:`pathcond.held_at`: no pass gives it another value
+    first), and ``d`` is a name or a field of one no pass binds again; ``("", None)`` otherwise."""
+    if loop is None:
+        return "", None
+    over, target = loop.iter, loop.target
+    if not (
+        isinstance(over, ast.Call)
+        and isinstance(over.func, ast.Attribute)
+        and over.func.attr == "items"
+        and not over.args
+        and not over.keywords
+        and isinstance(target, ast.Tuple)
+        and len(target.elts) == 2
+        and isinstance(target.elts[1], ast.Name)
+    ):
+        return "", None
+    item, mapping = target.elts[1].id, over.func.value
+    root = mapping
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    func = enclosing_function(loop)
+    if not isinstance(root, ast.Name) or func is None:
+        return "", None
+    reads = [one for one in walk(value) if isinstance(one, ast.Name) and one.id == item and isinstance(one.ctx, ast.Load)]
+    if not reads:
+        return "", None
+    try:
+        if any(held_at(func, item, one).sites != (loop,) for one in reads):  # type: ignore[arg-type]
+            return "", None
+    except ValueError:
+        return "", None
+    if any(
+        binding.site is not loop and any(one is loop for one in ancestors(binding.site))
+        for binding in bindings(func, root.id)
+    ):
+        return "", None
+    return item, mapping
 
 
 def map_key(
@@ -3353,7 +3409,8 @@ def scan_binds(
                         computed += 1
                         continue
                     spelled_keys.add(key)
-                    keep(Bind(at_key(assigned_value, *by_key), node), node)
+                    loop = next((one for one in ancestors(node) if isinstance(one, ast.For)), None)
+                    keep(Bind(at_key(assigned_value, *by_key, loop=loop), node), node)
                     continue
                 spelled_keys.add(cast(str, target.slice.value))  # a placeholder: text
                 if not _same_placeholder(target.slice.value, key):

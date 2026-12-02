@@ -20520,7 +20520,9 @@ def test_the_placeholder_the_loop_computes_is_resolved_with_the_column():
     """Both halves come from the same key, so both resolve or neither does.
 
     Left as a hole the value reads as an expression rather than a bind, and the
-    walk cannot follow it to ``varMap[tmpScoutKey] = scoutVal``.
+    walk cannot follow it to ``varMap[tmpScoutKey] = scoutVal`` -- whose value,
+    the loop's over ``scoutData.items()``, is the mapping at the key the bind
+    spells: ``scoutData['ramCount']``, not every value the mapping holds.
     """
     with _in_build(_SCOUT_SOURCE, "set_scout_data") as func:
         (statement,) = [w for text in _held(func, "sqlTSD") for w in sqltext.writes(text)]
@@ -20528,7 +20530,7 @@ def test_the_placeholder_the_loop_computes_is_resolved_with_the_column():
 
     assert statement.columns["ramCount"].kind == "bind"
     assert statement.columns["ramCount"].text == ":ramCount"
-    assert bound == ["scoutVal"]
+    assert bound == ["scoutData['ramCount']"]
 
 
 def test_the_mapping_is_read_from_the_method_the_call_lands_in():

@@ -355,10 +355,10 @@ def test_an_object_write_gives_the_field_as_the_function_assigns_it(
     built: MapFragment,
 ) -> None:
     """keepJob flushes the job it filled from the row it read: jobStatus is the guard's column, its way the
-    assignment's; PandaID no guard reads has no record.  Its map is ``valuesMap(onlyChanged=True)``: the column is
-    written only where the attribute changed on the object."""
+    assignment's; PandaID no guard reads has a record too, R3 selecting it: a run may read it back.  Its map is
+    ``valuesMap(onlyChanged=True)``: the column is written only where the attribute changed on the object."""
     found = _sets(built, "keepJob")
-    assert set(found) == {"jobsactive4.jobstatus"}
+    assert set(found) == {"jobsactive4.jobstatus", "jobsactive4.pandaid"}
     written = found["jobsactive4.jobstatus"]
     assert (written.value, written.text, written.new_row, written.only_changed) == (
         "object",
