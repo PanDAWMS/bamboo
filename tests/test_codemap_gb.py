@@ -93,3 +93,27 @@ def test_the_test_guarding_a_stored_values_binding_has_its_guard_from(built: Map
     (guard,) = _guard(built, "T948", "maxWallTime")
     assert _line(PROXY, "B949", SOURCES) in guard.calls
     assert {one.kind for one in guard.sources} == {"rows"}
+
+
+def test_a_memo_answer_made_for_another_node_at_the_same_id_is_not_taken(tmp_path) -> None:
+    """Whether an expression reads a twice-bound local is kept by the node's id; a node a read makes for the time it
+    reads (``_field_of``'s ``value.field``) is freed after, and another can get its id (retryJob's two object
+    SetFroms of one INSERT took the four ways of ``job``'s second binding by turns, run to run).  The answer kept for
+    one node is not the answer for another at the same id."""
+    from bamboo.codemap import pathcond
+    from bamboo.codemap.panda import heldfrom, sql
+    from tests.test_codemap import _keyed_corpus
+
+    text = "def f(a, flag):\n    x = 1\n    if flag:\n        x = 2\n    y = 3\n    return x + a, y + a\n"
+    modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/m.py": text})
+    tree = modules[0].tree
+    pathcond.attach_parents(tree)
+    func = tree.body[0]
+    twice, once = func.body[-1].value.elts  # type: ignore[attr-defined]
+    with sql.across_calls(calls):
+        reader = heldfrom._Reader(calls, record, [], set(), {"pandaserver/m.py": tree})
+        assert reader._several_bound(twice, func) is True
+        assert reader._several_bound(once, func) is False
+        # As if *once* had got the id *twice* had when its answer was kept.
+        reader._several[(id(func), id(once))] = reader._several[(id(func), id(twice))]
+        assert reader._several_bound(once, func) is False

@@ -2326,8 +2326,9 @@ class _Reader:
         self._generators: dict[int, bool] = {}
         self._active: set[tuple[int, int]] = set()
         #: Whether an expression reads a local more than one binding gives a value where it reads it
-        #: (:meth:`_several_bound`).
-        self._several: dict[tuple[int, int], bool] = {}
+        #: (:meth:`_several_bound`), with the expression asked: a node a read makes for the time it reads
+        #: (:func:`_field_of`'s) is freed after, and another may get its id.
+        self._several: dict[tuple[int, int], tuple[ast.expr, bool]] = {}
         #: ``(owner, def line, parameter)`` -> its ParameterFrom; the ones a record's way ends at, not yet read;
         #: and the function of each a way has ended at -- a callee's, filled at its call, ends in no record.
         self.parameters: dict[tuple[str, int, str], ParameterFrom] = {}
@@ -3061,25 +3062,26 @@ class _Reader:
         (:func:`pathcond.held_at`; the function's entry only for a parameter, as it gives a local none): then rows the
         carry says *expr* holds are one of its values, not all of them."""
         key = (id(func), id(expr))
-        held = self._several.get(key)
-        if held is None:
-            held = False
-            parameters = _parameters(func)
-            for node in ast.walk(expr):
-                if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
-                    continue
-                if getattr(node, "parent", None) is None or not _binds(func, node.id):
-                    continue
-                try:
-                    sites = pathcond.held_at(func, node.id, node).sites  # type: ignore[arg-type]
-                except ValueError:
-                    continue
-                entry = func.args  # type: ignore[attr-defined]
-                giving = [site for site in sites if site is not entry or node.id in parameters]
-                if len(giving) > 1:
-                    held = True
-                    break
-            self._several[key] = held
+        kept = self._several.get(key)
+        if kept is not None and kept[0] is expr:
+            return kept[1]
+        held = False
+        parameters = _parameters(func)
+        for node in ast.walk(expr):
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+                continue
+            if getattr(node, "parent", None) is None or not _binds(func, node.id):
+                continue
+            try:
+                sites = pathcond.held_at(func, node.id, node).sites  # type: ignore[arg-type]
+            except ValueError:
+                continue
+            entry = func.args  # type: ignore[attr-defined]
+            giving = [site for site in sites if site is not entry or node.id in parameters]
+            if len(giving) > 1:
+                held = True
+                break
+        self._several[key] = (expr, held)
         return held
 
     def _formed(
