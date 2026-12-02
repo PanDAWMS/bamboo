@@ -7341,6 +7341,66 @@ def _asked_where(src: Any, home: str) -> str:
     return ", ".join(_asked_line(a, home) for a in ats) or str(getattr(src, "line", "") or "")
 
 
+def _handler_rows(handlers: Iterable[str]) -> list[tuple[str, Any]]:
+    """P194: each handler's one print with the most literal text (:func:`_literal_weight`), ``(handler, row)``."""
+    rows: list[tuple[str, Any]] = []
+    for h in handlers:
+        rel, _, func = _bare(h).partition("::")
+        try:
+            fn = R.function(rel, func)
+        except (LookupError, ValueError, SyntaxError, OSError):
+            continue
+        own = [r for r in (fn.rows if fn is not None else []) if _longest_literal(r)]
+        if own:
+            rows.append((h, max(own, key=_literal_weight)))
+    return rows
+
+
+def _names_printed(handlers: set[str], strings: Iterable[str]) -> dict[str, tuple[list[str], list[int]]]:
+    """P201: of *strings*, the ones each of *handlers* would print -- its print row's path conditions (as
+    :func:`_handler_rows` picks the row) that read a name its GuardFrom takes from the message alone (kind
+    ``parameter``: process_dataset_callback's dsn), evaluated with that name bound to the string (the map's evaluator,
+    re.search included): all true, printed; one false, dropped before the print (an lfn there); else not read.  A
+    handler none of whose conditions reads such a name tells nothing of which names it prints (it is left out).
+    ``{handler: (the strings, its test lines)}``, handlers printing none left out."""
+    out: dict[str, tuple[list[str], list[int]]] = {}
+    norm = lambda c: " ".join(E.strip_annotation(c).split())  # noqa: E731
+    for h, row in _handler_rows(sorted(handlers)):
+        rel, _, func = _bare(h).partition("::")
+        try:
+            fn = R.function(rel, func)
+        except (LookupError, ValueError, SyntaxError, OSError):
+            continue
+        stmt = R.statement_at(fn.node, row.line) if fn is not None else None
+        if fn is None or stmt is None:
+            continue
+        gfs = guard_froms(h)
+        fields = {str(g.name) for g in gfs if getattr(g, "sources", None)
+                  and all(getattr(x, "kind", "") == "parameter" for x in g.sources)}
+
+        def names(c: str) -> set[str]:
+            try:
+                return {x.id for x in ast.walk(ast.parse(c, mode="eval")) if isinstance(x, ast.Name)}
+            except SyntaxError:
+                return set()
+
+        reading = [c for c in (norm(x) for x in pathcond.arm_condition(cast(ast.stmt, stmt)) if not E.read_elsewhere(x))
+                   if names(c) & fields]
+        if not reading:
+            continue
+        used = set().union(*(names(c) & fields for c in reading))
+        printed = []
+        for s in strings:
+            env = E.shared.Env()
+            for n in used:
+                env.put(n, s, "the asked name")
+            if all(E.shared.evaluate(c, env) is True for c in reading):
+                printed.append(s)
+        if printed:
+            out[h] = (printed, sorted({int(g.test_line) for g in gfs if str(g.name) in used}))
+    return out
+
+
 def _gap_line(rec: Any) -> T.Said:
     """P198: a line of the step's pass as the gap's edge says it -- its level and its message, as recorded."""
     level, text = str(getattr(rec, "level", "") or ""), str(getattr(rec, "message", "") or rec.text)
@@ -14001,6 +14061,15 @@ class Rerun:
         # no message coming -- the configuration is not in the data, and the names it prints are not read
         quiet = sorted({h.rpartition("::")[2] for h in handlers} - {h.rpartition("::")[2] for h, _ in live})
         if quiet:
+            # P201 (tmaeno's OK 2026-12-02; the investigator's walk-w55 rec. 2 and walk-w58's after-section): a handler
+            # that printed then, by its own test on the message's name before its print (process_dataset_callback's 89:
+            # a name ending _dis<N> or _sub<N>), would print some of the asked names: none came, so the outside did
+            # not report those then; the quiet handler's names stay not read
+            by = _names_printed({h for h, _ in live}, strings)
+            if by:
+                return "quiet-partly-read", {**facts, "quiet": quiet, "by": [
+                    T.Said("a-handler-would-print", {"handler": h.rpartition("::")[2], "k": len(ss), "at": at})
+                    for h, (ss, at) in sorted(by.items())]}
             return "quiet-unread", {**facts, "quiet": quiet}
         return "outside", facts
 
@@ -14014,16 +14083,7 @@ class Rerun:
         callback's lines; 96's ``{dsn} site= type=`` and 123's ``start for lfn=`` are its own), asked by its longest
         literal (:func:`_longest_literal`), a record read as the handler's line by its row (``Row.matches``), inside
         *span*."""
-        rows: list[tuple[str, Any]] = []
-        for h in handlers:
-            rel, _, func = _bare(h).partition("::")
-            try:
-                fn = R.function(rel, func)
-            except (LookupError, ValueError, SyntaxError):
-                continue
-            own = [r for r in (fn.rows if fn is not None else []) if _longest_literal(r)]
-            if own:
-                rows.append((h, max(own, key=_literal_weight)))
+        rows = _handler_rows(handlers)
         strings = tuple(sorted({_longest_literal(r) for _, r in rows}))
         if not strings:
             return [], []

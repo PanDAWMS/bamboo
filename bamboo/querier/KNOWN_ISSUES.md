@@ -5374,6 +5374,17 @@ function in the gap is the step's call is not in the lines (no process id); it r
 first run begins 0.001 s after 3909's line, and the step can wait between 3909 and 3931.  The output now says it
 under the step's call as a premise, with the interval, so a reader can weigh it.
 
+*Changed (P201, 2026-12-02, tmaeno's OK; the investigator's walk-w55 rec. 2 and walk-w58's after-section):* P194
+asked the inbound handlers by the row's files' lfn and dispatchDBlock alike, and where one handler printed nothing
+(process_file_callback, its configuration maybe gating it) read every name's absence as not read.  A handler that
+did print then may say more: `_names_printed` evaluates its print row's path conditions that read a name its
+GuardFrom takes from the message alone (process_dataset_callback's dsn, 89: dropped unless it ends _dis<N> or
+_sub<N>) with that name bound to each asked string -- the names it would print and none came are said as not
+reported by the outside then (`quiet-partly-read`, counts only: a block name may hold a person's name); the quiet
+handler's rest stays not read, and the END kind is kept.  re.search needs the shared evaluator's part EV (the map's,
+built on pin s); without it the test reads UNKNOWN and the output is as before.  `_handler_rows` is shared with
+`_handlers_printed` and catches OSError (a file outside the corpus).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

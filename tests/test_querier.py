@@ -33974,6 +33974,54 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
 
 
+def test_p201_a_live_handler_s_own_test_tells_which_asked_names_it_would_print(tmp_path):
+    """P201 (tmaeno's OK 2026-12-02; the investigator's walk-w55 rec. 2 and walk-w58's after-section).
+    ``_names_printed``: a handler's print row's path conditions that read a name its GuardFrom takes from the message
+    alone (kind ``parameter``) are evaluated with that name bound to each asked string: all true, it would print the
+    string; one false, it drops it (process_dataset_callback's 89 drops a name not ending _dis<N> / _sub<N>); a handler
+    with no such condition tells nothing.  ``quiet-partly-read`` says those, by count only."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        mod = ast.parse(textwrap.dedent('''
+        def ds(self, msg):
+            dsn = msg["name"]
+            if dsn != "blockA" and dsn != "blockB":
+                return
+            log(f"{dsn} site=")
+        def cb(self, msg):
+            lfn = msg["lfn"]
+            log(f"start for lfn={lfn}")
+        '''))
+        RR.pathcond.attach_parents(mod)
+        defs = {"ds": mod.body[0], "cb": mod.body[1]}
+        RR.R.function = lambda rel, func, *a, **k: N(node=defs[func.rpartition(".")[2]])
+        RR._handler_rows = lambda hs: [(h, N(line=6 if h.endswith("ds") else 9)) for h in hs]
+        gfs = [N(owner="m.py::H.ds", test_line=4, name="dsn", test="t", sources=[N(kind="parameter")]),
+               N(owner="m.py::H.cb", test_line=9, name="lfn", test="t", sources=[N(kind="parameter")])]
+        RR.mapdump.fragment = lambda: N(guard_froms=gfs)
+        got = {"printed": {h: [v, at] for h, (v, at) in RR._names_printed({"m.py::H.ds", "m.py::H.cb"},
+                                                                           ("blockA", "lfnX", "blockC")).items()}}
+        said = RR.T.Said("inbound-messages-quiet-partly-read", {
+            "answers": ["ANSWER"], "receivers": ["datasetlock_ok", "transfer-done"], "n": 16, "start": "S", "end": "E",
+            "live": 5, "printing": ["ds"], "quiet": ["cb"],
+            "by": [RR.T.Said("a-handler-would-print", {"handler": "ds", "k": 1, "at": [4]})]})
+        got["said"] = RR.T.text(said)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # ds lets blockA through its test at 4 and drops the others; cb tests no message name before its print: nothing
+    assert got["printed"] == {"m.py::H.ds": [["blockA"], [4]]}, got
+    assert got["said"] == ("(P194) the cut is decided by ANSWER; none of the inbound messages (datasetlock_ok, "
+                           "transfer-done) named the row's 16 input file(s) from S to E; their handlers printed 5 "
+                           "line(s) of other names then (ds), and ds would print 1 of the asked names (its test at 4 "
+                           "lets them through): none came, so the outside did not report those then (P201); cb printed "
+                           "none: a configuration gating it before its print fits that as well as no message coming, "
+                           "so the absence of the rest is not read"), got
+
+
 def test_p200_a_command_s_writer_gate_is_run_on_the_value_and_the_row_s(tmp_path):
     """P200 (the investigator's walk-w58 problem 1 and its after-section; tmaeno's OK 2026-12-02).
     ``Rerun._writer_gate``: the call a Runnable is asked at in the insert's function, whose targets the insert's path
