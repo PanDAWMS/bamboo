@@ -5258,6 +5258,21 @@ plain END now.  Open: whether each command acts on a row at the value (getTasksT
 over taskStatus, through JediTaskSpec's status lists) is not read; nor where the open routes' keys come from.
 P192's own outside reading (`_outside_only`) is unchanged.
 
+*Changed (P194's outside, 2026-12-02, rr32's records and the harness's reading of them):* rr32 answered
+NJ-assigned-stuck's handlers' lines: process_dataset_callback's 96 printed on every machine all the span,
+process_file_callback's 123 none.  Two faults showed.  (a) An END outside was closed by the mover's history: P161's
+`Rerun.caller` closed every stop of a caller branch so (ActivatorWithRuleThr's branch, its turn's cut read as the
+outside's, ended "not read on the row, but ... wrote no row in the stay"), and P166's fork closed the mover's branch
+that stop stood in.  A stop coded `OUTSIDE` now goes up as the branch's END outside in both, as where no history is
+read (P161 and P166 (b) keep a branch its records read), and a fork's branch line says "END outside:" for one, not
+"STOP".  (b) The outside was read from one handler's lines while the other printed none.  123 is gated by the
+processor's configuration before its print (62: no activity listed, the handler is not called; 117-118: the
+message's activity not listed, it returns), so its silence fits that as well as no message coming; the
+configuration is not in the data.  A handler that printed none beside one that did: `inbound-messages-quiet-unread`,
+the absence of the names it prints not read, and the stage goes on as before P194 (NJ-assigned-stuck: the D-4 END).
+(c) `_handlers_printed` counted the handlers' lines over the whole record, which runs past the span (its day
+files): one count for NJ-assigned-stuck's 6 h and 13 h spans.  Its lines are cut to the span, as the came lines are.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

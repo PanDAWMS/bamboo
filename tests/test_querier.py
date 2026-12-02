@@ -30566,6 +30566,16 @@ def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_histor
             out["excluded"] = "no stop"
         except RR.Excluded:
             out["excluded"] = "excluded"
+
+        def outside(q):
+            raise RR.Stop(T.Said("window-not-asked"), RR.OUTSIDE)
+        r._caller = outside
+        before = len(r.ends)
+        try:
+            r.caller(cp(callers))
+            out["outside"] = "no stop"
+        except RR.Stop as e:
+            out["outside"] = [e.code, len(r.ends) - before]
         r.data = {"statuslog": {"as_of": "2026-11-15 10:17:33", "states": [
             {"status": "assigned", "time": "2026-11-14 21:19:13"},
             {"status": "assigned", "time": "2026-11-14 21:32:49", "time_extended": "2026-11-14 21:32:49.982834"}]}}
@@ -30585,6 +30595,8 @@ def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_histor
                            "writing another value wrote no row in the stay, whatever it handed activateJob: each records "
                            "the row's history (j.py:136), and the history holds no row from s to m (P1, P161)"), got
     assert got["bare"] == "K55" and got["excluded"] == "excluded", got
+    # an END at PanDA's outside (P194's cut, rr32) is the branch's own, not closed by the history
+    assert got["outside"] == ["outside", 0], got
     assert got["stay"] == "window-not-asked", got
     assert got["seen"] == [["2026-11-14 21:32:49.982834", "2026-11-15 10:17:33", "p/j.py::activateJob", [72], True]], got
     assert got["none"] is None, got
@@ -30726,14 +30738,14 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         no_move = [{"owner": "p/jg.py::runImpl", "verdict": "ran",
                     "reasons": [{"code": "history", "record": T.Said("history-shows-no-move", facts)}]}]
 
-        def fresh(said=None):
+        def fresh(said=None, code=None):
             r = object.__new__(RR.Rerun)
             r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
             r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
 
             def stop(q):
                 if said is not None:
-                    raise RR.Stop(T.at("S2", said), "K77")
+                    raise RR.Stop(T.at("S2", said), code or "K77")
                 raise RR.Stop(T.Said("window-not-asked"), "K55")
             r.steps = {RR.Passes: stop, RR.Callers: stop}
             return r
@@ -30741,8 +30753,8 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         def passes(owner):
             return RR.Passes(owner=owner, logs=["a.log"], arms=[], key="7", asking=N(window=("a", "b")))
 
-        def fork(branches, with_movers, said=None):
-            r = fresh(said)
+        def fork(branches, with_movers, said=None, code=None):
+            r = fresh(said, code)
             q = RR.Fork(branches, [str(i) for i in range(len(branches))],
                         movers=(movers if with_movers is True else with_movers or []))
             try:
@@ -30751,7 +30763,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
             except RR.Stop as e:
                 out = ["stop", e.code]
             return out + [[b["kind"] for b in r.branches], [w.kind for _, w in r.ends],
-                          [T.text(w) for _, w in r.ends]]
+                          [T.text(w) for _, w in r.ends], [str(x)[:22] for x in r.lines if str(x).startswith("==== 1: ")]]
 
         got = {"held": fork([passes("p/jg.py::runImpl"), passes("p/cf.py::runImpl")], True),
                "alone": fork([passes("p/jg.py::runImpl")], True),
@@ -30762,6 +30774,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
                "read": fork([passes("p/jg.py::runImpl")], True, T.Said("p96-false-at-every-pass", {
                    "where": "f@3694", "polarity": "NOT EXISTS", "inner": "D", "n": 1, "first": "a", "last": "b", "cls": "D",
                    "rows": ["1/2"], "mover": "f", "columns": [], "premises": [], "prints": []})),
+               "outside": fork([passes("p/jg.py::runImpl")], True, T.Said("window-not-asked"), RR.OUTSIDE),
                "map": sorted(RR._history_held(movers)), "bad": RR._history_held([None, {"owner": "x", "reasons": [{}]}])}
         print(json.dumps(got))
     """))
@@ -30777,10 +30790,14 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         "records (P1, P170); what stopped its branch is not needed (not asked) (P166)"], got
     assert got["held"][:4] == ["stop", "K55", ["end", "stop"], ["mover-closed-by-history"]], got
     assert got["held"][4] == [text], got
-    assert got["alone"] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
+    assert got["alone"][:4] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
     assert got["none"][:4] == ["stop", "K55", ["stop", "stop"], []], got
     assert got["late"][:4] == ["stop", "K55", ["stop", "stop"], []], got
     assert got["read"][:4] == ["stop", "K77", ["stop"], []], got
+    # an END at PanDA's outside (P194's cut, rr32) is that branch's own: not closed by the history, and said as an END
+    assert got["outside"][:4] == ["stop", "outside", ["stop"], []], got
+    assert got["outside"][5] == ["==== 1: END outside: S"], got
+    assert got["read"][5] == ["==== 1: STOP S2: f@369"], got
     assert got["map"] == ["p/jg.py::runImpl"] and got["bad"] == {}, got
 
 
@@ -34154,6 +34171,17 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
         got["unread"] = r._outside_cut([lc], span)[0]
         live[0] = ([], [(N(key="lv"), "")])
         got["live-asked"] = [r._outside_cut([lc], span)[0], [a.key for a, _ in r.unanswered]]
+        # rr32: a handler that printed none beside one that did -- a configuration gating it before its print fits
+        # its silence as well as no message coming: not read
+        fragment.message_receivers.append(N(boundary="b", msg_type="datasetlock_ok", handled_by=["m.py::H.dcb"],
+                                            receiver="m.py::H.process"))
+        r.unanswered = []
+        live[0] = ([("m.py::H.dcb", N())], [])
+        kind, said = r._outside_cut([lc], span)
+        got["quiet"] = [kind, RR.T.text(RR.T.Said(f"inbound-messages-{kind}", said))]
+        live[0] = ([("m.py::H.dcb", N()), ("m.py::H.cb", N())], [])
+        got["both"] = r._outside_cut([lc], span)[0]
+        fragment.message_receivers.pop()
         # _handlers_printed itself: asked by each print's longest literal, a record kept where the handler's row reads it
         row = N(shapes=[[("lit", "start for lfn="), ("hole", "f")]], map_patterns=[],
                 matches=lambda rec, mode: (14, "x") if "start for lfn=" in rec.text else (0, ""))
@@ -34161,7 +34189,8 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
         RR.R.function = lambda rel, func, arms=(), within=(): N(rows=[done, row, N(shapes=[], map_patterns=[])])
         r.mode = "outside"
         answer[0] = [N(token="t", text="transfer-done start for lfn=OTHER activity=y", stamp="2026-11-15 05:00:00,000"),
-                     N(token="t", text="done", stamp="2026-11-15 05:00:01,000")]
+                     N(token="t", text="done", stamp="2026-11-15 05:00:01,000"),
+                     N(token="t", text="transfer-done start for lfn=LATER activity=y", stamp="2026-11-15 10:17:34,000")]
         got["handlers"] = [[h, rec.text] for h, rec in RR.Rerun._handlers_printed(r, ["m.py::H.cb"], ["panda-cb.log"], span)[0]]
         got["handlers asked"] = seen[-1][4]
         # a print naming the answer, and one only of a value holding it (968's str(replicaMap))
@@ -34202,6 +34231,14 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
     # their lines not recorded: asked
     assert got["unread"] == "unread", got
     assert got["live-asked"] == ["live-asked", ["lv"]], got
+    # rr32: 123 printed none beside 96 -- its configuration may keep it off before its print (the harness): not read
+    kind, text = got["quiet"]
+    assert kind == "quiet-unread", got
+    assert ("named the row's 2 input file(s) from 2026-11-15 04:17:33 to 2026-11-15 10:17:33; their handlers printed 1 "
+            "line(s) of other names then (H.dcb), but H.cb none: a configuration gating it before its print fits that "
+            "as well as no message coming, so that absence is not read") in text, got
+    assert got["both"] == "outside", got
+    # inside the span only: the record's day file runs past it (rr32)
     assert got["handlers"] == [["m.py::H.cb", "transfer-done start for lfn=OTHER activity=y"]], got
     # the handler's one print with the most literal text: not 'done', which every callback prints
     assert got["handlers asked"] == ["start for lfn="], got

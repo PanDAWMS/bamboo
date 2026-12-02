@@ -8156,8 +8156,9 @@ class Rerun:
         if held:
             # each branch that is a mover's passes (a late fork's first, the mover that moved it, is another question)
             for n, stop, i in list(stopped):
-                # P166 (b): a stop that read why the passes did not take the row is that branch's explanation
-                if not isinstance(q.branches[n - 1], Passes) or _stop_reads_passes(stop.said):
+                # P166 (b): a stop that read why the passes did not take the row is that branch's explanation; an END
+                # at PanDA's outside (a stop coded OUTSIDE: P194's cut no inbound message settled) is one
+                if not isinstance(q.branches[n - 1], Passes) or stop.code == OUTSIDE or _stop_reads_passes(stop.said):
                     continue
                 history = held.get(str(getattr(q.branches[n - 1], "owner", "")))
                 if history is not None:
@@ -8289,7 +8290,8 @@ class Rerun:
             while b is not None:
                 b = self.fork(b) if isinstance(b, Fork) else self.steps[type(b)](b)
         except Stop as stop:
-            self.say(f"==== {n}: {'excluded' if isinstance(stop, Excluded) else 'STOP'} {stop}")
+            word = "excluded" if isinstance(stop, Excluded) else "END outside:" if stop.code == OUTSIDE else "STOP"
+            self.say(f"==== {n}: {word} {stop}")
             return stop
         self.say(f"==== {n}: reached the end")
         return None
@@ -13763,7 +13765,9 @@ class Rerun:
         in the same log and span (:meth:`_handlers_printed`; the harness's check before rr31: their prints are DEBUG,
         and process_file_callback prints only for the activities its config lists): ``("outside", said)`` where they
         printed, ``("unread", said)`` where none of their lines is there, ``("live-asked", said)`` where those wait on
-        records.  None where no answer decides a cut, or nothing names the files (said)."""
+        records.  ``("quiet-unread", said)`` where a handler printed none beside one that did (rr32: 123 beside 96):
+        a configuration gating it before its print fits its silence as well as no message coming.  None where no
+        answer decides a cut, or nothing names the files (said)."""
         answers: list[tuple[str, Any, str, int, str]] = []
         for lc in lcs:
             conds = {" ".join(str(c).split()) for c in getattr(lc, "conditions", None) or []}
@@ -13821,8 +13825,16 @@ class Rerun:
             return "live-asked", said
         if not live:
             return "unread", said
-        return "outside", {**said, "live": len({id(rec) for _, rec in live}),
-                           "printing": sorted({h.rpartition("::")[2] for h, _ in live})}
+        facts = {**said, "live": len({id(rec) for _, rec in live}),
+                 "printing": sorted({h.rpartition("::")[2] for h, _ in live})}
+        # a handler that printed none then beside one that did (rr32: process_file_callback's 123 beside
+        # process_dataset_callback's 96, both DEBUG): its configuration gates it before its print (no activity listed:
+        # not called, 62; the message's activity not listed: it returns, 117-118), so its silence fits that as well as
+        # no message coming -- the configuration is not in the data, and the names it prints are not read
+        quiet = sorted({h.rpartition("::")[2] for h in handlers} - {h.rpartition("::")[2] for h, _ in live})
+        if quiet:
+            return "quiet-unread", {**facts, "quiet": quiet}
+        return "outside", facts
 
     def _handlers_printed(self, handlers: list[str], logs: list[str], span: tuple[str, str]
                           ) -> tuple[list[tuple[str, Any]], list]:
@@ -13832,7 +13844,8 @@ class Rerun:
         process_dataset_callback's 96 are DEBUG, and the first prints only for the activities its configuration
         lists.  Each handler's one print with the most literal text (``start`` and ``done`` would take every
         callback's lines; 96's ``{dsn} site= type=`` and 123's ``start for lfn=`` are its own), asked by its longest
-        literal (:func:`_longest_literal`), a record read as the handler's line by its row (``Row.matches``)."""
+        literal (:func:`_longest_literal`), a record read as the handler's line by its row (``Row.matches``), inside
+        *span*."""
         rows: list[tuple[str, Any]] = []
         for h in handlers:
             rel, _, func = _bare(h).partition("::")
@@ -13857,7 +13870,10 @@ class Rerun:
             except Unrecorded as e:
                 unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
                 continue
-            live += [(h, rec) for rec in records for h, r in rows if r.matches(rec, self.mode)[0]]
+            # a record runs past the span (its day files: rr32 gave one count for a 6 h and a 13 h span): the lines
+            # inside it, as the came lines are read
+            live += [(h, rec) for rec in records if str(span[0])[:19] <= str(rec.stamp)[:19] <= str(span[1])[:19]
+                     for h, r in rows if r.matches(rec, self.mode)[0]]
         return live, unanswered
 
     #: P159: a span of the window with no record of the key shorter than this is not read for the mover's calls
@@ -17919,7 +17935,8 @@ class Rerun:
         stay (``Callers.history``, I-2), a caller branch that stops on what its records do not read -- no key printed,
         no log to hand, asks not answered -- ends on that instead, its asks kept for the asks file: the branch's question
         (did the row move through this caller) is closed by the history; why the caller did not come is another
-        stage's (NJ-defined-stuck's build job).  A branch its records read (an END, an exclusion) is as before."""
+        stage's (NJ-defined-stuck's build job).  A branch its records read (an END, an exclusion) is as before, an END
+        at PanDA's outside (a stop coded :data:`OUTSIDE`, P194's cut no inbound message settled) among them."""
         history = q.callers.history
         if history is None:
             said = len(self.ends)
@@ -17936,6 +17953,8 @@ class Rerun:
         except Excluded:
             raise
         except Stop as stop:
+            if stop.code == OUTSIDE:
+                raise
             func = q.caller.owner.split("::")[-1]
             self.say(f"  {func}: {T.text(stop.said)}")
             facts = getattr(history, "facts", None) or {}

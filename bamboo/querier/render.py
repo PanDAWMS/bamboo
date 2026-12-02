@@ -598,6 +598,12 @@ TEMPLATES: dict[str, str] = {
     "inbound-messages-live-asked": ("(P194) the cut is decided by {answers:join=; }; none of the inbound messages "
                                     "({receivers:join=, }) named the row's {n} input file(s) from {start} to {end}; "
                                     "their handlers' own lines then are asked, to read that absence"),
+    "inbound-messages-quiet-unread": ("(P194) the cut is decided by {answers:join=; }; none of the inbound "
+                                      "messages ({receivers:join=, }) named the row's {n} input file(s) from "
+                                      "{start} to {end}; their handlers printed {live} line(s) of other names "
+                                      "then ({printing:join=, }), but {quiet:join=, } none: a configuration "
+                                      "gating it before its print fits that as well as no message coming, so "
+                                      "that absence is not read"),
     "inbound-messages-asked": ("(P194) the cut is decided by {answers:join=; }; the inbound messages ({receivers:join=, }) "
                                "naming the row's {n} input file(s) from {start} to {end} are asked"),
     "inbound-messages-came": ("(P194) the cut is decided by {answers:join=; }, but {m} line(s) of the inbound messages "
