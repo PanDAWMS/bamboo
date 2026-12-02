@@ -316,6 +316,8 @@ TEMPLATES: dict[str, str] = {
     "command-outside": "outside at {at:join=, }",
     "command-refused": "from PanDA's {at:join=, }",
     "command-open": "from PanDA's {at:join=, } (not read)",
+    # P196 (b): an insert of a literal, the map giving no route into its function
+    "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
     # P199 (b1): a route a step of which is under a guard a spec method reads false on the row
     "command-shut": "shut on the row at {at:join=, and at } (P199)",
     "command-rejected": ("refused at {observed} by its reader, {reader} ({tests:join=; }{given}), so none of its routes "

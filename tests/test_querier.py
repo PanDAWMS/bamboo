@@ -34135,7 +34135,8 @@ def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
 def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(tmp_path):
     """P199 (b1), (c) (tmaeno's OK 2026-12-02; the investigator's walk-w58).  ``_route_shut``: a step of a command's
     route under a guard a spec method reads false on the row (P43's ``_guard_by_spec_row``) shuts the route -- the HPO
-    finish under 2293's ``is_hpo_workflow()``; ``_command_exits`` says it so, the route not open.
+    finish under 2293's ``is_hpo_workflow()``; ``_command_exits`` says it so, the route not open.  An insert of a
+    literal, the map giving no route into its function, is said and counted open (insertTaskParamsPanda's incexec).
     ``_arms_by_spec_row``: a waiting mover's arms read the same way -- the arm left writes another value (kick's
     finishing, no DF) or the observed one again (DF: no move); none shut, nothing said.  ``_waits_said`` adds it."""
     out = _ok(_run(tmp_path, """
@@ -34205,7 +34206,9 @@ def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(t
         wakers = [N(kind="insert", subject="COMM.comm_cmd", value="finish",
                     routes=[["tb.py:1", "core.py:6"], ["tb.py:1", "core.py:5"]], keyed_by=[]),
                   N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
-                    keyed_by=[])]
+                    keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="incexec", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.insertTaskParams", line=3852)]
         RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
         RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
         RR.mapdump.fragment = lambda: N(
@@ -34242,8 +34245,10 @@ def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(t
         "comm_cmd=finish shut on the row at process_tasks:6 under 'spec.is_hpo()', false by running T.is_hpo() on T "
         "7's row (P43), and at process_tasks:5 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43) "
         "(P199)",
+        "comm_cmd=incexec from PanDA's insertTaskParams:3852 (its callers not given by the map: not read)",
         "comm_cmd=kill from PanDA's process_tasks:7 (not read)"], got
-    assert got["open"] == ["process_tasks:7"], got
+    # an insert of a literal, no route given: said, and open
+    assert got["open"] == ["insertTaskParams:3852", "process_tasks:7"], got
 
 
 def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_who_writes_them(tmp_path):

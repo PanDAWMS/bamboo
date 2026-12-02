@@ -5327,6 +5327,14 @@ are one pass's; a gap in its prints is not proof it did nothing else.  A reached
 file of its own (its lines are read where another's file is asked).  Open: the records round for NT-scouted-late
 (asked of the harness).
 
+*Changed (P196 (b)'s inserts of a literal, 2026-12-02, in scope by tmaeno's word that an END made correct is the
+current work; the investigator's walk-w58):* `_command_exits` skipped an insert waker with no routes -- the map gives
+routes only for an insert whose column takes a parameter -- so insertTaskParamsPanda's incexec at 3852 (a
+resubmission of the same task name, an exit by request in walk-w58's hand END) was not said at all.  Such an insert
+is now said "its callers not given by the map: not read" (`command-unrouted`) and counted open, so no END turns
+outside on it.  Open (asked of the map, to-map-literal-insert-routes, its part RL): the routes into a literal
+insert's function, read then as any other route.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

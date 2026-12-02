@@ -19720,15 +19720,21 @@ class Rerun:
             if not found:
                 continue
             for w in found[1]:
-                if getattr(w, "kind", "") != "insert" or not w.value or not w.routes:
+                if getattr(w, "kind", "") != "insert" or not w.value:
                     continue
                 key = f"{str(w.subject).rpartition('.')[2]}={w.value}"
-                said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": []})
+                said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
                 refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
                                  else None)
                 keyed = [by_name[n] for n in getattr(w, "keyed_by", None) or [] if n in by_name]
+                if not w.routes:
+                    # an insert of a literal: the map gives no route into its function (Waker.routes), so who calls it
+                    # is not read -- open (insertTaskParamsPanda's incexec at 3852, a resubmission)
+                    short = f"{_bare(str(w.owner)).rpartition('::')[2].rpartition('.')[2]}:{w.line}"
+                    said["unrouted"].append(short)
+                    open_inside.append(f"{key} {short}")
                 for route in w.routes:
                     file, _, line = str(route[-1]).rpartition(":")
                     node = R.def_holding(file, int(line)) if line.isdigit() else None
@@ -19759,13 +19765,15 @@ class Rerun:
                 out.append(T.Said("command-exit", {"value": v, "parts": [T.Said("command-rejected", {
                     "reader": f"{_bare(no[0]).rpartition('::')[2].rpartition('.')[2]}:{no[1]}", "observed": observed,
                     "tests": no[2], "given": T.Said("command-rejected-given", {"taken": no[3]}) if no[3] else "",
-                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"] + [s for s, _ in d["shut"]]))})]}))
+                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"] + d["unrouted"]
+                                         + [s for s, _ in d["shut"]]))})]}))
             else:
                 shut_at = list({T.text(c): c for _, c in d["shut"]}.values())
                 out.append(T.Said("command-exit", {"value": v, "parts": [
                     T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + (
                     [T.Said("command-shut", {"at": shut_at})] if shut_at else []) + (
-                    [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else [])}))
+                    [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + (
+                    [T.Said("command-unrouted", {"at": sorted(set(d["unrouted"]))})] if d["unrouted"] else [])}))
         shut = {v for v, no in refusals.items() if no is not None}
         return out, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
 
