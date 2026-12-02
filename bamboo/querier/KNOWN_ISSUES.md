@@ -5278,6 +5278,18 @@ them, and the statement refusing them, by the function alone ("main can take it,
 whose main it is (copyArchive's, beside add_sub's and datasetManager's in the same output).  `_waits_said` groups
 them by statement and turn, each named with its file as the command exits' callers are (copyArchive.py::main).
 
+*Changed (P199 (a), 2026-12-02, tmaeno's OK; the investigator's walk-w58 1):* P196's command exits left every route
+"not read", though the reader of the command rows refuses some commands by the task's status.  `_reader_refusal`
+reads getTasksToExecCommand_JEDI's own tests with the map's GuardFroms: the names read from the command's column
+(prodsys_comm.comm_cmd) bound to the route's value and those read from the row's own column to the row's value (the
+map's evaluator, as P25); every arm writing the row unreached or blocked, a name its path tests (isOK) set False at
+a line whose conditions reading the command or the row hold -- the command is refused there, its routes not open.
+Conditions reading neither (the task's row found, 4383) are taken as passed, said.  NT-exhausted-stuck: resume
+(4406), avalanche (4411) and release (4416) refused at exhausted; TaskRefiner's resume route no longer open.  A test
+over a list a method gives (statusToRetry()) is not read, so retry, incexec, kill and finish stay as P196 read them.
+Open (P199's rest, a map ask): a route's guard read on the row (HPO's is_hpo_workflow), its key's source (a workflow
+step's target), file channels (recov.*), and kickExhaustedTasks_JEDI's DF clause on the waiting mover.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

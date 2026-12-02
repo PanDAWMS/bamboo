@@ -33972,6 +33972,95 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
 
 
+def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
+    """P199 (a) (tmaeno's OK 2026-12-02; the investigator's walk-w58 1).  ``_reader_refusal``: the reader of the
+    command rows refuses a command at the row's value where every arm writing the row is unreached or blocked -- a
+    name its path tests is set False (a GuardFrom of constants) at a line whose conditions reading the command or
+    the row hold, the command's column and the row's own bound from the map's GuardFroms; its other conditions taken
+    as passed, said.  A test the evaluator cannot read (a list a method gives) refuses nothing.  ``_command_exits``
+    says a refused command so, its routes not open."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        src = textwrap.dedent('''
+        def reader(self, row):
+            isOK = True
+            update_task = True
+            commandStr, taskStatus = row
+            if commandStr == "retry":
+                if taskStatus not in self.statusToRetry():
+                    isOK = False
+            elif commandStr == "resume":
+                if taskStatus not in ["paused", "staging"]:
+                    isOK = False
+            elif commandStr == "release":
+                update_task = False
+            if isOK:
+                new = "x"
+            if isOK and update_task:
+                status = "old"
+        ''')
+        mod = ast.parse(src)
+        RR.pathcond.attach_parents(mod)
+        RR.R.function = lambda rel, func, *a, **k: N(node=mod.body[0])
+        cmd = lambda line, test: N(owner="p/r.py::R.reader", test_line=line, name="commandStr", test=test,
+                                   sources=[N(kind="rows", column="prodsys_comm.comm_cmd")])
+        st = lambda line, test: N(owner="p/r.py::R.reader", test_line=line, name="taskStatus", test=test,
+                                  sources=[N(kind="rows", column="jedi_tasks.status")])
+        const = lambda true, false: [N(kind="constant", name="True", at=[f"p/r.py:{true}"]),
+                                     N(kind="constant", name="False", at=[f"p/r.py:{f}" for f in false])]
+        gfs = [cmd(6, "commandStr == 'retry'"), cmd(9, "commandStr == 'resume'"), cmd(12, "commandStr == 'release'"),
+               st(7, "taskStatus not in self.statusToRetry()"), st(10, "taskStatus not in ['paused', 'staging']"),
+               N(owner="p/r.py::R.reader", test_line=14, name="isOK", test="isOK", sources=const(3, [8, 11])),
+               N(owner="p/r.py::R.reader", test_line=16, name="isOK", test="isOK and update_task",
+                 sources=const(3, [8, 11])),
+               N(owner="p/r.py::R.reader", test_line=16, name="update_task", test="isOK and update_task",
+                 sources=const(4, [13]))]
+        RR.mapdump.fragment = lambda: N(guard_froms=gfs)
+        ask = lambda v, at: RR._reader_refusal("p/r.py::R.reader", {15, 17}, "PRODSYS_COMM.comm_cmd", v,
+                                               {"jedi_tasks.status"}, at)
+        got = {"resume": ask("resume", "exhausted"), "resume paused": ask("resume", "paused"),
+               "retry": ask("retry", "exhausted"), "release": ask("release", "exhausted"),
+               "kill": ask("kill", "exhausted")}
+
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: (
+            (11, ["commandStr == 'retry'"], ["row found"]) if value == "retry" else None)
+        at = {"core.py:7": "core.py::process_tasks"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[])]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[], endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # resume at exhausted: isOK set False at 11, on both arms (15 under isOK, 17 under isOK and update_task)
+    assert got["resume"] == [11, ["not (commandStr == 'retry')", "commandStr == 'resume'",
+                                  "taskStatus not in ['paused', 'staging']"], []], got
+    # at paused its test is false; a list a method gives is not read; release sets update_task False but the arm at 15
+    # (isOK alone) is reached; kill sets nothing
+    assert got["resume paused"] is None and got["retry"] is None, got
+    assert got["release"] is None and got["kill"] is None, got
+    assert got["commands"] == [
+        "comm_cmd=kill from PanDA's process_tasks:7 (not read)",
+        "comm_cmd=retry refused at exhausted by its reader, takeCommands:11 (commandStr == 'retry'; given its other tests "
+        "on the way there passed: row found), so none of its routes moves the row (process_tasks:7) (P199)"], got
+    # the refused value's route is not open; the other value's is
+    assert got["open"] == ["process_tasks:7"], got
+
+
 def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_who_writes_them(tmp_path):
     """P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7; tmaeno: an END made correct is the current work).
     (a) Q4's movers refused by a clock term that turns after the window are said, grouped by statement and time.

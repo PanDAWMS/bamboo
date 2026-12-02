@@ -7302,6 +7302,88 @@ def _answer_beside(owner: str, line: int, name: str) -> list[T.Said]:
         for n, f in sorted(beside.items())]})] if beside else []
 
 
+def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: set[str], observed: str
+                    ) -> tuple[int, list[str], list[str]] | None:
+    """P199 (a) (tmaeno's OK 2026-12-02): whether *owner*, the reader of the command rows (getTasksToExecCommand_JEDI),
+    refuses the command *value* at the row's *observed* value before any of its *arms* writes the row.  The names the
+    map's GuardFroms read from the command's column (*column*: prodsys_comm.comm_cmd) are bound to *value*, those read
+    from the row's own column (*own*: jedi_tasks.status) to *observed*, as P25's reading (the map's evaluator).  Each
+    arm is not reached where a condition of its path is false so, or is blocked where a name its path tests has a
+    GuardFrom of constants only, False at a line whose conditions beyond the arm's that read the command or the row
+    all hold, and the test with the name false is false (``isOK and update_task`` at 4454 before 4469, isOK False at
+    4406 under resume's test).  The line's other conditions -- reading neither (the task's row found, 4383) -- are
+    taken as passed, a premise said, unless one is false.  ``(the first blocking line, its conditions read, those
+    taken)`` where every arm is unreached or blocked and one is blocked: resume refused at exhausted by 4406.  None
+    otherwise: a test the evaluator cannot read (a list a method gives, ``JediTaskSpec.statusToRetry()``) blocks
+    nothing here."""
+    rel, _, qual = _bare(owner).partition("::")
+    try:
+        fn = R.function(rel, qual.rpartition(".")[2])
+    except (LookupError, ValueError, SyntaxError, OSError):
+        return None
+    gfs = guard_froms(owner)
+    env = E.shared.Env()
+    for g in gfs:
+        srcs = list(getattr(g, "sources", None) or [])
+        cols = {str(getattr(s, "column", "") or "").lower() for s in srcs}
+        if not srcs or len(cols) != 1 or any(getattr(s, "kind", "") != "rows" for s in srcs):
+            continue
+        if cols == {column.lower()}:
+            env.put(str(g.name), value, "the command's value")
+        elif cols <= own:
+            env.put(str(g.name), observed, "the row's value in the stay")
+    norm = lambda c: " ".join(E.strip_annotation(c).split())  # noqa: E731
+    falses: dict[str, list[tuple[str, list[int]]]] = {}
+    for g in gfs:
+        srcs = list(getattr(g, "sources", None) or [])
+        if srcs and all(getattr(s, "kind", "") == KEY_CONSTANT for s in srcs):
+            lines = sorted({int(a.rpartition(":")[2]) for s in srcs if str(s.name) == "False"
+                            for a in getattr(s, "at", None) or [] if a.rpartition(":")[2].isdigit()})
+            if lines:
+                falses.setdefault(norm(str(g.test)), []).append((str(g.name), lines))
+    bound = set(env.values)
+
+    def reads(c: str) -> bool:
+        try:
+            return any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(ast.parse(c, mode="eval")))
+        except SyntaxError:
+            return True
+
+    blocked: tuple[int, list[str], list[str]] | None = None
+    for a in sorted(arms):
+        st = R.statement_at(fn.node, a)
+        if st is None:
+            return None
+        path = [norm(c) for c in pathcond.arm_condition(st) if not E.read_elsewhere(c)]
+        if any(E.shared.evaluate(c, env) is False for c in path):
+            continue
+        here = None
+        for c in path:
+            for name, lines in falses.get(c, []):
+                for line in lines:
+                    lt = R.statement_at(fn.node, line)
+                    extra = ([x for x in (norm(y) for y in pathcond.arm_condition(lt) if not E.read_elsewhere(y))
+                              if x not in path] if lt else [])
+                    read, taken = [x for x in extra if reads(x)], [x for x in extra if not reads(x)]
+                    if (not read or not all(E.shared.evaluate(x, env) is True for x in read)
+                            or any(E.shared.evaluate(x, env) is False for x in taken)):
+                        continue
+                    off = E.shared.Env(values=dict(env.values))
+                    off.put(name, False, f"set at {line}")
+                    if E.shared.evaluate(c, off) is False:
+                        here = (line, read, taken)
+                        break
+                if here:
+                    break
+            if here:
+                break
+        if here is None:
+            return None
+        # the first blocking line said; the tests taken as passed, every blocked arm's
+        blocked = (blocked[0], blocked[1], sorted(set(blocked[2]) | set(here[2]))) if blocked else here
+    return blocked
+
+
 def _waits_said(waits: dict[str, tuple[str, Any]], owners: set[str]) -> list[T.Said]:
     """P196 (a): the movers of *owners* their own select refuses by a clock term that turns after the window (*waits*:
     owner -> (statement, turn)), grouped by statement and turn, each named with its file as the command exits' callers
@@ -19456,7 +19538,9 @@ class Rerun:
         endpoint into which no PanDA code sends, or a message's handler -- outside; a PanDA caller reaching a selection
         the waker is keyed by (``Waker.keyed_by``) none of which selects the row's value -- refused (TypicalWatchDogBase's
         finish keyed by getAchievedTasks_JEDI's rows at running / pending); else open, named.  Whether each command
-        acts on a row at the value (its arm's tests) is not read.  ``(one said per value, the open callers)``."""
+        acts on a row at the value (its arm's tests) is not read.  P199 (a): a value the reader refuses at the row's
+        value (:func:`_reader_refusal`: resume at exhausted, by 4406) is said so, its routes not open.  ``(one said per
+        value, the open callers)``."""
         fragment = mapdump.fragment()
         subject, observed = q.subject, q.observed
         cls = subject.partition(".")[0]
@@ -19468,6 +19552,8 @@ class Rerun:
                     for h in [*(getattr(r, "handled_by", None) or []), r.receiver]}
         asked = f"{subject}={observed}"
         routes: dict[str, dict[str, list[str]]] = {}
+        refusals: dict[str, tuple[str, int, list[str], list[str]] | None] = {}
+        own_cols = {f"{tb}.{subject.partition('.')[2].lower()}" for tb in row_tables}
         open_inside: list[str] = []
         for e in entries:
             owner = e["owner"]
@@ -19479,8 +19565,12 @@ class Rerun:
             for w in found[1]:
                 if getattr(w, "kind", "") != "insert" or not w.value or not w.routes:
                     continue
-                said = routes.setdefault(f"{str(w.subject).rpartition('.')[2]}={w.value}", {"outside": [], "refused": [],
-                                                                                           "open": []})
+                key = f"{str(w.subject).rpartition('.')[2]}={w.value}"
+                said = routes.setdefault(key, {"outside": [], "refused": [], "open": []})
+                # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
+                got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
+                refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
+                                 else None)
                 keyed = [by_name[n] for n in getattr(w, "keyed_by", None) or [] if n in by_name]
                 for route in w.routes:
                     file, _, line = str(route[-1]).rpartition(":")
@@ -19493,7 +19583,7 @@ class Rerun:
                     elif callers:
                         said["open"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]}) through the client "
                                             f"{', '.join(c.rpartition('/')[2] for c in callers)} calls")
-                        open_inside.append(short)
+                        open_inside.append(f"{key} {short}")
                     elif _bare(fn) in handlers:
                         said["outside"].append(f"{short} (a message's handler)")
                     elif (reach := {_bare(f) for f in MR.reached([fn])} if fn else set()) and (refusing := [
@@ -19502,11 +19592,19 @@ class Rerun:
                                                f"whose rows are not at {observed})")
                     else:
                         said["open"].append(short)
-                        open_inside.append(short)
-        out = [T.Said("command-exit", {"value": v, "parts": [T.Said(f"command-{k}", {"at": sorted(set(d[k]))})
-                                                            for k in ("outside", "refused", "open") if d[k]]})
-               for v, d in sorted(routes.items())]
-        return out, sorted(set(open_inside))
+                        open_inside.append(f"{key} {short}")
+        out = []
+        for v, d in sorted(routes.items()):
+            if (no := refusals.get(v)) is not None:
+                out.append(T.Said("command-exit", {"value": v, "parts": [T.Said("command-rejected", {
+                    "reader": f"{_bare(no[0]).rpartition('::')[2].rpartition('.')[2]}:{no[1]}", "observed": observed,
+                    "tests": no[2], "given": T.Said("command-rejected-given", {"taken": no[3]}) if no[3] else "",
+                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"]))})]}))
+            else:
+                out.append(T.Said("command-exit", {"value": v, "parts": [T.Said(f"command-{k}", {"at": sorted(set(d[k]))})
+                                                                        for k in ("outside", "refused", "open") if d[k]]}))
+        shut = {v for v, no in refusals.items() if no is not None}
+        return out, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
 
     def _site_rows_no_waker_wrote(self, site: str, subject: str, key: str, start: str, end: str) -> T.Said | None:
         """B: the selection *site* takes only rows its wakers write (the map's ``wakers``, A2's reading of the site's
