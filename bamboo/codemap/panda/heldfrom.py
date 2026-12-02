@@ -2324,6 +2324,9 @@ class _Reader:
         self._yields: dict[tuple[int, tuple], list[_Way]] = {}
         self._generators: dict[int, bool] = {}
         self._active: set[tuple[int, int]] = set()
+        #: Whether an expression reads a local more than one binding gives a value where it reads it
+        #: (:meth:`_several_bound`).
+        self._several: dict[tuple[int, int], bool] = {}
         #: ``(owner, def line, parameter)`` -> its ParameterFrom; the ones a record's way ends at, not yet read;
         #: and the function of each a way has ended at -- a callee's, filled at its call, ends in no record.
         self.parameters: dict[tuple[str, int, str], ParameterFrom] = {}
@@ -3037,12 +3040,46 @@ class _Reader:
             return placed
         rows = self._rows(expr, at, file, func)
         if any(not one.paths for one in rows):
-            return rows
+            if not self._several_bound(expr, func):
+                return rows
+            # The carry follows the rows, not a name's other bindings: getScoutJobData_JEDI's ``float(maxWallTime) *
+            # 1.5`` at 950 holds the scouts' rows by 942 and ``0`` by 949.  Read by its form, the rows come by their own
+            # binding, chosen; the carry's are kept beside only where the form reaches none.
+            formed = self._formed(expr, at, file, func, selves=selves)
+            if any(one.kind in (KEY_ROWS, KEY_SEQUENCE) for one in formed):
+                return formed
+            return formed + [one for one in rows if one not in formed]
         # Rows the carry says sit only at parts of the value are not the value -- a task a tuple in a map's list holds,
         # its template fetched: the value is read by its form, and the parts' ways are kept beside it, so a step past
         # them takes the part (``sorted(new_ids)``'s ``[*]`` is the sequence's value).
         formed = self._formed(expr, at, file, func, selves=selves)
         return formed + [one for one in rows if one not in formed]
+
+    def _several_bound(self, expr: ast.expr, func: ast.AST) -> bool:
+        """Whether a local *expr* reads is given its value by more than one binding where it reads it
+        (:func:`pathcond.held_at`; the function's entry only for a parameter, as it gives a local none): then rows the
+        carry says *expr* holds are one of its values, not all of them."""
+        key = (id(func), id(expr))
+        held = self._several.get(key)
+        if held is None:
+            held = False
+            parameters = _parameters(func)
+            for node in ast.walk(expr):
+                if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+                    continue
+                if getattr(node, "parent", None) is None or not _binds(func, node.id):
+                    continue
+                try:
+                    sites = pathcond.held_at(func, node.id, node).sites  # type: ignore[arg-type]
+                except ValueError:
+                    continue
+                entry = func.args  # type: ignore[attr-defined]
+                giving = [site for site in sites if site is not entry or node.id in parameters]
+                if len(giving) > 1:
+                    held = True
+                    break
+            self._several[key] = held
+        return held
 
     def _formed(
         self, expr: ast.expr, at: ast.AST, file: str, func: ast.AST, selves: _Selves = ()
@@ -5700,9 +5737,9 @@ def _end_sites(guards: Iterable[GuardFrom], reader: _Reader) -> set[str]:
     or a FieldFrom binding's way, as :func:`_change_sites` reads their changes: where it ends
     (:attr:`HeldSource.at`), the source's own statement; each call outside the corpus it went through
     (:attr:`HeldThrough.at`), an operator's statement among them; each binding it came from that was one of several
-    reaching its read (:attr:`HeldSource.chosen`); each call of the corpus on it (:attr:`HeldSource.route`), the one
-    whose return the value is or the caller's that hands it in; each selection by a computed key it went through
-    (:attr:`HeldSource.keyed`).  Every place on the way, then."""
+    reaching its read (:attr:`HeldSource.chosen`), and each one a value a change on it stores came from; each call of
+    the corpus on it (:attr:`HeldSource.route`), the one whose return the value is or the caller's that hands it in;
+    each selection by a computed key it went through (:attr:`HeldSource.keyed`).  Every place on the way, then."""
     found: set[str] = set()
     for source in _way_sources(guards, reader):
         found.update(source.at)
@@ -5710,6 +5747,9 @@ def _end_sites(guards: Iterable[GuardFrom], reader: _Reader) -> set[str]:
         found.update(source.chosen)
         found.update(source.route)
         found.update(one.at for one in source.keyed)
+        # Which binding a value a change stores came from is the tests at it too: getScoutJobData_JEDI's ``maxWallTime
+        # = 0`` under ``if maxWallTime < 60 * 60:`` (949), stored into returnMap at 952 by way of median.
+        found.update(place for change in source.changes for value in change.value for place in value.chosen)
     return found
 
 
