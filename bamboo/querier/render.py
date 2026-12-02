@@ -550,7 +550,18 @@ TEMPLATES: dict[str, str] = {
     "every-pass-stopped-ends": "{stopped}; how the process each pass ran in ended: {ends:join=; } (P193)",
     "process-killed": ("its process ended at {at} on {machine}: {print} printed \"{text}\" ({values:join=, }) -- the "
                        "map's kill at {kill}, by way of {way} when {conditions:join= and }, signals the process {target} "
-                       "runs in{under}{named}"),
+                       "runs in{under}{named}{bound}"),
+    # P195: the kill bound to the pass by the run it ended
+    "process-run-bound": ("; no run of {modules:join=, } ended on {machine} from the pass's first record ({start}) to "
+                          "the kill ({kill}) -- none of its run's end lines ({prints:join=, }) -- so the pass ran in the "
+                          "run the kill ended (P195); premise: one run of a daemon at a time under its master"),
+    "process-run-not-bound": ("; a run of {modules:join=, } ended on {machine} at {at} ({print}), between the pass's "
+                              "first record ({start}) and the kill ({kill}): the kill is not bound to the pass's run (P195)"),
+    "process-run-asked": ("; whether a run of {modules:join=, } ended on {machine} from the pass's first record ({start}) "
+                          "to the kill ({kill}) is asked of the records (P195)"),
+    "process-run-not-read": ("; whether a run of {modules:join=, } ended on {machine} from the pass's first record "
+                             "({start}) to the kill ({kill}) is not read: the map gives no end line of the run (P195)"),
+    "before-the-kill-for-run-ends": "from the pass's first record to the kill, for {print}'s lines, a run's end (P195)",
     "process-named-module": ("; the line's daemon is taken as the module of that name ({modules:join=, }): which module "
                              "a daemon runs is the deployed config's, not read (a premise)"),
     "process-killed-above": "at {at} on {machine}, as said above",

@@ -5230,6 +5230,18 @@ after MJ-assigned-late's end was counted) and says how long before the span's en
 13:33:45,434, 0.6 s before; its stay ended then).  Not measured as a whole: the change reaches only P194's three
 cases (x9m: nothing else moved); singles x9o-s2 / x9o-s2d on tree-QX109M5, all END as before.
 
+*Changed (P195, 2026-12-02, the investigator's walk-w54; in scope by tmaeno's word of 2026-12-02):*
+P193 read the kill of a stopped pass's process as the first such kill line on the pass's machine after its last
+record, binding kill and pass by time order alone.  `_run_bound` binds them by the run the kill ended: the map's
+`run_ends` of the dispatch on the kill's chain (daemon_loop's `the_module.main` at 261 / 273: returned 269 'finish
+looping', 274 'finish'; raised 278 'failed to run daemon') asked on the pass's machine from its first record to the
+kill (`_kill_print`, now with the ask's reason), a line counting where one of its values names the module.  None:
+the pass ran in the run the kill ended (`process-run-bound`), premise: one run of a daemon at a time under its
+master.  One: not bound (`process-run-not-bound`).  Not recorded: asked (`process-run-asked`).  No run_ends: not
+read.  Not used: the kill line's `now_ts - worker.dem_ts` as the run's start (the map's dem_ts source stops at the
+worker's pipe, 638) and the run's start line (no map part gives a run's start prints).  NJ-holding-late asks 6 lines
+of panda-daemons.log (r9 asked 'add_main finish looping' and the like, which cannot answer 'finish looping').
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

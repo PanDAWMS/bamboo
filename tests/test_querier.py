@@ -33955,6 +33955,65 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
 
 
+def test_p195_a_kill_is_bound_to_the_pass_by_no_end_of_its_run_between(tmp_path):
+    """P195 (the investigator's walk-w54, NJ-holding-late 3; tmaeno: an END made correct is the current work).
+    ``Rerun._run_bound``: the run a kill ended is the pass's where no end line of that run -- the map's run_ends of the
+    dispatch on the chain: returned and raised prints -- naming the module is on the pass's machine from its first
+    record to the kill; one there: not bound; not recorded: asked; no run_ends: not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        ends = [N(owner="u.py::daemon_loop", returned=[269], raised=[N(prints=[278])], leaves=[N(prints=[])]),
+                N(owner="u.py::other_loop", returned=[9], raised=[], leaves=[])]
+        RR.mapdump.fragment = lambda: N(run_ends=ends)
+        RR._process_tree = lambda target: {"u.py::daemon_loop": [], "a.py::main": ["daemon_loop's dispatch to a.py::main"]}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.unanswered = []
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
+        asked, lines = [], {}
+
+        def kill_print(caller, line, machine, lo, hi, why=None):
+            asked.append([caller, line, machine, lo, hi, RR.T.text(why)])
+            got = lines.get(line)
+            if got == "unrecorded":
+                return ["panda-daemons.log"], [], [(N(key="d"), "")]
+            return ["panda-daemons.log"], list(got or []), []
+        r._kill_print = kill_print
+        chain = ["daemon_loop's dispatch to a.py::main", "a.py:161 (process)"]
+        bound = lambda: RR.T.text(r._run_bound("u.py::daemon_loop", chain, ["add_main"], "m1.x", "2026-11-13 15:35:38,446",
+                                               "2026-11-13 15:35:49,497"))
+        got = {"none": bound(), "asked": [a[:5] for a in asked]}
+        lines[269] = [("2026-11-13 15:35:40,000", "other_main finish looping", {"dem_name": "other_main"})]
+        got["other"] = bound()
+        lines[278] = [("2026-11-13 15:35:41,000", "failed to run daemon add_main", {"dem_name": "'add_main'"})]
+        got["ended"] = bound()
+        lines[278] = "unrecorded"
+        got["unrecorded"] = [bound(), [a.key for a, _ in r.unanswered]]
+        ends.clear()
+        got["no ends"] = bound()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the dispatch's run ends on the chain only (other_loop is not the dispatcher), on the pass's machine, from its first
+    # record to the kill
+    assert got["asked"] == [["u.py::daemon_loop", 269, "m1.x", "2026-11-13 15:35:38", "2026-11-13 15:35:49"],
+                            ["u.py::daemon_loop", 278, "m1.x", "2026-11-13 15:35:38", "2026-11-13 15:35:49"]], got
+    assert got["none"] == ("; no run of add_main ended on m1 from the pass's first record (2026-11-13 15:35:38) to the "
+                           "kill (2026-11-13 15:35:49,497) -- none of its run's end lines (daemon_loop:269, "
+                           "daemon_loop:278) -- so the pass ran in the run the kill ended (P195); premise: one run of a "
+                           "daemon at a time under its master"), got
+    # another module's end line does not count
+    assert got["other"] == got["none"], got
+    assert got["ended"] == ("; a run of add_main ended on m1 at 2026-11-13 15:35:41,000 (daemon_loop:278), between the "
+                            "pass's first record (2026-11-13 15:35:38) and the kill (2026-11-13 15:35:49,497): the kill "
+                            "is not bound to the pass's run (P195)"), got
+    assert got["unrecorded"][0].startswith("; whether a run of add_main ended on m1") and got["unrecorded"][1] == ["d"], got
+    assert "the map gives no end line of the run" in got["no ends"], got
+
+
 def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tmp_path):
     """P194 (walk-w55 (b), NJ-assigned-stuck 2, tmaeno's OK 2026-12-01).  ``_outside_answers``: the tests a loop cut
     is printed under, followed through GuardFrom -- a constant set under another test, an object's field changed under
