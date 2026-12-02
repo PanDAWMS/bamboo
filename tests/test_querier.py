@@ -34068,17 +34068,20 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
     lines under the key over the gap asked: kept where the records lack them, each one's first and last and the last
     before the gap's end where read, none said so.  No key printed: not asked."""
     out = _ok(_run(tmp_path, """
-        import json
+        import ast, json
         from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
 
         rec = lambda t, text="x", token="prep < vo=None >", level="DEBUG": N(stamp=f"2026-11-13 {t}", text=text,
                                                                               message=text, token=token, level=level)
+        body = ast.parse("def prep(self):\\n" + "    x = 1\\n" * 40)
+        RR.pathcond.attach_parents(body)
         p = N(records=[rec("14:34:02,500"), rec("14:34:03,306", "go jediTaskID=7"),
                        rec("14:35:04,187", "skip", level="WARNING"), rec("14:35:06,000")],
               last="2026-11-13 14:35:06,000", machine="m1.x")
         holes = [N(expression="jediTaskID"), N(expression="taskSpec.status")]
-        fn = N(owner="t.py::prep", rel="t.py", rows=[N(line=10, map_rows=[N(holes=holes, prefix_holes=[])])])
+        fn = N(owner="t.py::prep", rel="t.py", node=body.body[0],
+               rows=[N(line=10, map_rows=[N(holes=holes, prefix_holes=[])])])
         RR.R.seen = lambda fn, p, mode: N(unambiguous={5: [0], 10: [1], 30: [2], 40: [3]})
         RR.FO._reach = lambda: {"t.py::Mod.prep": N(calls=[N(line=20, to="u.py::U.setScout"),
                                                            N(line=50, to="u.py::U.other")]),
@@ -34086,27 +34089,41 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
         RR.trace.hole_values = lambda m, text, token, whole=False: (["7", "running"], []) if "jediTaskID" in text else None
         RR._identity_attrs = lambda cls: ["T.jediTaskID"]
         RR.MR.reached = lambda starts: {"u.py::U.setScout": 0, "u.py::U.metrics": 1, "u.py::U.far": 4}
-        RR.owners_of = lambda ids: {}
-        RR.of_mover = lambda run, o: run.owner == o
+        RR.R.function = lambda rel, name, *a, **k: N(name=name)
+
+        def cut(fn, run, mode):
+            # a pass begins at its function's 'start' (its head's print)
+            parts = []
+            for r in run.records:
+                if r.text == "start" or not parts:
+                    parts.append([])
+                parts[-1].append(r)
+            return [RR.Run(run.log, run.token, ps, []) for ps in parts], ""
+
+        RR.passes_of = cut
         r = RR.Rerun.__new__(RR.Rerun)
         r.mode = "x"
         kept, asked = [], []
         r._keep_unanswered = lambda m: kept.append(m)
         r.files_of = lambda o, today, lines: ["panda-x.log"]
-        answers = [([], [("ask", "why")])]
+        r.window = lambda asking: asking.window
+        answers = [None]
 
-        def ask(names, asking, key, lines=False):
-            asked.append([key, names, list(asking.window), asking.machine, list(asking.strings), lines])
-            return answers[0]
+        def log(name, key, window, machine=None, strings=(), lines=False, **k):
+            asked.append([key, name, list(window), machine, list(strings), lines])
+            if answers[0] is None:
+                raise RR.Unrecorded([("ask", "why")])
+            return N(name=name, records=answers[0])
 
-        r._records_asked = ask
+        r.logs = N(names=lambda files: list(files), log=log)
         got = {"asked": RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T")), "ask": asked[-1], "kept": len(kept)}
         line = lambda token, t, text="x": rec(t, text, token=token)
-        answers[0] = ([line("setScout < jediTaskID=7 >", "14:34:03,400"), line("setScout < jediTaskID=7 >", "14:34:10,000"),
-                       line("metrics < jediTaskid=7 >", "14:34:10,100"), line("metrics < jediTaskid=7 >", "14:34:11,000", "start"),
-                       line("metrics < jediTaskid=7 >", "14:35:04,500"), line("toTasks < vo=atlas >", "14:34:09,000")], [])
+        answers[0] = [line("setScout < jediTaskID=7 >", "14:34:03,400", "start"),
+                      line("setScout < jediTaskID=7 >", "14:34:10,000", "start"),
+                      line("metrics < jediTaskid=7 >", "14:34:10,100", "start"), line("metrics < jediTaskid=7 >", "14:34:11,000"),
+                      line("metrics < jediTaskid=7 >", "14:35:04,500"), line("toTasks < vo=atlas >", "14:34:09,000")]
         got["read"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
-        answers[0] = ([], [])
+        answers[0] = []
         got["none"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
         RR._identity_attrs = lambda cls: ["T.other"]
         got["no key"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
@@ -34122,18 +34139,21 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
     # the reached within 3 calls (not far, 4) and the call itself, by the key 7 over the gap, on the pass's machine
     assert got["asked"] == head + "; their lines and those of what they reach (2 function(s)) under 7 over the gap are asked" + tail, got
     # the key's own lines alone (no run read on from them), on the pass's machine over the gap
-    assert got["ask"] == ["7", ["panda-x.log"], ["2026-11-13 14:34:03", "2026-11-13 14:35:05"], "m1.x", ["7"], True], got
+    assert got["ask"] == ["7", "panda-x.log", ["2026-11-13 14:34:03", "2026-11-13 14:35:05"], "m1.x", ["7"], True], got
     assert got["kept"] == 1, got
     # each one's lines inside the gap (metrics's at 14:35:04,500 is after it), and the last before its end
-    # each placed by its mark's function (the reach record's class dropped); another function's line on the key said
-    # apart, with the process caveat (rr33's r7: setScoutJobDataToTasks_JEDI on the same task)
-    assert got["read"] == head + ("; under 7 then: setScout 2026-11-13 14:34:03,400 .. 2026-11-13 14:34:10,000 (2 "
-                                  "line(s)), metrics 2026-11-13 14:34:10,100 .. 2026-11-13 14:34:11,000 (2 line(s)); "
-                                  "the last line before 2026-11-13 14:35:04,187 is metrics's at 2026-11-13 14:34:11,000, "
-                                  "DEBUG 'start', none of them printing after it; under the key then also functions "
-                                  "those calls do not reach -- another caller on it: toTasks 2026-11-13 14:34:09,000 .. "
-                                  "2026-11-13 14:34:09,000 (1 line(s)); the lines carry no process id, so which of the "
-                                  "calls printed each line then is not told") + tail, got
+    # cut by run (a 'start' begins one), each placed by its mark's function (the reach record's class dropped):
+    # setScout, called once at 20 (no loop between the lines), its first run the step's, its second another call's;
+    # toTasks, a function the calls do not reach, another call's; metrics, beginning after that call's first line
+    # (09,000), not told (rr33's r7: setScoutJobDataToTasks_JEDI on the same task, the harness's reading)
+    assert got["read"] == head + ("; under 7 then, the step's call: setScout 2026-11-13 14:34:03,400 .. 2026-11-13 "
+                                  "14:34:03,400 (1 line(s)); another call on the key: setScout 2026-11-13 14:34:10,000 "
+                                  ".. 2026-11-13 14:34:10,000 (1 line(s)), toTasks 2026-11-13 14:34:09,000 .. 2026-11-13 "
+                                  "14:34:09,000 (1 line(s)) (a second run of a function the step calls once there, "
+                                  "setScout, or a function its calls do not reach); after that call's first line, which "
+                                  "call printed is not told: metrics 2026-11-13 14:34:10,100 .. 2026-11-13 14:34:11,000 "
+                                  "(2 line(s)); the last line before 2026-11-13 14:35:04,187 is metrics's at 2026-11-13 "
+                                  "14:34:11,000, DEBUG 'x', none printing after it") + tail, got
     assert got["none"] == head + "; none of them nor what they reach (2 function(s)) printed a line under 7 then" + tail, got
     assert got["no key"] == head + ("; what they printed then is not asked (no call between, or no key the first line "
                                     "prints)") + tail, got

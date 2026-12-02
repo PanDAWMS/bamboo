@@ -545,11 +545,11 @@ TEMPLATES: dict[str, str] = {
     "the-gap-not-asked": "; what they printed then is not asked (no call between, or no key the first line prints)",
     "the-gap-asked": "; their lines and those of what they reach ({n} function(s)) under {key} over the gap are asked",
     "the-gap-none": "; none of them nor what they reach ({n} function(s)) printed a line under {key} then",
-    "the-gap-read": ("; under {key} then: {callees:join=, }; the last line before {end} is {last}'s at {at}{said}, "
-                     "none of them printing after it{others}"),
-    "the-gap-others": ("; under the key then also functions those calls do not reach -- another caller on it: "
-                       "{others:join=, }; the lines carry no process id, so which of the calls printed each line then "
-                       "is not told"),
+    "the-gap-read": ("; under {key} then, the step's call: {callees:join=, }{others}; the last line before {end} is "
+                     "{last}'s at {at}{said}, none printing after it"),
+    "the-gap-others": ("; another call on the key: {others:join=, } (a second run of a function the step calls once "
+                       "there, {once:join=, }, or a function its calls do not reach); after that call's first line, "
+                       "which call printed is not told: {untold:join=, }"),
     "a-gap-callee": "{callee} {first} .. {last} ({n} line(s))",
     "a-gap-line": ", {level} {text!r}",
     "a-gap-line-bare": ", {text!r}",

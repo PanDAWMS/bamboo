@@ -5360,6 +5360,15 @@ owners' marks beside them pulled other runs in), each placed by its mark's funct
 dropped, so of_mover's name matches); another caller's lines on the same key (setScoutJobDataToTasks_JEDI) are said
 apart, the lines carrying no process id; the last line before the gap's end is said with its text.
 
+*Changed (P198's second half by run, 2026-12-02, the harness's reading of rr33's records):* P198 grouped the gap's
+lines by function, so setScoutJobData_JEDI's two runs -- the step's at 14:34:03,307 and another call's at
+14:34:49,008, after setScoutJobDataToTasks_JEDI's line in the same millisecond -- read as one span to 14:34:49, as if
+the step's call printed then.  The lines are now cut by mark into runs and by function into passes; a call between
+the gap's two lines that no loop there holds runs once in the turn, so its first pass is the step's and a later one
+another call's, as is a function the calls do not reach; a pass beginning before another call's first line is the
+step's, and only those after it are said "not told".  Lines of one millisecond keep their file's order (the last
+before 3934 is updateJobMetrics_JEDI's 'start tags=walltime', not its 'done' of the same stamp).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
