@@ -105,6 +105,66 @@ def _opens(name: str) -> bool:
     return maker is not None and maker.opens
 
 
+#: ``sys``'s streams a ``logging.StreamHandler`` is handed; one handed none writes to ``stderr`` (Python's rule).
+_STREAMS = ("stdout", "stderr")
+
+
+def _stream_handled(value: Optional[ast.expr]) -> Optional[str]:
+    """The stream a ``logging.StreamHandler(...)`` construction *value* writes to -- ``sys.stdout`` / ``sys.stderr``
+    handed by position or as ``stream=``, ``stderr`` where none is --; ``None`` for anything else, a stream it is
+    handed otherwise too."""
+    if not (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Attribute)
+        and value.func.attr == "StreamHandler"
+        and getattr(value.func.value, "id", "") == "logging"
+    ):
+        return None
+    handed = value.args[0] if value.args else next((one.value for one in value.keywords if one.arg == "stream"), None)
+    if handed is None:
+        return "stderr"
+    if isinstance(handed, ast.Attribute) and getattr(handed.value, "id", "") == "sys" and handed.attr in _STREAMS:
+        return handed.attr
+    return None
+
+
+def _streams_of(func: ast.AST, opened: ast.Call) -> set[str]:
+    """The streams the standard library logger *opened* makes in *func* is handed handlers on there: ``logger =
+    logging.getLogger(name)`` and ``logger.addHandler(handler)``, the handler a ``logging.StreamHandler`` built in the
+    call or bound to a local of *func* once (:func:`_stream_handled`) -- the daemon master's ``get_logger``.  Read on
+    *func*'s own statements: a handler added elsewhere is not seen."""
+    parent = getattr(opened, "parent", None)
+    if not (
+        isinstance(parent, ast.Assign)
+        and parent.value is opened
+        and len(parent.targets) == 1
+        and isinstance(parent.targets[0], ast.Name)
+    ):
+        return set()
+    logger = parent.targets[0].id
+    bound: dict[str, list[ast.expr]] = {}
+    for node in walk(func):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if pathcond.enclosing_function(node) is func:
+                bound.setdefault(node.targets[0].id, []).append(node.value)
+    found: set[str] = set()
+    for node in walk(func):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "addHandler"
+            and getattr(node.func.value, "id", "") == logger
+            and len(node.args) == 1
+            and pathcond.enclosing_function(node) is func
+        ):
+            continue
+        handler = node.args[0]
+        values = bound.get(handler.id, []) if isinstance(handler, ast.Name) else [handler]
+        if len(values) == 1 and (stream := _stream_handled(values[0])) is not None:
+            found.add(stream)
+    return found
+
+
 def _makes_a_logger(call: ast.Call) -> bool:
     """Whether *call* makes the logger a line is written through (:data:`callfacts.LOGGER_MAKERS`): one opening a
     file, ``logging``'s too, or a wrapper of a logger it is handed.  ``create_tagged_logger`` makes one in its body,
@@ -224,10 +284,12 @@ def files_of(
 
 
 class Landing(NamedTuple):
-    """Where one logging call's lines land, and how that was found (``LOG_FILES_*``)."""
+    """Where one logging call's lines land, and how that was found (``LOG_FILES_*``); *streams*, the standard
+    library's loggers' streams on its paths (:func:`_streams_of`): ``stdout`` / ``stderr``."""
 
     files: list[str]
     basis: str
+    streams: tuple[str, ...] = ()
 
 
 class _Return(NamedTuple):
@@ -268,6 +330,8 @@ class _Trail:
         self.files: set[str] = set()
         self.reached = False
         self.standard = False
+        #: The streams a standard library logger on a path writes to (:func:`_streams_of`).
+        self.streams: set[str] = set()
         self.open = False
         #: Where it is a list, each path stops at the first maker it reaches and adds it (:meth:`LoggerFiles.makers_of`).
         self.makers = makers
@@ -369,20 +433,21 @@ class LoggerFiles:
         receiver = call.func.value if isinstance(call.func, ast.Attribute) else call.func
         self._value(trail, file, func, receiver, pathcond.site_of(call), _Way(frozenset()))
         own = files_of(file, self.declared, self.inherited)
+        streams = tuple(sorted(trail.streams))
         if trail.standard and trail.files:
             # Some paths print into a file and some do not: the snakemake
             # parser uses the logger it is handed, and its own standard
             # library one when it is handed none.  A line absent from the
             # file may have gone the other way, so absence proves nothing.
-            return Landing(sorted(trail.files | set(own)), LOG_FILES_PARTLY)
+            return Landing(sorted(trail.files | set(own)), LOG_FILES_PARTLY, streams)
         if trail.reached and not trail.open:
             # Possibly no file at all: the daemon master's logger is the
             # standard library's, writing to stdout, and the module's file
             # standing in for it named one these lines are never in.
-            return Landing(sorted(trail.files), LOG_FILES_FOLLOWED)
+            return Landing(sorted(trail.files), LOG_FILES_FOLLOWED, streams)
         if trail.files:
-            return Landing(sorted(trail.files | set(own)), LOG_FILES_PARTLY)
-        return Landing(list(own), LOG_FILES_OF_MODULE)
+            return Landing(sorted(trail.files | set(own)), LOG_FILES_PARTLY, streams)
+        return Landing(list(own), LOG_FILES_OF_MODULE, streams)
 
     # -- following ----------------------------------------------------------
 
@@ -425,9 +490,11 @@ class LoggerFiles:
         called = call.func
         name = called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")
         if _opens(name) and isinstance(called, ast.Attribute) and getattr(called.value, "id", "") == "logging":
-            # A logger, and none of PandaLogger's files.
+            # A logger, and none of PandaLogger's files: its lines go where its handlers say.
             trail.reached = True
             trail.standard = True
+            if func is not None:
+                trail.streams |= _streams_of(func, call)
             return
         # A call wrapping a logger writes through the one it is handed: LogWrapper(logger, prefix).
         maker = callfacts.LOGGER_MAKERS.get(name)
@@ -490,6 +557,18 @@ class LoggerFiles:
                 self._parameter(trail, file, func, name, way)
             return
         if not values:
+            # A name a nested function reads and neither binds nor declares global is its enclosing function's, as
+            # Python reads it (pathcond.closure_scope, as Calls reads a name): master_systemd's end_master logs on
+            # main's tmp_log, AdderThread.run on add_main main's tmpLog.  Any of that function's bindings may be the
+            # one the nested function sees when it runs.
+            outer = (
+                None
+                if pathcond.holds(func, name) or name in pathcond.declared_names(func)[0]
+                else pathcond.closure_scope(func, name, pathcond.holds)
+            )
+            if outer is not None:
+                self._name(trail, file, outer, name, None, way)
+                return
             self._module_name(trail, file, name, way)
 
     def _module_name(self, trail: _Trail, file: str, name: str, way: _Way) -> None:

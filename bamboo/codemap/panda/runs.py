@@ -159,6 +159,7 @@ import re
 import string
 from collections import defaultdict, deque
 from functools import partial
+from itertools import product
 from typing import (
     Any,
     Callable,
@@ -207,6 +208,7 @@ from bamboo.codemap.models import (
     HistoryRowTie,
     JunctionNode,
     KeyStop,
+    KeyUse,
     MadeString,
     MapFragment,
     PrintStatement,
@@ -353,6 +355,20 @@ class _WayStep(NamedTuple):
         return f"{self.owner}:{self.line} {self.kind} {self.path}"
 
 
+class _Position(NamedTuple):
+    """Where a way through a collection holds the arm's object anew in the pair's caller (:meth:`_Reader._not_same`):
+    the fill putting it in, or an alias of the collection -- that statement --, or the turn of a loop over the
+    collection holding it -- its body's first statement, the *loop* read as going round once at least (the collection
+    holds the object).  The pair's taken is read from one to the next (:func:`_runs_where`)."""
+
+    at: ast.stmt
+    loop: Optional[Union[ast.For, ast.AsyncFor]] = None
+
+
+#: The tests a segment of a way runs under (:func:`_runs_where`): ``(the if, the side holding the segment's end)``.
+_Tests = tuple[tuple[ast.If, bool], ...]
+
+
 #: What builds a way, given the lines it is to run without (:meth:`_Reader._one_pass`).
 _Build = Callable[[frozenset[tuple[str, int]]], Optional[list[_WayStep]]]
 
@@ -376,6 +392,11 @@ class _Arm(NamedTuple):
     #: The literal the arm's branch names (:func:`_branch_literal`) where its statement writes no literal itself:
     #: getTasksToExecCommand_JEDI's ``newTaskStatus = taskOldStatus``, branches 'running' and 'scouting'.
     outcome: Optional[str] = None
+    #: For an object arm: the lines of the flushes of its object after it (:meth:`_Reader._flushed_at`) -- where the
+    #: value lands through a call, as runImpl's ``taskSpec.status = "exhausted"`` (810, pin s) lands at 949's
+    #: ``updateTask_JEDI(taskSpec, ...)``.  Read beside *at* for :attr:`HistoryPair.lands` only: the arm's function's
+    #: own value writes (:meth:`_Reader._value_writes`) read its calls by their own record.
+    flushed: frozenset[int] = frozenset()
 
 
 _K = TypeVar("_K")
@@ -621,6 +642,11 @@ class _Reader:
         self._recording_open: set[tuple[str, str, frozenset[str]]] = set()
         #: Each function's arm statements with their subjects (:meth:`_subject_sites`), read once when asked.
         self._sites_by_owner: Optional[defaultdict[str, list[tuple[ast.stmt, str]]]] = None
+        #: The flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(line, object)]}``, by the records' owner
+        #: (``file::name``; :meth:`_flushed_at`), read once when asked.
+        self._flushes_by_owner: Optional[dict[str, list[tuple[int, str]]]] = None
+        #: Every function the rows have as ``Class.method`` (:meth:`_method_names`), read once when asked.
+        self._methods_by_name: Optional[frozenset[str]] = None
         self._handeds: dict[
             tuple[str, int, str, frozenset[str], frozenset[str]],
             tuple[dict[str, int], dict[str, int]],
@@ -810,13 +836,21 @@ class _Reader:
             return RunStart(**common, mark="", key=key)
         pieces = _pieces(expression, func)  # type: ignore[arg-type]
         mark = "".join(piece if isinstance(piece, str) else "{}" for piece in pieces)
-        # And which of the holes hold a parameter as handed: what a reader fills an amount's needs with from the mark.
-        key = [
-            self._key(piece, file, func).model_copy(update={"parameter": values.parameter_as_handed(piece, func)})
-            for piece in pieces
-            if not isinstance(piece, str)
-        ]
+        # And which of the holes hold a parameter as handed: what a reader fills an amount's needs with from the mark;
+        # and which print a list of their columns' values, as a printed hole's (:attr:`RunKey.listed`).
+        key = [self._mark_key(piece, file, func) for piece in pieces if not isinstance(piece, str)]
         return RunStart(**common, mark=mark, key=key)
+
+    def _mark_key(self, piece: ast.expr, file: str, func: ast.AST) -> RunKey:
+        """:meth:`_key` of a hole of a run's mark, with its elements read where the value names no column, as a
+        printed hole's (:meth:`attach_hole_columns`): job_api.reassign's ``reassign job_ids={job_ids}`` prints the
+        PandaIDs ``TaskBuffer.reassignJobs`` resets one by one."""
+        listing: list[str] = []
+        key = self._key(piece, file, func, listed=listing)
+        listed = bool(key.columns) and (
+            bool(listing) or keycolumns.listed(self.keys.types, file, func, piece, self.keys.calls)
+        )
+        return key.model_copy(update={"parameter": values.parameter_as_handed(piece, func), "listed": listed})
 
     def _run_calls(self, file: str, func: ast.AST, statement: ast.stmt) -> list[RunCall]:
         """Each route of calls into *func* and what it hands the parameters the tests *statement* runs under read.
@@ -912,10 +946,19 @@ class _Reader:
         *literals*, the constants the ways end at are put in it (:meth:`keycolumns.Reader.read`).  The strings made
         from parts the ways end at are read part by part (:attr:`RunKey.made`).  With *listed*, the columns a use
         reads the value as a list of are put in it, its elements read where the value names no column (a printed
-        list's: :attr:`FunctionHole.listed`; a mark's hole asks none)."""
+        list's, :attr:`SkeletonHole.listed`, and a mark's, :attr:`RunKey.listed`)."""
         made: list[MadeString] = []
-        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed)
-        return RunKey(expression=ast.unparse(expression), columns=columns, stops=stops, made=made)
+        uses: list[KeyUse] = []
+        transformed: list[RunKey] = []
+        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed, uses, transformed)
+        return RunKey(
+            expression=ast.unparse(expression),
+            columns=columns,
+            stops=stops,
+            made=made,
+            uses=uses,
+            transformed_from=transformed,
+        )
 
     # -- the columns of the messages' holes -------------------------------------- #
 
@@ -1501,6 +1544,50 @@ class _Reader:
         ]
         return _saves(func, None, parameters)
 
+    def _flushed_at(self, owner: str, func: ast.AST, statement: ast.stmt, held: frozenset[str]) -> frozenset[int]:
+        """The lines of *func*'s flushes of the object the arm at *statement* holds (*held*): the calls a record says
+        hand the object to a method persisting it with its values (:attr:`KeyFrom.flushed_in`), reached from the arm
+        with the path still naming that object -- no way there binds the path or a path it is a field of
+        (:func:`pathcond.path_binds`), within one turn of each loop holding both (:func:`reaching_from`) -- so a path
+        the arm holds by a version (storeJobs' ``job@356``, ``job`` bound at three lines) is the record's unversioned
+        one there.  runImpl's ``updateTask_JEDI(taskSpec, ...)`` at 949 after ``taskSpec.status = "exhausted"`` at 810
+        (pin s); not its
+        ``doSetup(taskSpec, ...)`` at 802, reached only through the next task's turn and no flush; nor archiveJob's
+        ``propagateResultToJEDI(job, ...)``, a call writing other rows (:attr:`_Arm.flushed`)."""
+        found = self.funcs.get(owner)
+        if found is None or not held:
+            return frozenset()
+        first = getattr(func, "lineno", 0)
+        last = getattr(func, "end_lineno", None) or first
+        plain = {_unversioned(one) for one in held}
+        lines: set[int] = set()
+        for line, path in self._flush_records().get(f"{found[0]}::{getattr(func, 'name', '')}", []):
+            if path not in plain or line in lines or not first <= line <= last:
+                continue
+            site = mustprints._statement_at(func, line)
+            if site is None or site is statement:
+                continue
+            reached = reaching_from(statement, site, pathcond.path_binds(func, path))
+            if len(reached) == 1 and reached[0] is statement:
+                lines.add(line)
+        return frozenset(lines)
+
+    def _method_names(self) -> frozenset[str]:
+        """Every function the rows have, as ``Class.method`` (a module function as its name): read once."""
+        if self._methods_by_name is None:
+            self._methods_by_name = frozenset(owner.rpartition("::")[2] for owner in self.rows)
+        return self._methods_by_name
+
+    def _flush_records(self) -> dict[str, list[tuple[int, str]]]:
+        """The fragment's flush records (:attr:`KeyFrom.flushed_in`) as ``{owner: [(statement, object)]}``: read
+        once."""
+        if self._flushes_by_owner is None:
+            self._flushes_by_owner = {}
+            for record in self.fragment.key_froms:
+                if record.flushed_in and record.object:
+                    self._flushes_by_owner.setdefault(record.owner, []).append((record.statement, record.object))
+        return self._flushes_by_owner
+
     def _value_writes(self, owner: str, func: ast.AST, attributes: frozenset[str]) -> set[int]:
         """The lines of *func*'s statements that may change the value of *attributes* in its row: a parameter's flush
         (:meth:`_flushes`), and the statements writing the row of each arm of the function the map has for one of
@@ -1777,7 +1864,9 @@ class _Reader:
                 held.taken_if_changed = held.taken_if_changed and pair.taken_if_changed
                 if held is not pair:
                     held.taken_tests = sorted(set(held.taken_tests) | set(pair.taken_tests))
-                if held.taken or not (held.taken_if_landed or held.taken_if_changed or held.taken_if_changed_with):
+                if held.taken or not (
+                    held.taken_if_landed or held.taken_if_changed or held.taken_if_changed_with or held.taken_with
+                ):
                     held.taken_tests = []
         if recording:
             return True
@@ -1815,6 +1904,8 @@ class _Reader:
         # Per call line: the landed statements it covers where the value changed, with their tests
         # (taken_if_changed_with).
         covered: dict[int, tuple[dict[int, list[str]], Sequence[ast.stmt]]] = {}
+        # Per call line: each segment of the object's way and the tests it runs under (taken_with).
+        ways: dict[int, list[tuple[ast.stmt, _Tests]]] = {}
         for line, through in sorted(candidates.items()):
             site = mustprints._statement_at(func, line)
             if site is None or site is point:
@@ -1835,7 +1926,11 @@ class _Reader:
             # a way from the arm that never runs the statement lands nothing (kickExhaustedTasks_JEDI's SET text at
             # 1963, before the loop running its UPDATE at 1983).
             landed = (
-                [one for one in (mustprints._statement_at(func, at) for at in sorted(arm.at)) if one is not None]
+                [
+                    one
+                    for one in (mustprints._statement_at(func, at) for at in sorted(arm.at | arm.flushed))
+                    if one is not None
+                ]
                 if level == 0 and owner == arm.owner
                 else self._landed_above(func, point, arm, step, subject)
                 if level and step is not None
@@ -1866,12 +1961,17 @@ class _Reader:
                 else frozenset()
             )
             said: list[str] = []
+            # A landed statement that is the call itself -- a flush the arm's value lands in, which leads to the
+            # history row -- runs the call wherever it lands the value.
             taken_if_landed = taken or bool(
                 landed
                 and after
                 and all(
-                    self._after(func, one, site)
-                    and _runs_on_every_way(func, one, site, landed, built, said=said, file=file)
+                    one is site
+                    or (
+                        self._after(func, one, site)
+                        and _runs_on_every_way(func, one, site, landed, built, said=said, file=file)
+                    )
                     for one in landed
                 )
             )
@@ -1901,8 +2001,11 @@ class _Reader:
                 )
                 for one in landed:
                     taken_from: list[str] = []
-                    if self._after(func, one, site) and _runs_on_every_way(
-                        func, one, site, landed, built, said=taken_from, file=file, changing=changes
+                    if one is site or (
+                        self._after(func, one, site)
+                        and _runs_on_every_way(
+                            func, one, site, landed, built, said=taken_from, file=file, changing=changes
+                        )
                     ):
                         covering[id(one)] = taken_from
             said_changed = [test for one in landed for test in covering.get(id(one), [])]
@@ -1927,7 +2030,7 @@ class _Reader:
             # value its history is of (updateTask_JEDI's record under ``statusUpdated``), and the tests that takes --
             # of the call, as writes_taken is, whatever attribute the arm writes.
             attributes = frozenset(self.subject_of[write].rpartition(".")[2] for write in writes if write in self.subject_of)
-            row_said, row_why, held, start, steps, reached, same_why, row_ties = self._row(
+            row_said, row_why, held, start, steps, reached, same_why, row_ties, positions = self._row(
                 level,
                 owner,
                 func,
@@ -1941,6 +2044,35 @@ class _Reader:
                 writes,
                 step,
             )
+            # The object's way, position by position -- a way through a collection holds it anew at each fill, alias
+            # and turn --: the tests each segment runs under (:func:`_runs_where`), read for taken there and, at level
+            # 0, for the calls covering the arm's row together (taken_with).  A same way through a collection runs the
+            # call with other rows on other ways: its taken is read along the positions, never from the point to the
+            # call, and a segment no tests reach leaves it can.
+            if row_said == HISTORY_ROW_SAME and after and not before and (positions or (level == 0 and not taken)):
+                starts = [point, *(one.at for one in positions)]
+                ends = [*(one.at for one in positions), site]
+                turned = [one.loop for one in positions] + [None]
+                segments = [
+                    _runs_where(func, first, then, () if loop is None else (loop,))
+                    for first, then, loop in zip(starts, ends, turned, strict=True)
+                ]
+                if all(one is not None for one in segments):
+                    ways[line] = [(first, cast(_Tests, one)) for first, one in zip(starts, segments, strict=True)]
+                elif positions:
+                    unreached = next(then for then, one in zip(ends, segments, strict=True) if one is None)
+                    row_said, row_ties, same_why = (
+                        HISTORY_ROW_CAN,
+                        [],
+                        f"no way runs {owner}:{_line_of(unreached)} on the object's way",
+                    )
+            elif row_said == HISTORY_ROW_SAME and positions:
+                row_said, row_ties, same_why = HISTORY_ROW_CAN, [], "the call may run before the point"
+            if positions and row_said == HISTORY_ROW_SAME:
+                taken = not any(one for _first, one in ways[line])
+                taken_if_landed = taken_if_changed = taken
+                said = []
+                covering = {}
             # Where the call writes other objects' records too, only the writes the arm's object reaches count for
             # writes_taken and writes_taken_if_changed: the row is read on those (:meth:`_not_same`).
             counted = (
@@ -2019,6 +2151,7 @@ class _Reader:
             covered[line] = (covering, landed)
         if level == 0:
             _cover_together(pairs, covered)
+            _cover_ways(pairs, ways, self.funcs[owner][0] if owner in self.funcs else "")
         return pairs
 
     def _landed_above(
@@ -2179,9 +2312,10 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step] = None,
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie], list[_Position]]:
         """Whether the history row is the arm's row: ``(row, why, object, the path the way starts by, its steps, the
-        writes the object reaches, why a can way is not one the object must take, the row ties a same way used)``."""
+        writes the object reaches, why a can way is not one the object must take, the row ties a same way used, where
+        a same way through a collection holds the object anew in the caller)``."""
         direct = [call for call in through if call.to in self.writers]
         if level == 0 and direct and written is not None:
             row, why = self._in_place(func, point, site, line, direct, subject, written)
@@ -2192,12 +2326,12 @@ class _Reader:
                         owner, line, direct[0].to, held, held, {}
                     )
                 }
-                return row, why, ast.unparse(written), ast.unparse(written), [], reached, "", []
+                return row, why, ast.unparse(written), ast.unparse(written), [], reached, "", [], []
             if not row.startswith(ROW_ANOTHER):
-                return row, why, "", "", [], {}, "", []
+                return row, why, "", "", [], {}, "", [], []
             found = self._followed(level, owner, point, line, subject, arm, writes)
             if found[0] != HISTORY_ROW_CAN:
-                return row, why, "", "", [], {}, "", []
+                return row, why, "", "", [], {}, "", [], []
             return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
         found = self._followed(level, owner, point, line, subject, arm, writes)
         if (
@@ -2208,7 +2342,7 @@ class _Reader:
             and found[0] == HISTORY_ROW_CAN
             and self._keyed_in_place(func, site, line, direct, subject, arm)
         ):
-            return (HISTORY_ROW_SAME, "", *found[2:], "", [])
+            return (HISTORY_ROW_SAME, "", *found[2:], "", [], [])
         return self._must(found, level, owner, func, point, site, subject, arm, writes, step)
 
     def _must(
@@ -2223,17 +2357,21 @@ class _Reader:
         arm: "_Arm",
         writes: set[str],
         step: Optional[_Step],
-    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie]]:
+    ) -> tuple[str, str, str, str, list[_WayStep], dict[str, _Reached], str, list[HistoryRowTie], list[_Position]]:
         """*found*, :meth:`_followed`'s, read ``same`` where its way is one the object must take
-        (:meth:`_not_same`), else with why not; and the row ties the same way used."""
+        (:meth:`_not_same`), else with why not; and the row ties the same way used, and where a way through a
+        collection holds the object anew."""
         if found[0] != HISTORY_ROW_CAN:
-            return (*found, "", [])
+            return (*found, "", [], [])
         row, _why, said, start, steps, reached = found
         ties: list[HistoryRowTie] = []
-        why = self._not_same(level, owner, func, point, site, subject, arm, writes, start, steps, reached, step, ties)
+        positions: list[_Position] = []
+        why = self._not_same(
+            level, owner, func, point, site, subject, arm, writes, start, steps, reached, step, ties, positions
+        )
         if why:
-            return (*found, why, [])
-        return HISTORY_ROW_SAME, "", said, start, steps, reached, "", ties
+            return (*found, why, [], [])
+        return HISTORY_ROW_SAME, "", said, start, steps, reached, "", ties, positions
 
     def _not_same(
         self,
@@ -2250,6 +2388,7 @@ class _Reader:
         reached: dict[str, _Reached],
         step: Optional[_Step],
         ties: list[HistoryRowTie],
+        positions: list[_Position],
     ) -> str:
         """Why the can way :meth:`_followed` found is not one the arm's object must take; empty where it is, the
         history row then the arm's: a write of *writes* is reached -- one it does not reach is another object's
@@ -2267,8 +2406,21 @@ class _Reader:
         keyed by the held name's key attribute, or by the held
         key.  ``JobGeneratorThread.runImpl`` sets ``taskSpec.status`` at 810 and hands ``taskSpec`` to
         ``updateTask_JEDI`` at 949, which hands it on to the one that records ``taskSpec.jediTaskID`` at
-        task_complex_module.py:1570.  A returned object, an element, a fill, an alias bound otherwise
-        (TaskRefiner's ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
+        task_complex_module.py:1570.
+
+        A way through a collection the caller puts the object in (its *bag*) is one it must take where each step
+        holds it: the fill puts the held name itself in (``update_jobs.append(job)``, the step's path ``L[]``; the
+        name bound again on no way from the last position); an alias of the bag (``update_jobs = new_update_jobs``)
+        names it anew; a ``for`` over the bag holds the object by its target in the turn holding it, from its body's
+        first statement; the bag handed whole to a call is the callee's parameter, which its next step loops over or
+        hands on whole.  Between two of them the bag is bound again on no way and cut on none (:func:`_bag_cuts`),
+        and a loop over it -- the caller's or a callee's -- leaves no turn early (:func:`_leaves_early`).  Each fill,
+        alias and turn in the caller goes into *positions*: the pair's taken is read along them
+        (:meth:`_pairs_at`).  setupper.update_jobs' 174 puts the job in update_jobs at 175; 204's turn holding it hands
+        ``[job]`` at 207 or puts it in new_update_jobs at 213, which 214 names update_jobs and 221 hands whole to
+        updateJobs.  A collection a callee fills, one a display put in holds (storeJobs'
+        ``params_for_bulk_insert.append([job, ...])``), a returned object, an alias bound otherwise (TaskRefiner's
+        ``tmpTaskSpec``, a new ``JediTaskSpec()`` on one side of an ``if``) are ways it may take."""
         if not reached:
             return f"another write {sorted(writes)[0]}" if writes else "no write reached"
         if level:
@@ -2290,17 +2442,30 @@ class _Reader:
         ]
         here = owner
         past = -1
+        # The collection holding the object, in *here*: empty while a name holds it.
+        bag = ""
+        # The caller's loop whose turn holds the object by its target.
+        turn: Optional[Union[ast.For, ast.AsyncFor]] = None
         for index, one in enumerate(steps):
             if index <= past:
+                continue
+            if bag or (one.kind == BIND_FILL and one.owner == owner and here == owner):
+                found = self._bag_step(
+                    owner, func, point, held, bag, here, turn, firsts, one, steps[index + 1 : index + 2], positions
+                )
+                if isinstance(found, str):
+                    return found
+                held, bag, here, turn, firsts, skip = found
+                past = index + skip
                 continue
             if one.kind == _KEYED:
                 if _unversioned(one.path) not in (held, f"{held}.{key}"):
                     return f"keyed by {one.path} at {one.owner}:{one.line}"
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 return ""
             if one.kind == _CALL:
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 taken = _unversioned(one.path)
                 name, _dot, rest = taken.partition(".")
@@ -2331,7 +2496,7 @@ class _Reader:
                 selects = self._pack_selects(one) if one.owner == owner else ()
                 if where is None or (not selects and len(_own_binding_sites(where[1], name)) != 1):
                     return f"alias {name} bound otherwise"
-                if one.owner == owner and self._changed_between(func, held, firsts, site):
+                if one.owner == owner and self._held_moved(func, held, firsts, site, turn):
                     return f"{held} bound again between"
                 if selects:
                     # resetDefinedJob's ``job.pack(res)``: ``job.PandaID`` holds what ``:PandaID`` held, ``pandaID``,
@@ -2377,6 +2542,108 @@ class _Reader:
                 continue
             return f"{one.kind or 'a step'} at {one.owner}:{one.line}"
         return f"no key at {here}"
+
+    def _bag_step(
+        self,
+        owner: str,
+        func: ast.AST,
+        point: ast.stmt,
+        held: str,
+        bag: str,
+        here: str,
+        turn: Optional[Union[ast.For, ast.AsyncFor]],
+        firsts: list[ast.stmt],
+        one: _WayStep,
+        following: list[_WayStep],
+        positions: list[_Position],
+    ) -> Union[str, tuple[str, str, str, Optional[Union[ast.For, ast.AsyncFor]], list[ast.stmt], int]]:
+        """:meth:`_not_same`'s step *one* of a way through a collection: ``(the name holding the object, the
+        collection holding it, the function they are in, the caller's loop whose turn holds it, where the caller's
+        next step is read from, how many steps after *one* were read with it)``; else why the step is not one the
+        object must take.  *following* is the step after *one*, where there is one."""
+        where = func if here == owner else (self.funcs[here][1] if here in self.funcs else None)
+        at = self._statement(where, one.line) if where is not None else None
+        if where is None or at is None:
+            return f"{one.kind or 'a step'} at {one.owner}:{one.line} not read"
+        if not bag:
+            # ``update_jobs.append(job)``: the collection holds the object from here on.
+            name = _bag_name(one.path)
+            if not name or not _puts(at, name, held) or (not positions and firsts != [point]):
+                return f"{one.kind} at {one.owner}:{one.line}"
+            if self._held_moved(func, held, firsts, at, turn):
+                return f"{held} bound again between"
+            positions.append(_Position(at))
+            return held, name, here, turn, [at], 0
+        if here == owner:
+            if _bag_cut(func, bag, firsts[0], at):
+                return f"{bag} bound again or cut between {owner}:{_line_of(firsts[0])} and {one.line}"
+        elif _bag_cut_before(where, bag, at):
+            return f"{bag} bound again or cut in {here} before {one.line}"
+        if one.kind == BIND_ALIAS and here == owner:
+            # ``update_jobs = new_update_jobs``: the collection is named anew.
+            name = _bag_name(one.path)
+            if not name or not _aliases(at, name, bag):
+                return f"alias {one.path} at {one.owner}:{one.line}"
+            positions.append(_Position(at))
+            return held, name, here, turn, [at], 0
+        if one.kind == BIND_ELEMENT and here == owner:
+            # ``for job in update_jobs:``: the turn holding the object holds it by the loop's target.
+            loop = _loop_over(at, bag)
+            if loop is None or not _loop_target(loop) or _loop_target(loop) != _unversioned(one.path):
+                return f"element {one.path} at {one.owner}:{one.line}"
+            if _leaves_early(loop) or _bag_cut_in(func, bag, loop):
+                return f"the loop at {one.owner}:{one.line} may leave the object's turn unrun"
+            positions.append(_Position(loop.body[0], loop))
+            return _loop_target(loop), "", here, loop, [loop.body[0]], 0
+        if one.kind == _CALL:
+            # ``self.task_buffer.updateJobs(update_jobs, True)``: the callee's parameter is the collection.
+            parameter = _bag_name(one.path)
+            callee = self.funcs.get(one.callee)
+            then = following[0] if following else None
+            if (
+                not parameter
+                or callee is None
+                or then is None
+                or then.owner != one.callee
+                or not _hands_name(at, one.line, callee[1], parameter, bag)
+            ):
+                return f"handed as {one.path} at {one.owner}:{one.line}"
+            next_at = self._statement(callee[1], then.line)
+            if next_at is None:
+                return f"the step after {one.owner}:{one.line} not read"
+            if then.kind == BIND_ELEMENT:
+                loop = _loop_over(next_at, parameter)
+                if loop is None or not _loop_target(loop) or _loop_target(loop) != _unversioned(then.path):
+                    return f"element {then.path} at {then.owner}:{then.line}"
+                if (
+                    _bag_cut_before(callee[1], parameter, loop)
+                    or _leaves_early(loop)
+                    or _bag_cut_in(callee[1], parameter, loop)
+                ):
+                    return f"the loop at {then.owner}:{then.line} may leave the object's turn unrun"
+                return _loop_target(loop), "", one.callee, turn, firsts, 1
+            if then.kind == _CALL:
+                return held, parameter, one.callee, turn, firsts, 0
+            return f"{then.kind or 'a step'} at {then.owner}:{then.line}, the object in {parameter}"
+        return f"{one.kind or 'a step'} at {one.owner}:{one.line}, the object in {bag}"
+
+    def _held_moved(
+        self,
+        func: ast.AST,
+        held: str,
+        firsts: list[ast.stmt],
+        site: ast.stmt,
+        turn: Optional[Union[ast.For, ast.AsyncFor]],
+    ) -> bool:
+        """:meth:`_changed_between` of *held*; where *held* is the target of the loop whose turn holds the object
+        (*turn*, on a way through a collection), whether *site* is out of that turn or *held* bound again in it
+        between its first statement and *site* -- the loop's own binding of it is the turn's."""
+        if turn is not None and held == _loop_target(turn):
+            if not _under(site, turn):
+                return True
+            sites = [one for one in _own_binding_sites(func, held) if one is not turn]
+            return bool(sites) and _bound_between(turn.body[0], site, sites)
+        return self._changed_between(func, held, firsts, site)
 
     def _pack_selects(self, step: _WayStep) -> tuple[int, ...]:
         """The lines of the selects whose rows the pack at *step* reads, where *step* is an alias a pack ties
@@ -2898,18 +3165,32 @@ class _Reader:
             one.path for one in row.assigns if one.line in lines and attr in one.attrs
         }
         if not held:
-            # A method of the object's class run on it: ``taskSpec.setOnHold()``.
+            # A method of the object's class run on it: ``taskSpec.setOnHold()`` -- the callee the record places, else
+            # (the calls not knowing the receiver's class) a method of that name the subject's class declares, the
+            # junction having placed the arm on that class: JobGenerator's ``taskSpec.setOnHold()`` (643, pin s), its
+            # taskSpec an element of ``ListWithLock.get``'s ``list[Any]``.
             held = {
                 call.path
                 for call in row.call_bindings
                 if call.line in lines
                 and call.parameter == "self"
-                and (callee := self.rows.get(call.to)) is not None
-                and any(one.rpartition("::")[2] == cls for one in callee.classes)
+                and (
+                    (callee := self.rows.get(call.to)) is not None
+                    and any(one.rpartition("::")[2] == cls for one in callee.classes)
+                    or not call.to
+                    and any(
+                        f"{cls}.{name}" in self._method_names()
+                        for name in _methods_called(statement, _unversioned(call.path))
+                    )
+                )
             }
         if held:
             return _Arm(
-                owner, frozenset(held), frozenset(f"{one}.{key}" for one in held), frozenset(_saves(func, statement, held))
+                owner,
+                frozenset(held),
+                frozenset(f"{one}.{key}" for one in held),
+                frozenset(_saves(func, statement, held)),
+                flushed=self._flushed_at(owner, func, statement, frozenset(held)),
             )
         # An SQL arm: the key of the row each call it gives the column's value to writes.
         keys: set[str] = set()
@@ -4145,6 +4426,17 @@ def _passes(ask: Callable[..., bool], point: ast.stmt, site: object) -> bool:
         return False
 
 
+def _methods_called(statement: ast.stmt, path: str) -> set[str]:
+    """The names of the methods *statement* calls on *path* itself: ``setOnHold`` of ``taskSpec.setOnHold()``."""
+    return {
+        node.func.attr
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and ast.unparse(node.func.value) == path
+    }
+
+
 def _unversioned(path: str) -> str:
     """*path* with its root's version left out: ``tmpPandaID`` of ``tmpPandaID@2438``, ``impl.taskSpec`` of
     ``impl@166.taskSpec``; a call's result (``<result@12:4>``) as it is."""
@@ -4261,7 +4553,9 @@ def _in_block(node: ast.AST, block: Sequence[ast.stmt]) -> bool:
     return any(node is one or _under(node, one) for one in block)
 
 
-def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = False) -> bool:
+def _every_way(
+    func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = False, turned: Sequence[ast.AST] = ()
+) -> bool:
     """Whether every way of the pass from *first* passes *then*: before the turn of a loop holding both ends
     (:func:`flow.passes_after` where the innermost loop around *first* is one; else one turn of each loop holding both,
     those around *first* alone going round as often as they may); else before the function ends, by a ``return``, a
@@ -4270,7 +4564,8 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
     the ways on which *first*'s write stands -- not one ending in a ``raise`` a handler of the function rolls back
     (:func:`transactions.rolled_back_raises`).  Read as :func:`flow.passes_after` reads: with the handlers a run at
     *first* entered and no other (:func:`flow.entered_at`), and ``False`` where no way from *first* comes to *then* so
-    read."""
+    read.  The loops *turned* go round once at least -- a loop over a collection that holds the arm's object, *then*
+    in its body -- read as :func:`reaching` reads a loop going round once: no way leaves it before its first turn."""
     loops = flow.loops_around(first)
     undone = transactions.rolled_back_raises(func) if standing else frozenset()
     ends = [
@@ -4286,7 +4581,7 @@ def _every_way(func: ast.AST, first: ast.stmt, then: ast.stmt, standing: bool = 
         return False
     if holding and flow.turn_ends_short(first, then, holding[0], raised=raised):
         return False
-    return not reaching_end(func, [first], [then], entered=[first], once=holding, raised=raised)
+    return not reaching_end(func, [first], [then], entered=[first], once=[*holding, *turned], raised=raised)
 
 
 def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool]:
@@ -4301,26 +4596,224 @@ def _decided_from(func: ast.AST, point: ast.stmt, test: ast.If) -> Optional[bool
     return _literals_decide(func, point, test.test, test)
 
 
-def _handed_display(call: ast.Call, callee: ast.AST, parameter: str, held: str) -> bool:
-    """Whether *call* hands *callee*'s *parameter* a list or tuple display whose one element is *held*: by keyword,
-    or by position (``self`` not counted for a method called on a receiver)."""
+def _handed_argument(call: ast.Call, callee: ast.AST, parameter: str) -> Optional[ast.expr]:
+    """What *call* hands *callee*'s *parameter*: by keyword, or by position (``self`` not counted for a method called
+    on a receiver); ``None`` where it hands nothing so read (a ``*`` argument at or before it)."""
     args = getattr(callee, "args", None)
     if not isinstance(args, ast.arguments):
-        return False
+        return None
     names = [one.arg for one in [*args.posonlyargs, *args.args]]
     if names and names[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
         names = names[1:]
     given: Optional[ast.expr] = next((one.value for one in call.keywords if one.arg == parameter), None)
     if given is None and parameter in names and names.index(parameter) < len(call.args):
-        given = call.args[names.index(parameter)]
         if any(isinstance(one, ast.Starred) for one in call.args[: names.index(parameter) + 1]):
-            return False
+            return None
+        given = call.args[names.index(parameter)]
+    return given
+
+
+def _handed_display(call: ast.Call, callee: ast.AST, parameter: str, held: str) -> bool:
+    """Whether *call* hands *callee*'s *parameter* a list or tuple display whose one element is *held*
+    (:func:`_handed_argument`)."""
+    given = _handed_argument(call, callee, parameter)
     return (
         isinstance(given, (ast.List, ast.Tuple))
         and len(given.elts) == 1
         and not isinstance(given.elts[0], ast.Starred)
         and ast.unparse(given.elts[0]) == held
     )
+
+
+def _hands_name(statement: ast.stmt, line: int, callee: ast.AST, parameter: str, name: str) -> bool:
+    """Whether a call of *statement* made at *line* hands *callee*'s *parameter* the name *name* itself
+    (:func:`_handed_argument`): ``updateJobs(update_jobs, True)``."""
+    for node in walk(statement):
+        if isinstance(node, ast.Call) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            given = _handed_argument(node, callee, parameter)
+            if isinstance(given, ast.Name) and given.id == name:
+                return True
+    return False
+
+
+#: Methods of a list, a set or a deque that keep every element it holds.
+_KEEPING = frozenset(
+    {"append", "add", "insert", "appendleft", "extend", "extendleft", "update", "sort", "reverse", "count", "index", "copy"}
+)
+#: Builtins that read a collection handed to them and change nothing in it.
+_READING = frozenset(
+    {
+        "len",
+        "list",
+        "tuple",
+        "set",
+        "frozenset",
+        "sorted",
+        "reversed",
+        "enumerate",
+        "iter",
+        "any",
+        "all",
+        "sum",
+        "min",
+        "max",
+        "zip",
+        "str",
+        "repr",
+        "bool",
+        "isinstance",
+        "id",
+    }
+)
+
+
+def _bag_name(path: str) -> str:
+    """The name a way's step puts the object in or holds its collection by: ``update_jobs`` of ``update_jobs@156[]``
+    or ``jobs[]``; empty where the path is not a name's one element."""
+    if not path.endswith("[]"):
+        return ""
+    name = _unversioned(path[:-2])
+    return name if name.isidentifier() else ""
+
+
+def _puts(statement: ast.AST, bag: str, held: str) -> bool:
+    """Whether *statement* puts the name *held* itself into the collection *bag* holds: ``bag.append(held)``,
+    ``add``, ``appendleft``, or ``insert``'s element."""
+    if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)):
+        return False
+    call = statement.value
+    called = call.func
+    if not (isinstance(called, ast.Attribute) and isinstance(called.value, ast.Name) and called.value.id == bag):
+        return False
+    if call.keywords:
+        return False
+    if called.attr in ("append", "add", "appendleft") and len(call.args) == 1:
+        element = call.args[0]
+    elif called.attr == "insert" and len(call.args) == 2:
+        element = call.args[1]
+    else:
+        return False
+    return isinstance(element, ast.Name) and element.id == held
+
+
+def _aliases(statement: ast.AST, name: str, bag: str) -> bool:
+    """Whether *statement* is ``name = bag``."""
+    return (
+        isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == name
+        and isinstance(statement.value, ast.Name)
+        and statement.value.id == bag
+    )
+
+
+def _loop_over(statement: ast.AST, bag: str) -> Optional[Union[ast.For, ast.AsyncFor]]:
+    """*statement* where it is a ``for`` over the collection *bag* holds, itself or ``enumerate`` of it."""
+    if not isinstance(statement, (ast.For, ast.AsyncFor)) or not statement.body:
+        return None
+    iterated = statement.iter
+    if isinstance(iterated, ast.Call) and _called(iterated) == "enumerate" and len(iterated.args) == 1:
+        iterated = iterated.args[0]
+    return statement if isinstance(iterated, ast.Name) and iterated.id == bag else None
+
+
+def _loop_target(loop: Union[ast.For, ast.AsyncFor]) -> str:
+    """The name a loop binds each element to: ``job`` of ``for job in jobs`` and of ``for i, job in
+    enumerate(jobs)``; empty for any other target."""
+    target = loop.target
+    if (
+        isinstance(loop.iter, ast.Call)
+        and _called(loop.iter) == "enumerate"
+        and isinstance(target, ast.Tuple)
+        and len(target.elts) == 2
+    ):
+        target = target.elts[1]
+    return target.id if isinstance(target, ast.Name) else ""
+
+
+def _leaves_early(loop: Union[ast.For, ast.AsyncFor]) -> bool:
+    """Whether a turn of *loop* may end it, or the function, before the turns after it run: an own ``break``,
+    ``return`` or ``raise`` in its body -- a ``break`` of a loop inside it ends that loop only."""
+
+    def left(nodes: Sequence[ast.AST], inner: bool) -> bool:
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(node, (ast.Return, ast.Raise)) or (isinstance(node, ast.Break) and not inner):
+                return True
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                if left(node.body, True) or left(node.orelse, inner):
+                    return True
+                continue
+            if left(list(ast.iter_child_nodes(node)), inner):
+                return True
+        return False
+
+    return left(loop.body, False)
+
+
+def _bag_cuts(func: ast.AST, name: str) -> list[ast.AST]:
+    """The statements of *func* that may take an element out of the collection *name* holds, or hand it where one
+    may: a method of it but those keeping every element (:data:`_KEEPING`), an item or a slice stored or deleted, an
+    augmented assignment but ``+=`` and ``|=``, ``del`` of it, the name handed to a call but a builtin that only
+    reads it (:data:`_READING`)."""
+    found: list[ast.AST] = []
+    for node in walk(func):
+        if pathcond.enclosing_function(node) is not func:
+            continue
+        cut = False
+        if isinstance(node, ast.Call):
+            called = node.func
+            if (
+                isinstance(called, ast.Attribute)
+                and isinstance(called.value, ast.Name)
+                and called.value.id == name
+                and called.attr not in _KEEPING
+            ):
+                cut = True
+            handed = [
+                one.value if isinstance(one, ast.Starred) else one
+                for one in [*node.args, *(keyword.value for keyword in node.keywords)]
+            ]
+            if any(isinstance(one, ast.Name) and one.id == name for one in handed) and not (
+                isinstance(called, ast.Name) and called.id in _READING
+            ):
+                cut = True
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            cut = isinstance(node.value, ast.Name) and node.value.id == name
+        elif isinstance(node, ast.AugAssign):
+            cut = (
+                isinstance(node.target, ast.Name)
+                and node.target.id == name
+                and not isinstance(node.op, (ast.Add, ast.BitOr))
+            )
+        elif isinstance(node, ast.Delete):
+            cut = any(isinstance(target, ast.Name) and target.id == name for target in node.targets)
+        if cut and (statement := _site_statement(node)) is not None:
+            found.append(statement)
+    return found
+
+
+def _bag_cut(func: ast.AST, name: str, first: ast.AST, then: ast.AST) -> bool:
+    """Whether the collection *name* holds may be bound again or cut (:func:`_bag_cuts`) on a way from *first* to
+    *then* (:func:`_bound_between`), the two themselves aside."""
+    sites = [
+        one for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)] if one is not first and one is not then
+    ]
+    return bool(sites) and isinstance(first, ast.stmt) and isinstance(then, ast.stmt) and _bound_between(first, then, sites)
+
+
+def _bag_cut_before(func: ast.AST, name: str, statement: ast.AST) -> bool:
+    """Whether the collection the parameter *name* holds may be bound again or cut (:func:`_bag_cuts`) before
+    *statement* runs, *statement* itself aside."""
+    sites = [one for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)] if one is not statement]
+    return bool(sites) and bool(reaching(statement, sites))
+
+
+def _bag_cut_in(func: ast.AST, name: str, loop: ast.AST) -> bool:
+    """Whether a statement in *loop*'s body may cut the collection *name* holds (:func:`_bag_cuts`), or bind it."""
+    return any(_under(one, loop) for one in [*_own_binding_sites(func, name), *_bag_cuts(func, name)])
 
 
 def _changed_in_place(func: ast.AST, name: str, loop: ast.stmt) -> bool:
@@ -4672,14 +5165,16 @@ def _cover_together(
     """:attr:`HistoryPair.taken_if_changed_with` of the level-0 *pairs* of one arm: a pair recording the arm's row
     (*row* same), not taken_if_changed, whose landed statements each are covered -- by its own call or by another such
     pair's (*covered*, per call line: the landed statements each covers where the value changed, with the tests it
-    takes) --, with at least one covered by others only, names those others; its taken_tests gain their tests there.
-    retryTask_JEDI's 5377 and 5391, each covering one of 5368 / 5385; a call recording another row (5403's child task,
-    or another subject's) covers none."""
+    takes) --, with at least one covered by its own call and at least one by others only, names those others; its
+    taken_tests gain their tests there.  retryTask_JEDI's 5377 and 5391, each covering one of 5368 / 5385; a call
+    recording another row (5403's child task, or another subject's) covers none.  A call covering none of them records
+    no change of the arm's, whoever covers the rest: post_process_tasks' 156 (pin s), the next task's, after 165's
+    ``task_spec.status = "broken"`` lands at 168."""
     for pair in pairs:
         if pair.taken_if_changed or pair.row != HISTORY_ROW_SAME or pair.call not in covered:
             continue
         own, landed = covered[pair.call]
-        if not landed:
+        if not landed or not own:
             continue
         others: set[int] = set()
         tests: list[str] = [test for one in landed for test in own.get(id(one), [])]
@@ -4702,6 +5197,77 @@ def _cover_together(
             if others:
                 pair.taken_if_changed_with = sorted(others)
                 pair.taken_tests = sorted(set(tests))
+
+
+def _runs_where(
+    func: ast.AST, start: ast.stmt, target: ast.stmt, turned: Sequence[ast.AST] = ()
+) -> Optional[_Tests]:
+    """The tests under which every way of the pass from *start* runs *target*, walked as :func:`_runs_on_every_way`
+    walks a call (no statement landed): each ``if`` holding *target* -- *start* itself among them where it is one,
+    its test read there -- that the literals every way from *start* binds do not decide is one, ``(the if, the side
+    holding target)``, outermost first; ``()`` where *target* runs on every way, ``None`` where it does on none so
+    read: a way leaving short of it whatever the tests say (a ``continue`` before it, a turn ended), a test decided
+    against it.  The loops *turned* go round once at least (:func:`_every_way`): *target* is then the first
+    statement of a loop over a collection holding the object."""
+    if target is start:
+        return ()
+    goal: ast.stmt = target
+    inner: list[tuple[list[ast.stmt], ast.stmt]] = []
+    tests: list[tuple[ast.If, bool]] = []
+    for node in pathcond.ancestors(target):
+        if node is func or not isinstance(node, ast.If) or _under(start, node):
+            break
+        arm = node.body if _in_block(goal, node.body) else node.orelse
+        on_body = arm is node.body
+        side = None if node is start else _decided_from(func, start, node)
+        if side is None:
+            tests.append((node, on_body))
+        elif side is not on_body:
+            return None
+        inner.append((arm, goal))
+        goal = node
+    if goal is not start and not _every_way(func, start, goal, turned=turned):
+        return None
+    if not all(arm[0] is held or _every_way(func, arm[0], held) for arm, held in inner):
+        return None
+    return tuple(reversed(tests))
+
+
+def _cover_ways(pairs: list[HistoryPair], ways: dict[int, list[tuple[ast.stmt, _Tests]]], file: str) -> None:
+    """:attr:`HistoryPair.taken_with` of the level-0 *pairs* of one arm: same pairs after the point, not taken,
+    writing the same history, whose ways -- *ways*, per call line: each segment's start and the tests it runs under
+    (:func:`_runs_where`) -- part at one position, equal before it and with no test after it, and whose tests there
+    make up every way: each outcome of those ``if`` s satisfies one pair's.  Each names the others whose tests
+    differ, and its taken_tests gain theirs and its own.  setupper.update_jobs' 174 (pin s): 207 and 210 run under
+    205's ``if``, the fill at 213 that 221 hands on under its ``else``."""
+    groups: dict[tuple[tuple[int, ...], tuple[str, ...]], list[tuple[HistoryPair, _Tests]]] = defaultdict(list)
+    for pair in pairs:
+        walked = ways.get(pair.call)
+        if walked is None or pair.level or pair.taken or pair.row != HISTORY_ROW_SAME or pair.order != HISTORY_AFTER:
+            continue
+        parted = next((index for index, (_start, tests) in enumerate(walked) if tests), None)
+        if parted is None or any(tests for _start, tests in walked[parted + 1 :]):
+            continue
+        key = (tuple(id(start) for start, _tests in walked[: parted + 1]), tuple(pair.history))
+        groups[key].append((pair, walked[parted][1]))
+    for members in groups.values():
+        ifs = sorted({id(node) for _pair, tests in members for node, _side in tests})
+        if len(members) < 2 or len(ifs) > 8:
+            continue
+        sides = [{(id(node), side) for node, side in tests} for _pair, tests in members]
+        if not all(
+            any(all((one, choice[ifs.index(one)]) in held for one, _side in held) for held in sides)
+            for choice in product((True, False), repeat=len(ifs))
+        ):
+            continue
+        for (pair, tests), held in zip(members, sides, strict=True):
+            others = [(other, said) for (other, said), theirs in zip(members, sides, strict=True) if theirs != held]
+            pair.taken_with = sorted({other.call for other, _said in others})
+            spelled = {
+                f"{file}:{node.lineno} {ast.unparse(node.test)} is {side}"
+                for node, side in [*tests, *(one for _other, said in others for one in said)]
+            }
+            pair.taken_tests = sorted(set(pair.taken_tests) | spelled)
 
 
 def _changed_side(func: ast.AST, test: ast.If, on_body: bool, landed: Sequence[ast.stmt]) -> bool:
@@ -4774,16 +5340,7 @@ def _change_decides(
     atoms = _change_atoms(func, test, changing, expr)
     if not atoms:
         return False
-
-    class _Put(ast.NodeTransformer):
-        def visit_Compare(self, node: ast.Compare) -> ast.AST:
-            said = ast.unparse(node)
-            if said in atoms:
-                return ast.copy_location(ast.Constant(value=atoms[said]), node)
-            return self.generic_visit(node)
-
-    # Parsed again from its text, as pathcond's chain copies are: the test's nodes carry ``parent`` up the module.
-    read = _Put().visit(ast.parse(ast.unparse(expr), mode="eval").body)
+    read = _put_atoms(expr, atoms)
     side = pathcond.decided(read, {})
     if isinstance(side, bool):
         return side is on_body
@@ -4836,17 +5393,56 @@ def _held_value(func: ast.AST, name: str, at: ast.stmt) -> Optional[ast.expr]:
     return one.value
 
 
+def _put_atoms(expr: ast.expr, atoms: dict[str, bool]) -> ast.expr:
+    """*expr* parsed again from its text -- as pathcond's chain copies are: the test's nodes carry ``parent`` up the
+    module -- with each comparison of *atoms* (keyed by its text) put as its constant, and each name of *atoms* (keyed
+    by the name) put as its constant where it stands in a place of its truth: the test itself, an operand of ``and``
+    / ``or`` or of ``not``."""
+
+    class _Put(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            said = ast.unparse(node)
+            if said in atoms:
+                return ast.copy_location(ast.Constant(value=atoms[said]), node)
+            return self.generic_visit(node)
+
+    def truth(node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.Name) and node.id in atoms:
+            return ast.copy_location(ast.Constant(value=atoms[node.id]), node)
+        if isinstance(node, ast.BoolOp):
+            node.values = [truth(one) for one in node.values]
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            node.operand = truth(node.operand)
+        return node
+
+    return truth(_Put().visit(ast.parse(ast.unparse(expr), mode="eval").body))
+
+
+def _truth_names(expr: ast.expr) -> list[str]:
+    """The names standing in a place of *expr*'s truth (:func:`_put_atoms`)."""
+    if isinstance(expr, ast.Name):
+        return [expr.id]
+    if isinstance(expr, ast.BoolOp):
+        return [name for one in expr.values for name in _truth_names(one)]
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        return _truth_names(expr.operand)
+    return []
+
+
 def _change_atoms(
-    func: ast.AST, test: ast.If, changing: _Changing, expr: Optional[ast.expr] = None
+    func: ast.AST, test: ast.stmt, changing: _Changing, expr: Optional[ast.expr] = None, depth: int = 0
 ) -> dict[str, bool]:
     """The comparisons in *test* holding one way wherever the arm's statement changed the value, each with that way:
-    ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_arm_value` reads it at
-    *test*, the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
-    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False.  *expr*, the test as
-    read in its place (:func:`_test_read`)."""
+    ``<arm's value> != <row value>`` True, ``==`` False -- the arm's value as :func:`_holds_at` reads it at *test*,
+    the row value a name every binding of which is a fetched row's (:func:`_fetched`) -- and, beside such a
+    comparison, ``<that row value> is not None`` True (the row held a value), ``is None`` False.  And each name in a
+    place of the test's truth that is a flag true only where the value changed (:func:`_flag_of_change`), True: a
+    kept write's recorder under updateTask_JEDI's ``if statusUpdated:`` (1569, pin s).  *expr*, the test as read in
+    its place (:func:`_test_read`); for a statement other than an ``if`` (a flag's binding), the expression read
+    there."""
     found: dict[str, bool] = {}
     rows: set[str] = set()
-    checked = test.test if expr is None else expr
+    checked = cast(ast.If, test).test if expr is None else expr
     compares = [node for node in walk(checked) if isinstance(node, ast.Compare) and len(node.ops) == 1]
     for node in compares:
         if not isinstance(node.ops[0], (ast.NotEq, ast.Eq)):
@@ -4856,7 +5452,7 @@ def _change_atoms(
             if (
                 isinstance(read, ast.Name)
                 and _fetched(func, read.id)
-                and _holds_arm_value(func, changing, test, value)
+                and _holds_at(func, changing, test, value)
             ):
                 found[ast.unparse(node)] = isinstance(node.ops[0], ast.NotEq)
                 rows.add(read.id)
@@ -4870,7 +5466,29 @@ def _change_atoms(
             and node.comparators[0].value is None
         ):
             found[ast.unparse(node)] = isinstance(node.ops[0], ast.IsNot)
+    if depth < 3:
+        for name in _truth_names(checked):
+            if name not in found and _flag_of_change(
+                func,
+                name,
+                lambda holder, side: _holds_where_changed(func, holder, holder.test, side, changing, depth + 1),
+                lambda value, site: isinstance(site, ast.stmt)
+                and _holds_where_changed(func, site, value, True, changing, depth + 1),
+            ):
+                found[name] = True
     return found
+
+
+def _holds_where_changed(
+    func: ast.AST, at: ast.stmt, expr: ast.expr, side: bool, changing: _Changing, depth: int
+) -> bool:
+    """Whether *expr*, read at *at*, goes the way *side* says on every way the arm's statement changed the value: its
+    change atoms (:func:`_change_atoms`) put as their constants decide it, with nothing else."""
+    atoms = _change_atoms(func, at, changing, expr, depth)
+    if not atoms:
+        return False
+    decided = pathcond.decided(_put_atoms(expr, atoms), {})
+    return isinstance(decided, bool) and decided is side
 
 
 def _arm_names(point: ast.stmt) -> tuple[Optional[str], Optional[str]]:
@@ -4887,6 +5505,31 @@ def _arm_names(point: ast.stmt) -> tuple[Optional[str], Optional[str]]:
     if isinstance(point, ast.AnnAssign) and point.value is not None and isinstance(point.target, ast.Name):
         return point.target.id, None
     return None, None
+
+
+def _holds_at(func: ast.AST, changing: _Changing, at: ast.stmt, value: ast.expr) -> bool:
+    """Whether *value*, read at *at*, holds what the arm at *changing.point* writes: after the arm as
+    :func:`_holds_arm_value` reads it; before it -- *at* leads to the arm and the arm not to *at*, a flag's ``if``
+    (updateTask_JEDI's 1466 before its flushed ``UPDATE`` at 1484, pin s) -- only for an arm binding no name and
+    assigning no chain, its object's attribute the history is of, the object bound again on no way from *at* to the
+    arm nor the chain written.  An arm binding a name or assigning a chain gives its value at the arm itself, which a
+    test before it cannot read."""
+    point = changing.point
+    if not pathcond.leads_to(at, point) or pathcond.leads_to(point, at):
+        return _holds_arm_value(func, changing, at, value)
+    name, chain = _arm_names(point)
+    if not (
+        isinstance(value, ast.Attribute) and name is None and chain is None and value.attr in changing.attributes
+    ):
+        return False
+    root = pathcond.chain_root(value)
+    if root is None or ast.unparse(value.value) not in changing.objects:
+        return False
+    sites = [
+        *(one.site for one in pathcond.bindings(func, root) if not one.nested),
+        *pathcond.chain_writes(func, ast.unparse(value)),
+    ]
+    return not [one for one in reaching_from(at, point, sites) if one is not at]
 
 
 def _holds_arm_value(func: ast.AST, changing: _Changing, at: ast.stmt, value: ast.expr, depth: int = 0) -> bool:
@@ -5178,13 +5821,123 @@ def _shaped(expression: ast.expr) -> Optional[_Shaped]:
     return None
 
 
+def _comprehended(expression: ast.expr) -> Optional[_Shaped]:
+    """A comprehension as a :class:`_Shaped` of its kind -- its items not known, so whether it holds one is not."""
+    if isinstance(expression, ast.DictComp):
+        return _Shaped("dict", None)
+    if isinstance(expression, (ast.ListComp, ast.SetComp)):
+        return _Shaped("list" if isinstance(expression, ast.ListComp) else "set", None)
+    return None
+
+
+def _built_shape(expression: ast.expr) -> Optional[_Shaped]:
+    """*expression* as a display (:func:`_shaped`) or a comprehension (:func:`_comprehended`)."""
+    shaped = _shaped(expression)
+    return shaped if shaped is not None else _comprehended(expression)
+
+
+def _items_shaped(caller: ast.AST, container: ast.expr, part: str, seen: frozenset[str]) -> Optional[_Shaped]:
+    """The shape of every *part* (``value`` of a dict, ``element`` of a sequence) of *container*, where every one
+    is a display or a comprehension: a display's own items, a comprehension's value or element expression, or a
+    local every binding of which is such a container (:func:`_named_shape`'s bindings)."""
+    if isinstance(container, ast.Name):
+        if container.id in seen:
+            return None
+        values = _bindings_of(caller, container.id)
+        if not values:
+            return None
+        shapes = [_items_shaped(caller, one, part, seen | {container.id}) for one in values]
+        return shapes[0] if all(one is not None for one in shapes) else None
+    items: list[ast.expr]
+    if part == "value" and isinstance(container, ast.Dict):
+        items = [one for key, one in zip(container.keys, container.values, strict=True) if key is not None]
+    elif part == "value" and isinstance(container, ast.DictComp):
+        items = [container.value]
+    elif part == "element" and isinstance(container, (ast.List, ast.Set, ast.Tuple)):
+        items = [one for one in container.elts if not isinstance(one, ast.Starred)]
+    elif part == "element" and isinstance(container, (ast.ListComp, ast.SetComp)):
+        items = [container.elt]
+    else:
+        return None
+    shapes = [_built_shape(one) for one in items]
+    return shapes[0] if shapes and all(one is not None for one in shapes) else None
+
+
+def _bindings_of(caller: ast.AST, name: str) -> list[ast.expr]:
+    """What *caller*'s own statements bind the local *name* to by ``=``; ``[]`` where it is a parameter or bound any
+    other way (an augmented assignment, a ``with``, an import, ``:=``, a ``del``) but by a loop."""
+    args = getattr(caller, "args", None)
+    if args is not None and name in {one.arg for one in [*args.posonlyargs, *args.args, *args.kwonlyargs]}:
+        return []
+    found: list[ast.expr] = []
+    for node in C.own_nodes(caller):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    found.append(node.value)
+                elif any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(target)):
+                    return []
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            if node.value is None:
+                return []
+            found.append(node.value)
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) and isinstance(node.target, ast.Name):
+            if node.target.id == name:
+                return []
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            if any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(node.optional_vars)):
+                return []
+        elif isinstance(node, ast.Delete):
+            if any(isinstance(one, ast.Name) and one.id == name for one in node.targets):
+                return []
+    return found
+
+
+def _named_shape(caller: ast.AST, name: str) -> Optional[_Shaped]:
+    """What the local *name* of *caller* holds, as :func:`_shaped` reads a display, where every way its own statements
+    bind it says: ``=`` a display or a comprehension, or a loop taking a container's values or elements every one of
+    which is (:func:`_items_shaped`) -- throttleUserJobs' ``for panda_id, job_info in job_info_map.items()`` over
+    ``{panda_id: {"computingSite": ...} for ...}``.  ``None`` where a way binds it otherwise, or none does."""
+    shapes: list[Optional[_Shaped]] = [_built_shape(one) for one in _bindings_of(caller, name)]
+    for node in C.own_nodes(caller):
+        if not isinstance(node, (ast.For, ast.AsyncFor)):
+            continue
+        target, over = node.target, node.iter
+        if isinstance(target, ast.Name) and target.id == name:
+            if isinstance(over, ast.Call) and isinstance(over.func, ast.Attribute) and not over.args:
+                part = {"values": "value"}.get(over.func.attr)
+                shapes.append(_items_shaped(caller, over.func.value, part, frozenset()) if part else None)
+            else:
+                shapes.append(_items_shaped(caller, over, "element", frozenset()))
+        elif isinstance(target, ast.Tuple) and any(
+            isinstance(one, ast.Name) and one.id == name for one in ast.walk(target)
+        ):
+            # ``for k, v in m.items()``: the second name takes the values.
+            if (
+                isinstance(over, ast.Call)
+                and isinstance(over.func, ast.Attribute)
+                and over.func.attr == "items"
+                and not over.args
+                and len(target.elts) == 2
+                and isinstance(target.elts[1], ast.Name)
+                and target.elts[1].id == name
+            ):
+                shapes.append(_items_shaped(caller, over.func.value, "value", frozenset()))
+            else:
+                shapes.append(None)
+    if not shapes or any(one is None for one in shapes):
+        return None
+    return shapes[0]
+
+
 def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, callee: ast.AST) -> dict[str, object]:
     """The literals the call of *callee* at *lines* of *caller* hands its parameters, and the callee's literal
     defaults for those it hands nothing: ``record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)``
-    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name, is not read.  A
-    display whose items are not all literals is read only as what it is (:class:`_Shaped`): updateJobStatus' call
-    handing ``infoMap={"computingSite": computingSite, ...}`` decides ``infoMap is not None``.  Empty where no one
-    call is found there or the call spreads ``*`` or ``**``."""
+    leaves ``infoMap`` at ``{}`` and ``no_late_bulk_exec`` at ``True``; ``jobInfo``, handed a name bound to no
+    display, is not read.  A display whose items are not all literals is read only as what it is (:class:`_Shaped`):
+    updateJobStatus' call handing ``infoMap={"computingSite": computingSite, ...}`` decides ``infoMap is not None``;
+    so does a name every binding of which holds one (:func:`_named_shape`: throttleUserJobs' ``infoMap=job_info``).
+    Empty where no one call is found there or the call spreads ``*`` or ``**``."""
     if not isinstance(callee, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return {}
     found = [
@@ -5219,6 +5972,8 @@ def _handed_values(caller: ast.AST, lines: Sequence[int], callee_name: str, call
             values[name] = ast.literal_eval(expression)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             shaped = _shaped(expression)
+            if shaped is None and isinstance(expression, ast.Name):
+                shaped = _named_shape(caller, expression.id)
             if shaped is not None:
                 values[name] = shaped
     return values
@@ -5332,24 +6087,45 @@ def _change_test(
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) and on_body:
         return all(_change_test(one, func, True, depth + 1, attributes) for one in test.values)
     if isinstance(test, ast.Name) and on_body:
-        bindings = [one for one in pathcond.bindings(func, test.id) if not one.nested]
-        if not bindings:
-            return False
-        for one in bindings:
-            value = one.value
-            if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or value is None:
-                return False
-            if isinstance(value, ast.Constant) and value.value in (False, None):
-                continue
-            if isinstance(value, ast.Constant) and value.value is True:
-                holder = _holding_if(one.site, func)
-                if holder is None or not _change_test(holder[0].test, func, holder[1], depth + 1, attributes):
-                    return False
-                continue
-            if not _change_test(value, func, True, depth + 1, attributes):
-                return False
-        return True
+        return _flag_of_change(
+            func,
+            test.id,
+            lambda holder, side: _change_test(holder.test, func, side, depth + 1, attributes),
+            lambda value, _site: _change_test(value, func, True, depth + 1, attributes),
+        )
     return False
+
+
+def _flag_of_change(
+    func: ast.AST,
+    name: str,
+    holds: Callable[[ast.If, bool], bool],
+    is_change: Callable[[ast.expr, ast.AST], bool],
+) -> bool:
+    """Whether *name* is a flag true only where the statement changed the value: every binding of it in *func* (not
+    nested) a plain assignment of ``False`` / ``None``, of ``True`` in an ``if`` whose way to it *holds* only where the
+    value changed, or of such a test itself (*is_change*).  updateTask_JEDI's ``statusUpdated`` (pin s): ``False`` at
+    1461, ``True`` at 1468 under 1466's ``statusInDB != taskSpec.status``; updateJob's ``status_changed =
+    updatedFlag and job.jobStatus != last_jobstatus``.  One reading for the callee's record (:func:`_change_test`,
+    :attr:`HistoryPair.writes_taken_if_changed`) and the arm's (:func:`_change_atoms`,
+    :attr:`HistoryPair.taken_if_changed`), each saying what a change test is where it reads one."""
+    bindings = [one for one in pathcond.bindings(func, name) if not one.nested]
+    if not bindings:
+        return False
+    for one in bindings:
+        value = one.value
+        if one.kind not in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED) or one.unpacked or value is None:
+            return False
+        if isinstance(value, ast.Constant) and value.value in (False, None):
+            continue
+        if isinstance(value, ast.Constant) and value.value is True:
+            holder = _holding_if(one.site, func)
+            if holder is None or not holds(*holder):
+                return False
+            continue
+        if not is_change(value, one.site):
+            return False
+    return True
 
 
 def _holding_if(statement: ast.AST, func: ast.AST) -> Optional[tuple[ast.If, bool]]:

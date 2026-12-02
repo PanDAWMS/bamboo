@@ -939,11 +939,13 @@ _PROVEN: dict[tuple, Proof] = {}
 def prove(fn: R.Function, sn: R.Seen, stmt: ast.stmt, reaching: Reaching | None = None) -> Proof:
     """P for the arm *stmt* of *fn* against one run (the records *sn* read); *reaching*, the judge's other verdicts
     (d), where it has them.  A pass whose records say the same as another's -- each record's mark and text with its
-    following lines, in order, under one mark of one log on one machine; not its time -- gets that pass's answer: P reads nothing else of it
-    (its printed rows' values, the rows' order, a traceback's frames, what the log's ask held), and a running job's
-    heartbeats print the same lines call after call (NJ-starting-late's updateJobStatus: 72 passes judged, 216 walks
-    of its 230, 233 and 236 arms, ~460 s of the case's 596; the map's and tmaeno's reading, 2026-11-20)."""
-    key = (fn.rel, fn.owner, stmt.lineno, reaching, sn.mode, sn.run.log.name, sn.run.machine, sn.run.token,
+    following lines, in order, under one mark of one log; not its time, nor the machine -- gets that pass's answer: P
+    reads nothing else of it (its printed rows' values, the rows' order, a traceback's frames, what the log's ask held;
+    the Seen reads the log's name and the records, never the machine), and a running job's heartbeats print the same
+    lines call after call (NJ-starting-late's updateJobStatus: 72 passes judged, 216 walks of its 230, 233 and 236
+    arms, ~460 s of the case's 596; the map's and tmaeno's reading, 2026-11-20) on whichever server machine took the
+    call (9 for that job: 344 of the case's 483 walks were another machine's same pass, 2026-11-21)."""
+    key = (fn.rel, fn.owner, stmt.lineno, reaching, sn.mode, sn.run.log.name, sn.run.token,
            tuple((r.token, r.text) for r in sn.run.records))
     if key not in _PROVEN:
         _PROVEN[key] = _prove(fn, sn, stmt, reaching)

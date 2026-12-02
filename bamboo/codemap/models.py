@@ -631,7 +631,9 @@ class AfterPrint(BaseModel):
 #: :attr:`HistoryPair.row` where the history row is the arm's row: the writer
 #: is handed an attribute of the object the arm writes, bound alike at both; for
 #: an SQL arm, the very name its statement keys the row by, bound again on no way
-#: between the statement and the call.
+#: between the statement and the call.  On a way through a collection the
+#: caller puts the object in, the row the call writes on that way; the call runs
+#: with other rows on others, and *taken* is read along the way.
 HISTORY_ROW_SAME = "same"
 #: :attr:`HistoryPair.row` where the history row can be the arm's row: the
 #: arm's object, or its key, followed into the call reaches the writer's key.
@@ -731,6 +733,18 @@ class HistoryPair(BaseModel):
     object is given a new key between the point and the call (``retryJob``'s
     new ``PandaID``), the row is the new key's while the run's mark holds the
     old one: ``rekeyed`` says where.
+
+    **Through a collection.**  Where the caller puts the object in a list and
+    the call is handed the list, or one element of it a loop's turn holds
+    (setupper.update_jobs' 174, ``update_jobs.append(job)`` at 175, ``for job
+    in update_jobs:`` at 204, ``updateJobs([job], True)`` at 207), the row is
+    ``same`` where every step holds the object -- the list bound again and cut
+    on no way between, each loop leaving no turn early --, the row the call
+    writes on that way; ``taken`` is read along the way's positions (the
+    point, each fill, alias and turn), an ``if`` the ways part at kept as a
+    test, and the arm's calls whose ways together make up every way say so in
+    ``taken_with`` (207 and 210 under 205's ``if``, 221 through 213's fill in
+    its ``else``).
     """
 
     level: int = Field(description="0 for the arm's own function; n+1 for a caller of a level-n one.")
@@ -898,7 +912,11 @@ class HistoryPair(BaseModel):
             "updatedFlag:``; an attribute chain the way assigns a literal, with no call handed its root between, "
             "as well: updateJobs' ``job.jobStatus = \"finished\"`` before ``if job.jobStatus in [...]:``).  Above level 0, "
             "only where no function below can leave by a ``raise`` of its own after its statement on the way (the "
-            "arm, the call into the next one down); a pair reached by several ways is taken only where each is."
+            "arm, the call into the next one down); a pair reached by several ways is taken only where each is.  A "
+            "same pair whose way goes through a collection is taken where each segment of the way -- from the point "
+            "to the fill, from a fill or an alias to the next, from a loop's turn holding the object to what it does "
+            "next, the last to the call -- runs on every way so read; *taken_if_landed* and *taken_if_changed* are "
+            "then the same as *taken*."
         ),
     )
     taken_if_landed: bool = Field(
@@ -941,7 +959,11 @@ class HistoryPair(BaseModel):
             "A name the test reads where its truth is read -- the test itself, an operand of ``and`` / ``or`` / "
             "``not`` -- is read as its value where it has one plain assignment every way to the test passes, nothing "
             "its value reads bound or written between: updateJob's ``if status_changed:`` (712) as ``updatedFlag and "
-            "job.jobStatus != last_jobstatus`` (711).  The same as *taken_if_landed* above level 0."
+            "job.jobStatus != last_jobstatus`` (711); else, as :attr:`writes_taken_if_changed` reads it, as holding "
+            "where every binding of it is ``False`` / ``None`` or ``True`` under such a test -- updateTask_JEDI's "
+            "``statusUpdated`` (1461, 1468 under 1466's ``statusInDB != taskSpec.status``), read before a flushed "
+            "statement as the object's attribute it persists, the object bound again on no way between.  The same as "
+            "*taken_if_landed* above level 0."
         ),
     )
     taken_if_changed_with: list[int] = Field(
@@ -950,10 +972,25 @@ class HistoryPair(BaseModel):
             "Where *taken_if_changed* is False at level 0: the lines of the arm's other history calls (the same "
             "caller, the same subject, after it) with which this call covers every statement the arm's value lands "
             "in (*lands*) -- from each, this call or one of those runs on every way the value changed, read as "
-            "*taken_if_changed* reads a call -- each covering a landed statement this call does not.  "
-            "retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != taskOldStatus and ...:``) or "
-            "5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == 'exhausted' or newTaskStatus != "
-            "taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty otherwise."
+            "*taken_if_changed* reads a call -- each covering a landed statement this call does not, this call "
+            "covering one at least.  retryTask_JEDI (pin s) lands 5349's value in 5368 (``if newTaskStatus != "
+            "taskOldStatus and ...:``) or 5385 (its ``else``): 5377 covers 5368, 5391 (under ``newTaskStatus == "
+            "'exhausted' or newTaskStatus != taskStatus``) covers 5385; so 5377 with [5391], 5391 with [5377].  Empty "
+            "otherwise: post_process_tasks' 156, the next task's, covers nothing 165's value lands in (168)."
+        ),
+    )
+    taken_with: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Where *taken* is False, a same pair at level 0 after the point: the lines of the arm's other same calls "
+            "(the same caller, writing the same history) with which this call runs on every way of the pass holding "
+            "the arm's object.  Their ways -- the point, then each position a way through a collection holds the "
+            "object anew at (*taken*) -- are alike up to one position and run on every way after it; from there each "
+            "runs under ``if`` tests, and every outcome of those tests satisfies one call's.  Each names the calls "
+            "whose tests differ from its own.  setupper.update_jobs' 174 (pin s): 207 and 210 run in 204's turn "
+            "holding the job under 205's ``if``, 221 through the fill at 213 in its ``else`` -- 207 and 210 with "
+            "[221], 221 with [207, 210].  Read for every same pair alike: a call under an ``if`` and one under its "
+            "``else``, each handed the object, cover too.  Empty otherwise."
         ),
     )
     taken_tests: list[str] = Field(
@@ -962,8 +999,9 @@ class HistoryPair(BaseModel):
             "The tests *taken_if_landed* and *taken_if_changed* take as going the way to the call -- a row-count "
             "test's side saying the statement changed a row, a test the ways from that side decide, a value-change "
             "test -- as :attr:`writes_given` spells them: ``<file>:<line> <test> is <True|False>``; with "
-            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair).  Empty where "
-            "both are False or *taken* is, and *taken_if_changed_with* empty."
+            "*taken_if_changed_with*, also the tests the others' coverings take (5390's on 5377's pair); with "
+            "*taken_with*, the tests where the ways part, its own and the others'.  Empty where all are False or "
+            "*taken* is, and *taken_if_changed_with* and *taken_with* empty."
         ),
     )
     lands: list[int] = Field(
@@ -971,7 +1009,10 @@ class HistoryPair(BaseModel):
         description=(
             "The lines of *caller*'s statements where the arm's value lands in its row, the ones *taken_if_landed* "
             "reads from: at level 0 the statements of the arm's function writing its row with its value after it (an SQL "
-            "arm's execute where the arm is its text or a bind, an object arm's saves) -- none where the arm's own "
+            "arm's execute where the arm is its text or a bind, an object arm's saves, and the flushes of an object arm's "
+            "object after it (a call whose record says :attr:`KeyFrom.flushed_in`), the path naming that object on the way "
+            "there -- runImpl's ``updateTask_JEDI(taskSpec, ...)`` at 949 after 810, pin s; a landing that is the pair's "
+            "call covers itself) -- none where the arm's own "
             "statement runs the write (insertNewJob's execute at 3200) or none writes the object (an attribute set "
             "in memory); above it the runs after *point* whose bind the "
             "attribute fills, off the object handed down (``varMap[':newStatus'] = taskSpec.status``), or a name an "
@@ -1943,7 +1984,9 @@ class Branch(BaseModel):
         default=None,
         description=(
             "Where the arm is an SQL bind whose value is the column it writes, of the row the same pass read and the "
-            "write names (:class:`ReadBack`).  Locked, with nothing between, the arm leaves the column as the row held "
+            "write names (:class:`ReadBack`) -- or binds a name one bind store hands on to that write, the name bound "
+            "again on no way between (updateJobStatus' ``jobStatus = oldJobStatus`` at 227 and ``varMap[\":jobStatus\"] "
+            "= jobStatus`` at 240, pin s).  Locked, with nothing between, the arm leaves the column as the row held "
             "it, and a reader of a value the row holds skips it (:func:`writes_its_value`); else it may write a value "
             "another session wrote between, back over it.  ``None`` where not shown."
         ),
@@ -2728,7 +2771,9 @@ class GuardRead(BaseModel):
             "arrives through unchanged -- what a call site's constants or a printed "
             "run settle -- or empty where it does not: another expression is "
             "handed on the way, or a function on the way reassigns the name "
-            "(``via`` says which)."
+            "(``via`` says which).  Its :class:`ParameterFrom` says what each "
+            "caller hands it, but a method's receiver's (``self``, read through "
+            "its fields)."
         ),
     )
     via: list[str] = Field(
@@ -4385,6 +4430,60 @@ class SwallowingManager(BaseModel):
     )
 
 
+#: :attr:`ProcessStart.kind`: the target runs in a process of its own (``multiprocessing.Process``).
+START_PROCESS = "process"
+#: :attr:`ProcessStart.kind`: the target runs on a thread of its own, in its starter's process (``threading.Thread``).
+START_THREAD = "thread"
+
+
+class ProcessStart(BaseModel):
+    """Where a function of the corpus is started in a process, or on a thread, of its own.
+
+    A starter built with ``target=`` runs the target there once it is started --
+    ``multiprocessing.Process(target=self.run)`` in add_main's ``AdderThread.proc_launch`` --, and ``start()`` on an
+    object of a class built on one runs that class's ``run`` there.  The reach graph holds the first as an edge handing
+    the target (``handed``) and the second as a call on another thread (``thread``), and neither says which it is: a
+    process has a pid of its own, so a mark printing one (daemon_loop's ``worker_pid=``, AdderThread's ``pid=``) is the
+    process's, not its starter's.  A reader follows a function up the reach graph to the nearest start above it:
+    ``AdderThread.run`` is a process add_main's ``main`` starts.  Records only: no edge is moved.
+    """
+
+    owner: str = Field(
+        description="``<file>::<id>`` of the function building the starter or calling ``start()``, as the reach graph names it."
+    )
+    file: str
+    line: int = Field(description="The construction's line, or the ``start()`` call's.")
+    targets: list[str] = Field(description="The definitions run there, as the reach graph names them.")
+    kind: str = Field(description=f"{START_PROCESS!r} or {START_THREAD!r}: what the starter is built on.")
+    by: str = Field(
+        description="The starter: ``multiprocessing.Process`` or ``threading.Thread``, or ``<file>::<class>`` of a class built on one."
+    )
+
+
+class ModuleDispatch(BaseModel):
+    """Calls of a function of a module the code imports by a name it does not spell.
+
+    daemon_loop imports each daemon's script with ``importlib.import_module(f".{mod_name}", mod_package)``, the two
+    names from the deploy config, keeps it in ``module_map`` and calls ``the_module.main(argv=mod_argv, tbuf=tbuf,
+    lock_pool=lock_pool)``: which script runs is the config's, outside the corpus.  The calls stay unplaced -- placing
+    them would make daemon_loop a caller of every candidate --, and this record names the candidates by Python's own
+    rule: each module-level function of the corpus with the called name whose parameters take the calls' arguments.
+    There, each daemon script's ``main``: add_main's ``main`` runs in daemon_loop's run of the daemon whose
+    module it is.
+    """
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the calls, as the reach graph names it.")
+    file: str
+    lines: list[int] = Field(description="The calls on the module.")
+    function: str = Field(description="The name called on the module.")
+    imported_at: list[int] = Field(description="The lines of the imports the module comes from, in the same function.")
+    name: str = Field(description="The module's name handed to the import, as written: ``f'.{mod_name}'``.")
+    package: str = Field(default="", description="The package handed to it, as written: ``mod_package``; empty where none.")
+    candidates: list[str] = Field(
+        description="``<file>::<id>`` of each module-level function of the corpus with that name taking the calls' arguments."
+    )
+
+
 #: :attr:`HandlerMark.kind`: every way from the handler's entry to its exits passes one of its marks.
 HANDLER_MARKED = "marked"
 #: :attr:`HandlerMark.kind`: it has marks, and a way passes none of them.
@@ -5540,7 +5639,9 @@ class KeptHop(BaseModel):
         default_factory=list,
         description=(
             "Where the caller's names hold the object after the call, as spelled from the carry's paths "
-            "(``impl.taskSpec``); for display, not a key."
+            "(``impl.taskSpec``); for display, not a key.  With the path a construction of the caller was handed where "
+            "the object it made keeps that path whole as the field holding it -- one object: adder_gen's "
+            "``self.adder_plugin.job`` and ``self.job`` (256, AdderPluginBase 43, pin s) -- which the hop up carries too."
         ),
     )
     persisted: list[KeptWrite] = Field(
@@ -7448,6 +7549,54 @@ class MapFragment(BaseModel):
         description=(
             "How many context managers :attr:`swallowing_managers` was drawn from: the corpus's ``contextmanager`` "
             "functions and ``__exit__`` / ``__aexit__`` methods, and each ``suppress`` a ``with`` names."
+        ),
+    )
+    process_starts: list[ProcessStart] = Field(
+        default_factory=list,
+        description=(
+            "Where the corpus starts a function in a process or on a thread of its own (:class:`ProcessStart`); the "
+            "reach graph's edges into them stay as they are."
+        ),
+    )
+    module_dispatches: list[ModuleDispatch] = Field(
+        default_factory=list,
+        description=(
+            "Calls of a function of a module imported by a name the code does not spell, with the functions they can "
+            "run (:class:`ModuleDispatch`); the calls stay unplaced."
+        ),
+    )
+    process_kills: list["ProcessKill"] = Field(
+        default_factory=list,
+        description=(
+            "Calls sending a process a signal, the process they reach and the ways into them (:class:`ProcessKill`); "
+            "the tests on those ways are read as an entered function's are (:class:`GuardFrom`)."
+        ),
+    )
+    signal_handlers: list["SignalHandler"] = Field(
+        default_factory=list,
+        description="Functions set to run when the process gets a signal (:class:`SignalHandler`).",
+    )
+    field_states: list["FieldState"] = Field(
+        default_factory=list,
+        description=(
+            "The fields of self, or keys of their entries, the tests of a class on a kill's ways read, with every "
+            "change of them (:class:`FieldState`)."
+        ),
+    )
+    process_ends: list["ProcessEnd"] = Field(
+        default_factory=list,
+        description="How each process a start runs ends, as its target says (:class:`ProcessEnd`).",
+    )
+    run_ends: list["RunEnd"] = Field(
+        default_factory=list,
+        description="How each run a dispatch makes ends, as the function making it reads it (:class:`RunEnd`).",
+    )
+    stream_redirects: list["StreamRedirect"] = Field(
+        default_factory=list,
+        description=(
+            "The service templates' lines starting a corpus script with a stream sent to a file "
+            "(:class:`StreamRedirect`); the stream prints of its process name the file (:attr:`PrintStatement"
+            ".log_files_from`)."
         ),
     )
     handler_marks: list[HandlerMark] = Field(
@@ -9439,6 +9588,23 @@ class PrintStatement(BaseModel):
             f"{LOG_FILES_PARTLY!r} or {LOG_FILES_OF_MODULE!r}."
         ),
     )
+    log_streams: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The streams this call's lines are written to where its logger is the standard library's with a "
+            "``StreamHandler`` on one -- ``stdout`` or ``stderr`` of the process running it --, followed as "
+            "``log_files`` is: the daemon master's lines, written to its stdout.  The file a stream goes to is "
+            "the service template's (:attr:`log_files_from`)."
+        ),
+    )
+    log_files_from: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<template>:<line>`` of each service template line starting a process this call runs in with one of "
+            ":attr:`log_streams` sent to a file (:class:`StreamRedirect`), whose name is then in ``log_files``: "
+            "``panda_daemon_stdout.log`` for the daemon master's lines."
+        ),
+    )
     runs: list[int] = Field(
         default_factory=list,
         description=(
@@ -9822,7 +9988,8 @@ class TurnPrints(BaseModel):
 class ParameterFrom(BaseModel):
     """What each call placed at a function hands one of its parameters, read in the caller as :class:`GuardFrom`
     reads a name -- once per function and parameter, so a way of a GuardFrom or another ParameterFrom ending at the
-    parameter (kind ``parameter``, *site_owner* and *site_line* the function's) points here.
+    parameter (kind ``parameter``, *site_owner* and *site_line* the function's) points here, as does a test a read
+    site's term is added under reading it (:attr:`GuardRead.at_site`).
 
     Each source's *route* ends with the caller's call (``setSplitRule`` is handed ``None`` at
     ``AtlasAnalTaskRefiner.py:249`` and the task's parameters at ``TaskRefinerBase.py:302``); a caller's parameter
@@ -10294,6 +10461,234 @@ class EnteredFrom(BaseModel):
     open: list[EnteredOpen] = Field(default_factory=list)
 
 
+class KillWay(EnteredSite):
+    """One way into a function a kill is reached from, up the reach record (:attr:`ProcessKill.ways`): the call's
+    :class:`EnteredSite`, the function it goes into, and what it hands for the victim where that function reads the
+    victim from a parameter -- ``DaemonWorker.kill`` 409 hands ``kill_proc_tree`` ``self.process.pid`` for ``pid``."""
+
+    caller: str = Field(description="The caller as the reach graph names it (*owner* is as a junction's).")
+    to: str = Field(description="The function the call goes into, as the reach graph names it.")
+    handed: list[str] = Field(
+        default_factory=list,
+        description="``parameter=argument``, as written, for each parameter of *to* the victim is read from.",
+    )
+    prints: list[int] = Field(
+        default_factory=list, description="The caller's prints before the call in its block (``killing worker`` 667)."
+    )
+
+
+class ProcessKill(BaseModel):
+    """A call that sends a process a signal, and the process it is sent to, as far as the code says.
+
+    The calls: ``os.kill`` and ``os.killpg``, and ``send_signal`` / ``terminate`` / ``kill`` of a process object
+    (:data:`bamboo.codemap.callfacts.PROCESS_CLASSES`).  The victim is read back from the call's argument -- through
+    the function's bindings and the parameters its callers hand -- to the calling process itself (``os.getpid()``,
+    ``os.getpgrp()``), or to fields of an object holding a process (:attr:`fields`), and from those to the starts
+    that built it (:attr:`started`): daemons' ``kill_proc_tree`` 72 sends SIGKILL to ``DaemonWorker.process``, the
+    process ``DaemonWorker._make_process`` starts on ``daemon_loop``.  :attr:`ways` are every way the reach record
+    holds into the kill's function and up from there, each with the tests its call sits under: the master kills a
+    worker whose run passed its timeout (``_scheduler_cycle`` 675, under ``run_till_now > run_timeout``).
+    """
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    file: str
+    line: int
+    by: str = Field(
+        description=(
+            "``os.kill``, ``os.killpg``, or ``<module>.<class>.<method>`` of the process class the receiver is read "
+            "as; ``send_signal`` alone where the receiver is read as none and the corpus defines no method of it."
+        )
+    )
+    signal: str = Field(description="The signal as written; ``terminate`` / ``kill``: the one they send.")
+    signal_default: str = Field(
+        default="", description="Where *signal* is a parameter of the function, its default as written; else empty."
+    )
+    whom: str = Field(description="The victim as written: the pid or group handed, or the receiver.")
+    own: bool = Field(
+        default=False, description="The victim is the calling process or its group: ``os.getpid()``, ``os.getpgrp()``."
+    )
+    fields: list[str] = Field(
+        default_factory=list,
+        description="``<file>::<class>.<field>`` of each field of ``self`` the victim is read from, up the ways.",
+    )
+    made: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each construction of a process class the victim is read to: the process the code "
+            "built there (``matcher = subprocess.Popen(cmd)``); psutil's ``Process(pid)`` is read by its pid."
+        ),
+    )
+    started: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<owner>:<line>`` of each :class:`ProcessStart` the victim is: one built at a line of *made*, or one "
+            "whose starter a field of *fields* is bound to -- every binding of the field in its class's methods a "
+            "starter's construction."
+        ),
+    )
+    open: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line> <expression>`` of each value the victim is read from and not read further: a "
+            "parameter no way hands, a call's value, an element taken out of a container."
+        ),
+    )
+    ways: list[KillWay] = Field(default_factory=list)
+
+
+#: :attr:`ProcessExit.kind`: a ``break`` out of the loop holding a run, or out of the body's last loop -- the body goes
+#: on past the loop to its end.
+EXIT_BREAK = "break"
+#: :attr:`ProcessExit.kind`: a ``return``.
+EXIT_RETURN = "return"
+#: :attr:`ProcessExit.kind`: a ``raise`` no ``try`` of the function catches.
+EXIT_RAISE = "raise"
+#: :attr:`ProcessExit.kind`: the end of the body, reached.
+EXIT_END = "end"
+
+
+class ProcessExit(BaseModel):
+    """One way out: the statement taking it, the tests it is taken under, and the prints before it in its block --
+    the last lines a run going that way shows (:attr:`PrintStatement.line` of its function's)."""
+
+    kind: str = Field(description=f"{EXIT_BREAK!r}, {EXIT_RETURN!r}, {EXIT_RAISE!r} or {EXIT_END!r}.")
+    line: int
+    conditions: list[str] = Field(
+        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+    )
+    prints: list[int] = Field(default_factory=list, description="The prints before it in its own block.")
+
+
+class ProcessEnd(BaseModel):
+    """How a process a :class:`ProcessStart` starts ends, as its target's code says -- besides a signal
+    (:class:`ProcessKill`, :class:`SignalHandler`).
+
+    ``daemon_loop`` leaves its loop, the last statement of its body, by a ``break``: at its lifetime (print 162), on
+    the stop command (169), or from the handler around the daemon's run (278); and its body ends there.  Before the
+    loop it returns where it has no task buffer (129, 145).  Its other statements may raise, and the process ends there
+    with the traceback on stderr and no line of its own."""
+
+    start: str = Field(description="``<owner>:<line>`` of the :class:`ProcessStart`.")
+    target: str = Field(description="``<file>::<id>`` of the target, as the reach graph names it.")
+    exits: list[ProcessExit] = Field(
+        default_factory=list,
+        description=(
+            "Each ``return``, each ``raise`` no ``try`` of it catches, and the body's end -- its prints those after "
+            "the body's last loop."
+        ),
+    )
+    leaves: list[ProcessExit] = Field(
+        default_factory=list, description="The breaks out of the body's last loop: the body goes on to its end."
+    )
+    uncaught: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.reaching.may_raise`) "
+            "outside a ``try`` of it catching every exception."
+        ),
+    )
+
+
+class RunEnd(BaseModel):
+    """How a run a process's target makes in its loop ends, as the target reads it -- daemon_loop's
+    ``the_module.main(...)`` (:class:`ModuleDispatch`): it returns (``finish looping`` 269 after the loop's tests,
+    ``finish`` 274), or it raises into the handler around it (``failed to run daemon`` 278, then the worker's
+    ``break``)."""
+
+    owner: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    file: str
+    line: int = Field(description="The call.")
+    returned: list[int] = Field(
+        default_factory=list,
+        description="The prints after the call in its block and in each block around it, up to the handler's ``try``.",
+    )
+    leaves: list[ProcessExit] = Field(
+        default_factory=list, description="The breaks out of the loop holding the call inside that ``try``."
+    )
+    handler: int = Field(default=0, description="The line of the ``except`` catching every exception; 0 where none.")
+    raised: list[ProcessExit] = Field(
+        default_factory=list, description="The ways the handler leaves, each with the prints before it in the handler."
+    )
+
+
+#: :attr:`FieldChange.how`: ``=`` to the field, to an entry of it, or to a key of an entry.
+CHANGE_STORE = "store"
+#: :attr:`FieldChange.how`: a method of the field's object changing it (``append``, ``remove``, ...).
+CHANGE_CALL = "call"
+#: :attr:`FieldChange.how`: a key of an entry built whole before it is put in the field.
+CHANGE_ENTRY = "entry"
+#: :attr:`FieldChange.how`: ``del`` of an entry.
+CHANGE_DELETE = "delete"
+
+
+class FieldChange(BaseModel):
+    """One statement of a method changing a field of ``self``, or a key of its entries (:class:`FieldState`)."""
+
+    owner: str = Field(description="``<file>::<id>`` of the method, as the reach graph names it.")
+    line: int
+    how: str = Field(description=f"{CHANGE_STORE!r}, {CHANGE_CALL!r}, {CHANGE_ENTRY!r} or {CHANGE_DELETE!r}.")
+    value: str = Field(description="The value stored, or the call, as written.")
+    conditions: list[str] = Field(
+        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+    )
+
+
+class FieldState(BaseModel):
+    """A field of ``self`` -- or a key of its entries -- that a test of a class on a kill's ways reads
+    (:class:`ProcessKill`), and every change of it the class's methods make: what a kill changes and what reads it
+    after.
+
+    DaemonMaster's re-queue test ``msg_ongoing or dem_running`` (691) reads two keys of ``self.dem_run_map``'s
+    entries, through locals bound to ``dem_run_attrs[...]``, itself bound to entries of the field; ``msg_ongoing`` is
+    stored True at the put (706) and False at each status (660), at a kill (614), in ``_stop_all_workers`` (738), and
+    in the entries ``_make_dem_run_map`` builds (599).  The spawn's test (722) reads ``len(self.worker_pool)``, which
+    ``_remove_worker`` changes."""
+
+    cls: str = Field(description="``<file>::<id>`` of the class.")
+    field: str
+    key: str = Field(default="", description="The key of its entries the tests read; empty for the field itself.")
+    tests: list[str] = Field(description="``<owner>:<line>`` of each test reading it.")
+    changes: list[FieldChange] = Field(default_factory=list)
+
+
+class SignalHandler(BaseModel):
+    """A function set to run when the process gets a signal: ``signal.signal(sig, handler)``.  ``daemon_loop`` sets
+    ``got_end_sig`` for ``END_SIGNALS`` (SIGINT, SIGHUP, SIGTERM): a worker the master sends SIGKILL -- which no
+    handler can catch -- ends with no line of its own."""
+
+    owner: str = Field(description="``<file>::<id>`` of the function setting it, as the reach graph names it.")
+    file: str
+    line: int
+    signals: list[str] = Field(
+        description=(
+            "The signals as written; for a loop name, each element of the list it runs over where that is a literal "
+            "list or a module's name bound once to one."
+        )
+    )
+    handler: list[str] = Field(
+        default_factory=list, description="``<file>::<id>`` of each definition the handler expression names."
+    )
+    handler_text: str = Field(description="The handler expression as written: ``got_end_sig``, ``signal.SIG_IGN``.")
+
+
+class StreamRedirect(BaseModel):
+    """A service template of the corpus starting a corpus script with one of its streams sent to a file: the daemon
+    master's systemd unit, ``python -u .../pandaserver/daemons/master_systemd.py >>
+    /var/log/panda/panda_daemon_stdout.log 2>> /var/log/panda/panda_daemon_stderr.log``, is two.  Read as shell, a
+    line at a time, through the variables the template sets once (``$PROGNAME ... >> $LOGSTDOUT``); a stream sent to
+    another (``2>&1``) or into a pipe is none."""
+
+    template: str = Field(description="The template, from the source root: ``templates/systemd/....template``.")
+    line: int = Field(description="The line running the script with the redirect.")
+    entry: str = Field(description="The corpus file the script is.")
+    stream: str = Field(description="``stdout`` or ``stderr``.")
+    file: str = Field(description="The file's name, as a print's :attr:`PrintStatement.log_files` names files.")
+    path: str = Field(description="The file as the template writes it.")
+    at: list[int] = Field(
+        default_factory=list, description="The lines setting the variables the script or the file is given through."
+    )
+
+
 class AskedCall(BaseModel):
     """One call in a path condition a :class:`Runnable` is asked of at, with the class the build places each of its
     arguments in: ``ppEventServiceJob``'s ``not EventServiceUtils.isEventServiceJob(jobSpec)`` hands a ``JobSpec``
@@ -10348,6 +10743,42 @@ class Runnable(BaseModel):
     stops: list[RunStop] = Field(default_factory=list, description="Why it is not runnable, each place.")
 
 
+#: How a use names a value a row's column (:attr:`KeyUse.kind`): a term its statement picks rows by, a key of the
+#: rows a write writes, a column of a row it inserts.
+KEY_USE_TERM = "term"
+KEY_USE_KEY = "key"
+KEY_USE_INSERT = "insert"
+
+
+class KeyUse(BaseModel):
+    """One use the reading of a run key's value found it a row's column at (:attr:`RunKey.uses`).
+
+    JobGenerator.start's ``workQueue.queue_id`` is ``JediTaskSpec.workQueue_ID`` where
+    ``_get_tasks_datasets_with_unprocessed_inputs``, handed the queue whole, picks its tasks by ``workQueue_ID=:wq_id``
+    filled with ``work_queue.queue_id``.  Which builds of the statement hold the term is the statement's own record:
+    its read site's :attr:`ReadSiteNode.added_under` entry of field ``keys`` for the column, with the tests adding it
+    (the else of ``if work_queue.is_global_share:``); a column absent there is in every build.  A statement that
+    only writes -- an ``UPDATE``'s ``WHERE`` -- has no read site, so nothing here says which of its builds hold a
+    term: not every build, unknown.  Such a term's write says the same column as a ``key`` use at the write's line.
+    """
+
+    column: str = Field(description="``Class.attribute``, as :attr:`RunKey.columns` spells it.")
+    kind: str = Field(
+        description=(
+            f"``{KEY_USE_TERM}`` -- a term the statement picks its rows by, filled from the value; ``{KEY_USE_KEY}`` -- "
+            f"a key of the rows a write writes; ``{KEY_USE_INSERT}`` -- a column of a row it inserts."
+        )
+    )
+    statement: str = Field(
+        description=(
+            "``<file>::<function>@<line>``: for a term the ``execute``'s line, which is the statement's read site's "
+            "name past its map id (:meth:`ReadSiteNode.make_name`) where the statement reads; for a key or an "
+            "insert the write's first line."
+        )
+    )
+    held: str = Field(description="The path holding the value in that function: ``work_queue.queue_id``.")
+
+
 class RunKey(BaseModel):
     """One hole of a run's mark, and the columns the value it holds is.
 
@@ -10396,6 +10827,18 @@ class RunKey(BaseModel):
             f"[{RUN_KEY_TIME!r}] for a time stamp."
         ),
     )
+    listed: bool = Field(
+        default=False,
+        description=(
+            "Whether the hole prints several values of *columns* at once, as :attr:`SkeletonHole.listed` says of a "
+            "printed hole: a list the function makes and only appends to, a list a statement's ``IN`` list is filled "
+            "with, or one whose elements its uses read where the value names no column -- each element of it a row's "
+            "column, read where a loop over the list hands it on (:meth:`bamboo.codemap.panda.keycolumns.Reader."
+            "_turned`).  job_api.reassign's ``reassign job_ids={job_ids}`` is ``JobSpec.PandaID``, listed: "
+            "``TaskBuffer.reassignJobs`` resets each element's job.  A reader finds a row's value inside the printed "
+            "list."
+        ),
+    )
     stops: list[KeyStop] = Field(
         default_factory=list,
         description=(
@@ -10432,6 +10875,30 @@ class RunKey(BaseModel):
             "(:class:`MadeString`).  The stop saying ``a value made from parts`` stays in *stops*: the value as a "
             "whole is no column.  ``AtlasAnalJobBroker.doBrokerage``'s ``msg_tag`` is ``<jediTaskID=`` "
             "``taskSpec.jediTaskID`` ``>`` on one way and has a ``datasetID=`` part on the other."
+        ),
+    )
+    uses: list[KeyUse] = Field(
+        default_factory=list,
+        description=(
+            "Each use the reading of the value found it a row's column at, by the statement, sorted: where each column "
+            "of *columns* a use gives was read (:class:`KeyUse`).  A column a declaration or a binding gives has none."
+        ),
+    )
+    through: str = Field(
+        default="",
+        description=(
+            "On a key of *transformed_from*: what the hole prints of this value, the value written ``value`` -- "
+            "``'_'.join(value.split(' '))``; :func:`bamboo.codemap.panda.keycolumns.apply_through` runs it on a "
+            "column's value.  Empty on a hole's own key."
+        ),
+    )
+    transformed_from: list["RunKey"] = Field(
+        default_factory=list,
+        description=(
+            "Where a way of the value ends at a text Python's own string methods make of one other value with "
+            "constant arguments -- JobGenerator.start's ``workqueue_name_nice = \"_\".join(workQueue.queue_name"
+            ".split(\" \"))`` --, that value, read as a key is, with *through* saying the transform.  Its columns are "
+            "not this key's: the hole prints the transform.  The stop saying what the call returns stays in *stops*."
         ),
     )
 

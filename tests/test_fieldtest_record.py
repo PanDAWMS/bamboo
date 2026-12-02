@@ -226,6 +226,49 @@ async def test_a_rotated_file_covers_from_the_rotation_before_it_to_its_own_plus
     assert [x["offset"] for x in f["records"]] == [10]
 
 
+async def test_a_process_stdout_log_is_read_by_its_rotated_files_as_a_panda_log(
+    tmp_path,
+):
+    # panda-server's log API takes panda_<service>_std(out|err).log and its rotated files (is_log_file, deployed
+    # 2026-12-01): the daemon master writes its kills of a worker there, and a round reads its day files as any log
+    stdout = "panda_daemon_stdout.log"
+    files = [
+        entry(stdout, "2026-10-14 11:49:00", 50_000),
+        entry(f"{stdout}-20261013.gz", "2026-10-13 07:11:35"),
+        entry(f"{stdout}-20261014.gz", "2026-10-14 06:59:58"),
+        entry("panda-DBProxy.log-20261014.gz", "2026-10-14 07:00:01"),
+    ]
+    panda = FakePanda(
+        lists_with({SERVER[0]: files, SERVER[1]: []}),
+        {
+            (SERVER[0], f"{stdout}-20261014.gz"): [
+                found(rec(10, "2026-10-14 06:30:00,1 x 7339"))
+            ]
+        },
+    )
+    asks = [
+        ask(
+            stdout, ["7339"], ("2026-10-14 06:30:00", "2026-10-14 06:30:00"), SERVER[0]
+        ),
+        ask(
+            "panda-DBProxy.log",
+            ["7339"],
+            ("2026-10-14 06:30:00", "2026-10-14 06:30:00"),
+            SERVER[1],
+        ),
+    ]
+    _, (r, _) = await run(tmp_path, panda, asks)
+    (f,) = r["machines"][SERVER[0]]["files"]
+    assert f["file"] == f"{stdout}-20261014.gz" and f["status"] == "answered"
+    assert f["covers"] == ["2026-10-13 07:11:35", "2026-10-14 07:10:01"]
+    assert [x["offset"] for x in f["records"]] == [10]
+    assert (
+        R.DATED.match("panda_jedi_stderr.log-20261014")["log"]
+        == "panda_jedi_stderr.log"
+    )
+    assert not R.DATED.match("panda_server_access_log-20261014.gz")
+
+
 async def test_a_window_across_a_rotation_reads_both_files_and_the_tail_covers_from_its_first_stamp(
     tmp_path,
 ):
@@ -495,6 +538,82 @@ async def test_the_oldest_file_has_no_start(tmp_path):
     )
     (f,) = r["machines"][SERVER[0]]["files"]
     assert f["covers"][0] is None
+
+
+def keep_list(directory, machine: str, *entries: dict) -> None:
+    """A list answer an earlier round kept in *directory*, of *machine*'s *entries*."""
+    d = directory / "answers-r0-20261012T120000"
+    d.mkdir(parents=True, exist_ok=True)
+    body = {
+        "asked_at": "2026-10-12 12:00:00",
+        "log_names": [ADDER],
+        "response": answer({machine: {"result": list(entries)}}),
+    }
+    n = len(list(d.iterdir())) + 1
+    (d / f"{n:04d}-list-server.json").write_text(json.dumps(body))
+
+
+@pytest.mark.parametrize(
+    "kept, start",
+    [
+        (
+            [entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00")],
+            "2026-10-12 07:05:00",
+        ),
+        # not the day before: what lies between is not known
+        ([entry("panda-adder.log-20261011.gz", "2026-10-11 07:05:00")], None),
+        # an mtime past the file's own is no start
+        ([entry("panda-adder.log-20261012.gz", "2026-10-13 09:00:00")], None),
+        # two lists differ: the later
+        (
+            [
+                entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00"),
+                entry("panda-adder.log-20261012.gz", "2026-10-12 07:06:10"),
+            ],
+            "2026-10-12 07:06:10",
+        ),
+    ],
+)
+async def test_the_oldest_file_starts_at_the_mtime_a_kept_list_showed_of_the_day_before(
+    tmp_path, kept, start
+):
+    for e in kept:
+        keep_list(tmp_path, SERVER[0], e)
+    greps = {(SERVER[0], "panda-adder.log-20261013.gz"): [found()]}
+    panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), greps)
+    w = ("2026-10-12 12:00:00", "2026-10-12 12:00:00")
+    _, (r,) = await run(tmp_path, panda, [ask(ADDER, ["7339"], w, SERVER[0])])
+    (f,) = r["machines"][SERVER[0]]["files"]
+    assert f["file"] == "panda-adder.log-20261013.gz"
+    assert f["covers"][0] == start
+
+
+async def test_again_records_an_ask_whose_oldest_file_had_no_start_once_a_kept_list_gives_it(
+    tmp_path,
+):
+    a = ask(ADDER, ["7339"], ("2026-10-12 12:00:00", "2026-10-12 12:00:00"), SERVER[0])
+    greps = {(SERVER[0], "panda-adder.log-20261013.gz"): [found()]}
+    panda = FakePanda(lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}), greps)
+    _, (r,) = await run(tmp_path, panda, [a])
+    assert r["machines"][SERVER[0]]["files"][0]["covers"][0] is None
+    none_kept = R.kept_mtimes(R.kept_lists(tmp_path), {ADDER})
+    assert R.again_asks(tmp_path, none_kept) == []
+    keep_list(
+        tmp_path, SERVER[0], entry("panda-adder.log-20261012.gz", "2026-10-12 07:05:00")
+    )
+    kept = R.kept_mtimes(R.kept_lists(tmp_path), {ADDER})
+    asks = R.again_asks(tmp_path, kept)
+    assert asks == [{"ask": a["ask"]}]
+    greps_before = [c for c in panda.calls if c[0] != "list"]
+    ((path, (r2,), deferred),) = await R.record_rounds(
+        [(asks, tmp_path)], panda.parts(), datetime.timedelta(seconds=3600), None, True
+    )
+    assert path.name == "records-r2.jsonl" and deferred == []
+    assert r2["round"] == 2 and r2["replaces"] == 1
+    assert r2["machines"][SERVER[0]]["files"][0]["covers"][0] == "2026-10-12 07:05:00"
+    # the file's answer is read from the first round's: no grep is asked again
+    assert [c for c in panda.calls if c[0] != "list"] == greps_before
+    assert R.again_asks(tmp_path, kept) == []
 
 
 async def test_the_machine_an_ask_names_is_not_listed_or_holds_no_such_log(tmp_path):
@@ -1439,6 +1558,32 @@ def test_a_continuation_pattern_matches_a_stamped_line_in_its_strings_stretch_ho
     assert not m.search(
         "2026-10-14 06:00:00,0 x getTasks_JEDI < vo=aXb label=c+d > (x)|$"
     )
+
+
+def test_a_continuation_pattern_finds_a_string_that_is_part_of_the_stamp():
+    # rr25 (2026-12-01): a hand ask of every line by its minute stamps ('2026-11-13 15:47:') was cut inside each
+    # minute; the arm '(?:<stamp prefixes>).*<string>' looked for the string after the stamp's head only, matched
+    # nothing, and the empty answer was taken as read, so r7 kept each minute's first 17-43 s
+    minute, ten_s = "2026-11-13 15:47:", "2026-11-13 15:46:2"
+    m = re.compile(
+        R.continuation_pattern(
+            {
+                minute: [(t("2026-11-13 15:47:17"), t("2026-11-13 16:06:45"))],
+                ten_s: [(t("2026-11-13 15:46:27"), t("2026-11-13 16:06:50"))],
+                "5:53:0": [(t("2026-11-13 15:00:00"), t("2026-11-13 15:59:59"))],
+            }
+        )
+    )
+    assert m.search("2026-11-13 15:47:30,000 panda.log.adder: DEBUG    x")
+    assert m.search("2026-11-13 15:47:17,000 panda.log.adder: DEBUG    x")
+    assert m.search("2026-11-13 15:46:28,5 x")
+    assert m.search("2026-11-13 15:53:01,5 x")
+    assert m.search("2026-11-13 15:30:00,5 x at 15:53:07")
+    assert not m.search("2026-11-13 15:47:16,999 panda.log.adder: DEBUG    x")
+    assert not m.search("2026-11-13 15:48:00,000 panda.log.adder: DEBUG    x")
+    assert not m.search("2026-11-13 15:46:26,9 x")
+    assert not m.search("2026-11-13 15:46:30,0 x")
+    assert not m.search("2026-11-13 15:30:00,5 x")
 
 
 async def test_an_ask_already_recorded_is_refused(tmp_path):

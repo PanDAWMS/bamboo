@@ -36,6 +36,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from bamboo.codemap.models import KEY_CONSTANT, KEY_ROWS
 from bamboo.querier.attr_time import NOW
@@ -70,6 +71,12 @@ class Before:
     runtime_starts: tuple[str, ...] = ()
     #: each of *runtime_starts* whose column arm writes the clock with an offset, and the offset in seconds
     runtime_offsets: tuple[tuple[str, float], ...] = ()
+    #: arms writing the value whose row precondition does not take the status the row held before the stay (P1),
+    #: with the values it asks: ("func:line", ("pending",))
+    off_prior: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: arms writing the value on an object their callers' statements put in the row (P1, the map's
+    #: ``HistoryPair.lands``), each with those statements: ("func:line", ("caller's statement", ...))
+    landed: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _name(owner: str, line) -> str:
@@ -123,15 +130,19 @@ def time_column(column_junctions: list) -> bool:
 
 def asked_values(texts: list[str], attr: str) -> set[str] | None:
     """The values ``attr = v`` or ``attr IN (a, b)`` in *texts* ask (a branch's ``row_precondition``); None where
-    none of them tests *attr*."""
+    none of them tests *attr*, or one tests it against a bind (``status=:currentStatus``, throttleTask_JEDI's 2969):
+    what that takes is known only at run time, so the term says no values (P1's measure)."""
     found: set[str] = set()
     tested = False
     for text in texts or []:
         m = re.fullmatch(rf"\s*{re.escape(attr)}\s*(?:=\s*(.+?)|\s+IN\s*\((.*)\))\s*", text, flags=re.I)
         if not m:
             continue
+        values = {v.strip().strip("'\"") for v in (m[1] or m[2] or "").split(",") if v.strip()}
+        if any(v.startswith(":") for v in values):
+            return None
         tested = True
-        found |= {v.strip().strip("'\"") for v in (m[1] or m[2] or "").split(",") if v.strip()}
+        found |= values
     return found if tested else None
 
 
@@ -147,7 +158,7 @@ def before(status_junctions: list, column_junctions: list, subject: str, value: 
            status_born: Callable[[str, object], bool] | None = None,
            offset_of: Callable[[object], float | None] = _now_only,
            together: Callable[[str, int, int], bool] | None = None,
-           held: Callable[[str], tuple[bool, object]] | None = None) -> Before | None:
+           held: Callable[[str], tuple[bool, object]] | None = None, prior: str | None = None) -> Before | None:
     """*column* (``Class.attr``) of a row while *subject* held *value*: see the module; None for a column no arm
     writes the time it runs.  *status_junctions* and *column_junctions* are the map's writers of the two; *key_froms*
     the dump's KeyFroms (each statement's row-naming terms, the subjects it writes by line, its table, its sources),
@@ -165,7 +176,12 @@ def before(status_junctions: list, column_junctions: list, subject: str, value: 
     reactivatePendingTasks_JEDI's ``SET status=oldStatus`` began.  *offset_of*: the seconds past the clock an arm writes
     (rerun.s ``_written_offset``), None for no clock; the default reads the clock itself only.  *held*: ``(known,
     value)`` of another column of the row all the stay, for a statement whose rows are restricted on it
-    (:func:`_term_off`: getCoJumboJobsToBeFinished's 1455 takes eventService 5, the job held NULL)."""
+    (:func:`_term_off`: getCoJumboJobsToBeFinished's 1455 takes eventService 5, the job held NULL).
+
+    *prior* (P1, walk w17 / w19, u4 NT-exhausted-late 5): the status the row's history holds just before the stay's
+    row.  An arm writing the value whose row precondition asks the status in values without it could not have moved
+    that row in: left out (``off_prior``, with the values it asks) -- reactivatePendingTasks_JEDI's 4715 (pending) and
+    kickExhaustedTasks_JEDI's 1980 (exhausted), the row having been scouting."""
     if not nulls and not time_column(column_junctions):
         return None
     attr = subject.partition(".")[2]
@@ -177,6 +193,8 @@ def before(status_junctions: list, column_junctions: list, subject: str, value: 
             if nulls or b.outcome in NOW:
                 now_arms.setdefault(j.owner, []).append(b)
     starts, lacking, runtime, births = [], [], [], []
+    off_prior: list[tuple[str, list[str]]] = []
+    landed: list[tuple[str, list[str]]] = []
     offsets: list[tuple[str, float]] = []
     runtime_starts: list[str] = []
     runtime_offsets: list[tuple[str, float]] = []
@@ -208,6 +226,16 @@ def before(status_junctions: list, column_junctions: list, subject: str, value: 
                 continue
             if existed and status_born is not None and status_born(j.owner, b):
                 births.append(_name(j.owner, b.line))
+                continue
+            # P1: the row's status before the stay is not one its row precondition takes
+            asked_prior = asked_values(getattr(b, "row_precondition", None) or [], attr) if prior is not None else None
+            if asked_prior is not None and prior not in asked_prior:
+                off_prior.append((_name(j.owner, b.line), sorted(asked_prior)))
+                continue
+            # P1 (walk w19's gap 1, the map's BJ-7): an arm writing the value on an object its callers' statements put
+            # in the row is no write of its own -- those statements' arms are, read as such
+            if (through := _landed_elsewhere(b, j.owner, subject, key_froms)) is not None:
+                landed.append((_name(j.owner, b.line), through))
                 continue
             # A-2: the column's arms the map ties to this one (same_pass, or its statement's one arm of the column) --
             # a clock with an offset among them -- before those of its history call
@@ -255,7 +283,40 @@ def before(status_junctions: list, column_junctions: list, subject: str, value: 
     # a start whose column arm writes the clock with an offset leaves the value to the timeline (``offsets``)
     known = bool(starts) and not lacking and not left and not nulls and not offsets
     return Before(known, tuple(starts), tuple(lacking), tuple(runtime), tuple(left), tuple(out), tuple(offsets),
-                  tuple(births), tuple(runtime_starts), tuple(runtime_offsets))
+                  tuple(births), tuple(runtime_starts), tuple(runtime_offsets),
+                  tuple((n, tuple(v)) for n, v in off_prior), tuple((n, tuple(v)) for n, v in landed))
+
+
+def _plain_owner(owner: str) -> str:
+    """*owner* as ``file::function``: without a repository's ``panda:`` before its file, nor a class before the
+    function (a history pair's caller spells ``TaskComplexModule.prepareTasksToBeFinished_JEDI``, a KeyFrom's and a
+    junction's owner the function alone)."""
+    rel, _, qual = (owner.partition(":")[2] if owner.startswith("panda:") else owner).partition("::")
+    return f"{rel}::{qual.rpartition('.')[2]}"
+
+
+def _landed_elsewhere(b: Any, owner: str, subject: str, key_froms: list) -> list[str] | None:
+    """P1 (walk w19's gap 1; the map's BJ-7, ``HistoryPair.lands``): where every history pair of the arm *b* is in a
+    function other than its own *owner*, the row the arm's object is, and lands its value in the row at statements of
+    that function writing *subject* (the map's KeyFrom) -- setScoutJobData_JEDI's 'exhausted' at 1426, which writes no
+    row itself, put in the row by prepareTasksToBeFinished_JEDI's 4075 and setScoutJobDataToTasks_JEDI's 3607 --
+    those statements, "func's line"; None where the arm has no pair, a pair is its own function's or another row's, or
+    lands nowhere a KeyFrom of that function writes the subject."""
+    pairs = list(getattr(b, "history", None) or [])
+    if not pairs:
+        return None
+    here = _plain_owner(owner)
+    out: list[str] = []
+    for p in pairs:
+        caller, lands = str(getattr(p, "caller", "") or ""), list(getattr(p, "lands", None) or [])
+        if not caller or _plain_owner(caller) == here or not lands or getattr(p, "row", "") != "same":
+            return None
+        for st in lands:
+            if not any(_plain_owner(kf.owner) == _plain_owner(caller) and str(kf.statement) == str(st)
+                       and (kf.writes or {}).get(subject) for kf in key_froms):
+                return None
+            out.append(f"{caller.rpartition('::')[2].rpartition('.')[2]}'s {st}")
+    return list(dict.fromkeys(out))
 
 
 def _moves_only(statements: list, subject: str, status_outcomes: dict[tuple[str, int], str]) -> tuple[int, list[str]] | None:

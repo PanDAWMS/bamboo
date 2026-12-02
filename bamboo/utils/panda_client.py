@@ -874,6 +874,24 @@ async def get_task_dataset_rows(task_id: int) -> dict[str, Any]:
     return {**first, "data": data, "pages": len(calls), "calls": calls}
 
 
+async def get_job_worker_rows(job_id: int) -> dict[str, Any]:
+    """Every Harvester_Workers column of the workers related to one job: job/get_worker_rows.
+
+    panda-server 3fb47d6a (tmaeno/panda-server), asked for the querier's P80.
+    One call, the whole response: ``data`` holds ``rows`` (one per worker,
+    keyed as WorkerSpec spells its columns plus pilotStartTime, pilotEndTime,
+    pilotStatus and pilotStatusSyncTime, None for NULL, in harvesterID and
+    workerID order; [] for a job with no worker, or no such job),
+    ``truncated`` and ``max_rows`` (1000), and ``as_of``, the database's
+    time of the read.  A database error gives ``{"error": code}`` in
+    ``data``.  A row is the worker's current state only: PanDA keeps no
+    history of a worker's status.
+    """
+    return await asyncio.to_thread(
+        _call_api_full, "get", "job/get_worker_rows", {"job_id": int(job_id)}
+    )
+
+
 async def db_read(
     queries: list[dict[str, Any]],
     poll_seconds: float = 10.0,
@@ -974,7 +992,9 @@ async def grep_log(
 
     Args:
         log_filename: a file under the server's logdir, ``panda-*.log`` or a
-            rotated ``panda-*.log-YYYYMMDD.gz``.
+            rotated ``panda-*.log-YYYYMMDD.gz``, or a process's stdout / stderr,
+            ``panda_<service>_std(out|err).log`` and its rotated files (the
+            server's ``is_log_file``, deployed 2026-12-01).
         fixed_strings: 1 to :data:`GREP_MAX_STRINGS`; one named twice is sent once.
         pattern: instead of *fixed_strings*: exactly one of the two.
         service, machine: exactly one; a service means every machine alive in it.
@@ -1046,7 +1066,9 @@ async def list_logs(
 
     Each machine's result is a list of ``{"name", "size", "mtime"}`` (mtime in
     UTC, ``YYYY-MM-DD HH:MM:SS``): every regular file under its logdir whose
-    name starts with ``panda-``, in the order of their names, cut at 1 MB
+    name starts with ``panda-`` or is a process's stdout / stderr
+    (``panda_<service>_std(out|err).log`` and its rotated files, from
+    2026-12-01), in the order of their names, cut at 1 MB
     (``truncated``).  A rotated file's mtime is its last write before it was
     rotated, not the rotation: its processes go on writing to it until
     postrotate stops them (up to 146 s past its mtime on 2026-10-14), and a

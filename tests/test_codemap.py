@@ -5752,6 +5752,162 @@ def test_each_early_exit_entry_comes_with_the_lines_of_the_ifs_implying_it():
     ]
 
 
+#: ``JobGeneratorThread.runImpl``'s shape on pin s (the harness's AT case): the early exits at 580 and 595, the loops
+#: at 588, 607 and 613 (the turn, its logger made at 622), ``if goForward:`` at 638 and again at 682, the brokerage
+#: failure at 694 / 696's else printing 700, and 702's ``taskSpec.setOnHold()`` under 701's ``nSubmitSucceeded == 0``.
+#: A ``# GS_*`` comment marks a statement the tests read.
+GS_RUN = (
+    "def runImpl(self):\n"
+    "    if self.inputList is None or self.workQueue is None:\n"
+    "        return\n"
+    "    while True:\n"
+    "        try:\n"
+    "            taskInputList = self.inputList.get(1)\n"
+    "            if len(taskInputList) == 0:\n"
+    "                return\n"
+    "            for tmpJediTaskID, inputList in taskInputList:\n"
+    "                nSubmitSucceeded = 0  # GS_OUTSIDE\n"
+    "                for taskSpec, cloudName, inputChunk in inputList:\n"
+    "                    tmpLog = MsgWrapper(self.logger, taskSpec.jediTaskID)\n"
+    "                    tmpLog.info('start to generate')  # GS_START\n"
+    "                    goForward = True\n"
+    "                    if goForward:\n"
+    "                        tmpStat = self.touchSandoboxFiles(taskSpec)\n"
+    "                        if tmpStat != Interaction.SC_SUCCEEDED:\n"
+    "                            tmpLog.error('failed to extend lifetime of sandbox file')  # GS_TOUCH\n"
+    "                            taskSpec.setOnHold()\n"
+    "                            goForward = False\n"
+    "                    if goForward:\n"
+    "                        tmpLog.debug('run brokerage')  # GS_BROKER\n"
+    "                        tmpStat, inputChunk = self.jobBroker.doBrokerage(taskSpec, cloudName, inputChunk)\n"
+    "                        if tmpStat != Interaction.SC_SUCCEEDED:\n"
+    "                            if inputChunk is not None and inputChunk.hasCandidatesForJumbo():\n"
+    "                                pendingJumbo = True  # GS_JUMBO\n"
+    "                            else:\n"
+    "                                tmpLog.error('brokerage failed')  # GS_FAILED\n"
+    "                                if nSubmitSucceeded == 0:\n"
+    "                                    taskSpec.setOnHold()  # GS_ARM\n"
+    "                                goForward = False\n"
+    "                        else:\n"
+    "                            nSubmitSucceeded += 1\n"
+    "                    def later():\n"
+    "                        tmpLog.debug('later')  # GS_NESTED\n"
+    "        except Exception:\n"
+    "            self.logger.error('failed')\n"
+)
+
+
+def _gs(source: str = GS_RUN, name: str = "runImpl") -> dict[str, ast.AST]:
+    """*source*'s function, by ``func``; its ``# GS_*`` statements by marker; its loops by what each binds."""
+    func = _func(source, name)
+    marked = {
+        line.split("# ", 1)[1]: index + 1 for index, line in enumerate(source.splitlines()) if "# GS_" in line
+    }
+    found: dict[str, ast.AST] = {"func": func}
+    for node in ast.walk(func):
+        if isinstance(node, ast.stmt) and not isinstance(node, ast.FunctionDef):
+            for marker, lineno in marked.items():
+                if node.lineno == lineno:
+                    found[marker] = node
+        if isinstance(node, ast.For):
+            found[ast.unparse(node.target)] = node
+        elif isinstance(node, ast.While):
+            found["while"] = node
+    return found
+
+
+def _gs_shown(arm: ast.AST, other: ast.AST, turn: ast.AST | None) -> list[bool]:
+    got = pathcond.arm_condition_shown(arm, other, turn)
+    assert [text for text, _held in got] == pathcond.arm_condition(arm)
+    return [held for _text, held in got]
+
+
+def test_an_arms_guards_a_line_under_the_same_ifs_and_exits_shows_held():
+    """``pathcond.arm_condition_shown`` (the querier's ask, the AT case): a line the run printed in the arm's turn
+    shows each of the arm's guards that the same ``if`` -- the same arm of it -- or the same early exit puts on it
+    too, and that runs once in the turn.  702's six guards: 700 shows five, not 701's; 688 shows 682's and the exits;
+    627 the exits alone; 642, under 638's ``if goForward:``, nothing of 682's ``if goForward:``."""
+    at = _gs()
+    arm, turn = at["GS_ARM"], at["(taskSpec, cloudName, inputChunk)"]
+
+    assert pathcond.arm_condition(arm) == [
+        "goForward",
+        "tmpStat != Interaction.SC_SUCCEEDED",
+        "not (inputChunk is not None and inputChunk.hasCandidatesForJumbo())",
+        "nSubmitSucceeded == 0",
+        "not (self.inputList is None or self.workQueue is None)  [at 2]",
+        "not (len(taskInputList) == 0)",
+    ]
+    assert _gs_shown(arm, at["GS_FAILED"], turn) == [True, True, True, False, True, True]
+    assert _gs_shown(arm, at["GS_BROKER"], turn) == [True, False, False, False, True, True]
+    assert _gs_shown(arm, at["GS_START"], turn) == [False, False, False, False, True, True]
+    assert _gs_shown(arm, at["GS_TOUCH"], turn) == [False, False, False, False, True, True]
+    # the jumbo arm: 694's test the arm's way, 696's the other
+    assert _gs_shown(arm, at["GS_JUMBO"], turn) == [True, True, False, False, True, True]
+    assert _gs_shown(arm, arm, turn) == [True] * 6
+
+
+def test_an_arms_guard_is_not_shown_by_a_line_another_pass_of_it_may_hold():
+    """``pathcond.arm_condition_shown`` shows nothing a pass of the statement other than the arm's may have shown: a
+    statement a loop inside the turn holds (the turn of 607's loop holds 613's turns, each testing 682 again), any
+    statement in a loop where no turn is kept, a line outside the turn or in another function; and an entry two
+    statements say, where the line runs under one of them only."""
+    at = _gs()
+    arm, failed = at["GS_ARM"], at["GS_FAILED"]
+
+    # the turn of the loop over the tasks: 682 / 694 / 696 / 701 run in each turn of the inner loop
+    assert _gs_shown(arm, failed, at["(tmpJediTaskID, inputList)"]) == [False, False, False, False, True, True]
+    # one run of the function: only the exit above the while loop
+    assert _gs_shown(arm, failed, None) == [False, False, False, False, True, False]
+    # a turn that does not hold the line, a line in another function
+    turn = at["(taskSpec, cloudName, inputChunk)"]
+    assert _gs_shown(arm, at["GS_OUTSIDE"], turn) == [False] * 6
+    assert _gs_shown(arm, at["GS_NESTED"], turn) == [False] * 6
+
+    # one text, two statements: the line between the two exits runs under the first only
+    at = _gs(
+        "def f(logger, job, ready):\n"
+        "    if not check(job):\n"
+        "        return\n"
+        "    logger.debug('checked once')  # GS_BETWEEN\n"
+        "    if not check(job):\n"
+        "        return\n"
+        "    logger.debug('checked twice')  # GS_AFTER\n"
+        "    if ready:\n"
+        "        logger.debug('ready')  # GS_READY\n"
+        "        def later():\n"
+        "            logger.debug('later')  # GS_LATER\n"
+        "        job.status = 'ready'  # GS_ARM\n",
+        "f",
+    )
+    arm = at["GS_ARM"]
+    assert pathcond.arm_condition(arm) == ["ready", "not (not check(job))"]
+    assert pathcond.exits_above_at(arm) == [("not (not check(job))", (2, 5))]
+    assert _gs_shown(arm, at["GS_BETWEEN"], None) == [False, False]
+    assert _gs_shown(arm, at["GS_AFTER"], None) == [False, True]
+    assert _gs_shown(arm, at["GS_READY"], None) == [True, True]
+    # a function defined under the arm's if runs when it is called
+    assert _gs_shown(arm, at["GS_LATER"], None) == [False, False]
+
+    # an exit saying what the else around the arm says: arm_condition's one entry, read from both
+    at = _gs(
+        "def g(logger, job):\n"
+        "    if check(job):\n"
+        "        logger.debug('failed')\n"
+        "    else:\n"
+        "        logger.debug('passed once')  # GS_ONCE\n"
+        "        if check(job):\n"
+        "            return\n"
+        "        logger.debug('passed twice')  # GS_TWICE\n"
+        "        job.status = 'done'  # GS_ARM\n",
+        "g",
+    )
+    arm = at["GS_ARM"]
+    assert pathcond.arm_condition(arm) == ["not (check(job))"]
+    assert _gs_shown(arm, at["GS_ONCE"], None) == [False]
+    assert _gs_shown(arm, at["GS_TWICE"], None) == [True]
+
+
 def test_a_bind_from_a_local_keeps_the_binding_that_settles_nothing():
     """``retryTask_JEDI``'s ``newTaskStatus = taskOldStatus`` beside its
     ``newTaskStatus = "exhausted"``: the bind's branches were the literal alone,
@@ -25897,3 +26053,113 @@ def test_a_bind_holding_a_name_bound_in_each_arm_is_read_beside_the_arm():
         "jobStatus=activated",
         True,
     )
+
+
+#: HP-5 (4), adder_gen's shape (pin s): the generator makes its plugin handed its own task, the plugin's base keeps it
+#: as a field, a method of the plugin sets its status, and the generator flushes its own task after.
+_HP5_PLUGIN = '''
+from pandaserver.taskbuffer.Specs import JediTaskSpec
+
+
+class PluginBase:
+    taskSpec: JediTaskSpec
+
+    def __init__(self, taskSpec: JediTaskSpec, params):
+        self.taskSpec = taskSpec  # HP5_KEEP
+
+
+class Plugin(PluginBase):
+    def __init__(self, taskSpec: JediTaskSpec, **params):
+        PluginBase.__init__(self, taskSpec, params)
+
+    def check(self):
+        self.task_id = self.taskSpec.jediTaskID
+        self.taskSpec.status = "broken"
+
+    def execute(self):
+        self.check()
+
+
+class Gen:
+    def __init__(self, taskSpec: JediTaskSpec):
+        self.taskSpec = taskSpec
+        self.plugin = None
+
+    def execute_plugin(self):
+        self.plugin = Plugin(self.taskSpec, extra=1)
+        self.plugin.execute()  # HP5_EXECUTE
+
+    def process(self, taskStatus):
+        self.execute_plugin()  # HP5_PROCESS
+        jediTaskID = self.taskSpec.jediTaskID
+        self.taskBufferIF.setTaskStatus_JEDI(self.taskSpec, {"jediTaskID": jediTaskID}, [taskStatus])  # HP5_FLUSH
+'''
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "aliased"),
+    [
+        ("", "", True),
+        # Another method of the plugin binds the field again: the field need not be the task handed in.
+        ("    def execute(self):", "    def reset(self):\n        self.taskSpec = None\n\n    def execute(self):", False),
+        # The base keeps a copy: another object.
+        ("self.taskSpec = taskSpec  # HP5_KEEP", "self.taskSpec = copy.copy(taskSpec)  # HP5_KEEP", False),
+        # The generator binds its own task again after making the plugin.
+        (
+            "        self.plugin.execute()  # HP5_EXECUTE",
+            "        self.taskSpec = JediTaskSpec()\n        self.plugin.execute()  # HP5_EXECUTE",
+            False,
+        ),
+        # A field of the handed path written after the construction (execute_plugin's handler, 272 pin s): the path
+        # still names the object.
+        (
+            "        self.plugin = Plugin(self.taskSpec, extra=1)\n        self.plugin.execute()  # HP5_EXECUTE\n",
+            "        try:\n            self.plugin = Plugin(self.taskSpec, extra=1)\n"
+            "            self.plugin.execute()  # HP5_EXECUTE\n        except Exception:\n"
+            '            self.taskSpec.errorDialog = "plugin failure"\n',
+            True,
+        ),
+        # The class made is the one a method returns (adder_gen's get_plugin_class, 255-256 pin s).
+        (
+            "    def execute_plugin(self):\n        self.plugin = Plugin(self.taskSpec, extra=1)\n",
+            "    def get_plugin_class(self):\n        self.plugin_class = Plugin\n        return self.plugin_class\n\n"
+            "    def execute_plugin(self):\n        self.plugin_class = self.get_plugin_class()\n"
+            "        self.plugin = self.plugin_class(self.taskSpec, extra=1)\n",
+            True,
+        ),
+        # The made object's field bound again after the construction: another object.
+        (
+            "        self.plugin.execute()  # HP5_EXECUTE",
+            "        self.plugin.taskSpec = JediTaskSpec()\n        self.plugin.execute()  # HP5_EXECUTE",
+            False,
+        ),
+    ],
+    ids=["kept", "rebound-field", "copy", "rebound-path", "field-written", "chosen-class", "made-field-rebound"],
+)
+def test_an_object_a_construction_keeps_as_a_field_is_the_path_handed_to_it(tmp_path, old, new, aliased):
+    """HP-5 (4): adder_gen's ``execute_plugin`` makes the plugin handed ``self.job`` (256, pin s), the plugin's base
+    keeps it as ``self.job`` (AdderPluginBase 43), so what ``self.adder_plugin.execute()`` keeps at the plugin's
+    ``.job`` is at the generator's ``self.job`` too -- which ``process_job_report`` then persists.  One object only:
+    a field one constructor binds by a plain assignment of the parameter, nothing binding it again, the handed path
+    not bound again after the construction."""
+    rel = "pandajedi/jediorder/Gen.py"
+    text = _HP5_PLUGIN.replace(old, new) if old else _HP5_PLUGIN
+    froms, _keys = _flushed(
+        tmp_path, text, rel, more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY}
+    )
+    lines = text.split("\n")
+
+    def at(marker: str) -> int:
+        return next(n for n, line in enumerate(lines, 1) if line.rstrip().endswith(f"# {marker}"))
+
+    (kept,) = [one for one in froms if one.unread == KEY_KEPT and one.owner.endswith("::check")]
+    by_owner = {hop.owner.rpartition("::")[2]: hop for hop in kept.kept_hops if not hop.open}
+    built = by_owner["execute_plugin"]
+    processed = by_owner["process"]
+    persisted = [(write.statement, write.object) for write in processed.persisted]
+    if aliased:
+        assert built.held == ["self.plugin.taskSpec", "self.taskSpec"]
+        assert persisted == [(at("HP5_FLUSH"), "self.taskSpec")]
+    else:
+        assert built.held == ["self.plugin.taskSpec"]
+        assert persisted == []

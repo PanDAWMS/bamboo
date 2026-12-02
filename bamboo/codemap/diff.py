@@ -366,6 +366,38 @@ NOT_COMPARED_PARTS: dict[str, str] = {
     "calls_considered": _REPORT,
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
+    "process_starts": (
+        "records beside the nodes, not nodes: where the corpus starts a function in a process or on a thread of its "
+        "own -- see ProcessStart; a dump's section compare reads them"
+    ),
+    "module_dispatches": (
+        "records beside the nodes, not nodes: calls of a module imported by a name the code does not spell, and what "
+        "they can run -- see ModuleDispatch; a dump's section compare reads them"
+    ),
+    "process_kills": (
+        "records beside the nodes, not nodes: calls sending a process a signal and the ways into them -- see "
+        "ProcessKill; a dump's section compare reads them"
+    ),
+    "signal_handlers": (
+        "records beside the nodes, not nodes: functions set to run on a signal -- see SignalHandler; a dump's "
+        "section compare reads them"
+    ),
+    "field_states": (
+        "records beside the nodes, not nodes: fields a kill's callers' classes test, and every change of them -- see "
+        "FieldState; a dump's section compare reads them"
+    ),
+    "process_ends": (
+        "records beside the nodes, not nodes: how each started process ends, as its target says -- see ProcessEnd; a "
+        "dump's section compare reads them"
+    ),
+    "run_ends": (
+        "records beside the nodes, not nodes: how a run a dispatch makes ends -- see RunEnd; a dump's section compare "
+        "reads them"
+    ),
+    "stream_redirects": (
+        "records beside the nodes, not nodes: service template lines sending a corpus script's stream to a file -- "
+        "see StreamRedirect; a dump's section compare reads them"
+    ),
     "handler_marks": (
         "records beside the nodes, not nodes: what each except handler prints when it is entered -- see "
         "HandlerMark; a dump's section compare reads them"

@@ -477,6 +477,16 @@ def _site(trees: dict[str, ast.AST], caller: ReachNode, call: ReachCall, line: i
     )
 
 
+def definition(trees: dict[str, ast.AST], row: ReachNode) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The ``def`` a reach row is (:func:`_definition`), for a reader of other ways in."""
+    return _definition(trees, row)
+
+
+def way_in(trees: dict[str, ast.AST], caller: ReachNode, call: ReachCall, line: int) -> EnteredSite:
+    """One line of a reach edge read as a way in, with the caller's tests there (:func:`_site`)."""
+    return _site(trees, caller, call, line)
+
+
 def _open(
     row: ReachNode,
     func: ast.FunctionDef | ast.AsyncFunctionDef,

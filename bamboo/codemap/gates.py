@@ -1504,7 +1504,9 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
     that names no column of a class a table holds
     (:attr:`EntityNode.spec_class`) says where each reading stopped
     (:attr:`RunKey.stops`); one that names one may say where others stopped,
-    and a time stamp says none: a reader matches a history row by it.
+    and a time stamp says none: a reader matches a history row by it.  Calls
+    covering the arm's row together (:attr:`HistoryPair.taken_with`) are same
+    level-0 pairs of the arm, not taken, each naming the others back.
     """
     rows = {row.owner: row for row in fragment.reach_graph}
     prints = {node.owner: node for node in fragment.function_prints}
@@ -1569,6 +1571,18 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
                     failures += [f"{at}: {why}" for why in _row_via_unresolved(pair, rows, history_key)]
                 if pair.same_why and pair.row != HISTORY_ROW_CAN:
                     failures.append(f"{at}: same_why on a {pair.row or 'unread'} row")
+                # The calls covering the arm's row together name each other: each a same level-0 pair of the arm.
+                if pair.taken_with and (pair.row != HISTORY_ROW_SAME or pair.level or pair.taken):
+                    failures.append(f"{at}: taken_with on a pair not same, above level 0, or taken")
+                for line in pair.taken_with:
+                    if not any(
+                        other.level == 0
+                        and other.call == line
+                        and other.row == HISTORY_ROW_SAME
+                        and pair.call in other.taken_with
+                        for other in branch.history
+                    ):
+                        failures.append(f"{at}: taken_with {line} is no same pair of the arm naming it back")
                 failures += [f"{at}: {why}" for why in _rekeyed_unresolved(pair, rows, prints, history_key)]
                 if pair.carries and pair.row not in (HISTORY_ROW_SAME, HISTORY_ROW_CAN):
                     failures.append(f"{at}: carries on a {pair.row or 'unread'} row")
@@ -2030,6 +2044,33 @@ def guard_parameters_are_read(fragment: MapFragment) -> GateResult:
         unit="ways ending at a parameter",
         question="does a way a guard's name holds end at a parameter whose callers are not read?",
         finding="a guard's way ends at a parameter with no record of what its callers hand it",
+        failures=failures,
+    )
+
+
+def added_test_parameters_are_read(fragment: MapFragment) -> GateResult:
+    """(i) Every parameter a test a read site's term is added under reads at the read site (:attr:`GuardRead.at_site`)
+    has the ParameterFrom of the read site's function and that parameter, but a method's receiver (``self`` / ``cls``,
+    read through its fields): what the callers hand it decides which of the terms a run holds --
+    ``_get_tasks_datasets_with_unprocessed_inputs``' ``merge_un_throttled``."""
+    read = {(one.owner, one.parameter) for one in fragment.parameter_froms}
+    asked: set[tuple[str, str]] = set()
+    for site in fragment.read_sites:
+        for added in site.added_under or []:
+            for place in added.places:
+                for test in place.tests:
+                    for one in test.reads:
+                        parameter = one.at_site.rpartition(".")[2]
+                        if one.at_site and parameter not in ("self", "cls"):
+                            asked.add((site.owner, parameter))
+    failures = [f"{owner} {parameter}" for owner, parameter in sorted(asked - read)]
+    return GateResult(
+        gate="added-test-parameters-are-read",
+        passed=not failures,
+        checked=len(asked),
+        unit="parameters an added term's test reads",
+        question="does a test a read site's term is added under read a parameter whose callers are not read?",
+        finding="a term's test reads a parameter with no record of what its callers hand it",
         failures=failures,
     )
 
@@ -3118,6 +3159,8 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(object_records_resolve(fragment))
     if fragment.managers_read:
         results.append(with_exits_are_read(fragment))
+    if any(site.added_under for site in fragment.read_sites):
+        results.append(added_test_parameters_are_read(fragment))
     if fragment.guard_froms or fragment.parameter_froms or fragment.write_froms:
         results.append(guard_rows_are_read_sites(fragment))
         results.append(guard_parameters_are_read(fragment))

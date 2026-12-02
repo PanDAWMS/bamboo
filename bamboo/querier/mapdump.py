@@ -37,15 +37,16 @@ def install(path: str) -> None:
     from bamboo.codemap.models import MapFragment
 
     data = Path(path).read_bytes()
-    raw = json.loads(data)
+    # Read through MapFragment, as the map's store.load_dump reads a dump: one of the map's BR-1 form (dump_format 2)
+    # holds its records under "fragment" and their values in "puts", which the model puts back.
+    fragment = MapFragment.model_validate(json.loads(data))
     # The dump must be the map of the corpus the run reads: check_blobs compares only the files an answer names, and a
     # file no answer names still moves what the map says through placement (a map built on one pin passed it whole on a pin that
     # differs in one file).
-    built_on = raw.get("derived_from", "").removeprefix("source-root:")
+    built_on = fragment.derived_from.removeprefix("source-root:")
     pin = os.environ.get("PANDA_PIN", "")
     if not built_on or not pin or Path(built_on).resolve() != Path(pin).resolve():
         raise RuntimeError(f"the map dump {path} was built on {built_on or '(no derived_from)'}, the run reads PANDA_PIN={pin or '(unset)'}")
-    fragment = MapFragment.model_validate(raw)
     _INSTALLED["path"] = path
     _INSTALLED["sha256"] = hashlib.sha256(data).hexdigest()
     _FRAGMENT[:] = [fragment]
@@ -82,6 +83,19 @@ def fragment():
     """The installed dump as its ``MapFragment``, or ``None`` before any install: for a reader that takes a section whole
     rather than asking ``code_map`` (``rerun._reach_of`` reads ``reach_graph`` and ``junctions``)."""
     return _FRAGMENT[0] if _FRAGMENT else None
+
+
+_KEYED: dict[int, object] = {}  # every fragment ``key`` was asked for, kept alive while the process runs
+
+
+def key(fragment) -> int:
+    """The key a reader caches what it built from *fragment* under (``functools.cache`` on the readers' indexes): its
+    ``id``, with *fragment* kept alive here, so that no later object is made at its address and takes the key.  Keyed
+    by the bare id, a fragment freed and another made in its place were read as one -- the second answered from the
+    first's index (test_p96's stub fragments, made anew at each call, as the allocation fell: 2026-11-27).  A run's
+    readers key the one fragment ``install`` placed, which lives as long as the process: the same keys as before."""
+    _KEYED.setdefault(id(fragment), fragment)
+    return id(fragment)
 
 
 def described() -> str:

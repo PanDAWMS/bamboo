@@ -13,7 +13,10 @@ What is read, on the records once they settle (the value reader of :mod:`bamboo.
 * the arm's value, its bind (:func:`_bound`), read to its ways -- at the arm, or, where it ends at a parameter,
   at each call handing it (the ParameterFrom's routes) with the parameter's steps after the handed expression.  Every
   way must end at the rows of read statements, at the arm's own column of its one table (a packed object's field
-  read as the column of its name);
+  read as the column of its name).  An arm binding a name is read the same where one bind store hands the name on to
+  the write, the name bound again on no way between (:func:`_named_store`): the querier's HP-5 (5), updateJobStatus'
+  ``jobStatus = oldJobStatus`` (227, pin s), its branch's outcome the literal its test decides, and
+  ``varMap[":jobStatus"] = jobStatus`` (240).  What runs between is read up to the store;
 * the key: each read names its row by the arm's key column, filled by what fills the arm's -- in one function the
   same expression, its names bound again on no way from the read to the arm; across a caller, each a parameter handed
   the same name of the caller at the two calls, bound again on no way between;
@@ -80,7 +83,7 @@ class _Judge:
     # -- the arm ------------------------------------------------------------------------------------------------
 
     def read_back(self, junction: JunctionNode, branch: Branch) -> Optional[ReadBack]:
-        if not branch.outcome.startswith("runtime(") or branch.other_lines:
+        if branch.other_lines:
             return None
         sites = mustprints._sites(junction, branch, self.trees)
         if isinstance(sites, str) or len(sites) != 1:
@@ -89,25 +92,38 @@ class _Judge:
         func, statement = site.func, site.statement
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or not isinstance(statement, ast.Assign):
             return None
-        value = _bound(statement, branch.outcome)
-        # The value read as it is: a name or a field of one, not something made of it (``','.join(newItems)``),
-        # which the reader may read to the column again.
-        if value is None or not _direct(value):
-            return None
         column = junction.subject.rpartition(".")[2].lower()
         file = junction.owner.partition("::")[0]
-        arm_runs = _arm_runs(func, statement, column)
-        if not arm_runs:
+        # An SQL arm binding its value (its outcome that value), or a name arm whose name one bind store hands on:
+        # updateJobStatus' ``jobStatus = oldJobStatus`` (227, pin s; its branch's outcome the literal its test
+        # decides) and ``varMap[":jobStatus"] = jobStatus`` (240) for the UPDATE at 241.
+        store: Optional[ast.Assign] = None
+        value = _bound(statement, branch.outcome) if branch.outcome.startswith("runtime(") else None
+        if value is not None:
+            arm_runs = _arm_runs(func, statement, column)
+        else:
+            named = _named_store(func, statement)
+            if named is None:
+                return None
+            value, store = named
+            arm_runs = _arm_runs(func, store, column)
+        # The value read as it is: a name or a field of one, not something made of it (``','.join(newItems)``),
+        # which the reader may read to the column again.
+        if not _direct(value) or not arm_runs:
             return None
         tables = {write.table.rpartition(".")[2].lower() for _run, write in arm_runs}
         if len(tables) != 1:
             return None
         (table,) = tables
-        keyed = {key.lower() for _run, write in arm_runs for key in write.keys}
+        # The one key every run's WHERE has: a condition only some runs add (updateJobStatus' ``AND
+        # attemptNr=:attemptNr`` on the ways setting ``sql1W`` so, pin s) narrows the row that key names to it or none.
+        keyed = set.intersection(*({key.lower() for key in write.keys} for _run, write in arm_runs))
         if len(keyed) != 1:
             return None
         (key,) = keyed
         arm = _Point(file, func, statement)
+        # Read from the read to the statement handing the value to its run: the bind store, for a name arm.
+        handing = _Point(file, func, store) if store is not None else arm
         readings = self._readings(arm, value)
         if not readings:
             return None
@@ -121,7 +137,7 @@ class _Judge:
                     return None
                 if way.column != f"{table}.{column}":
                     return None
-                found = self._judge_way(arm, arm_runs, key, point, handed, way)
+                found = self._judge_way(handing, arm_runs, key, handing if point is arm else point, handed, way)
                 if found is None:
                     return None
                 tie, way_locked, way_between = found
@@ -440,6 +456,35 @@ def _file_of(trees: dict[str, ast.AST], func: ast.AST) -> str:
     while getattr(root, "parent", None) is not None:
         root = root.parent
     return next((file for file, tree in trees.items() if tree is root), "")
+
+
+def _named_store(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.Assign
+) -> Optional[tuple[ast.expr, ast.Assign]]:
+    """For an arm binding a name (``jobStatus = oldJobStatus``), its value and the one bind store of *func* handing
+    the name on (``varMap[":jobStatus"] = jobStatus``) that the arm's binding reaches with the name bound again on no
+    way between; None where the arm binds no name or no such store, or several, is found."""
+    if len(statement.targets) != 1 or not isinstance(statement.targets[0], ast.Name):
+        return None
+    name = statement.targets[0].id
+    sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
+    stores = [
+        node
+        for node in walk(func)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Subscript)
+        and isinstance(node.targets[0].slice, ast.Constant)
+        and isinstance(node.targets[0].slice.value, str)
+        and node.targets[0].slice.value.startswith(":")
+        and isinstance(node.value, ast.Name)
+        and node.value.id == name
+        and pathcond.leads_to(statement, node)
+        and all(one is statement for one in reaching_from(statement, node, sites))
+    ]
+    if len(stores) != 1:
+        return None
+    return statement.value, stores[0]
 
 
 def _direct(value: ast.expr) -> bool:

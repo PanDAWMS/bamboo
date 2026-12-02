@@ -56,6 +56,7 @@ from bamboo.codemap.panda import (
     entered,
     exitkeeps,
     fieldsgiven,
+    fieldstate,
     flow,
     handedguards,
     handlermarks,
@@ -68,6 +69,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     orderdraw,
+    processes,
     promotion,
     putprints,
     putwrites,
@@ -78,6 +80,7 @@ from bamboo.codemap.panda import (
     spreads,
     sql,
     sqltext,
+    streamfiles,
     timing,
     transactions,
     turncarry,
@@ -263,6 +266,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._glossed = 0
         self._flush_guards = 0
         self._roots: dict[str, Path] = {}
+        self._source_root: Optional[Path] = None
         self._version: str = ""
         self._modules: list[SourceModule] = []
         self._calls: Optional[calls_mod.Calls] = None
@@ -301,6 +305,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
         self._roots = self._resolve_roots(source_root)
+        self._source_root = source_root
         if not self._roots:
             raise FileNotFoundError(
                 "Neither pandaserver nor pandajedi found. Install the 'panda' "
@@ -771,6 +776,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # name, and the only route from an arm to the aggregate it decided on.
         self._consults = trigger.attach_calls(fragment.junctions, self._modules)
         lap("the trigger slice")
+        # Where the corpus's functions run: the processes and threads it starts, and the modules it runs by a name it
+        # does not spell (records only; no edge moves).
+        if self._calls is not None:
+            fragment.process_starts = processes.process_starts(self._calls, self._modules)
+            fragment.module_dispatches = processes.module_dispatches(self._calls, self._modules)
+        lap("processes")
         # The flow's premise, over the corpus: no with goes on past a raise in its body.
         fragment.managers_read, fragment.swallowing_managers = flow.swallowing_managers(
             (module.rel_path, module.tree) for module in self._modules
@@ -851,6 +862,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             endpoints.handlers(self._modules),
         )
         lap("ways in")
+        # Where a process is sent a signal, the process it reaches, and every way into the call with its tests (records
+        # beside; the tests' names are read below, as an entered function's are).
+        if self._calls is not None:
+            fragment.process_kills = processes.process_kills(
+                self._calls, self._modules, record, fragment.process_starts
+            )
+            fragment.signal_handlers = processes.signal_handlers(self._calls, self._modules)
+            # And what the classes on those ways test of their own fields, and every change of those: what a kill
+            # changes, and what reads it after.
+            fragment.field_states = fieldstate.field_states(
+                self._modules, processes.kill_owners(fragment.process_kills)
+            )
+        lap("kills")
         # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
         # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
         # rows, one transaction from 4694 to 4749).
@@ -885,7 +909,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             record,
             writes,
             reader=values,
-            entered=fragment.entered_froms,
+            entered=[*fragment.entered_froms, *processes.kill_ways(fragment.process_kills)],
             parameters=key_parameters,
             key_froms=fragment.key_froms,
             fields=runnable.condition_fields(
@@ -1088,6 +1112,27 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
         logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
         lap("prints")
+        # How a started process and a run its target dispatches end: each way out with its tests and the prints on it;
+        # and the prints before each call on a kill's ways.
+        if self._calls is not None:
+            print_lines = processes.printed_lines(fragment.function_prints)
+            fragment.process_ends, fragment.run_ends = processes.process_ends(
+                self._calls, self._modules, fragment.process_starts, fragment.module_dispatches, print_lines
+            )
+            processes.attach_kill_prints(fragment.process_kills, self._modules, print_lines)
+            # The file a process's stream lands in, where a service template starts its script with a redirect: the
+            # daemon master's stdout lines are in panda_daemon_stdout.log.
+            fragment.stream_redirects = streamfiles.redirects(self._source_root, self._modules)
+            if record is not None:
+                placed_streams = streamfiles.attach(
+                    fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) placed in their files",
+                    len(fragment.stream_redirects),
+                    placed_streams,
+                )
+        lap("process ends")
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
         # The random draws deciding the order of each container a function builds.
@@ -1269,6 +1314,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 landing = landings.get((found.owner, statement.line))
                 statement.log_files = landing.files if landing else list(own)
                 statement.log_files_basis = landing.basis if landing else LOG_FILES_OF_MODULE
+                statement.log_streams = list(landing.streams) if landing else []
             nodes.append(
                 FunctionPrintsNode(
                     name=FunctionPrintsNode.make_name(self.map_id, found.owner),

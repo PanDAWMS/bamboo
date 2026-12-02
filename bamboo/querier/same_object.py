@@ -30,6 +30,7 @@ from __future__ import annotations
 import functools
 
 from bamboo.querier import heldcol, mapdump
+from bamboo.querier import sources as SR
 
 #: how many ParameterFroms a way is followed through
 DEPTH = 3
@@ -51,7 +52,7 @@ def _place(source, context: str) -> tuple:
 
 def ways(owner: str, line: int | None, name: str) -> frozenset[tuple]:
     """The places *name* at *line* of *owner* reaches by the map's records."""
-    return _ways(id(mapdump.fragment()), owner, line, name)
+    return _ways(mapdump.key(mapdump.fragment()), owner, line, name)
 
 
 @functools.lru_cache(maxsize=8192)
@@ -77,6 +78,9 @@ def _ways(_fragment: int, owner: str, line: int | None, name: str) -> frozenset[
         frontier += [(s, here, 0) for s in params[(owner, name)].sources]
     while frontier:
         s, context, depth = frontier.pop()
+        if not SR.holds_its_end(s):
+            # P148: a value made of the end's (a computed call, an f-string's text) is no place the name reaches
+            continue
         places.add(_place(s, context))
         if s.kind == "parameter" and depth < DEPTH:
             key = (s.site_owner, s.name)

@@ -31,6 +31,7 @@ import functools
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -102,7 +103,7 @@ def functions(rel: str, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDe
     found = [f for f, _ in pathcond.functions_with_owner(tree(rel)) if f.name == bare]
     if bare == name:
         return found
-    line = _names(id(mapdump.fragment()))[1].get(f"{rel}::{name}")
+    line = _names(mapdump.key(mapdump.fragment()))[1].get(f"{rel}::{name}")
     return [f for f in found if (f.lineno == line if line else pathcond.qualified_name(f) == name)]
 
 
@@ -125,15 +126,15 @@ def named(owner: str) -> str:
     as the map's records other than those name it: ``file::function`` where its module defines one function of that
     name, else with what encloses it (``datasetManager.py``'s seven ``run``: ``main.FinisherThr.run`` and the like).
     The dump's word where it says one; otherwise the bare name, as a dump before D-1 named every def."""
-    got = _names(id(mapdump.fragment()))[0].get(owner)
+    got = _names(mapdump.key(mapdump.fragment()))[0].get(owner)
     if got:
         return got
     rel, _, qual = owner.partition("::")
-    if "." in qual and _names(id(mapdump.fragment()))[0]:
+    if "." in qual and _names(mapdump.key(mapdump.fragment()))[0]:
         # a name with what encloses it the reach rows do not hold: the def it names, named as they name it
         found = functions(rel, qual)
         if len(found) == 1:
-            got = _names(id(mapdump.fragment()))[0].get(f"{rel}::{pathcond.qualified_name(found[0])}")
+            got = _names(mapdump.key(mapdump.fragment()))[0].get(f"{rel}::{pathcond.qualified_name(found[0])}")
             if got:
                 return got
     return f"{rel}::{qual.rpartition('.')[2]}"
@@ -569,6 +570,27 @@ def _alternatives(
     return [[("hole", ast.unparse(expr))]]
 
 
+def _rendered_shapes(mapped: list, func: ast.AST, stmt: ast.stmt, own: list[list[Part]]) -> list[list[Part]]:
+    """P172 (P171's print, the map's rows): the shapes to read hole values with, where the message's own (*own*) are
+    hole alone -- a ``template.format(...)`` or ``template % (...)`` call, which :func:`_alternatives` keeps as one hole
+    -- taken from the map's rendering of it: each of the statement's rows (``PrintRow`` / ``SkeletonLine``) spells the
+    message as an f-string (``text``, the map's ``trace._format_pieces`` / printf pieces), its holes the arguments'
+    expressions -- _make_dicts_tasks_datasets_with_unprocessed_inputs' 1945 ``"jediTaskID={0} ... useJumbo={5}
+    ...".format(jedi_task_id, ..., use_jumbo, ...)`` reads ``jediTaskID={jedi_task_id} ... useJumbo={use_jumbo}``.
+    *own* where it has a literal, or no row renders one."""
+    if any(literal_of(s) for s in own):
+        return own
+    shapes: list[list[Part]] = []
+    for m in mapped:
+        try:
+            parsed = ast.parse(str(getattr(m, "text", "") or ""), mode="eval").body
+        except SyntaxError:
+            continue
+        if isinstance(parsed, ast.JoinedStr):
+            shapes += [s for s in _alternatives(parsed, func, stmt, expand=False) if literal_of(s) and s not in shapes]
+    return shapes[:16] or own
+
+
 def _capture_shapes(message: ast.expr, func: ast.AST, stmt: ast.stmt) -> list[list[Part]]:
     """The shapes to read hole values with: the f-string as written, unless it is all hole."""
     direct = _alternatives(message, func, stmt, expand=False)
@@ -592,7 +614,9 @@ def usable(shape: list[Part]) -> bool:
     return sum(len(t.replace(" ", "")) for k, t in shape if k == "lit") >= MIN_SHAPE
 
 
-def _regex(shape: list[Part], capture: bool) -> tuple[str, dict[str, str]]:
+def _regex(shape: list[Part], capture: bool, known: Mapping[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    """The shape's pattern; with *capture*, a named group per hole, and a hole whose expression *known* names matches
+    that value alone (:meth:`Row.capture`)."""
     out, groups = [], {}
     holes = [i for i, (k, _) in enumerate(shape) if k == "hole"]
     for i, (kind, text) in enumerate(shape):
@@ -601,7 +625,10 @@ def _regex(shape: list[Part], capture: bool) -> tuple[str, dict[str, str]]:
         elif capture:
             name = f"g{i}"
             groups[name] = text
-            out.append(f"(?P<{name}>[^\\n]*)" if i == holes[-1] and i == len(shape) - 1 else f"(?P<{name}>.*?)")
+            if known and text in known:
+                out.append(f"(?P<{name}>{re.escape(known[text])})")
+            else:
+                out.append(f"(?P<{name}>[^\\n]*)" if i == holes[-1] and i == len(shape) - 1 else f"(?P<{name}>.*?)")
         else:
             out.append(".*?")
     if not capture:
@@ -651,6 +678,46 @@ def _map_usable(pattern: str) -> bool:
     A shorter one is refused: ``to\ `` (ppEventServiceJob 5667, an append's text drawn alone) is in any line
     holding "to ", and most readers of a row's hits ask only whether there is one."""
     return len(_map_text(pattern).replace(" ", "")) >= MIN_SHAPE
+
+
+def _first_word(pattern: str) -> str:
+    r"""A map pattern up to its first escaped blank outside a class (``worker_pid=[^\ ]*`` of ``worker_pid=[^\
+    ]*\ killing...``, the blank in ``[^\ ]`` not the one); "" where it has none."""
+    i, inside = 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            if pattern[i + 1] == " " and not inside:
+                return pattern[:i]
+            i += 2
+            continue
+        if c == "[" and not inside:
+            inside = True
+            i += 1 + (pattern[i + 1:i + 2] == "^")
+            i += pattern[i:i + 1] == "]"
+            continue
+        if c == "]" and inside:
+            inside = False
+        i += 1
+    return ""
+
+
+def _hole_heads(patterns: Iterable[str]) -> list[re.Pattern[str]]:
+    r"""P193: of map patterns, each first word -- up to the first escaped blank -- holding a hole, which
+    ``records.head_word`` leaves "", compiled to match a whole token: ``worker_pid=[^\ ]*``.  One with fewer than three
+    literal characters is left out, as it would take any token, and so is one this reading does not know."""
+    out: list[re.Pattern[str]] = []
+    for pattern in patterns:
+        head = _first_word(pattern)
+        if not head or head_word(pattern):
+            continue
+        try:
+            if len(_map_text(head).strip()) < 3:
+                continue
+            out.append(re.compile(head, re.S))
+        except (ValueError, re.error):
+            continue
+    return out
 
 
 def hole_literals(capture: str, group: int) -> tuple[str, str] | None:
@@ -734,6 +801,9 @@ class Row:
     compiled: dict[str, list[tuple[re.Pattern[str], int, str]]] = field(default_factory=dict, repr=False, compare=False)
     #: the first words of the map's patterns (``records.head_word``), made on the first ask (:meth:`texts`)
     heads: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    #: P193: the first words of the map's patterns that hold a hole (``worker_pid=[^\ ]*``), as patterns of a whole
+    #: token, made with :attr:`heads`
+    hole_heads: tuple[re.Pattern[str], ...] = field(default=(), repr=False, compare=False)
 
     def lands_in(self, name: str) -> bool:
         """Whether a line of this row can be in the log file *name*: yes where the map does not place it."""
@@ -786,6 +856,11 @@ class Row:
             self.compiled[mode] = found
         return self.compiled[mode]
 
+    def prints_any(self, columns: frozenset[str]) -> bool:
+        """Whether a hole of this row's message holds one of *columns*, by the map's rows (``SkeletonHole.columns``):
+        a line of it holds that value (P75, ``Run.would_print``)."""
+        return any(set(getattr(h, "columns", None) or ()) & columns for r in self.map_rows for h in getattr(r, "holes", None) or ())
+
     def absence_counts(self, mode: str) -> bool:
         """Whether this row being missing from a run says it did not print."""
         if self.map_covers():
@@ -799,10 +874,16 @@ class Row:
         ``7392812614`` and the message ``Finisher : Kill``, while the map's pattern begins at the space after the hole
         (KNOWN_ISSUES.md K53).  So for a print with no prefix that begins with a word: the parser takes the word,
         ``failed`` of ``self.logger.debug(f"failed to get taskSpec for jediTaskID={jediTaskID}")``
-        (ContentsFeeder.py:157), for the token, and the message alone holds no pattern of the row (K70)."""
+        (ContentsFeeder.py:157), for the token, and the message alone holds no pattern of the row (K70).  P193 (the
+        investigator's walk-w51, NJ-holding-late 3): a first word holding a hole is taken the same way -- the daemon
+        master's ``f"worker_pid={worker.pid} killing worker since daemon ..."`` (utils.py:667) is the token
+        ``worker_pid=NNN`` and the message ``killing worker ...``: its pattern's first word, ``worker_pid=[^\\ ]*``,
+        matching the whole token, the line is read as the logger wrote it too."""
         if self.heads is None:
             self.heads = frozenset() if self.map_prefixes else frozenset(w for p in self.map_patterns if (w := head_word(p)))
-        if record.token and (LEADING_HOLE.match(self.text) or record.token in self.heads):
+            self.hole_heads = () if self.map_prefixes else tuple(_hole_heads(self.map_patterns))
+        if record.token and (LEADING_HOLE.match(self.text) or record.token in self.heads
+                             or any(h.fullmatch(record.token) for h in self.hole_heads)):
             return [record.text, f"{record.token} {record.text}"]
         return [record.text]
 
@@ -834,14 +915,21 @@ class Row:
         said = {trace.reads_literally(m, record.token, record.text) for m in self.map_rows}
         return True if True in said else False if False in said else None
 
-    def capture(self, record: Record) -> dict[str, str]:
-        """Hole values in *record*, keyed by the expression each hole prints; none from a record the search cut."""
+    def capture(self, record: Record, known: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Hole values in *record*, keyed by the expression each hole prints; none from a record the search cut.
+
+        Each hole takes the fewest characters the text after it lets it take, so where two holes stand with only a
+        blank between them the first stops at the first blank of its value: doForPreStaging's 173
+        ``f"user={userName} {transferType} total={userTotal} GB"`` reads a userName with a blank in it as its first
+        word, and the rest as transferType.  A reader that holds the value some holes printed passes them as *known*
+        (expression to value): those holes match that value alone, and a record holding other values there is not
+        this row's line with them (``{}``)."""
         if record.cut:
             return {}
         for shape in sorted(self.capture_shapes, key=literal_of, reverse=True):
             if not usable(shape):
                 continue
-            pattern, groups = _regex(shape, True)
+            pattern, groups = _regex(shape, True, known)
             for text in self.texts(record):
                 if m := re.search(pattern, text, re.S):
                     return {groups[g]: v for g, v in m.groupdict().items() if not groups[g].endswith("(appended)")}
@@ -1166,9 +1254,18 @@ def def_at(rel: str, name: str, lines: Iterable[int]) -> ast.FunctionDef | ast.A
     return _holding(found, tuple(lines))
 
 
+@functools.cache
+def _defs_of(rel: str) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
+    """Every def in *rel*, walked once per process (the corpus does not change in one)."""
+    return tuple(f for f, _ in pathcond.functions_with_owner(tree(rel)))
+
+
+@functools.cache
 def def_holding(rel: str, line: int) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    """The innermost def in *rel* holding *line*, or None: the def a ``called_from`` site calls from."""
-    holding = [f for f, _ in pathcond.functions_with_owner(tree(rel)) if f.lineno <= line <= (f.end_lineno or f.lineno)]
+    """The innermost def in *rel* holding *line*, or None: the def a ``called_from`` site calls from.  Kept per
+    ``(rel, line)``: a slow case asked it 561,136 times, walking the file's defs each time (2026-11-21's profile of
+    NT-throttled-late, 260 s of its 914)."""
+    holding = [f for f in _defs_of(rel) if f.lineno <= line <= (f.end_lineno or f.lineno)]
     return min(holding, key=lambda f: (f.end_lineno or f.lineno) - f.lineno) if holding else None
 
 
@@ -1209,7 +1306,7 @@ def _function(rel: str, name: str, arms: tuple[int, ...], within: tuple[int, ...
                 [m.refused for m in mapped if not m.pattern] + short or ([] if mapped else ["the map has no row here"]),
                 any(m.keyed for m in mapped if m.pattern),
                 _alternatives(call.args[0], node, stmt),
-                _capture_shapes(call.args[0], node, stmt),
+                _rendered_shapes(mapped, node, stmt, _capture_shapes(call.args[0], node, stmt)),
                 _prefixes(mapped),
                 files_of.get(stmt.lineno),
                 mapped,
@@ -1671,17 +1768,24 @@ def prefix_holes(fn: Function, row: Row, record: Record) -> dict[str, str]:
 
 
 def binding_count(func: ast.AST, name: str) -> int:
-    """How many places in *func* (not in nested defs) bind the bare *name*."""
-    count = 0
-    args = func.args if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-    if args is not None:
-        count += sum(1 for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg] if a is not None and a.arg == name)
-    for node in own_nodes(func):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
-            count += 1
-        elif isinstance(node, ast.ExceptHandler) and node.name == name:
-            count += 1
-    return count
+    """How many places in *func* (not in nested defs) bind the bare *name*.  Counted for every name once and kept on
+    the function's node, as :func:`statement_at` keeps its index: ``which_ran.stable_holes`` asks it of each hole of
+    each pass (NT-throttled-late's 96 passes walked updateTask_JEDI 24255 times, 80 s of its ~400 under a profile)."""
+    counts = getattr(func, "binding_counts", None)
+    if counts is None:
+        counts = {}
+        args = func.args if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        if args is not None:
+            for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
+                if a is not None:
+                    counts[a.arg] = counts.get(a.arg, 0) + 1
+        for node in own_nodes(func):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                counts[node.id] = counts.get(node.id, 0) + 1
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                counts[node.name] = counts.get(node.name, 0) + 1
+        func.binding_counts = counts  # type: ignore[attr-defined]
+    return int(counts.get(name, 0))
 
 
 def reads_bound_once(func: ast.AST, expr: str) -> bool:

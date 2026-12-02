@@ -260,7 +260,9 @@ def _doc(*answers: dict) -> dict:
 
 async def test_a_statements_answer_lays_out_as_the_tasks_fetch_lays_out_its_jobs():
     fetched = RB.build(
-        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="db_read"), SPELLINGS, TABLES
+        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="db_read"),
+        SPELLINGS,
+        TABLES,
     )
     panda = _task_panda()
     line = _line(
@@ -275,6 +277,95 @@ async def test_a_statements_answer_lays_out_as_the_tasks_fetch_lays_out_its_jobs
         [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
     )
     assert left_out == []
+    for name in ("job_rows", "job_statuslog", "counts"):
+        assert sections[name] == fetched[name], name
+
+
+async def test_a_statement_asking_the_jobs_not_final_at_a_time_reads_them_by_the_endpoint_from_then():
+    ask = {
+        **_statement(
+            ["jobsDefined4", "jobsActive4"],
+            {"jediTaskID": [TID, TID], "onlyActive": [True, True]},
+        ),
+        "not_final_before": "2026-09-28 07:21:55,714",
+    }
+    line = _line(ask)
+    p = RA.plan(line, TABLES, SITES, "endpoint")
+    assert (p.why, p.histories, p.rows_role) == ("", "JobSpec", "job_rows")
+    since = {"task_id": TID, "since": "2026-09-28 07:21:55"}
+    assert [(c.part, c.request) for c in p.calls] == [(FE.TASK_JOB_ROWS, since)]
+    # by db_read, or with no not_final_before, the statement's own tables, as before
+    assert [c.part for c in _plan(ask).calls] == ["db_read", "db_read"]
+    plain = {k: v for k, v in ask.items() if k != "not_final_before"}
+    assert [c.part for c in RA.plan(_line(plain), TABLES, SITES, "endpoint").calls] == [
+        "db_read",
+        "db_read",
+    ]
+    panda = _task_panda()
+    got = await RA.answer(line, p, panda.parts(), TABLES)
+    assert [c[0] for c in panda.calls] == ["job_rows", "job_history"]
+    assert panda.calls[0][1] == since
+    # laid out as the task's fetch through the endpoint lays out its jobs: the sections S5 reads
+    fetched = RB.build(
+        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="endpoint"),
+        SPELLINGS,
+        TABLES,
+    )
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
+    assert left_out == []
+    for name in ("job_rows", "job_statuslog", "counts"):
+        assert sections[name] == fetched[name], name
+
+
+#: a task's jobs asked as rows joined to the task (the querier's P129 form, written by hand on 2026-11-26)
+TASK_JOBS_ASK = {
+    "kind": "collection",
+    "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": TID}},
+    "attr": None,
+    "entity": "JobSpec",
+    "where": {"jediTaskID": TID},
+    "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jediTaskID"}],
+}
+
+
+async def test_by_the_endpoint_a_tasks_jobs_asked_as_a_collection_are_read_by_task_get_job_rows():
+    line = _line(TASK_JOBS_ASK)
+    p = RA.plan(line, TABLES, SITES, "endpoint")
+    assert (p.why, p.histories, p.rows_role) == ("", "JobSpec", "job_rows")
+    # every page from the task's creation: no since
+    assert [(c.part, c.request) for c in p.calls] == [
+        (FE.TASK_JOB_ROWS, {"task_id": TID})
+    ]
+    # by db_read, each of the class's tables as before
+    assert {c.part for c in RA.plan(line, TABLES, SITES, "db_read").calls} == {
+        "db_read"
+    }
+    # jobs selected by another column stay db_read's
+    other = {
+        **TASK_JOBS_ASK,
+        "where": {"jobsetID": 9},
+        "via": [{"from": "JediTaskSpec.jediTaskID", "to": "JobSpec.jobsetID"}],
+    }
+    assert {c.part for c in RA.plan(_line(other), TABLES, SITES, "endpoint").calls} == {
+        "db_read"
+    }
+    panda = _task_panda()
+    got = await RA.answer(line, p, panda.parts(), TABLES)
+    assert [c[0] for c in panda.calls] == ["job_rows", "job_history"]
+    # since None: panda_client.get_task_job_rows sends none, and the server starts at the task's creation
+    assert panda.calls[0][1] == {"task_id": TID, "since": None}
+    # laid out as the task's fetch through the endpoint lays out its jobs, not as a linked entry
+    fetched = RB.build(
+        await FE.fetch(TASK_Q, TABLES, _task_panda().parts(), via="endpoint"),
+        SPELLINGS,
+        TABLES,
+    )
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
+    assert left_out == [] and "linked" not in sections
     for name in ("job_rows", "job_statuslog", "counts"):
         assert sections[name] == fetched[name], name
 
@@ -336,7 +427,7 @@ async def _joined_answer(tables: dict[str, list[dict]]) -> dict:
     return await RA.answer(line, p, FE.Parts(db_read=_db_read(tables)), TABLES)
 
 
-async def test_a_joined_classs_rows_are_a_linked_entry_per_table_as_the_class_spells_them():
+async def test_a_joined_classs_rows_are_one_linked_entry_as_the_class_spells_them():
     row = {"datasetid": 11, "jeditaskid": TID, "type": "input", "nfiles": 3}
     got = await _joined_answer({"JEDI_Datasets": [row]})
     sections, left_out = RB.answered(
@@ -348,11 +439,18 @@ async def test_a_joined_classs_rows_are_a_linked_entry_per_table_as_the_class_sp
             "class": "JediDatasetSpec",
             "via": S1_ASK["via"][0],
             "asked": [TID],
-            "table": "JEDI_Datasets",
+            "tables": ["JEDI_Datasets"],
             "source": f"R as of 2026-10-13 10:00:00, where {{'jediTaskID': {TID}}}",
             "as_of": "2026-10-13 10:00:00",
             "clock": RB.DATABASE,
-            "rows": [{"datasetID": 11, "jediTaskID": TID, "type": "input"}],
+            "rows": [
+                {
+                    "datasetID": 11,
+                    "jediTaskID": TID,
+                    "type": "input",
+                    "table": "JEDI_Datasets",
+                }
+            ],
         }
     ]
 
@@ -362,24 +460,162 @@ async def test_a_joined_table_with_no_row_is_an_entry_too_so_the_querier_does_no
     sections, _ = RB.answered(
         [_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
     )
-    assert [(e["table"], e["rows"]) for e in sections["linked"]] == [
-        ("JEDI_Datasets", [])
+    assert [(e["tables"], e["rows"]) for e in sections["linked"]] == [
+        (["JEDI_Datasets"], [])
     ]
 
 
 async def test_a_joined_answer_no_entry_can_hold_says_why():
     steps = (await _joined_answer({"JEDI_Datasets": []}))["steps"]
     two = {**S1_ASK, "via": S1_ASK["via"] * 2}
-    assert RB.joined(two, steps, DS_SPELLINGS)[1].startswith(
+    assert RB.joined(two, steps, DS_SPELLINGS, TABLES)[1].startswith(
         "a linked entry names one pair"
     )
-    assert RB.joined(S1_ASK, steps, SPELLINGS) == (
+    assert RB.joined(S1_ASK, steps, SPELLINGS, TABLES) == (
         [],
         "no column list of JediDatasetSpec was read from the pin",
     )
 
 
-def test_the_rows_steps_linked_entries_replace_the_fetchs_of_the_same_pair_values_and_table():
+#: a class read from a live table and an archive one, as FileSpec is since fetch.Tables took the archive's spellings
+#: that differ only in case as one (fieldtest c0115ba)
+TWO = FE.Tables(
+    {"FileSpec": "row_ID"},
+    {},
+    {"FileSpec": ("filesTable4",)},
+    {"FileSpec": ("filesTable_ARCH",)},
+    {},
+    {"FileSpec": ("row_ID",)},
+)
+FILE_SPELLINGS = {
+    **SPELLINGS,
+    "FileSpec": {**SPELLINGS["FileSpec"], "row_id": "row_ID"},
+}
+#: P14's producer ask (querier-x c212986): the files whose dataset is the waiting job's lib file's dispatchDBlock
+PRODUCER = {
+    "kind": "collection",
+    "row": {"entity": "FileSpec", "key": {"row_ID": 5}},
+    "attr": None,
+    "entity": "FileSpec",
+    "where": {"dataset": "lib.D"},
+    "via": [{"from": "FileSpec.dispatchDBlock", "to": "FileSpec.dataset"}],
+}
+NO_INDEX = {"status": "rejected", "rule": "no_index_key"}
+
+
+def _per_table(answers: dict[str, list[dict] | dict]):
+    """db_read answering each query by its one table: the rows given, done, or the refusal given."""
+
+    async def db_read(queries):
+        out = []
+        for q in queries:
+            (t,) = q["tables"]
+            got = answers[t]
+            out.append(
+                got
+                if isinstance(got, dict)
+                else {
+                    "status": "done",
+                    "truncated": False,
+                    "tables": [{"table": t, "rows": got}],
+                }
+            )
+        return {"success": True, "data": {"as_of": T(AS_OF), "answers": out}}
+
+    return db_read
+
+
+async def _producer(answers: dict[str, list[dict] | dict]) -> tuple[dict, list[str]]:
+    line = _line(PRODUCER)
+    p = RA.plan(line, TWO, SITES, "db_read")
+    got = await RA.answer(line, p, FE.Parts(db_read=_per_table(answers)), TWO)
+    return RB.answered([_doc(got)], "JobSpec", str(PID), FILE_SPELLINGS, TWO)
+
+
+def _file(row_id: int, pandaid: int, kind: str) -> dict:
+    return {"row_id": row_id, "pandaid": pandaid, "type": kind, "dataset": "lib.D"}
+
+
+def test_a_class_of_two_tables_is_read_one_query_per_table_the_live_one_first():
+    got = RA.plan(_line(PRODUCER), TWO, SITES, "db_read")
+    where = [["dataset", "=", "lib.D"]]
+    assert [(c.part, c.role, c.request) for c in got.calls] == [
+        ("db_read", "collection", {"tables": ["filesTable4"], "where": where}),
+        ("db_read", "collection", {"tables": ["filesTable_ARCH"], "where": where}),
+    ]
+
+
+async def test_a_joined_asks_own_constants_narrow_its_read_beside_the_joins_columns():
+    # P14b: the producer's row alone, by the constant its write sets
+    narrowed = {**PRODUCER, "where": {"dataset": "lib.D", "type": "output"}}
+    line = _line(narrowed)
+    got = RA.plan(line, TWO, SITES, "db_read")
+    where = [["dataset", "=", "lib.D"], ["type", "=", "output"]]
+    assert [c.request for c in got.calls] == [
+        {"tables": ["filesTable4"], "where": where},
+        {"tables": ["filesTable_ARCH"], "where": where},
+    ]
+    answer = await RA.answer(
+        line,
+        got,
+        FE.Parts(
+            db_read=_per_table(
+                {"filesTable4": [_file(9, 70, "output")], "filesTable_ARCH": []}
+            )
+        ),
+        TWO,
+    )
+    sections, left_out = RB.answered(
+        [_doc(answer)], "JobSpec", str(PID), FILE_SPELLINGS, TWO
+    )
+    (entry,) = sections["linked"]
+    assert left_out == [] and entry["asked"] == ["lib.D"]
+    assert [r["row_ID"] for r in entry["rows"]] == [9]
+    assert "'type': 'output'" in entry["source"]
+    # a where without the joins' column still says why
+    off = RA.plan(
+        _line({**PRODUCER, "where": {"type": "output"}}), TWO, SITES, "db_read"
+    )
+    assert not off.calls and "does not join" in off.why
+
+
+async def test_two_tables_read_are_one_entry_and_a_row_both_hold_is_the_live_tables_once():
+    sections, left_out = await _producer(
+        {
+            "filesTable4": [_file(1, 7, "output"), _file(2, 8, "input")],
+            "filesTable_ARCH": [_file(1, 7, "output"), _file(3, 9, "input")],
+        }
+    )
+    (entry,) = sections["linked"]
+    assert left_out == [] and "not_read" not in entry
+    assert entry["tables"] == ["filesTable4", "filesTable_ARCH"]
+    assert [(r["row_ID"], r["table"]) for r in entry["rows"]] == [
+        (1, "filesTable4"),
+        (2, "filesTable4"),
+        (3, "filesTable_ARCH"),
+    ]
+
+
+async def test_a_table_refused_is_named_not_read_and_the_others_rows_are_laid():
+    sections, left_out = await _producer(
+        {"filesTable4": [_file(1, 7, "output")], "filesTable_ARCH": NO_INDEX}
+    )
+    (entry,) = sections["linked"]
+    assert left_out == []
+    assert entry["tables"] == ["filesTable4"]
+    assert entry["not_read"] == {"filesTable_ARCH": "no_index_key"}
+    assert [r["row_ID"] for r in entry["rows"]] == [1]
+
+
+async def test_no_table_read_is_no_entry_and_why():
+    sections, left_out = await _producer(
+        {"filesTable4": NO_INDEX, "filesTable_ARCH": NO_INDEX}
+    )
+    assert "linked" not in sections
+    assert left_out == ["collection FileSpec: no_index_key; no_index_key"]
+
+
+def test_the_rows_steps_linked_entry_replaces_the_fetchs_of_the_same_pair_and_values_whatever_their_table():
     a = {
         "class": "X",
         "via": {"from": "A.k", "to": "X.k"},
@@ -387,8 +623,10 @@ def test_the_rows_steps_linked_entries_replace_the_fetchs_of_the_same_pair_value
         "table": "T",
         "rows": [1],
     }
-    b, c = {**a, "rows": [2]}, {**a, "asked": [2], "rows": [3]}
-    assert RB.lay_linked([a, c], [b]) == [b, c]
+    a2 = {**a, "table": "T_ARCH", "rows": [4]}
+    b = {k: v for k, v in a.items() if k != "table"} | {"tables": ["T"], "rows": [2]}
+    c, d = {**a, "asked": [2], "rows": [3]}, {**b, "asked": [3]}
+    assert RB.lay_linked([a, c, a2], [b, d]) == [b, c, d]
 
 
 async def test_an_ask_no_rule_reads_asks_nothing_and_is_left_out_with_its_why():
@@ -533,12 +771,19 @@ def test_by_the_endpoint_a_tasks_datasets_by_its_key_are_read_by_task_get_datase
     ]
     assert got.histories is None and not got.why
     # the endpoint by default (fetch.DEFAULT_VIA), db_read when named
-    assert [c.part for c in RA.plan(line, TABLES, SITES).calls] == [FE.TASK_DATASET_ROWS]
-    assert [c.part for c in RA.plan(line, TABLES, SITES, "db_read").calls] == ["db_read"]
+    assert [c.part for c in RA.plan(line, TABLES, SITES).calls] == [
+        FE.TASK_DATASET_ROWS
+    ]
+    assert [c.part for c in RA.plan(line, TABLES, SITES, "db_read").calls] == [
+        "db_read"
+    ]
     # rows selected by another column stay db_read's
     via = [{"from": "JediTaskSpec.jediTaskID", "to": "JediDatasetSpec.masterID"}]
     other = RA.plan(
-        _line({**S1_ASK, "where": {"masterID": 9}, "via": via}), TABLES, SITES, "endpoint"
+        _line({**S1_ASK, "where": {"masterID": 9}, "via": via}),
+        TABLES,
+        SITES,
+        "endpoint",
     )
     assert [c.part for c in other.calls] == ["db_read"]
 
@@ -554,22 +799,37 @@ async def test_by_the_endpoint_a_tasks_datasets_lay_out_as_rs():
     by_r = await _joined_answer(
         {"JEDI_Datasets": [{"datasetid": 11, "jeditaskid": TID, "type": "input"}]}
     )
-    by_e = await _endpoint_answer([{"datasetID": 11, "jediTaskID": TID, "type": "input"}])
+    by_e = await _endpoint_answer(
+        [{"datasetID": 11, "jediTaskID": TID, "type": "input"}]
+    )
     assert [s["part"] for s in by_e["steps"]] == [FE.TASK_DATASET_ROWS]
-    (r_entry,) = RB.answered([_doc(by_r)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES)[0]["linked"]
-    (e_entry,) = RB.answered([_doc(by_e)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES)[0]["linked"]
-    assert e_entry["source"] == f"task/get_dataset_rows as of 2026-10-13 10:00:00, where {{'jediTaskID': {TID}}}"
+    (r_entry,) = RB.answered(
+        [_doc(by_r)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
+    )[0]["linked"]
+    (e_entry,) = RB.answered(
+        [_doc(by_e)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
+    )[0]["linked"]
+    assert (
+        e_entry["source"]
+        == f"task/get_dataset_rows as of 2026-10-13 10:00:00, where {{'jediTaskID': {TID}}}"
+    )
     assert {k: v for k, v in e_entry.items() if k != "source"} == {
         k: v for k, v in r_entry.items() if k != "source"
     }
-    assert e_entry["table"] == "JEDI_Datasets"
+    assert e_entry["tables"] == ["JEDI_Datasets"]
 
 
 async def test_by_the_endpoint_a_task_with_no_dataset_is_an_entry_too():
     sections, _ = RB.answered(
-        [_doc(await _endpoint_answer([]))], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
+        [_doc(await _endpoint_answer([]))],
+        "JediTaskSpec",
+        str(TID),
+        DS_SPELLINGS,
+        TABLES,
     )
-    assert [(e["table"], e["rows"]) for e in sections["linked"]] == [("JEDI_Datasets", [])]
+    assert [(e["tables"], e["rows"]) for e in sections["linked"]] == [
+        (["JEDI_Datasets"], [])
+    ]
 
 
 async def test_by_the_endpoint_datasets_read_in_pages_are_every_pages_as_of_the_last():
@@ -577,7 +837,12 @@ async def test_by_the_endpoint_datasets_read_in_pages_are_every_pages_as_of_the_
         return {
             "success": True,
             "message": "",
-            "data": {"rows": rows, "truncated": truncated, "max_rows": 1, "as_of": T(at)},
+            "data": {
+                "rows": rows,
+                "truncated": truncated,
+                "max_rows": 1,
+                "as_of": T(at),
+            },
         }
 
     one, two = (
@@ -587,12 +852,27 @@ async def test_by_the_endpoint_datasets_read_in_pages_are_every_pages_as_of_the_
 
     async def dataset_rows(task_id):
         # as panda_client.get_task_dataset_rows gives two pages
-        return {**one, "data": {**one["data"], "rows": one["data"]["rows"] + two["data"]["rows"], "truncated": False},
-                "pages": 2, "calls": [one, two]}
+        return {
+            **one,
+            "data": {
+                **one["data"],
+                "rows": one["data"]["rows"] + two["data"]["rows"],
+                "truncated": False,
+            },
+            "pages": 2,
+            "calls": [one, two],
+        }
 
     line = _line(S1_ASK)
-    got = await RA.answer(line, RA.plan(line, TABLES, SITES, "endpoint"), FE.Parts(dataset_rows=dataset_rows), TABLES)
-    sections, left_out = RB.answered([_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES)
+    got = await RA.answer(
+        line,
+        RA.plan(line, TABLES, SITES, "endpoint"),
+        FE.Parts(dataset_rows=dataset_rows),
+        TABLES,
+    )
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
+    )
     (entry,) = sections["linked"]
     assert left_out == [] and [r["datasetID"] for r in entry["rows"]] == [11, 12]
     assert entry["source"] == (
@@ -600,10 +880,18 @@ async def test_by_the_endpoint_datasets_read_in_pages_are_every_pages_as_of_the_
     )
 
 
-async def test_by_the_endpoint_a_cut_answer_is_left_out_and_said():
+async def test_by_the_endpoint_a_cut_answer_is_laid_in_part_and_named_not_read():
     got = await _endpoint_answer([{"datasetID": 11, "jediTaskID": TID}], truncated=True)
-    sections, left_out = RB.answered([_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES)
-    assert "linked" not in sections and left_out == ["collection JediDatasetSpec: truncated"]
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), DS_SPELLINGS, TABLES
+    )
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert [r["datasetID"] for r in entry["rows"]] == [11]
+    assert (entry["tables"], entry["not_read"]) == (
+        [FE.TASK_DATASET_TABLE],
+        {FE.TASK_DATASET_TABLE: "truncated"},
+    )
 
 
 # ------------------------------------------------------------------ another row by its key (kind "row")
@@ -614,27 +902,39 @@ def _row_ask(cls: str, key: dict) -> dict:
 
 
 def test_a_row_ask_reads_the_row_by_the_call_a_fetch_reads_its_key_by_then_its_history():
-    for cls, key in (("JobSpec", {"PandaID": str(PID)}), ("JediTaskSpec", {"jediTaskID": TID})):
+    for cls, key in (
+        ("JobSpec", {"PandaID": str(PID)}),
+        ("JediTaskSpec", {"jediTaskID": TID}),
+    ):
         got = _plan(_row_ask(cls, key))
         part, request = FE.KEY_REQUEST[cls]
         assert (got.why, got.histories, got.rows_role) == ("", cls, "row")
-        assert [(c.part, c.request) for c in got.calls] == [(part, request(int(*key.values())))]
+        assert [(c.part, c.request) for c in got.calls] == [
+            (part, request(int(*key.values())))
+        ]
 
 
 def test_a_row_ask_by_a_column_other_than_the_classs_key_says_why():
-    for cls, key in (("JobSpec", {"jediTaskID": TID}), ("JediDatasetSpec", {"datasetID": 11})):
+    for cls, key in (
+        ("JobSpec", {"jediTaskID": TID}),
+        ("JediDatasetSpec", {"datasetID": 11}),
+    ):
         got = _plan(_row_ask(cls, key))
         assert got.calls == [] and got.why == f"no call reads a {cls} by {sorted(key)}"
 
 
 async def test_another_jobs_row_lays_out_in_rows_by_key_as_the_jobs_fetch_lays_out_its_own():
     fetching = _job_panda()
-    fetched = RB.build(await FE.fetch(JOB_Q, TABLES, fetching.parts()), SPELLINGS, TABLES)
+    fetched = RB.build(
+        await FE.fetch(JOB_Q, TABLES, fetching.parts()), SPELLINGS, TABLES
+    )
     panda = _job_panda()
     line = _line(_row_ask("JobSpec", {"PandaID": PID}))
     got = await RA.answer(line, RA.plan(line, TABLES, SITES), panda.parts(), TABLES)
     assert panda.calls == fetching.calls  # the row, then its history from its creation
-    sections, left_out = RB.answered([_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES)
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
     assert left_out == [] and set(sections) == {"rows_by_key", "statuslogs"}
     entry = sections["rows_by_key"]["JobSpec"][str(PID)]
     own = fetched["rows"][RB.ENTITY["JobSpec"]]
@@ -642,7 +942,9 @@ async def test_another_jobs_row_lays_out_in_rows_by_key_as_the_jobs_fetch_lays_o
     assert {k: entry[k] for k in ("source", "as_of", "clock")} == {
         k: v for k, v in own["PandaID"].items() if k != "value"
     }
-    assert entry["files"] == [{c: v["value"] for c, v in f.items()} for f in fetched["files"]]
+    assert entry["files"] == [
+        {c: v["value"] for c, v in f.items()} for f in fetched["files"]
+    ]
     log = sections["statuslogs"]["JobSpec"]["by_key"][str(PID)]
     assert log["states"] == fetched["statuslog"]["states"]
 
@@ -652,8 +954,201 @@ async def test_another_job_with_no_row_asks_no_history_and_is_left_out_with_its_
     line = _line(_row_ask("JobSpec", {"PandaID": 1}))
     got = await RA.answer(line, RA.plan(line, TABLES, SITES), panda.parts(), TABLES)
     assert panda.calls == [("jobs", [1])]
-    sections, left_out = RB.answered([_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES)
+    sections, left_out = RB.answered(
+        [_doc(got)], "JediTaskSpec", str(TID), SPELLINGS, TABLES
+    )
     assert "rows_by_key" not in sections
     assert left_out == [
         "row JobSpec PandaID=1: no JobSpec row for PandaID 1: in no live table, nor in the archive's last 90 days"
     ]
+
+
+#: the read site of getWorkersForJob's statement (P80), cut to what the plan reads; the map spells the relation's
+#: column either way
+WORKER_SITE = "pandaserver/taskbuffer/db_proxy_mods/worker_module.py:1491"
+WORKER_SITES = RA.Sites(
+    {
+        **DUMP,
+        "read_sites": [
+            {
+                "anchor": {"file": WORKER_SITE.partition(":")[0], "line_start": 1491},
+                "keys": ["harvester_rel_jobs_workers.pandaid"],
+            }
+        ],
+    }
+)
+WORKER_JOB = 7422447993
+
+
+def _workers_ask(tables: list[str], binds: dict) -> dict:
+    return {
+        "kind": "statement",
+        "method": "getWorkersForJob",
+        "site": [WORKER_SITE],
+        "tables": tables,
+        "binds": binds,
+        "at": ["2026-11-13 15:15:24", "2026-11-14 15:11:01"],
+    }
+
+
+BOTH = ["Harvester_Rel_Jobs_Workers", "Harvester_Workers"]
+
+
+def test_a_statement_selecting_a_jobs_workers_is_read_by_the_workers_endpoint_per_job():
+    line = _line(
+        _workers_ask(BOTH, {"PandaID": [str(WORKER_JOB), "unknown", WORKER_JOB, 5]})
+    )
+    got = RA.plan(line, TABLES, WORKER_SITES)
+    assert (got.why, got.histories) == ("", None)
+    assert [(c.part, c.role, c.request) for c in got.calls] == [
+        (FE.JOB_WORKER_ROWS, "worker_rows", {"job_id": 5}),
+        (FE.JOB_WORKER_ROWS, "worker_rows", {"job_id": WORKER_JOB}),
+    ]
+
+
+def test_a_workers_statement_the_endpoint_cannot_read_says_why():
+    other = RA.plan(
+        _line(_workers_ask(["jobsActive4"], {"PandaID": [1]})), TABLES, WORKER_SITES
+    )
+    assert not other.calls and "not the ones job/get_worker_rows reads" in other.why
+    no_value = RA.plan(
+        _line(_workers_ask(BOTH, {"PandaID": ["unknown"]})), TABLES, WORKER_SITES
+    )
+    assert (
+        not no_value.calls and "gives a value of " + FE.JOB_WORKER_KEY in no_value.why
+    )
+
+
+def _workers_answer(job: int, response: dict) -> dict:
+    """The rows step's answer of one workers call, as RA.answer records it."""
+    line = _line(_workers_ask(BOTH, {"PandaID": [job]}))
+    return {
+        "ask": line,
+        "why": "",
+        "steps": [
+            {
+                "part": FE.JOB_WORKER_ROWS,
+                "request": {"job_id": job},
+                "response": response,
+            }
+        ],
+    }
+
+
+WORKER_ROW = {
+    "harvesterID": "CERN_central_A",
+    "workerID": 101,
+    "status": "finished",
+    "endTime": {"__datetime__": "2026-11-14T15:20:01"},
+    "pilotStatus": "finished",
+}
+
+
+async def test_a_jobs_workers_answer_is_a_linked_entry_with_every_column_the_endpoint_gives():
+    calls = []
+
+    async def job_workers(job_id):
+        calls.append(job_id)
+        return {
+            "success": True,
+            "data": {
+                "rows": [WORKER_ROW],
+                "truncated": False,
+                "max_rows": 1000,
+                "as_of": {"__datetime__": "2026-11-22T19:40:00.250000"},
+            },
+        }
+
+    line = _line(_workers_ask(BOTH, {"PandaID": [WORKER_JOB]}))
+    got = await RA.answer(
+        line,
+        RA.plan(line, TABLES, WORKER_SITES),
+        FE.Parts(job_workers=job_workers),
+        TABLES,
+    )
+    assert calls == [WORKER_JOB]
+    sections, left_out = RB.answered(
+        [_doc(got)], "JobSpec", str(WORKER_JOB), SPELLINGS, TABLES
+    )
+    assert left_out == []
+    assert set(sections) == {"linked"}
+    (entry,) = sections["linked"]
+    assert entry == {
+        "class": "WorkerSpec",
+        "via": {"from": "JobSpec.PandaID", "to": FE.JOB_WORKER_KEY},
+        "asked": [WORKER_JOB],
+        "tables": ["Harvester_Workers"],
+        "source": "job/get_worker_rows as of 2026-11-22 19:40:00.250000, the workers whose "
+        f"Harvester_Rel_Jobs_Workers row holds PandaID {WORKER_JOB}",
+        "as_of": "2026-11-22 19:40:00",
+        "clock": RB.DATABASE,
+        "rows": [
+            {
+                **WORKER_ROW,
+                "endTime": "2026-11-14 15:20:01",
+                "table": "Harvester_Workers",
+            }
+        ],
+    }
+
+
+def test_a_truncated_workers_answer_names_the_table_and_a_failed_one_is_left_out():
+    cut = {
+        "success": True,
+        "data": {"rows": [WORKER_ROW], "truncated": True, "max_rows": 1, "as_of": None},
+    }
+    sections, left_out = RB.answered(
+        [
+            _doc(
+                _workers_answer(1, cut),
+                _workers_answer(2, {"success": True, "data": {"error": 3}}),
+            )
+        ],
+        "JobSpec",
+        "1",
+        SPELLINGS,
+        TABLES,
+    )
+    (entry,) = sections["linked"]
+    assert (entry["asked"], entry["not_read"]) == (
+        [1],
+        {"Harvester_Workers": "truncated"},
+    )
+    assert left_out == ["statement getWorkersForJob: job 2: 3"]
+
+
+def test_no_workers_is_an_entry_with_no_row():
+    empty = {"success": True, "data": {"rows": [], "truncated": False, "as_of": None}}
+    sections, left_out = RB.answered(
+        [_doc(_workers_answer(9, empty))], "JobSpec", "9", SPELLINGS, TABLES
+    )
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert (entry["rows"], "not_read" in entry) == ([], False)
+
+
+async def test_a_table_cut_at_its_rows_cap_is_laid_in_part_beside_a_refused_one():
+    cut = {
+        "status": "done",
+        "truncated": True,
+        "tables": [
+            {
+                "table": "filesTable4",
+                "rows": [_file(1, 7, "output"), _file(2, 8, "input")],
+                "truncated": True,
+            }
+        ],
+    }
+    sections, left_out = await _producer(
+        {"filesTable4": cut, "filesTable_ARCH": NO_INDEX}
+    )
+    assert left_out == []
+    (entry,) = sections["linked"]
+    assert [(r["PandaID"], r["type"], r["table"]) for r in entry["rows"]] == [
+        (7, "output", "filesTable4"),
+        (8, "input", "filesTable4"),
+    ]
+    assert (entry["tables"], entry["not_read"]) == (
+        ["filesTable4"],
+        {"filesTable4": "truncated", "filesTable_ARCH": "no_index_key"},
+    )

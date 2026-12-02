@@ -94,7 +94,7 @@ import datetime
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from bamboo.codemap.models import RUN_KEY_TIME
@@ -241,6 +241,22 @@ class _Gathered:
         #: read to the time it was asked (``covers_to`` "asked", or no ``covers_to`` and no margin) has none: asking
         #: again only reads it later
         self.continued_ends: set[tuple[str, datetime.datetime]] = set()
+        #: (machine, file as a record names it, its start) -> the file's name as first gathered
+        self.same: dict[tuple[str, str, datetime.datetime | None], str] = {}
+
+    def _first_name(self, machine: str, path: str, covers: list | None) -> str:
+        """The name *path* was first gathered under on *machine*, where it is one file with it (:func:`_one_file`, on the
+        same log): today's ``panda-x.log`` read to when it was asked is tomorrow's ``panda-x.log-<date>.gz``, its lines
+        at the same offsets (NT-ready-stuck's r1 and r5, 8477 lines of 081's panda-JediDBProxy.log, the investigator's
+        u40 W34) -- so a line two records read under the two names is gathered once.  *path* itself where none is."""
+        start = _t(covers[0]) if covers and covers[0] else None
+        here = (machine, path, start)
+        if here not in self.same:
+            name = Path(path).name
+            self.same[here] = next((first for (m, other, s), first in self.same.items()
+                                    if m == machine and log_name(other) == log_name(path)
+                                    and _one_file((Path(other).name, s), (name, start))), path)
+        return self.same[here]
 
     def add(self, record: dict) -> None:
         # a wider record read for a narrower ask (RecordedLogs._within): its records holding the ask's strings, each
@@ -262,13 +278,14 @@ class _Gathered:
                 self.services[machine] = got["service"]
             for f in got.get("files", []):
                 last = None
+                first = self._first_name(machine, f["file"], f.get("covers"))
                 for r in f.get("records", []):
                     kept = held is None or any(map(held.search, r["lines"]))
                     if not r.get("head"):
                         self.fragments += kept
                         continue
                     if kept:
-                        self.records.setdefault((machine, f["file"], r["offset"]), _record(machine, f["file"], r))
+                        self.records.setdefault((machine, first, r["offset"]), _record(machine, first, r))
                     last = r
                 last = _record(machine, f["file"], last).stamp if last is not None else None
                 if not f.get("covers"):
@@ -435,6 +452,12 @@ def _settled(records: list[dict], machine: str, wanted: str, asked: list[str], l
     return True
 
 
+def _holds_none(records: list[dict], machine: str) -> bool:
+    """Whether *records* (one log's) say of *machine* only that it holds no file of the log (``no such log``)."""
+    said = [r["machines"][machine].get("status") for r in records if machine in r.get("machines", {})]
+    return bool(said) and all(x == "no such log" for x in said)
+
+
 def _needed(strings: list[str], asked: list[str]) -> list[str]:
     """The strings of a record that the strings *asked* of a narrower ask hold: the ones whose lines it reads."""
     return [s for s in strings if any(s in w for w in asked)]
@@ -486,7 +509,10 @@ class RecordedLogs:
 
     def __init__(self, paths: list[str]) -> None:
         self._records: dict[str, dict] = {}
-        files = [f for p in paths for f in (sorted(Path(p).glob("records-r*.jsonl")) if Path(p).is_dir() else [Path(p)])]
+        #: the paths given that do not exist (a hop's records directory laid before a round made it): read as none
+        self.missing: list[str] = [str(p) for p in paths if not Path(p).exists()]
+        files = [f for p in paths if Path(p).exists()
+                 for f in (sorted(Path(p).glob("records-r*.jsonl")) if Path(p).is_dir() else [Path(p)])]
         #: the files read, a directory's records-r*.jsonl in order (result.json's inputs)
         self.files: list[Path] = files
         by_ask: dict[str, list[tuple[Path, int, dict]]] = {}
@@ -546,25 +572,46 @@ class RecordedLogs:
 
     def log(
         self, name: str, key: str, window: Window | None = None, *, machine: str | None = None, owners: Owners | None = None,
-        strings: tuple[str, ...] = (), whole: bool = False,
+        strings: tuple[str, ...] = (), whole: bool = False, lines: bool = False,
     ) -> Log:
         if window is None:
             raise ValueError(f"{name}: the recorded logs are asked over a window")
-        at = (name, key, window, machine, None if owners is None else tuple(sorted(owners.items())), tuple(sorted(strings)), whole)
+        at = (name, key, window, machine, None if owners is None else tuple(sorted(owners.items())), tuple(sorted(strings)), whole,
+              lines)
         if at not in self._logs:
-            self._logs[at] = self._read(name, key, window, machine, owners, strings, whole)
+            self._logs[at] = self._read(name, key, window, machine, owners, strings, whole, lines)
         return self._logs[at]
 
     def _get(self, asks: list[tuple[Ask, str]], notes: list[str]) -> list[list[dict]]:
         """The records of each of *asks*, or every one missing as :class:`Unrecorded`.  An ask with no record of its own
         is answered from other asks' (:meth:`_held`), and *notes* says which."""
         got = [(a, why, [record] if (record := self._records.get(a.key)) else self._held(a)) for a, why in asks]
-        missing = [(a, why) for a, why, records in got if records is None]
+        missing = [x for a, why, records in got if records is None for x in self._unsettled_only(a, why)]
         if missing:
             raise Unrecorded(missing)
         found = [records for _, _, records in got if records is not None]
         notes += [record["within"] for records in found for record in records if "within" in record]
         return found
+
+    def _unsettled_only(self, ask: Ask, why: str) -> list[tuple[Ask, str]]:
+        """*ask*, which no record answers (:meth:`_held`), as it is to be asked: an ask of every machine whose records
+        settle it (:func:`_settled`) on each machine they name but one is asked of that machine alone, as the asker
+        asked it otherwise -- its record lands beside the every-machine ones, and :meth:`_held` answers the ask from
+        them all (the harness's rr16 weighing: one cut machine kept HT-pending-late's ask of nine machines whole).  A
+        machine holding no file of the log is settled.  Where two or more are left, the ask stays one of every
+        machine: an ask names one machine or every one, and an ask per machine would only add asks (NR-T mergeRamCount:
+        9 of 10).  An ask of one machine is asked as it is."""
+        if ask.machine is not None:
+            return [(ask, why)]
+        want = ask.canonical()
+        lo, hi = _t(want["window"][0]), _t(want["window"][1])
+        log = self._alike.get(_alike(want), [])
+        machines = [m for m in sorted({m for r in log if r["ask"]["machine"] is None for m in r.get("machines", {})})
+                    if not _holds_none(log, m)]
+        open_ = [m for m in machines if not all(_settled(log, m, w, want["strings"], lo, hi) for w in want["strings"])]
+        if len(open_) != 1 or len(machines) < 2:
+            return [(ask, why)]
+        return [(replace(ask, machine=open_[0]), why)]
 
     def _held(self, ask: Ask) -> list[dict] | None:
         """*ask*'s answer from the records of other asks of its log (the module's doc), or None where they do not settle
@@ -585,13 +632,9 @@ class RecordedLogs:
         if want["machine"] is not None and every and not any(want["machine"] in r.get("machines", {}) for r in log):
             return [self._answer(every[0], want, {want["machine"]: {"status": "not listed"}})]
 
-        def holds_none(machine: str) -> bool:
-            said = [r["machines"][machine].get("status") for r in log if machine in r.get("machines", {})]
-            return bool(said) and all(x == "no such log" for x in said)
-
-        if not all(_settled(log, m, w, want["strings"], lo, hi) for m in machines if not holds_none(m) for w in want["strings"]):
+        if not all(_settled(log, m, w, want["strings"], lo, hi) for m in machines if not _holds_none(log, m) for w in want["strings"]):
             return None
-        none = {m: {"status": "no such log"} for m in machines if holds_none(m)}
+        none = {m: {"status": "no such log"} for m in machines if _holds_none(log, m)}
         out = []
         order = sorted(log, key=lambda r: (r.get("round") or 0, key_of(r["ask"])))
         for r in order:
@@ -619,7 +662,7 @@ class RecordedLogs:
                           f"{other['machine'] or 'every machine'}, round {record.get('round')}{strings})"}
 
     def _read(self, name: str, key: str, window: Window, machine: str | None, owners: Owners | None = None,
-              strings: tuple[str, ...] = (), whole: bool = False) -> Log:
+              strings: tuple[str, ...] = (), whole: bool = False, lines: bool = False) -> Log:
         notes: list[str] = []
         # the key, or what the asker names in its place: marks holding it (F3), whose lines are all a run's
         asked = tuple(strings) or (key,)
@@ -641,6 +684,24 @@ class RecordedLogs:
 
         for record in first:
             gather(record)
+
+        if lines:
+            # P107: the asked strings' own lines alone -- no run made whole by its mark, no end widened past: an asker
+            # reading lines, not runs (a turn's prints over a stay by the turn's value; the harness's r7 answers it)
+            def only(machine: str, token: str) -> tuple[str, ...]:
+                return asked
+
+            log = got.log(name)
+            log.holes = got.holes(window, asked)
+            log.whole = _whole_in(got, only)
+            log.edges = _edges_in(got, only)
+            log.without = frozenset(got.without)
+            log.unlisted = unlisted
+            log.jedi = frozenset(m for m, service in got.services.items() if service == "jedi")
+            log.services = dict(got.services)
+            log.machines = frozenset(got.listed)
+            log.notes = list(dict.fromkeys([*notes, "the asked strings' own lines alone: no run made whole (P107)"]))
+            return log
 
         # the marks that do not hold the key: their records need not -- each of a key record within EDGE of the window;
         # a rotated file's record holds the key's lines of its whole day, and a run that began hours after the window or
@@ -742,6 +803,10 @@ class RecordedLogs:
         log.partial = partial
         log.narrowed = narrowed
         log.keyed = keyed_heads
+        if not strings and cls is not None:
+            # P75: asked by the key alone, every line printing the key is here
+            log.key_columns = frozenset(next((t.identity_attrs for t in getattr(mapdump.fragment(), "tables", None) or []
+                                              if t.spec_class == cls and t.identity_attrs), []))
         if keyed_heads:
             heads = sorted({h for hs in keyed_heads.values() for h in hs})
             notes.append(f"{len(keyed_heads)} mark(s) asked for the key's own lines alone of a head whose next hole holds "

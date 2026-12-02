@@ -278,13 +278,67 @@ def in_lists(func: ast.AST) -> dict[str, InList]:
     prefix=":stat")``: the statement spells the list as one placeholder,
     ``:stat__in``, whose values are ``statList`` -- so ``jobStatus IN
     ({stat_var_names_str})`` reads as a predicate on a bind like any other,
-    where it was a hole.
+    where it was a hole.  A list *func* tells apart from another its prefix
+    spells alike is spelled by its own name (:func:`_told_apart`).
     """
     found = dict(_own_lists(func))
     if _CALLS is not None:
         for name, held in _imported_lists(func).items():
             found.setdefault(name, held)
+    spelled = _told_apart(func)
+    return {name: _respelled(held, spelled) for name, held in found.items()} if spelled else found
+
+
+def _told_apart(func: ast.AST) -> dict[int, str]:
+    """``{id(list's site): placeholder}`` for each list *func* spells by its own name rather than by its prefix: where
+    *func* reads the names or the values map of two or more different lists one prefix spells alike, each of them the
+    helper builds with ``value_as_suffix=True``, as ``{prefix}{names}__in``.
+
+    Such a list's placeholders are the prefix and each value (``:type_trn_log``), so at run time two of them share a
+    placeholder only where they share a value, which it binds to that value: neither displaces the other, and a
+    statement holding both compares each term with its own list.  ``_get_tasks_datasets_with_unprocessed_inputs``'
+    ``type IN ({tmp_var_names_str})`` (1819, MERGE_TYPES_var_str under ``merge_un_throttled is True``) and its jumbo
+    term's ``type IN ({INPUT_TYPES_var_str})`` (1821) read ``:type_MERGE_TYPES_var_str__in`` and
+    ``:type_INPUT_TYPES_var_str__in``, where both were ``:type___in`` and one run settled both with 1822's update.  A
+    list of numbered placeholders keeps its prefix's spelling: two of them do share ``:p_0`` in one map."""
+    cached = getattr(func, "_in_lists_apart", None)
+    if cached is not None and cached[0] == id(_CALLS):
+        apart: dict[int, str] = cached[1]
+        return apart
+    lists = {id(one): one for one in _own_lists(func).values()}
+    lists.update({id(one): one for one in getattr(func, "_in_lists_all", [])})
+    if _CALLS is not None:
+        lists.update({id(one): one for one in _imported_lists(func).values()})
+    read = {node.id for node in walk(func) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    by_bind: dict[str, list[InList]] = collections.defaultdict(list)
+    for one in lists.values():
+        if one.names in read or one.values_map in read:
+            by_bind[one.bind].append(one)
+    found: dict[int, str] = {}
+    for bind, held in by_bind.items():
+        if len({one.names for one in held}) < 2:
+            continue
+        prefix = bind[: -len(sqltext.IN_LIST_SUFFIX)]
+        for one in held:
+            if _value_suffixed(one.site):
+                found[id(one.site)] = f"{prefix}{one.names}{sqltext.IN_LIST_SUFFIX}"
+    func._in_lists_apart = (id(_CALLS), found)  # type: ignore[attr-defined]
     return found
+
+
+def _value_suffixed(site: ast.stmt) -> bool:
+    """Whether *site* is a call of the helper with ``value_as_suffix=True``: its placeholders are its values."""
+    call = getattr(site, "value", None)
+    return isinstance(call, ast.Call) and any(
+        keyword.arg == "value_as_suffix" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
+        for keyword in call.keywords
+    )
+
+
+def _respelled(held: InList, spelled: dict[int, str]) -> InList:
+    """*held* under the placeholder :func:`_told_apart` spells it with, if any."""
+    bind = spelled.get(id(held.site))
+    return held._replace(bind=bind) if bind is not None else held
 
 
 def _own_lists(scope: ast.AST) -> dict[str, InList]:
@@ -336,10 +390,11 @@ def all_in_lists(func: ast.AST) -> list[InList]:
     """Every ``IN`` list *func* builds itself, each by its own site: a name joined twice is two lists --
     reassignShare's ``jtid_bindings``, over the parameter's shard and again over the rows its SELECT returned, each
     filled into a ``var_map`` of its own.  :func:`in_lists` keeps one list a name (the first), for the readers that
-    know a list only by its name."""
+    know a list only by its name.  Spelled as :func:`in_lists` spells them."""
     _own_lists(func)
     every: list[InList] = getattr(func, "_in_lists_all", [])
-    return every
+    spelled = _told_apart(func)
+    return [_respelled(one, spelled) for one in every] if spelled else every
 
 
 def _numbered_lists(func: ast.AST) -> list[InList]:
@@ -3234,15 +3289,15 @@ def scan_binds(
             and node.value.func.value.id == varmap
             and len(node.value.args) == 1
             and isinstance(node.value.args[0], ast.Name)
-            and node.value.args[0].id in lists
+            and (added := _lists_added(func, node.value.args[0].id, lists))
         ):
             # ``varMap.update(stat_var_map)``: the list's values, under the
             # one placeholder the statement spells it as.
-            held = lists[node.value.args[0].id]
-            assigned = True
-            spelled_keys.add(held.bind)
-            if held.bind == key:
-                keep(Bind(held.values, node), node)
+            for held in added:
+                assigned = True
+                spelled_keys.add(held.bind)
+                if held.bind == key:
+                    keep(Bind(held.values, node), node)
             continue
         if (
             isinstance(node, ast.Expr)
@@ -3390,6 +3445,32 @@ def scan_binds(
         constant_keys=frozenset(spelled_keys),
         outside_window=excluded,
     )
+
+
+def _lists_added(func: ast.AST, name: str, lists: dict[str, InList]) -> list[InList]:
+    """The lists ``varMap.update(name)`` adds, *lists* by their values maps' names: *name*'s own, or where every
+    binding of *name* in *func* is a plain ``name = <a list's values map>``, each list it may hold --
+    ``tmp_var_map = MERGE_TYPES_var_map`` / ``PROCESS_TYPES_var_map`` on the two ways of ``merge_un_throttled is
+    True`` (``_get_tasks_datasets_with_unprocessed_inputs`` 1813-1817).  The placeholder each list is spelled by says
+    which term it fills.  Nothing where another binding gives *name* another value."""
+    if name in lists:
+        return [lists[name]]
+    sites = [one for one in bindings(func, name) if not one.nested]
+    if not sites or not all(
+        isinstance(one.site, ast.Assign)
+        and len(one.site.targets) == 1
+        and isinstance(one.site.targets[0], ast.Name)
+        and isinstance(one.value, ast.Name)
+        and one.value.id in lists
+        for one in sites
+    ):
+        return []
+    found: list[InList] = []
+    for one in sites:
+        held = lists[cast(ast.Name, one.value).id]
+        if held not in found:
+            found.append(held)
+    return found
 
 
 def _same_placeholder(spelled: object, key: str) -> bool:
@@ -3924,9 +4005,16 @@ def _evaluation(func: ast.FunctionDef | ast.AsyncFunctionDef) -> "sqleval.Readin
 def _conventions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
     """What a run of *func* is told besides the code: the in-list helper, the lists it builds, the tracing tag."""
     lists = in_lists(func)
+    spelled = _told_apart(func)
     return {
         "in_list_helper": IN_LIST_HELPER,
         "globals": {name: sqleval.lit(one.bind, one.site) for name, one in lists.items()},
+        # A helper call of *func*'s own a list it tells apart is made by: its placeholder (:func:`_told_apart`).
+        "in_list_binds": {
+            id(one.site.value): (one.site.value, one.bind)
+            for one in all_in_lists(func)
+            if id(one.site) in spelled and isinstance(one.site, ast.Assign) and isinstance(one.site.value, ast.Call)
+        },
         # A list written out by hand: its join is its placeholder (:func:`_numbered_lists`), each join its own.
         "joins": {id(one.join): one.bind for one in all_in_lists(func) if one.join is not None},
         # ``execute(sqlU + comment)``: the tag the call appends is not the statement (:func:`_call_site_fill`).

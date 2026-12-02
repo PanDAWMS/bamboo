@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ from bamboo.codemap.models import (
     HistoryPair,
     HistoryRekey,
     JunctionNode,
+    KeyFrom,
     KeyStop,
     MapFragment,
     RunHanded,
@@ -581,6 +583,14 @@ class DBProxy:
         self.gated_note(job.PandaID, job.jobStatus, extra={"jobStatus": job.jobStatus, "computingSite": site})  # TK_H24
         self.gated_note(job.PandaID, job.jobStatus, extra=job_info)  # TK_H25
 
+    def kill_listed(self, job, rows):
+        job.jobStatus = "killed"  # TK_ARM25
+        info_map = {key: {"computingSite": site} for key, site in rows}
+        for key, info in info_map.items():
+            self.gated_note(job.PandaID, job.jobStatus, extra=info)  # TK_H26
+        for key in info_map:
+            self.gated_note(job.PandaID, job.jobStatus, extra=key)  # TK_H27
+
     def finish(self, job: JobSpec):
         job.jobStatus = "finished"  # A9
         self.archive_all([job])  # C4
@@ -895,12 +905,14 @@ def _build(
     entities: list[EntityNode] | None = None,
     read_rows: bool = False,
     outcomes: dict[str, str] | None = None,
+    key_froms: list[KeyFrom] | None = None,
     **files: str,
 ) -> MapFragment:
     """Read *files* as the build does, with one junction per (file, owner, marker, subject) of *arms*, and the
     tables *entities* (:data:`ENTITIES` where none) hold; with *read_rows*, the keys read a binding as a statement's
     rows as the build does (the read sites, the guards' value reader).  Each branch's outcome is its marker, or what
-    *outcomes* gives it (``passthrough(JediTaskSpec.oldStatus)``, as the build says an SQL arm's)."""
+    *outcomes* gives it (``passthrough(JediTaskSpec.oldStatus)``, as the build says an SQL arm's).  *key_froms*, the
+    SQL slice's records the runs read (a flush's, :attr:`KeyFrom.flushed_in`), as the build has them by then."""
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text("")
@@ -969,6 +981,7 @@ def _build(
             reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
+        fragment.key_froms = list(key_froms or [])
         row_items = None
         if read_rows:
             attributor = attribution.SpecAttributor(
@@ -1259,6 +1272,64 @@ def test_a_call_handing_a_display_of_names_decides_a_test_of_none_on_it(tmp_path
     fragment = _proxy(tmp_path, ("DBProxy.kill_mapped", "TK_ARM24"))
     by_call = {pair.call: (pair.taken, pair.writes_taken) for pair in _branch(fragment, "TK_ARM24").history or []}
     assert by_call == {_line(PROXY, "TK_H24"): (True, True), _line(PROXY, "TK_H25"): (True, False)}
+
+
+def test_a_name_holding_a_comprehension_s_values_decides_a_test_of_none_on_it(tmp_path: Path) -> None:
+    """throttleUserJobs' shape (pin j job_standalone_module 1710-1728): ``extra=info`` where ``info`` takes the
+    values of a dict comprehension whose value is a display -- no ``None``, so the call writes, given the
+    configuration.  A loop over the same dict takes its keys: not read, the test stays open."""
+    fragment = _proxy(tmp_path, ("DBProxy.kill_listed", "TK_ARM25"))
+    by_call = {pair.call: pair.writes_taken for pair in _branch(fragment, "TK_ARM25").history or []}
+    assert by_call == {_line(PROXY, "TK_H26"): True, _line(PROXY, "TK_H27"): False}
+
+
+def test_a_name_is_read_as_a_display_only_where_every_binding_of_it_holds_one() -> None:
+    """A name handed is read by its function's own bindings (:func:`runs._named_shape`): an ``=`` to a display or a
+    comprehension, a loop over a dict's ``.items()`` / ``.values()`` or a sequence's elements, each holding one; a
+    parameter, a name also bound to something else, and a dict's keys are not read."""
+    caller = ast.parse(
+        textwrap.dedent(
+            """\
+            def f(rows, other, given):
+                info_map = {key: {"site": site} for key, site in rows}
+                for key, info in info_map.items():
+                    g(m=info)
+                for value in info_map.values():
+                    g(m=value)
+                listed = [{"a": 1} for _ in rows]
+                for one in listed:
+                    g(m=one)
+                built = {k: v for k, v in rows}
+                g(m=built)
+                mixed = {}
+                mixed = other
+                g(m=mixed)
+                g(m=other)
+                for key in info_map:
+                    g(m=key)
+                for one_more in [other]:
+                    g(m=one_more)
+                if rows:
+                    given = {}
+                g(m=given)
+            """
+        )
+    ).body[0]
+    callee = ast.parse("def g(m=None): pass").body[0]
+    calls = [node for node in ast.walk(caller) if isinstance(node, ast.Call) and ast.unparse(node.func) == "g"]
+    test = ast.parse("m is not None", mode="eval").body
+    decided = {
+        ast.unparse(call.keywords[0].value): pathcond.decided(
+            test, runs._handed_values(caller, [call.lineno], "g", callee)
+        )
+        for call in calls
+    }
+    assert {name: side for name, side in decided.items() if isinstance(side, bool)} == {
+        "info": True,
+        "value": True,
+        "one": True,
+        "built": True,
+    }
 
 
 def test_a_display_of_names_is_no_none_and_true_and_leaves_its_items_undecided() -> None:
@@ -2253,7 +2324,8 @@ def test_a_way_is_one_that_runs_in_one_pass(tmp_path: Path) -> None:
     into ``update`` in the ``else``, so ``activate``'s jobs are not
     ``update``'s.  ``setup_jumbo_jobs``: a job failed in the ``except`` goes
     into ``failed`` at J2, not at J0 above it, which a pass that reaches J1 has
-    left by its ``continue``.  ``AtlasProdTaskBroker``: ``if not candidates``
+    left by its ``continue``; the loop over ``failed`` holds it in a turn, so the
+    row is the arm's (BAG).  ``AtlasProdTaskBroker``: ``if not candidates``
     tested after ``candidates`` is given a new value does not contradict the
     early exit above.  An SQL arm in an ``if`` is not the row the ``else``
     records.
@@ -2283,7 +2355,7 @@ def test_a_way_is_one_that_runs_in_one_pass(tmp_path: Path) -> None:
     assert "OnePass.sort_jobs:" in sorted_out.row_why
 
     (failed,) = pairs("J1")
-    assert failed.row == HISTORY_ROW_CAN
+    assert (failed.row, failed.taken) == (HISTORY_ROW_SAME, True)
     assert any(f":{_line(ONEPASS, 'J2')} " in step for step in failed.row_via)
     assert not any(f":{_line(ONEPASS, 'J0')} " in step for step in failed.row_via)
 
@@ -8060,10 +8132,14 @@ class Watcher(threading.Thread):
 '''
 
 
-def _e2_pairs(text: str, where: Path, marker: str, owner: str) -> dict[int, HistoryPair]:
+def _e2_fragment(text: str, where: Path, marker: str, owner: str) -> MapFragment:
     defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
     archived = EntityNode(name="jobsarchived4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsArchived4"])
-    fragment = _build(where, [("e2", owner, marker, "JobSpec.jobStatus")], [*ENTITIES, defined, archived], spec=SPEC, e2=text)
+    return _build(where, [("e2", owner, marker, "JobSpec.jobStatus")], [*ENTITIES, defined, archived], spec=SPEC, e2=text)
+
+
+def _e2_pairs(text: str, where: Path, marker: str, owner: str) -> dict[int, HistoryPair]:
+    fragment = _e2_fragment(text, where, marker, owner)
     return {one.call: one for one in _branch(fragment, marker).history or [] if one.level == 0}
 
 
@@ -8093,6 +8169,201 @@ def test_a_one_element_display_hands_its_object_whole_to_the_loop_over_it(tmp_pa
     ):
         pair = _e2_pairs(text, tmp_path / name, "E2_A1", "Watcher.run")[_line(text, "E2_C3")]
         assert (pair.row, pair.same_why.startswith("handed as jobs[0]")) == (HISTORY_ROW_CAN, True), name
+
+
+BAG_JOBS = E2_JOBS + r'''
+
+# BAG: setupper.update_jobs (pin s setupper.py 144-226) as pin s writes it; a loop putting each job in a list it hands
+# whole after the loop (datasetManager's FinisherThr.run, 660-761); a list handed on whole by a callee
+# (subscribe_dispatch_data_block 1105-1111, update_failed_jobs 79-85); jobs sorted into two lists, a ``continue``
+# after the first (correct_lfn 1242-1270); and an ``if`` / ``else`` each handing the job.
+
+
+class Setupper:
+    task_buffer: TaskBuffer
+
+    def update_jobs(self, job_list: list[JobSpec], tmp_log: Any) -> None:
+        update_jobs: list[Any] = []
+        failed_jobs: list[Any] = []
+        activate_jobs: list[Any] = []
+        waiting_jobs: list[Any] = []
+        for job in job_list:
+            if job.jobStatus in ["failed", "cancelled"]:
+                failed_jobs.append(job)
+            elif job.jobStatus == "waiting":
+                waiting_jobs.append(job)
+            elif job.dispatchDBlock == "NULL":
+                activate_jobs.append(job)
+            else:
+                job.jobStatus = "assigned"  # BAG_A1
+                update_jobs.append(job)
+        new_update_jobs = []
+        n_finished = 0
+        for job in update_jobs:
+            if job.notDiscardEvents() and job.allOkEvents() and not EventServiceUtils.isEventServiceMerge(job):  # BAG_T1
+                self.task_buffer.updateJobs([job], True)  # BAG_C1
+                job.jobStatus = "finished"
+                self.task_buffer.updateJobs([job], True)  # BAG_C2
+                n_finished += 1
+            else:
+                new_update_jobs.append(job)
+        update_jobs = new_update_jobs
+        tmp_log.debug(f"# of updated jobs : {len(update_jobs)}")
+        self.task_buffer.updateJobs(update_jobs, True)  # BAG_C3
+        self.task_buffer.updateJobs(failed_jobs, True)
+        del update_jobs
+        del failed_jobs
+
+
+class FinisherThr:
+    def run(self, taskBuffer: TaskBuffer, jobs: list[JobSpec], late: bool) -> None:
+        upJobs = []
+        for job in jobs:
+            if job is None or job.jobStatus == "unknown":
+                continue
+            if late:
+                job.jobStatus = "failed"  # BAG_A2
+            upJobs.append(job)
+        taskBuffer.updateJobs(upJobs, False)  # BAG_C4
+
+
+class Plugin:
+    task_buffer: TaskBuffer
+
+    def update_failed_jobs(self, jobs: list[JobSpec]) -> None:
+        for job in jobs:
+            for file in job.Files:
+                if file.type in ["output", "log"]:
+                    file.status = "failed"
+        self.task_buffer.updateJobs(jobs, True)
+
+    def subscribe(self, jobs: list[JobSpec], errors: dict[str, str]) -> None:
+        failed_jobs = []
+        for job in jobs:
+            if errors.get(job.dispatchDBlock):
+                job.jobStatus = "failed"  # BAG_A3
+                failed_jobs.append(job)
+        self.update_failed_jobs(failed_jobs)  # BAG_C5
+
+    def sort(self, jobs: list[JobSpec], missing: set[str]) -> None:
+        jobs_failed = []
+        jobs_waiting = []
+        for job in jobs:
+            is_failed = False
+            if job.dispatchDBlock in missing:
+                job.jobStatus = "failed"  # BAG_A4
+                jobs_failed.append(job)
+                is_failed = True
+            if is_failed:
+                continue
+            jobs_waiting.append(job)
+        self.task_buffer.updateJobs(jobs_waiting, False)  # BAG_C6
+        self.update_failed_jobs(jobs_failed)  # BAG_C7
+
+    def either(self, job: JobSpec, flag: bool) -> None:
+        job.jobStatus = "closed"  # BAG_A5
+        if flag:
+            self.task_buffer.updateJobs([job], True)  # BAG_C8
+        else:
+            self.task_buffer.updateJobs([job], False)  # BAG_C9
+'''
+
+
+def _bag_variant(old: str, new: str) -> str:
+    assert BAG_JOBS.count(old) == 1, old
+    return BAG_JOBS.replace(old, new)
+
+
+def test_an_object_a_list_holds_is_the_row_of_each_call_the_list_or_its_element_is_handed(tmp_path: Path) -> None:
+    """BAG (the querier's NJ-defined-stuck ask): setupper.update_jobs' 174 puts the job in update_jobs (175); the
+    turn of 204's loop holding it hands ``[job]`` at 207 and 210 under 205's ``if``, or puts it in new_update_jobs
+    (213), which 214 names update_jobs and 221 hands whole to updateJobs.  Each of the three writes the arm's row on
+    its way, none on every way alone, and together they make up every way (taken_with).  A list a loop fills and the
+    caller hands whole after it is taken, as is one a callee hands on whole; a list the arm's turn never fills
+    (``continue`` first) is not the arm's, and an ``if`` and its ``else`` each handing the job cover too."""
+    t1, c1, c2, c3 = (_line(BAG_JOBS, one) for one in ("BAG_T1", "BAG_C1", "BAG_C2", "BAG_C3"))
+    pairs = _e2_pairs(BAG_JOBS, tmp_path / "uj", "BAG_A1", "Setupper.update_jobs")
+    for call, others in ((c1, [c3]), (c2, [c3]), (c3, [c1, c2])):
+        pair = pairs[call]
+        assert (pair.row, pair.same_why, pair.taken, pair.taken_with) == (HISTORY_ROW_SAME, "", False, others), call
+        assert (pair.taken_if_landed, pair.taken_if_changed) == (False, False), call
+        assert [one.rpartition(" is ")[2] for one in pair.taken_tests if one.startswith(f"pkg/e2.py:{t1} ")] == [
+            "False",
+            "True",
+        ], call
+    assert [step.split(" ", 2)[1] for step in pairs[c3].row_via[:5]] == ["fill", "element", "fill", "alias", "->"]
+
+    finisher = _e2_pairs(BAG_JOBS, tmp_path / "fin", "BAG_A2", "FinisherThr.run")[_line(BAG_JOBS, "BAG_C4")]
+    assert (finisher.row, finisher.taken, finisher.taken_with) == (HISTORY_ROW_SAME, True, [])
+    handed_on = _e2_pairs(BAG_JOBS, tmp_path / "sub", "BAG_A3", "Plugin.subscribe")[_line(BAG_JOBS, "BAG_C5")]
+    assert (handed_on.row, handed_on.taken) == (HISTORY_ROW_SAME, True)
+    sorted_out = _e2_pairs(BAG_JOBS, tmp_path / "sort", "BAG_A4", "Plugin.sort")
+    assert (sorted_out[_line(BAG_JOBS, "BAG_C7")].row, sorted_out[_line(BAG_JOBS, "BAG_C7")].taken) == (
+        HISTORY_ROW_SAME,
+        True,
+    )
+    assert sorted_out[_line(BAG_JOBS, "BAG_C6")].row == HISTORY_ROW_CAN
+    c8, c9 = _line(BAG_JOBS, "BAG_C8"), _line(BAG_JOBS, "BAG_C9")
+    either = _e2_pairs(BAG_JOBS, tmp_path / "either", "BAG_A5", "Plugin.either")
+    assert [(either[one].row, either[one].taken, either[one].taken_with) for one in (c8, c9)] == [
+        (HISTORY_ROW_SAME, False, [c9]),
+        (HISTORY_ROW_SAME, False, [c8]),
+    ]
+
+    # The calls covering together name each other (history-pairs-resolve), and a one-sided name fails it.
+    fragment = _e2_fragment(BAG_JOBS, tmp_path / "gate", "BAG_A1", "Setupper.update_jobs")
+    assert history_pairs_resolve(fragment).passed
+    (last,) = [one for one in _branch(fragment, "BAG_A1").history or [] if one.level == 0 and one.call == c3]
+    last.taken_with = [c1]
+    assert [failure.rpartition(": ")[2] for failure in history_pairs_resolve(fragment).failures] == [
+        f"taken_with {c3} is no same pair of the arm naming it back"
+    ]
+
+
+def test_an_object_a_list_holds_is_not_the_row_where_the_list_is_cut_or_its_loop_may_leave_early(
+    tmp_path: Path,
+) -> None:
+    """BAG: the same lists, the row read ``can`` again -- and no call covering with another -- where the list loses
+    an element on the way (``pop``), is handed where it may (a call of the corpus), a loop over it may end before the
+    object's turn (``break``), or the turn never puts it in the list 221 hands (the ``else`` left empty)."""
+    for name, text, marker, owner, calls in (
+        (
+            "pop",
+            _bag_variant("        taskBuffer.updateJobs(upJobs, False)", "        upJobs.pop()\n        taskBuffer.updateJobs(upJobs, False)"),
+            "BAG_A2",
+            "FinisherThr.run",
+            ["BAG_C4"],
+        ),
+        (
+            "handed",
+            _bag_variant(
+                "        self.update_failed_jobs(failed_jobs)  # BAG_C5",
+                "        self.sort(failed_jobs, set())\n        self.update_failed_jobs(failed_jobs)  # BAG_C5",
+            ),
+            "BAG_A3",
+            "Plugin.subscribe",
+            ["BAG_C5"],
+        ),
+        (
+            "break",
+            _bag_variant("                n_finished += 1\n", "                n_finished += 1\n                if n_finished > 3:\n                    break\n"),
+            "BAG_A1",
+            "Setupper.update_jobs",
+            ["BAG_C1", "BAG_C2", "BAG_C3"],
+        ),
+    ):
+        pairs = _e2_pairs(text, tmp_path / name, marker, owner)
+        for call in calls:
+            pair = pairs[_line(text, call)]
+            assert (pair.row, pair.taken_with) == (HISTORY_ROW_CAN, []), (name, call)
+    two_ifs = _bag_variant("        else:\n            self.task_buffer.updateJobs([job], False)  # BAG_C9",
+                           "        if job.computingSite:\n            self.task_buffer.updateJobs([job], False)  # BAG_C9")
+    pairs = _e2_pairs(two_ifs, tmp_path / "two_ifs", "BAG_A5", "Plugin.either")
+    assert [pairs[_line(two_ifs, one)].taken_with for one in ("BAG_C8", "BAG_C9")] == [[], []]
+    empty = _bag_variant("                new_update_jobs.append(job)\n", "                pass\n")
+    pairs = _e2_pairs(empty, tmp_path / "empty", "BAG_A1", "Setupper.update_jobs")
+    assert [pairs[_line(empty, one)].taken_with for one in ("BAG_C1", "BAG_C2")] == [[], []]
+    assert pairs[_line(empty, "BAG_C3")].row != HISTORY_ROW_SAME
 
 
 def test_an_attribute_the_arm_sets_to_a_literal_decides_the_test_on_it_after_the_arm(tmp_path: Path) -> None:
@@ -8884,3 +9155,602 @@ def test_a_name_read_from_the_column_an_sql_arm_writes_its_own_from_holds_the_ar
     ):
         assert COMMANDS.count(old) == 1, name
         assert not _rvc_pair(tmp_path / name, COMMANDS.replace(old, new)).taken_if_changed, name
+
+
+# -- RKU: a run key's column says the use it was read at; a text made of another value is read through ------------ #
+
+RKU_SPEC = """\
+class JediTaskSpec:
+    _attributes = ("jediTaskID", "status", "gshare", "workQueue_ID")
+
+
+class WorkQueue:
+    def __init__(self):
+        self.queue_id = None
+        self.queue_name = None
+        self.is_global_share = False
+"""
+
+RKU_DB = """\
+from pkg.spec import WorkQueue
+
+
+class TaskDB:
+    def get_tasks(self, wq: WorkQueue):
+        sql = "SELECT jediTaskID FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:status "
+        var_map = {":status": "ready"}
+        if wq.is_global_share:
+            sql += "AND gshare=:wq_name "
+            var_map[":wq_name"] = wq.queue_name
+        else:
+            sql += "AND workQueue_ID=:wq_id "
+            var_map[":wq_id"] = wq.queue_id
+        self.cur.execute(sql, var_map)  # E1
+        return self.cur.fetchall()
+
+    def set_queue(self, task_id, wq_id):
+        # Which class JEDI_Tasks holds is learnt from the columns its writes name.
+        sql = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status, gshare=:gshare, workQueue_ID=:wq WHERE jediTaskID=:t"
+        self.cur.execute(sql, {":status": "ready", ":gshare": "x", ":wq": wq_id, ":t": task_id})
+"""
+
+RKU_GEN = """\
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+
+from pkg.db import TaskDB
+from pkg.spec import WorkQueue
+
+_logger = None
+
+
+class Generator:
+    def start(self, db: TaskDB, work_queue: WorkQueue, stamp, path, names, labels):
+        nice = "_".join(work_queue.queue_name.split(" "))
+        when = stamp.replace(tzinfo=None)
+        first = path.split("/")[0]
+        joined = "_".join(names)
+        label = ""
+        for one in labels:
+            label = label.strip()
+        log = MsgWrapper(_logger, f"queue={nice} ( id={work_queue.queue_id} ) {when} {first} {joined} {label}")  # G1
+        log.debug("start")
+        db.get_tasks(work_queue)
+"""
+
+
+def test_a_run_key_says_the_use_of_each_column_and_reads_a_text_made_of_another_value_through_it(
+    tmp_path: Path,
+) -> None:
+    """RKU (the querier's u44 ask 3): JobGenerator.start's mark prints ``workQueue.queue_id`` and
+    ``workqueue_name_nice = "_".join(workQueue.queue_name.split(" "))``; the queue, handed whole, picks its tasks by
+    ``gshare=:wq_name`` where it is a global share, else by ``workQueue_ID=:wq_id``.  The id's column says the
+    statement and the path it is read at, so that the statement's read site says the arm (AK's added_under).  The
+    nice name is no column; it is the queue's name read through the transform, which runs on a column's value.  A
+    datetime's replace with a keyword, a split's item and a join of a list are not read through; a name a loop binds
+    to a transform of itself is read once."""
+    fragment = _build(tmp_path, [], read_rows=True, spec=RKU_SPEC, db=RKU_DB, gen=RKU_GEN)
+    (run,) = [run for node in fragment.function_prints if node.owner.endswith("Generator.start") for run in node.runs]
+    keys = {key.expression: key for key in run.key}
+    statement = f"pkg/db.py::get_tasks@{_line(RKU_DB, 'E1')}"
+
+    ident = keys["work_queue.queue_id"]
+    assert "JediTaskSpec.workQueue_ID" in ident.columns
+    assert [(use.column, use.kind, use.statement, use.held) for use in ident.uses] == [
+        ("JediTaskSpec.workQueue_ID", "term", statement, "wq.queue_id")
+    ]
+    assert ident.transformed_from == [] and ident.through == ""
+    # The statement's read site, by the use's name, says which builds hold the term: the else of the share test.
+    (site,) = [one for one in fragment.read_sites if one.name == f"m:{statement}"]
+    added = {one.term: one for one in site.added_under if one.field == "keys"}
+    assert [(test.kind, test.test) for test in added["JediTaskSpec.workQueue_ID"].places[0].tests] == [
+        ("else", "not (wq.is_global_share)")
+    ]
+    assert [(test.kind, test.test) for test in added["JediTaskSpec.gshare"].places[0].tests] == [
+        ("if", "wq.is_global_share")
+    ]
+
+    nice = keys["nice"]
+    assert nice.columns == [] and nice.uses == []
+    assert any(stop.kind == "bound" and stop.what.endswith("join() returns") for stop in nice.stops)
+    (name,) = nice.transformed_from
+    assert (name.expression, name.through) == ("work_queue.queue_name", "'_'.join(value.split(' '))")
+    assert "JediTaskSpec.gshare" in name.columns
+    assert [(use.column, use.kind, use.statement, use.held) for use in name.uses] == [
+        ("JediTaskSpec.gshare", "term", statement, "wq.queue_name")
+    ]
+    assert keycolumns.apply_through(name.through, "Express Analysis") == "Express_Analysis"
+
+    for other in ("when", "first", "joined"):
+        assert keys[other].transformed_from == [], other
+    (stripped,) = keys["label"].transformed_from
+    assert (stripped.expression, stripped.through, stripped.transformed_from) == ("label", "value.strip()", [])
+
+
+def test_a_transform_runs_only_the_shapes_it_is_read_through() -> None:
+    """apply_through runs the transforms transformed() reads, of the value, on a string, and nothing else."""
+    assert keycolumns.apply_through("'_'.join(value.split(' '))", "Express Analysis") == "Express_Analysis"
+    assert keycolumns.apply_through("value.strip().lower()", " AbC ") == "abc"
+    assert keycolumns.apply_through("value.replace('a', 'b').upper()", "aXa") == "BXB"
+    assert keycolumns.apply_through("value.removeprefix('x_')", "x_y") == "y"
+    for through in (
+        "'_'.join(value.split(''))",
+        "'_'.join(value.split())",
+        "value.replace(tzinfo=None)",
+        "value.split('/')[0]",
+        "value.title()",
+        "other.lower()",
+        "'_'.join(names)",
+        "value.replace('a')",
+        "value.lower(x=1)",
+        "'_'.join(value.strip(' '))",
+        "not python(",
+    ):
+        assert keycolumns.apply_through(through, "a b") is None, through
+    assert keycolumns.apply_through("value.lower()", 3) is None
+
+
+#: HP-5 (1): an object arm whose value lands where a later call flushes the object, a ``return`` between that can
+#: skip it (runImpl's lock ``continue`` before its ``updateTask_JEDI`` at 949, pin s).
+HP5_PROXY = PROXY.replace(
+    "\n\nclass Holder:",
+    '''
+    def set_holding_locked(self, job: JobSpec, criteria, locked):
+        job.jobStatus = "holding"  # HP5_ARM_A
+        if not locked:
+            return
+        self.update_flagged_held(job, criteria)  # HP5_H_A
+
+    def set_holding_saved(self, job: JobSpec, criteria, locked):
+        job.jobStatus = "holding"  # HP5_ARM_B
+        if not locked:
+            return
+        self.update_flagged_held(job, criteria)  # HP5_F_B
+        self.note_change(job.PandaID, job.jobStatus)  # HP5_H_B
+
+    def peek_job(self, job: JobSpec):
+        return job.jobStatus
+
+    def set_holding_read(self, job: JobSpec, criteria, locked):
+        job.jobStatus = "holding"  # HP5_ARM_C
+        if not locked:
+            return
+        self.peek_job(job)
+        self.update_flagged_held(job.PandaID, criteria)
+        self.note_change(job.PandaID, job.jobStatus)  # HP5_H_C
+
+    def set_holding_either(self, job: JobSpec, criteria, flagged):
+        job.jobStatus = "holding"  # HP5_ARM_D
+        if flagged:
+            self.update_flagged_held(job, criteria)  # HP5_H_D1
+        else:
+            self.update_changed(job, criteria)  # HP5_H_D2
+
+    def set_holding_looped(self, jobs, criteria):
+        for job in jobs:
+            self.update_flagged_held(job, criteria)  # HP5_L_F
+            job.jobStatus = "holding"  # HP5_ARM_L
+            self.note_change(job.PandaID, job.jobStatus)  # HP5_L_H
+
+    def set_holding_rebound(self, job: JobSpec, criteria, other: JobSpec):
+        job.jobStatus = "holding"  # HP5_ARM_R
+        job = other
+        self.update_flagged_held(job, criteria)  # HP5_R_F
+
+    def set_holding_other(self, job: JobSpec, criteria, other: JobSpec):
+        job.jobStatus = "holding"  # HP5_ARM_O
+        self.update_flagged_held(other, criteria)  # HP5_O_F
+
+    def set_holding_noted_first(self, job: JobSpec, criteria, flagged):
+        job.jobStatus = "holding"  # HP5_ARM_N
+        if flagged:
+            self.note_change(job.PandaID, job.jobStatus)  # HP5_N_H
+            return
+        self.update_flagged_held(job, criteria)  # HP5_N_F
+
+    def fail_listed(self, items, criteria):
+        for item in items:
+            job, _other = item
+            job.set_failed()  # HP5_ARM_S
+            self.update_flagged_held(job, criteria)  # HP5_S_F
+
+    def note_listed(self, items, criteria):
+        for item in items:
+            job, _other = item
+            job.note_change(job.PandaID, "x")  # HP5_ARM_U
+            self.update_flagged_held(job, criteria)  # HP5_U_F
+
+    def set_holding_versioned(self, jobs, criteria):
+        job = jobs[0]
+        self.note_change(job.PandaID, job.jobStatus)
+        for job in jobs:
+            job.jobStatus = "holding"  # HP5_ARM_V
+            self.update_flagged_held(job, criteria)  # HP5_V_F
+
+
+class Holder:''',
+)
+
+
+def test_an_object_arm_lands_where_a_later_call_flushes_its_object(tmp_path: Path) -> None:
+    """HP-5 (1), runImpl's shape (pin s): ``taskSpec.status = "exhausted"`` at 810, a lock's ``continue`` that can
+    skip the rest, and ``updateTask_JEDI(taskSpec, ...)`` at 949 -- a flush of the object (its record says
+    :attr:`KeyFrom.flushed_in`), which records the status where its own statement changed it.  The arm's value lands at
+    the call: the pair at that call is not taken (the ``return`` skips it) but is taken where the value landed and
+    where it changed -- the landed statement is the call itself.  A recorder after the flush is taken from it on.  A
+    call with no flush record (handed the object's key, or the object whole but only reading it), a flush of another
+    object, one reached only through the loop's next turn (runImpl's ``doSetup(taskSpec, ...)`` at 802, before 810),
+    and one after the path is bound again are no landing.  A path the function binds at more than one line, held by
+    its version at the arm (storeJobs' ``job@356``, pin s), lands at the record's unversioned one."""
+    proxy_file = f"{PACKAGE}/proxy.py"
+
+    def flush(function: str, marker: str, path: str = "job") -> KeyFrom:
+        return KeyFrom(
+            owner=f"{proxy_file}::{function}",
+            file=proxy_file,
+            term="PandaID=job.PandaID",
+            statement=_line(HP5_PROXY, marker),
+            object=path,
+            flushed_in=f"{proxy_file}::update_flagged",
+            flushed_lines=[next(at for at, text in enumerate(HP5_PROXY.splitlines(), 1) if "def update_flagged(" in text)],
+        )
+
+    fragment = _build(
+        tmp_path,
+        [
+            ("proxy", "DBProxy.set_holding_locked", "HP5_ARM_A", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_saved", "HP5_ARM_B", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_read", "HP5_ARM_C", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_either", "HP5_ARM_D", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_looped", "HP5_ARM_L", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_rebound", "HP5_ARM_R", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_other", "HP5_ARM_O", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_versioned", "HP5_ARM_V", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.set_holding_noted_first", "HP5_ARM_N", "JobSpec.jobStatus"),
+        ],
+        spec=SPEC,
+        proxy=HP5_PROXY,
+        key_froms=[
+            flush("set_holding_locked", "HP5_H_A"),
+            flush("set_holding_saved", "HP5_F_B"),
+            flush("set_holding_either", "HP5_H_D1"),
+            flush("set_holding_either", "HP5_H_D2"),
+            flush("set_holding_looped", "HP5_L_F"),
+            flush("set_holding_rebound", "HP5_R_F"),
+            flush("set_holding_other", "HP5_O_F", "other"),
+            flush("set_holding_versioned", "HP5_V_F"),
+            flush("set_holding_noted_first", "HP5_N_F"),
+        ],
+    )
+    (flushed,) = _branch(fragment, "HP5_ARM_A").history or []
+    assert (
+        flushed.call,
+        flushed.lands,
+        flushed.taken,
+        flushed.taken_if_landed,
+        flushed.taken_if_changed,
+        flushed.writes_taken_if_changed,
+    ) == (_line(HP5_PROXY, "HP5_H_A"), [_line(HP5_PROXY, "HP5_H_A")], False, True, True, True)
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_B").history or []}
+    noted = by_call[_line(HP5_PROXY, "HP5_H_B")]
+    assert (noted.lands, noted.taken, noted.taken_if_landed, noted.writes_taken) == (
+        [_line(HP5_PROXY, "HP5_F_B")],
+        False,
+        True,
+        True,
+    )
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_C").history or []}
+    read = by_call[_line(HP5_PROXY, "HP5_H_C")]
+    assert (read.lands, read.taken, read.taken_if_landed) == ([], False, False)
+    # Two flushes on the two sides of an ``if`` (updateJobs' archiveJob at 663 / updateJob at 667, pin s): each covers
+    # where the value landed in itself, the two together every landing.
+    first, second = _line(HP5_PROXY, "HP5_H_D1"), _line(HP5_PROXY, "HP5_H_D2")
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_D").history or []}
+    assert {
+        call: (pair.lands, pair.taken_if_landed, pair.taken_if_changed, pair.taken_if_changed_with)
+        for call, pair in by_call.items()
+    } == {first: ([first, second], False, False, [second]), second: ([first, second], False, False, [first])}
+    # A call covering no landing (it records where the value never landed) is taken with no other call.
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_N").history or []}
+    noted, landing = by_call[_line(HP5_PROXY, "HP5_N_H")], by_call[_line(HP5_PROXY, "HP5_N_F")]
+    assert (noted.lands, noted.taken_if_changed, noted.taken_if_changed_with) == (
+        [_line(HP5_PROXY, "HP5_N_F")],
+        False,
+        [],
+    )
+    assert (landing.taken_if_landed, landing.taken_if_changed) == (True, True)
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_V").history or []}
+    versioned = by_call[_line(HP5_PROXY, "HP5_V_F")]
+    assert (versioned.lands, versioned.taken_if_landed) == ([_line(HP5_PROXY, "HP5_V_F")], True)
+    for marker in ("HP5_ARM_L", "HP5_ARM_R", "HP5_ARM_O"):
+        pairs = _branch(fragment, marker).history or []
+        assert pairs, marker
+        assert [(pair.call, pair.lands, pair.taken_if_landed) for pair in pairs] == [
+            (pair.call, [], pair.taken) for pair in pairs
+        ], marker
+
+
+def test_a_setter_arm_on_a_receiver_the_calls_do_not_type_holds_the_receiver(tmp_path: Path) -> None:
+    """The querier on x102 (pin s): JobGenerator's ``taskSpec.setOnHold()`` (643 ...) -- taskSpec an element of
+    ``ListWithLock.get``'s ``list[Any]``, so the calls place no callee -- is an arm of JediTaskSpec.status as its
+    junction says; its object is the receiver, as where the callee is placed, when the subject's class declares the
+    method the statement calls on it.  It then lands at 949's flush of taskSpec.  A method the class does not declare
+    holds nothing."""
+    proxy_file = f"{PACKAGE}/proxy.py"
+
+    def flush(function: str, marker: str) -> KeyFrom:
+        return KeyFrom(
+            owner=f"{proxy_file}::{function}",
+            file=proxy_file,
+            term="PandaID=job.PandaID",
+            statement=_line(HP5_PROXY, marker),
+            object="job",
+            flushed_in=f"{proxy_file}::update_flagged",
+            flushed_lines=[next(at for at, text in enumerate(HP5_PROXY.splitlines(), 1) if "def update_flagged(" in text)],
+        )
+
+    fragment = _build(
+        tmp_path,
+        [
+            ("proxy", "DBProxy.fail_listed", "HP5_ARM_S", "JobSpec.jobStatus"),
+            ("proxy", "DBProxy.note_listed", "HP5_ARM_U", "JobSpec.jobStatus"),
+        ],
+        spec=SPEC,
+        proxy=HP5_PROXY,
+        key_froms=[flush("fail_listed", "HP5_S_F"), flush("note_listed", "HP5_U_F")],
+    )
+    rows = {row.owner: row for row in fragment.reach_graph}
+    (bound,) = [one for one in rows[f"{proxy_file}::DBProxy.fail_listed"].call_bindings if one.line == _line(HP5_PROXY, "HP5_ARM_S")]
+    assert (bound.path, bound.parameter, bound.to) == ("job", "self", "")
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_S").history or []}
+    flushed = by_call[_line(HP5_PROXY, "HP5_S_F")]
+    assert (flushed.row, flushed.object, flushed.lands, flushed.taken_if_landed) == (
+        HISTORY_ROW_SAME,
+        "job",
+        [_line(HP5_PROXY, "HP5_S_F")],
+        True,
+    )
+    by_call = {pair.call: pair for pair in _branch(fragment, "HP5_ARM_U").history or []}
+    unknown = by_call[_line(HP5_PROXY, "HP5_U_F")]
+    assert (unknown.row, unknown.object, unknown.lands) == ("", "", [])
+
+
+#: HP-5 (3): a flushed function recording the status under a flag set only where the row's status differed from the
+#: object's (updateTask_JEDI's ``statusUpdated``, pin s 1461 / 1466-1468 / 1569), after its count test.
+HP5_FLOW = r'''
+from pkg.spec import JobSpec
+
+
+class Proxy:
+    def record_job_status_change(self, pandaID, jobStatus, jobInfo=None):
+        sql = "INSERT INTO ATLAS_PANDA.jobs_StatusLog (PandaID,jobStatus) VALUES (:PandaID,:jobStatus)"
+        self.cur.execute(sql, {":PandaID": pandaID, ":jobStatus": jobStatus})
+
+    def updateJob(self, job: JobSpec):
+        statusUpdated = False
+        self.cur.execute("SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res = self.cur.fetchone()
+        if res is not None:
+            (statusInDB,) = res
+            if statusInDB != job.jobStatus:
+                statusUpdated = True
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID"
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute(sql, varMap)  # HP5_FLUSH
+        nRows = self.cur.rowcount
+        if nRows > 0:  # HP5_IF_A
+            if statusUpdated:  # HP5_IF_B
+                self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HP5_REC
+
+    def updateJobReset(self, job: JobSpec):
+        statusUpdated = False
+        self.cur.execute("SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res = self.cur.fetchone()
+        if res is not None:
+            (statusInDB,) = res
+            if statusInDB != job.jobStatus:
+                statusUpdated = True
+        job.jobStatus = "closed"
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID"
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute(sql, varMap)  # HP5_FLUSH_R
+        nRows = self.cur.rowcount
+        if nRows > 0:
+            if statusUpdated:
+                self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HP5_REC_R
+
+
+    def updateJobAny(self, job: JobSpec):
+        statusUpdated = False
+        self.cur.execute("SELECT jobStatus FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID", {":PandaID": job.PandaID})
+        res = self.cur.fetchone()
+        if res is not None:
+            statusUpdated = True
+        sql = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID"
+        varMap = {":PandaID": job.PandaID, ":jobStatus": job.jobStatus}
+        self.cur.execute(sql, varMap)  # HP5_FLUSH_A
+        nRows = self.cur.rowcount
+        if nRows > 0:
+            if statusUpdated:
+                self.record_job_status_change(job.PandaID, job.jobStatus, jobInfo=job)  # HP5_REC_A
+
+
+class Buffer:
+    def __init__(self, proxy: Proxy):
+        self.proxy = proxy
+
+    def updateJobs(self, jobs):
+        for job in jobs:
+            self.proxy.updateJob(job)  # HP5_CALL
+            self.proxy.updateJobReset(job)  # HP5_CALL_R
+            self.proxy.updateJobAny(job)  # HP5_CALL_A
+
+
+class Plugin:
+    def __init__(self, buffer: Buffer):
+        self.buffer = buffer
+
+    def run(self, job: JobSpec):
+        job.jobStatus = "failed"  # HP5_ARM
+        self.buffer.updateJobs([job])  # HP5_HAND
+'''
+
+
+def test_a_kept_recorder_under_a_flag_set_where_the_status_differed_is_taken_where_it_changed(tmp_path: Path) -> None:
+    """HP-5 (3): TaskRefiner.runImpl's writes kept at ``updateTask_JEDI``'s flush (pin s, 1484) are recorded at
+    1570 under ``if nRows > 0:`` and ``if statusUpdated:``, the flag ``False`` at 1461 and ``True`` at 1468 under
+    1466's ``statusInDB != taskSpec.status``.  The flag holds wherever the flushed statement changed the status, as
+    the callee's own reading takes it (*writes_taken_if_changed*): the recorder is taken where it changed.  Where the
+    object's status is written between the flag's test and the flush, or the flag is set wherever the row was read,
+    the flag says nothing of what the flush writes."""
+    from bamboo.codemap.models import KeptHop, KeptWrite, KeyFrom
+    from bamboo.codemap.panda import keptrecorders
+
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "__init__.py").write_text("")
+    modules = []
+    for name, text in (("spec", SPEC), ("flow", HP5_FLOW)):
+        (root / f"{name}.py").write_text(text)
+        _source, tree = calls_mod.parsed(root / f"{name}.py")
+        modules.append(
+            SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=tree, source=text, blob_sha=blob_sha(text))
+        )
+    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    flow_file = f"{PACKAGE}/flow.py"
+
+    def at(marker: str) -> int:
+        return _line(HP5_FLOW, marker)
+
+    def kept(statement: int) -> KeyFrom:
+        return KeyFrom(
+            owner=f"{flow_file}::run",
+            file=flow_file,
+            term="PandaID=job.PandaID",
+            statement=at("HP5_HAND"),
+            writes={"JobSpec.jobStatus": [at("HP5_ARM")]},
+            unread="handed to a call",
+            kept_hops=[
+                KeptHop(
+                    way="handed",
+                    via=[f"{flow_file}:{at('HP5_HAND')}"],
+                    owner=f"{flow_file}::updateJobs",
+                    held=["jobs[*]"],
+                    persisted=[KeptWrite(statement=statement, object="job")],
+                )
+            ],
+        )
+
+    def flushed(call: str, flush: str, function: str) -> list[KeyFrom]:
+        return [
+            KeyFrom(
+                owner=f"{flow_file}::updateJobs",
+                file=flow_file,
+                term="PandaID=job.PandaID",
+                statement=at(call),
+                object="job",
+                flushed_in=f"{flow_file}::{function}",
+                flushed_lines=[at(flush)],
+            ),
+            KeyFrom(owner=f"{flow_file}::{function}", file=flow_file, term="PandaID=:PandaID", statement=at(flush), object="job"),
+        ]
+
+    with sql.across_calls(calls):
+        fragment = MapFragment(
+            map_id="m",
+            derived_from="v",
+            entities=[one.model_copy() for one in ENTITIES],
+            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+        )
+        panda_objects.attach(fragment, modules, calls)
+        reader = runs.start(fragment, modules, calls)
+        runs.attach(fragment, modules, calls, reader=reader)
+        fragment.key_froms = [
+            kept(at("HP5_CALL")),
+            kept(at("HP5_CALL_R")),
+            kept(at("HP5_CALL_A")),
+            *flushed("HP5_CALL", "HP5_FLUSH", "updateJob"),
+            *flushed("HP5_CALL_R", "HP5_FLUSH_R", "updateJobReset"),
+            *flushed("HP5_CALL_A", "HP5_FLUSH_A", "updateJobAny"),
+        ]
+        keptrecorders.attach(fragment, reader)
+    flagged, reset, anyway = (record.kept_hops[0].persisted[0] for record in fragment.key_froms[:3])
+    (pair,) = flagged.recorders
+    assert (pair.point, pair.call, pair.row, pair.taken, pair.taken_if_landed, pair.taken_if_changed) == (
+        at("HP5_FLUSH"),
+        at("HP5_REC"),
+        HISTORY_ROW_SAME,
+        False,
+        False,
+        True,
+    )
+    assert pair.taken_tests == [
+        f"{flow_file}:{at('HP5_IF_A')} nRows > 0 is True",
+        f"{flow_file}:{at('HP5_IF_B')} statusUpdated is True",
+    ]
+    (other,) = reset.recorders
+    assert (other.call, other.taken_if_changed) == (at("HP5_REC_R"), False)
+    # A flag set wherever the row was read, changed or not, says nothing of a change.
+    (unflagged,) = anyway.recorders
+    assert (unflagged.call, unflagged.taken_if_changed) == (at("HP5_REC_A"), False)
+
+
+#: job_api.reassign's shape on pin s (the querier's u55 ask 2, NJ-pending-late): the mark prints the list of PandaIDs
+#: handed whole to TaskBuffer.reassignJobs, whose loop resets each element's job by its key.  ``others`` the same,
+#: but the loop goes over another list.
+_REASSIGN = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+from pkg.proxy import DBProxy
+
+_logger = None
+
+
+class Rows(DBProxy):
+    def reassign(self, job_ids):
+        tmp_log = LogWrapper(_logger, f"reassign job_ids={job_ids}")  # CN_MARK
+        tmp_log.debug("start")
+        self.reassign_jobs(job_ids)
+
+    def others(self, job_ids):
+        tmp_log = LogWrapper(_logger, f"others job_ids={job_ids}")  # CN_OTHERS
+        tmp_log.debug("start")
+        self.reassign_others(job_ids)
+
+    def reassign_jobs(self, ids):
+        tmp_log = LogWrapper(_logger, "reassignJobs")
+        tmp_log.debug(f"start for {len(ids)} IDs")
+        for tmp_id in ids:
+            ret = self.reset_job(tmp_id)
+            if ret is not None:
+                continue
+
+    def reassign_others(self, ids):
+        tmp_log = LogWrapper(_logger, "reassignOthers")
+        tmp_log.debug(f"start for {len(ids)} IDs")
+        for tmp_id in self.pending:
+            self.reset_job(tmp_id)
+
+    def reset_job(self, panda_id):
+        self.cur.execute("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:pid", {":s": "activated", ":pid": panda_id})
+        return self.cur.rowcount
+"""
+
+
+def test_a_marks_list_a_loop_hands_each_element_of_as_a_rows_key_is_a_list_of_that_column(tmp_path: Path) -> None:
+    """CN-2: ``reassign job_ids={job_ids}`` -- the list, handed whole to a function looping over it, whose target is
+    the job row's key where it is handed on -- is ``JobSpec.PandaID``, *listed*: a reader finds a row's key among
+    the printed values.  A loop over another list in the function the hole is handed to says nothing of it."""
+    fragment = _build(tmp_path, [], read_rows=True, spec=SPEC, proxy=PROXY, rows=_REASSIGN)
+    keys = {
+        run.line: run.key
+        for node in fragment.function_prints
+        if node.owner.endswith(("Rows.reassign", "Rows.others"))
+        for run in node.runs
+    }
+    (mark,) = keys[_line(_REASSIGN, "CN_MARK")]
+    assert (mark.expression, mark.columns, mark.listed) == ("job_ids", ["JobSpec.PandaID"], True)
+    assert [stop.kind for stop in mark.stops] == ["no_caller"]
+    assert {use.column for use in mark.uses} == {"JobSpec.PandaID"}
+    (other,) = keys[_line(_REASSIGN, "CN_OTHERS")]
+    assert (other.columns, other.listed) == ([], False)
+    assert [stop.kind for stop in other.stops] == ["no_caller", "no_use"]

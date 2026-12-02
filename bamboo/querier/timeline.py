@@ -60,7 +60,10 @@ class Write:
     arms: tuple[str, ...]
     #: the print, "func:line"
     where: str
+    #: the machine's short name, for the words and for comparing with other short names
     machine: str
+    #: the machine as the print's record names it -- the log list's name, which an ask of its logs must carry
+    host: str = ""
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,25 @@ class Timeline:
     #: by a print of that column (*witnessed* of its timeline): ``(at, "func:line", what showed it)`` each
     #: (getTaskWithID_JEDI:1847's lockedBy at 14:56:41.571, by its 1818's lockedTime)
     tied: tuple[tuple[datetime.datetime, str, Any], ...] = ()
+    #: P1: the arms writing the value whose row precondition does not take the status the row held before the stay
+    #: (*prior*), with the values it asks: ("func:line", ("pending",)) -- they could not have begun it
+    begun_off_prior: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    prior: str = ""
+    #: P1 (the map's HistoryPair.lands): arms writing the value on an object their callers' statements put in the row,
+    #: each with those statements -- no write of their own, so not a begin of their own
+    begun_landed: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: P1 (the map's BJ-8): arms whose object comes only from rows a select picks by a status the row never held before
+    #: the stay, each with the said reading: ("func:line", said)
+    begun_off_rows: tuple[tuple[str, Any], ...] = ()
+    #: P81: writes their callers' own later writes of the column cannot undo while the row holds the stay's value:
+    #: ``(at, "func:line", callers "file:line", their arms, the values they take, the status, the stay's value)``
+    stood: tuple[tuple[datetime.datetime, str, tuple[str, ...], tuple[str, ...], tuple[str, ...], str, str], ...] = ()
+    #: P81b: for each *stood* write, its caller's pass that made it -- the caller's turn on the row, asked on the
+    #: write's machine -- and what its prints settle of the caller's guard names, or the asks kept for it: said, each
+    stood_pass: tuple[Any, ...] = ()
+    #: P132: the column's write the stay's start pass printed, read on the start row's host where no arm the map ties
+    #: to the column is read as beginning the stay: ``(the value, "func:line", machine, printed at)``; *first* is it
+    start_written: tuple[Any, ...] = ()
 
     def read(self) -> bool:
         """Whether the records or the row read anything of the column: a write, an arm shown not to, the row's value."""
