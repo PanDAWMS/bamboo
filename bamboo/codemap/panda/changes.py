@@ -1315,7 +1315,7 @@ class _Reading:
             return unread(placed.unplaced or "run apart")
         if _on_driver(placed):
             return self._driver_changes(file, func, call, handed, parts, holds)
-        if on_object and self._reads_row(call, placed):
+        if on_object and self._reads_row(call, placed, file, func):
             # A spec's row read (callfacts.ROW_READ): every column from the row it is handed, by its name.
             return [
                 ObjectChange(
@@ -1482,24 +1482,51 @@ class _Reading:
         ]
         return found
 
-    def _reads_row(self, call: ast.Call, placed: "Placed") -> bool:
+    def _reads_row(self, call: ast.Call, placed: "Placed", file: str, func: ast.AST) -> bool:
         """Whether *call* hands one row to a spec's row read (:data:`callfacts.ROW_READ`) and lands at nothing
-        else: ``datasetSpec.pack(resDs)``."""
-        return (
+        else: ``datasetSpec.pack(resDs)``.  One the corpus holds and reads as outside it (SpecBase's ``pack``,
+        :data:`callfacts.READ_OUTSIDE`) lands nowhere, whatever reason the placing gives, and is a row read where
+        every class the receiver can be finds it first in its order: the workflow module's ``step_spec.pack(res)``
+        on a ``WFStepSpec()``, not every method named ``pack``."""
+        if not (
             isinstance(call.func, ast.Attribute)
             and call.func.attr in callfacts.ROW_READ
             and len(call.args) == 1
             and not isinstance(call.args[0], ast.Starred)
             and not call.keywords
-            and bool(placed.targets)
-            and placed.unplaced != UNPLACED_OPEN
-            and all(
-                getattr(target.func, "name", "") in callfacts.ROW_READ
-                and target.cls is not None
-                and specwrites.is_spec(self.types, target.file, target.cls)
-                for target in placed.targets
+        ):
+            return False
+        if not placed.targets:
+            # SpecBase's class declares the columns, so an order finding its pack first is a spec's.
+            classes = self._receiver_classes(file, func, call.func.value)
+            return bool(classes) and all(
+                self.types.outside_method(where, cls, call.func.attr) for where, cls in classes
             )
+        return placed.unplaced != UNPLACED_OPEN and all(
+            getattr(target.func, "name", "") in callfacts.ROW_READ
+            and target.cls is not None
+            and specwrites.is_spec(self.types, target.file, target.cls)
+            for target in placed.targets
         )
+
+    def _receiver_classes(self, file: str, func: ast.AST, receiver: ast.expr) -> list[tuple[str, ast.ClassDef]]:
+        """Every class of the corpus *receiver* can be, as :meth:`Calls.callees` reads it: those it is declared as and
+        their subclasses, else those it is built from where every way of building it is read; none otherwise."""
+        try:
+            declared = self.types.declared(file, func, receiver)
+            if declared is not None:
+                return [one for each in declared for one in self.calls.objects_of(each)]
+            candidates, opened = self.types.candidates(file, func, receiver)
+        except Exception:  # noqa: BLE001 -- a reading that fails says nothing
+            return []
+        if opened:
+            return []
+        found = [
+            (where, built)
+            for where, name in sorted(candidates)
+            if where != BUILTIN_CLASS and (built := self.types.class_def(where, name)) is not None
+        ]
+        return found if len(found) == len(candidates) else []
 
     def _named_change(
         self,
