@@ -18896,8 +18896,14 @@ class Rerun:
                                            "n": len(rs)})
 
         by_first = lambda xs: sorted(xs, key=lambda x: W.when(x[1].first))  # noqa: E731
+        # which run of a once-called function is the step's rests on timing, the lines carrying no process id (the
+        # harness's reading of x10d-s2: 1 ms after 3909's line; the step can wait between 3909 and 3931)
+        firsts = [(w, p) for w, p in by_first(step) if w in once]
+        premise = T.Said("the-gap-step-premise", {
+            "callees": [w.rpartition("::")[2] for w, _ in firsts],
+            "after": f"{(W.when(firsts[0][1].first) - ta).total_seconds():.3f}", "line": facts["a"]}) if firsts else ""
         return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-read", {
-            "key": key, "callees": [said_pass(w, p) for w, p in by_first(step)],
+            "key": key, "callees": [said_pass(w, p) for w, p in by_first(step)], "premise": premise,
             "last": last_who.rpartition("::")[2], "at": last_pass.last[:23],
             "said": _gap_line(last_pass.records[-1]), "end": rb.stamp[:23],
             "others": T.Said("the-gap-others", {

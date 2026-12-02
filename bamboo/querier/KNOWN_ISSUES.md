@@ -5369,6 +5369,11 @@ another call's, as is a function the calls do not reach; a pass beginning before
 step's, and only those after it are said "not told".  Lines of one millisecond keep their file's order (the last
 before 3934 is updateJobMetrics_JEDI's 'start tags=walltime', not its 'done' of the same stamp).
 
+*Changed (P198's step's-call premise, 2026-12-02, the harness's reading of x10d-s2):* which run of a once-called
+function in the gap is the step's call is not in the lines (no process id); it rests on timing -- setScoutJobData_JEDI's
+first run begins 0.001 s after 3909's line, and the step can wait between 3909 and 3931.  The output now says it
+under the step's call as a premise, with the interval, so a reader can weigh it.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

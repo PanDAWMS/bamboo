@@ -34147,7 +34147,9 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
     # toTasks, a function the calls do not reach, another call's; metrics, beginning after that call's first line
     # (09,000), not told (rr33's r7: setScoutJobDataToTasks_JEDI on the same task, the harness's reading)
     assert got["read"] == head + ("; under 7 then, the step's call: setScout 2026-11-13 14:34:03,400 .. 2026-11-13 "
-                                  "14:34:03,400 (1 line(s)); another call on the key: setScout 2026-11-13 14:34:10,000 "
+                                  "14:34:03,400 (1 line(s)) (premise: the first run of setScout in the gap is the step's "
+                                  "call, beginning 0.094 s after its line at 10 -- by its time, the lines carrying no "
+                                  "process id); another call on the key: setScout 2026-11-13 14:34:10,000 "
                                   ".. 2026-11-13 14:34:10,000 (1 line(s)), toTasks 2026-11-13 14:34:09,000 .. 2026-11-13 "
                                   "14:34:09,000 (1 line(s)) (a second run of a function the step calls once there, "
                                   "setScout, or a function its calls do not reach); after that call's first line, which "
