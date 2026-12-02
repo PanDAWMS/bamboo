@@ -3790,7 +3790,7 @@ def test_s3_goes_on_from_a_guards_if_above_the_arm_or_its_else_and_reads_no_guar
     r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], None
     arms = [RR.Arm(6, ["two"], ["not (a == 1)", "b == 1", "s in ['ready']  [in setOnHold()]", "not (d == 1)  [at 9]"]),
             RR.Arm(8, ["three"], ["not (a == 1)", "not (b == 1)", "c == 1"])]
-    went = r.blocked(RR.Blocked(N(node=fn, name="f", shown="f"), 10, [None], [env], arms))
+    went = r.blocked(RR.Blocked(N(rel="p/a.py", node=fn, name="f", shown="f"), 10, [None], [env], arms))
     print(json.dumps(found))
     print(json.dumps(elsewhere))
     print(json.dumps([went.guard, went.line]))
@@ -5609,9 +5609,9 @@ def test_s3_reads_an_early_exit_above_an_arm_as_its_guard_and_says_an_arm_in_an_
             attach_parents(lone)
             r = RR.Rerun.__new__(RR.Rerun)
             r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], None
-            went = r.blocked(RR.Blocked(N(node=func, name="check", shown="check"), 4, [None], [E.Env()], [after, handled]))
+            went = r.blocked(RR.Blocked(N(rel="p/a.py", node=func, name="check", shown="check"), 4, [None], [E.Env()], [after, handled]))
             try:
-                r.blocked(RR.Blocked(N(node=lone, name="lone", shown="lone"), 7, [None], [E.Env()], [Arm(6, ["failed"], [])]))
+                r.blocked(RR.Blocked(N(rel="p/a.py", node=lone, name="lone", shown="lone"), 7, [None], [E.Env()], [Arm(6, ["failed"], [])]))
                 stop = None
             except RR.Stop as e:
                 stop = e.args[0]
@@ -33953,6 +33953,122 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                            "which module a daemon runs is the deployed config's, not read (a premise)"), got
     assert got["end"] == ("every pass stopped; the process each pass ran in was killed before its call returned: at "
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
+
+
+def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tmp_path):
+    """P194 (walk-w55 (b), NJ-assigned-stuck 2, tmaeno's OK 2026-12-01).  ``_outside_answers``: the tests a loop cut
+    is printed under, followed through GuardFrom -- a constant set under another test, an object's field changed under
+    another -- to a name holding a call's value whose route begins at an asking outbound boundary's call site
+    (ActivatorWithRuleThr's 965 <- 962 under 961 <- 958 under 952 <- repInfo from list_dataset_replicas at 943).
+    ``Rerun._outside_cut``: such a cut is read by the inbound message receivers the map marks as crossing a boundary,
+    asked over the span by the names of the row's input files waited on (not 'ready' as read, else each): none came,
+    the outside's; one came, said with its time; the records lack them, asked (kept)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        src = lambda kind, route=(), changes=(), at=(), name="": N(kind=kind, route=list(route), name=name,
+                                                                   changes=[N(at=a) for a in changes], at=list(at))
+        gf = lambda line, name, sources, arms=(), calls=(): N(owner="d.py::main.A.run", test_line=line, name=name,
+                                                              test=f"t{line}", sources=sources, arms=list(arms),
+                                                              calls=list(calls))
+        asking = N(direction="outbound", verbs=["asks"], call_sites=["d.py:43"], interface="ddm.py::RucioAPI.ask",
+                   system="DDM / Rucio")
+        fragment = N(boundaries=[asking, N(direction="outbound", verbs=["creates"], call_sites=["d.py:44"],
+                                           interface="ddm.py::RucioAPI.make", system="DDM / Rucio")],
+                     guard_froms=[gf(65, "ok", [src("constant", at=["d.py:37"]), src("constant", at=["d.py:62"])],
+                                     calls=[69]),
+                                  gf(61, "f", [src("object", route=["t.py:9"], changes=["d.py:58", "x.py:3"])],
+                                     calls=[62]),
+                                  gf(52, "rep", [src("call", route=["d.py:43"])], arms=[58], calls=[58]),
+                                  gf(52, "end", [src("object", name="SiteMapper"), src("constant", name="None")]),
+                                  gf(52, "flag", [src("constant", name="True")]),
+                                  gf(52, "rep2", [src("call", route=["d.py:43"], name="ask")]),
+                                  gf(70, "n", [src("call", route=["d.py:44"])])],
+                     message_receivers=[N(boundary="b", msg_type="transfer-done", handled_by=["m.py::H.cb"],
+                                          receiver="m.py::H.process"),
+                                        N(boundary="", msg_type="job_status", handled_by=[], receiver="m.py::S.process")])
+        RR.mapdump.fragment = lambda: fragment
+        found, names = RR._outside_answers("d.py::main.A.run", [61, 65])
+        got = {"found": [[b.interface, site, line, name] for b, site, line, name in found], "names": sorted(names),
+               "creates": RR._outside_answers("d.py::main.A.run", [70])[0]}
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        lines = []
+        r.say = lambda line, *a, **k: lines.append(line)
+        r.unanswered, r.hop = [], "S2"
+        r.args = N(key="7")
+        r.window = lambda a: a.window
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
+        printed = RR._answer_printed
+        RR._answer_printed = lambda owner, line, name: RR.T.Said("an-answer-print-not-named", {"name": name})
+        asked_logs = []
+        RR.R.own_log_files = lambda owner, today, lines=(): (asked_logs.append(owner), ["panda-cb.log"])[1]
+        file = lambda kind, status, lfn, dis: {"type": {"value": kind}, "status": {"value": status},
+                                               "lfn": {"value": lfn}, "dispatchDBlock": {"value": dis}}
+        r.data = {"files": [file("input", "assigned", "F1", "D_dis1"), file("input", "ready", "F2", "D_dis1"),
+                            file("output", "unknown", "O1", "NULL")]}
+        seen, answer = [], [[]]
+
+        def log(name, key, window, machine=None, strings=()):
+            seen.append([name, key, list(window), machine, list(strings)])
+            if answer[0] is None:
+                raise Unrecorded([(N(key="cb"), "")])
+            return N(records=answer[0])
+        r.logs = N(names=lambda files: list(files), log=log)
+        lc = N(owner="d.py::main.A.run", conditions=["t61", " t65 "])
+        span = ("2026-11-15 04:17:33", "2026-11-15 10:17:33")
+        kind, said = r._outside_cut([lc], span)
+        got["none"] = [kind, RR.T.text(RR.T.Said("cut-decided-outside", {"cut": "CUT", **said})), seen[-1],
+                       list(asked_logs)]
+        answer[0] = [N(token="t", text="transfer-done start for lfn=F2 activity=x", stamp="2026-11-15 05:00:00,000"),
+                     N(token="t", text="transfer-done start for lfn=F1 activity=x", stamp="2026-11-15 06:00:00,000")]
+        kind, said = r._outside_cut([lc], span)
+        got["came"] = [kind, said["m"], said["first"]]
+        answer[0] = None
+        kind, said = r._outside_cut([lc], span)
+        got["asked"] = [kind, [a.key for a, _ in r.unanswered]]
+        answer[0] = []
+        r.data["files"][0]["status"]["value"] = "ready"
+        kind, said = r._outside_cut([lc], span)
+        got["late"] = [kind, said["n"], seen[-1][4]]
+        got["no answer"] = r._outside_cut([N(owner="d.py::main.A.run", conditions=["t70"])], span)
+        # a print naming the answer, and one only of a value holding it (968's str(replicaMap))
+        import ast
+        stmt = lambda text, line: N(stmt=ast.increment_lineno(ast.parse(text).body[0], line - 1))
+        RR.R.function = lambda rel, func, lines: N(rows=[stmt("log(f'{rep}')", 7), stmt("log(str(holder))", 9)])
+        got["printed"] = RR.T.text(printed("d.py::main.A.run", 52, "rep"))
+        RR.R.function = lambda rel, func, lines: N(rows=[stmt("log(str(holder))", 9)])
+        got["not named"] = RR.T.text(printed("d.py::main.A.run", 52, "rep"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # 61's f changed at 58 under 52, whose rep is the asking boundary's answer; 65's ok set at 62 under 61 (x.py's change
+    # is another file's); a creating boundary decides nothing
+    assert got["found"] == [["ddm.py::RucioAPI.ask", "d.py:43", 52, "rep"]], got
+    assert got["names"] == ["end", "f", "flag", "ok", "rep", "rep2"], got
+    assert got["creates"] == [], got
+    none, text, ask, logs = got["none"]
+    assert none == "outside" and logs == ["m.py::H.cb"], got
+    # the input files waited on: the one not ready as read, by its lfn and dispatch block
+    assert ask == ["panda-cb.log", "7", ["2026-11-15 04:17:33", "2026-11-15 10:17:33"], None, ["D_dis1", "F1"]], got
+    # the test's other names beside the answer: from what the map says (constants left out), another answer not
+    assert text == ("CUT; that cut is decided by DDM / Rucio's answer to RucioAPI.ask (called at d.py:43), read by the "
+                    "test at 52 with end (from SiteMapper), flag: no print of the function names it (rep); a print of "
+                    "a value holding it is not read, and none of the inbound messages that make a file ready "
+                    "(transfer-done) named the row's 1 input file(s) waited on from 2026-11-15 04:17:33 to 2026-11-15 "
+                    "10:17:33: the outside did not report them whole (P194); premises: a file turns ready by such a "
+                    "message or that answer, no other writer of it is read"), got
+    assert got["came"] == ["came", 1, "2026-11-15 06:00:00,000"], got
+    assert got["asked"] == ["asked", ["cb"]], got
+    # a late value's rows, every input file ready as read: each is waited on
+    assert got["late"] == ["outside", 2, ["D_dis1", "F1", "F2"]], got
+    assert got["no answer"] is None, got
+    # not named: that alone is said, not that no log prints the answer (walk-w57 3.2)
+    assert got["printed"] == "printed (rep) at 7", got
+    assert got["not named"] == ("no print of the function names it (rep); a print of a value holding it is not read"), got
 
 
 def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):

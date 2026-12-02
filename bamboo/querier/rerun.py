@@ -178,6 +178,7 @@ from bamboo.querier.which_ran import (
     Verdict,
     _loops_holding,
     _target_names,
+    appended_turns,
     at_window,
     before_stretch,
     branches_at,
@@ -7183,6 +7184,113 @@ def guard_froms(owner: str) -> list:
     return held.get(_bare(owner), [])
 
 
+def _outbound_asks() -> dict[str, Any]:
+    """P194: the map's outbound boundaries that ask another system (``verbs`` holding ``asks``: DDM / Rucio's
+    ``RucioAPI.list_dataset_replicas``), by each call site in PanDA placed at them (``file:line``, as a GuardFrom's
+    route spells its first hop)."""
+    out: dict[str, Any] = {}
+    for b in getattr(mapdump.fragment(), "boundaries", None) or []:
+        if getattr(b, "direction", "") == "outbound" and "asks" in (getattr(b, "verbs", None) or []):
+            for site in getattr(b, "call_sites", None) or []:
+                out.setdefault(str(site), b)
+    return out
+
+
+#: P194: how many tests deep a set name is followed to the tests on the way to where it is set
+OUTSIDE_ANSWER_DEPTH = 4
+
+
+def _outside_answers(owner: str, tests: Iterable[int]) -> tuple[list[tuple[Any, str, int, str]], set[str]]:
+    """P194 (walk-w55 (b), tmaeno's OK 2026-12-01): the outbound asks whose answers decide *owner*'s *tests* --
+    ``(boundary, call site, test line, the name holding the answer)`` each, and the names read on the way -- off the
+    map's GuardFrom: a name a test reads holds a call's value whose route begins at a call site of an asking boundary
+    (ActivatorWithRuleThr's 952 reads repInfo, the answer of ``RucioAPI.list_dataset_replicas`` called at 943); a
+    name set in *owner* itself (an object's field changed, a constant assigned) is followed to the tests on the way to
+    where it is set (961's tmpFile, set 'ready' at 958 under 952; 965's allOK, set False at 962 under 961),
+    :data:`OUTSIDE_ANSWER_DEPTH` tests deep.  ``([], names)`` where no answer decides them."""
+    gfs = guard_froms(owner)
+    by_line: dict[int, list] = {}
+    under: dict[int, set[int]] = {}
+    for g in gfs:
+        by_line.setdefault(int(g.test_line), []).append(g)
+        for line in [*(getattr(g, "arms", None) or []), *(getattr(g, "calls", None) or [])]:
+            under.setdefault(int(line), set()).add(int(g.test_line))
+    rel = _bare(owner).partition("::")[0]
+    asks = _outbound_asks()
+    found: dict[tuple[str, str, int], tuple[Any, str, int, str]] = {}
+    names: set[str] = set()
+    seen: set[int] = set()
+    todo = set(tests)
+    for _ in range(OUTSIDE_ANSWER_DEPTH):
+        nxt: set[int] = set()
+        for line in sorted(todo - seen):
+            seen.add(line)
+            for g in by_line.get(line, []):
+                names.add(str(g.name))
+                for s in getattr(g, "sources", None) or []:
+                    route = [str(r) for r in getattr(s, "route", None) or []]
+                    if getattr(s, "kind", "") == "call" and route and route[0] in asks:
+                        b = asks[route[0]]
+                        found.setdefault((str(b.interface), route[0], line), (b, route[0], line, str(g.name)))
+                    for at in [*(str(c.at) for c in getattr(s, "changes", None) or []),
+                               *(str(a) for a in getattr(s, "at", None) or [])]:
+                        file, _, n = at.rpartition(":")
+                        if n.isdigit() and (file == rel or file.endswith("/" + rel) or rel.endswith("/" + file)):
+                            nxt |= under.get(int(n), set())
+        todo = nxt - seen
+        if not todo:
+            break
+    return list(found.values()), names
+
+
+def _outside_answer_saids(answers: Iterable[tuple[str, Any, str, int, str]]) -> list[T.Said]:
+    """P194: ``an-outside-answer`` for each ``(owner, boundary, call site, test line, name)``: whose answer, to what,
+    called where, read by which test with what else (:func:`_answer_beside`), and whether a line of *owner* prints
+    it."""
+    return [T.Said("an-outside-answer", {
+        "system": str(getattr(b, "system", "")), "interface": str(b.interface).rpartition("::")[2],
+        "site": site.rpartition("/")[2], "test": line, "beside": _answer_beside(owner, line, name),
+        "printed": _answer_printed(owner, line, name)})
+        for owner, b, site, line, name in answers]
+
+
+def _answer_beside(owner: str, line: int, name: str) -> list[T.Said]:
+    """P194 (walk-w57 3.1): the other names *owner*'s test at *line* reads beside the answer *name*, each with what
+    the map's GuardFrom says it comes from (constants left out) -- ActivatorWithRuleThr's 952 reads repInfo, Rucio's
+    answer, against rse_endpoint, from SiteMapper (the site's input endpoints: configuration), so the cut is that
+    answer read against them.  A name holding another outside answer is said as its own answer, not here.  ``[]``
+    or one ``answer-read-with``."""
+    asks = _outbound_asks()
+    beside: dict[str, set[str]] = {}
+    for g in guard_froms(owner):
+        if int(g.test_line) != line or str(g.name) == name:
+            continue
+        sources = [s for s in getattr(g, "sources", None) or [] if getattr(s, "kind", "") != "constant"]
+        if any(getattr(s, "kind", "") == "call" and (getattr(s, "route", None) or [""])[0] in asks for s in sources):
+            continue
+        beside.setdefault(str(g.name), set()).update(str(s.name) for s in sources)
+    return [T.Said("answer-read-with", {"names": [
+        T.Said("an-answer-beside", {"name": n, "froms": sorted(f)}) if f else T.Said("an-answer-beside-bare", {"name": n})
+        for n, f in sorted(beside.items())]})] if beside else []
+
+
+def _answer_printed(owner: str, line: int, name: str) -> T.Said:
+    """P194: whether a line of *owner* prints *name*, the outside answer its test at *line* reads -- FinisherThr's 707
+    prints nOkTokens.  Where none names it, that alone is said, not that no log prints the answer (walk-w57 3.2):
+    ActivatorWithRuleThr's 968 prints ``str(replicaMap)``, which holds the answer repInfo is taken from, when a later
+    job of the run gets there; a print of a value holding *name* is not read here."""
+    rel, func = _bare(owner).split("::", 1)
+    try:
+        fn = R.function(rel, func, [line])
+    except (LookupError, ValueError, SyntaxError):
+        return T.Said("an-answer-print-not-read", {})
+    if fn is None:
+        return T.Said("an-answer-print-not-read", {})
+    rows = [r for r in fn.rows if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(r.stmt))]
+    return (T.Said("an-answer-printed", {"name": name, "lines": sorted({r.stmt.lineno for r in rows})}) if rows
+            else T.Said("an-answer-print-not-named", {"name": name}))
+
+
 def _held_reading(g, rel: str, lo: int, hi: int) -> tuple | None:
     """S-3 (qk-design.md, tmaeno "OK" 2026-11-16 13:0x): what one ``GuardFrom`` says its name holds at its test, where
     the querier reads it -- ``("constant", value, line)`` where every way ends at one literal (setScoutJobData_JEDI's
@@ -13546,6 +13654,9 @@ class Rerun:
         runs = self.runs(q.key, q.logs, q.asking, q.owners)
         start, end = (str(t)[:19] for t in cast("tuple[str, str]", q.asking.window))
         said = []
+        # P194: the cuts a record shows, for _cut_outside
+        read_cuts: list[Any] = []
+        self.__dict__["_cuts_read"] = read_cuts
         for lc, pattern in sorted(cuts, key=lambda c: (str(c[0].owner), int(getattr(c[0], "order", 0) or 0))):
             # a message that begins with a hole may have it read off as the record's mark (datasetManager's PandaID)
             def cut_at(rec, pattern=pattern) -> bool:
@@ -13563,6 +13674,7 @@ class Rerun:
             facts = {"owner": str(lc.owner).partition("::")[2], "loop": lc.loop_line,
                      "line": getattr(anchor, "line_start", None) or "?", "message": lc.message, "n": len(stamps),
                      "first": stamps[0][:23], "last": stamps[-1][:23], "conditions": list(lc.conditions or [])}
+            read_cuts.append(lc)
             disjuncts = self._cut_disjuncts(lc, calls, q.key)
             said.append(T.Said("loop-cut-turns-read", {**facts, "read": disjuncts}) if disjuncts is not None
                         else T.Said("loop-cut-turns", facts))
@@ -13577,6 +13689,76 @@ class Rerun:
         return T.Said("the-row-s-turns-cut", {"mover": func, "cuts": said, "start": start_, "end": end_,
                                               "left": left if left is not None else "",
                                               "before": before if before is not None else ""})
+
+    def _cut_outside(self, q: Passes, cut: T.Said) -> None:
+        """P194 (walk-w55 (b), tmaeno's OK 2026-12-01; NJ-assigned-stuck 2): S2's loop cut (P26) read by
+        :meth:`_outside_cut` over the cut's window: the outside's -- END outside (a Stop of :data:`OUTSIDE`), the cut
+        said with the answer deciding it and the inbound messages that did not come; else said, and the cut stops as
+        before."""
+        got = self._outside_cut(list(self.__dict__.get("_cuts_read") or []), cast("tuple[str, str]", q.asking.window))
+        if got is None:
+            return
+        kind, said = got
+        if kind == "outside":
+            raise Stop(T.at(self.hop, T.Said("cut-decided-outside", {"cut": cut, **said})), OUTSIDE)
+        self.say(T.text(T.Said(f"inbound-messages-{kind}", said)))
+
+    def _outside_cut(self, lcs: list, span: tuple[str, str]) -> tuple[str, dict[str, Any]] | None:
+        """P194: whether the loop cuts *lcs* (``LoopCutNode``) are the outside's over *span*.  A cut whose tests an
+        outside service's answer decides (:func:`_outside_answers`: ActivatorWithRuleThr's 966, an input file not
+        'ready' as read and DDM / Rucio's answer to ``list_dataset_replicas``, called at 943, not finding it whole on a
+        disk endpoint) is read by PanDA's record of the other side: the inbound message receivers the map marks as
+        crossing a boundary (Rucio's transfer-done and datasetlock_ok, handed to process_file_callback and
+        process_dataset_callback), asked over *span* in their handlers' logs by the names of the row's input files waited
+        on -- those not 'ready' as read, else (a late value's rows, read after the stay) each -- by the rows' lfn and
+        dispatchDBlock, which those handlers print.  ``("outside", said)`` where
+        none came, with whether a line of the cut's function prints the answer (none: an answer no log prints,
+        tmaeno's 11-29 kind); ``("came", said)`` where one came; ``("asked", said)`` where the asks wait on records
+        (kept).  None where no answer decides a cut, or nothing names the files (said)."""
+        answers: list[tuple[str, Any, str, int, str]] = []
+        for lc in lcs:
+            conds = {" ".join(str(c).split()) for c in getattr(lc, "conditions", None) or []}
+            tests = [int(g.test_line) for g in guard_froms(str(lc.owner)) if " ".join(str(g.test).split()) in conds]
+            answers += [(str(lc.owner), *a) for a in _outside_answers(str(lc.owner), tests)[0]]
+        if not answers:
+            return None
+        # the files waited on: the input files not 'ready' as read; where every one is (a late value's rows, read after
+        # the stay ended), each input file
+        inputs = [f for f in self.data.get("files") or [] if isinstance(f, dict)
+                  and str((f.get("type") or {}).get("value")) == "input"]
+        files = [f for f in inputs if str((f.get("status") or {}).get("value")) != "ready"] or inputs
+        strings = tuple(sorted({str(v) for f in files for c in ("lfn", "dispatchDBlock")
+                                if (v := (f.get(c) or {}).get("value")) not in (None, "", "NULL")}))
+        receivers = [r for r in getattr(mapdump.fragment(), "message_receivers", None) or [] if getattr(r, "boundary", "")]
+        handlers = sorted({str(h) for r in receivers for h in (getattr(r, "handled_by", None) or [r.receiver])})
+        logs = sorted({f for h in handlers for f in R.own_log_files(h, [])})
+        if not strings or not logs:
+            self.say(f"(P194) the cut is decided by {len(answers)} outside answer(s), but "
+                     + ("no input file of the row is named" if not strings else "no inbound receiver's log is placed"))
+            return None
+        asking = W.Asking(span, None, T.Said("for-the-inbound-messages", {
+            "receivers": [str(r.msg_type) for r in receivers], "n": len(files)}), strings=strings)
+        window = self.window(asking)
+        came: list = []
+        unanswered: list = []
+        for name in self.logs.names(logs):
+            try:
+                records = self.logs.log(name, self.args.key, window, machine=None, strings=strings).records
+            except Unrecorded as e:
+                unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
+                continue
+            came += [r for r in records if any(s in f"{r.token} {r.text}" for s in strings)]
+        said: dict[str, Any] = {
+            "answers": _outside_answer_saids(answers),
+            "receivers": sorted({str(r.msg_type) for r in receivers}), "n": len(files),
+            "start": str(span[0])[:19], "end": str(span[1])[:19]}
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return "asked", said
+        if came:
+            first = min(came, key=lambda r: r.stamp)
+            return "came", {**said, "m": len(came), "first": first.stamp[:23]}
+        return "outside", said
 
     #: P159: a span of the window with no record of the key shorter than this is not read for the mover's calls
     CALLS_GAP = datetime.timedelta(minutes=20)
@@ -14118,6 +14300,7 @@ class Rerun:
         rel, func = q.owner.split("::", 1)
         # the arms S2 and S3 judge are the mover's own; a mover that writes through what it calls has none here
         if not q.arms and (cut := self._loop_cut_turns(q)) is not None:
+            self._cut_outside(q, cut)
             self.need(cut, False, "P26")
         self.need(T.Said("an-arm-of-s-own-that-writes", {"func": func}), q.arms)
         fn = R.function(rel, func, [a.line for a in q.arms])
@@ -17856,10 +18039,20 @@ class Rerun:
             self.say(f"every pass of {func} on the row handed {up.mover.split('::')[-1]} no element of the key's turn (D-4), "
                      f"but not every pass of it on the row is read: {'; '.join(T.text(w) for w in failing)}")
             return False
-        self.end(T.Said("no-pass-of-the-caller-handed-the-row", {
+        handed = T.Said("no-pass-of-the-caller-handed-the-row", {
             "caller": func, "lines": c.lines, "mover": up.mover.split("::")[-1], "n": len(keyed),
             "start": up.after or up.window[0], "end": up.window[1], "why": list(dict.fromkeys(blocked.unhanded)),
-            "after": up.left or "", "premises": [p["why"] for p in premises.values()]}))
+            "after": up.left or "", "premises": [p["why"] for p in premises.values()]})
+        # P194: the loop whose cut kept the key's turn from the append (D-4), read for an outside answer deciding it
+        loops = {loop.lineno for line in c.lines for loop, _, _ in appended_turns(fn, line)}
+        lcs = [lc for lc in getattr(mapdump.fragment(), "loop_cuts", None) or []
+               if _bare(str(lc.owner)) == _bare(c.owner) and int(getattr(lc, "loop_line", 0) or 0) in loops]
+        got = self._outside_cut(lcs, (str(up.after or up.window[0]), str(up.window[1]))) if lcs else None
+        if got is not None and got[0] == "outside":
+            raise Stop(T.at(self.hop, T.Said("handed-none-decided-outside", {"handed": handed, **got[1]})), OUTSIDE)
+        if got is not None:
+            self.say(T.text(T.Said(f"inbound-messages-{got[0]}", got[1])))
+        self.end(handed)
         return True
 
     def _others_reaching(self, c: Caller, up: Callers, callee: str, cls: str, columns: set[str]) -> list[str]:
@@ -22906,6 +23099,14 @@ class Rerun:
         if fixed != by_exit:
             self.say(f"settled by the rows the pass printed on the way {[line for line, _ in ways]}: "
                      f"{ {k: v for k, v in fixed.items() if k not in by_exit} }")
+        # P194: a settled guard an outside service's answer decides, said so -- FinisherThr's 708 nTokens <= nOkTokens,
+        # nOkTokens from list_file_replicas called at 697, printed at 707 (walk-w55 (b), NJ-transferring-stuck 1)
+        settled = {" ".join(str(k).split()) for k in fixed}
+        owner = _mover_of(q.fn)
+        tests = sorted({int(g.test_line) for g in guard_froms(owner) if " ".join(str(g.test).split()) in settled})
+        if outside := (_outside_answers(owner, tests)[0] if tests else []):
+            self.say(T.text(T.Said("guards-decided-outside", {
+                "answers": _outside_answer_saids((owner, *a) for a in outside)})))
         said_turn: dict[str, list[int]] = {}
         for arm_at, in_turn in sorted(turned.items()):
             new = {k: v for k, v in at_of[arm_at].items() if k not in fixed}

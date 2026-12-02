@@ -5189,6 +5189,33 @@ which".  It says both now (`cycles-beside-premises`, `which-left-it-out`).  And 
 NT-passed-late's "some at oncethe 75 selection(s)".  Measured (x9k -> x9l, T 11c29b4's tree and this; 68 runs in
 both): those two changed, nothing else.
 
+*Changed (P194, 2026-12-01, the investigator's u41 question 9 (1), walk-w35, walk-w55 (b), walk-w56; tmaeno's OK):* a
+loop cut or a guard an outside service's answer decides was said by its condition alone: NJ-assigned-stuck 2's
+ActivatorWithRuleThr loop "printed 963 and not 968" (D-4) and S2's P26 cut, MJ-assigned-late 2's, NJ-transferring-
+stuck 1's `nTokens <= nOkTokens` false.  `_outside_answers` follows the map's GuardFrom from the tests a cut is
+printed under (or a settled guard) -- a constant set under another test, an object's field changed under another --
+to a name holding a call's value whose route begins at an asking outbound boundary's call site (965 <- 962 under
+961 <- 958 under 952 <- repInfo, DDM / Rucio's answer to `RucioAPI.list_dataset_replicas` called at 943; 708's
+nOkTokens from `list_file_replicas` at 697); `_answer_printed` says whether a line of the function prints it (707
+does), and `_answer_beside` the test's other names with what the map says they come from (952 reads repInfo against
+rse_endpoint, from SiteMapper: the site's input endpoints, configuration; walk-w57 3.1).  Where no print names the
+answer, that alone is said, not that no log prints it: 968 prints `str(replicaMap)`, which holds the answer repInfo
+is taken from, when a later job of the run gets there (walk-w57 3.2).  `_outside_cut` then reads PanDA's
+record of the other side before saying it: the inbound message receivers the map marks as crossing a boundary
+(Rucio's transfer-done and datasetlock_ok, to process_file_callback / process_dataset_callback), asked over the cut's
+window in their handlers' logs by the names of the row's input files waited on (not 'ready' as read, else -- a late
+value's rows -- each; the rows' lfn and dispatchDBlock, which those handlers print).  None came: END outside, at S2's
+cut (`cut-decided-outside`) and at D-4's END (`handed-none-decided-outside`), with the premise that a file turns
+ready by such a message or that answer (no other writer of the file's status is read: the map's KeyFroms give their
+lines, not their values).  One came: said with its time, the cut's stop or D-4's END as before.  Asked: kept, as
+before.  A settled guard so decided is said beside its reading (`guards-decided-outside`), not ended.
+Open (walk-w57 3.2): a failed call reads as no answer (944-945 make it `{}`) and prints nothing, which the line does
+not say; and a later job's 968 line holding the block's replicas, under its own PandaID, is not asked -- by the
+dispatch block's name in panda-datasetManager.log over the cut's runs it would be a record, not an absence.
+Measured (x9l -> x9m, tree-QX109M: P194 before walk-w57's amendment; 67 runs): NJ-assigned-stuck, MJ-assigned-late
+and NJ-transferring-stuck changed (the P194 lines; asks 1 -> 3, 0 -> 1), no END changed, nothing else; all END.
+The amendment changes only those lines' wording (singles x9n-s1 / x9n-s1d on tree-QX109M3).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

@@ -554,6 +554,33 @@ TEMPLATES: dict[str, str] = {
     "process-named-module": ("; the line's daemon is taken as the module of that name ({modules:join=, }): which module "
                              "a daemon runs is the deployed config's, not read (a premise)"),
     "process-killed-above": "at {at} on {machine}, as said above",
+    # P194: a loop cut an outside service's answer decides, read by the inbound messages that would make it pass
+    "for-the-inbound-messages": ("for the inbound messages ({receivers:join=, }) naming the row's {n} input file(s) "
+                                 "waited on, as the cut's outside answer is said (P194)"),
+    "guards-decided-outside": "(P194) a guard settled here is decided by {answers:join=; }",
+    "an-outside-answer": ("{system}'s answer to {interface} (called at {site}), read by the test at {test}{beside:join=}: "
+                          "{printed}"),
+    "answer-read-with": " with {names:join=, }",
+    "an-answer-beside": "{name} (from {froms:join=, })",
+    "an-answer-beside-bare": "{name}",
+    "an-answer-printed": "printed ({name}) at {lines:join=, }",
+    "an-answer-print-not-named": ("no print of the function names it ({name}); a print of a value holding it is not "
+                                  "read"),
+    "an-answer-print-not-read": "whether a log prints it is not read",
+    "inbound-messages-asked": ("(P194) the cut is decided by {answers:join=; }; the inbound messages ({receivers:join=, }) "
+                               "naming the row's {n} input file(s) from {start} to {end} are asked"),
+    "inbound-messages-came": ("(P194) the cut is decided by {answers:join=; }, but {m} line(s) of the inbound messages "
+                              "({receivers:join=, }) named the row's input files from {start} to {end}, the first at "
+                              "{first}: what kept the files from ready after it is PanDA's, not read here"),
+    "handed-none-decided-outside": ("{handed}; that turn's cut is decided by {answers:join=; }, and none of the "
+                                    "inbound messages that make a file ready ({receivers:join=, }) named the row's {n} "
+                                    "input file(s) waited on from {start} to {end}: the outside did not report them "
+                                    "whole (P194); premises: a file turns ready by such a message or that answer, no "
+                                    "other writer of it is read"),
+    "cut-decided-outside": ("{cut}; that cut is decided by {answers:join=; }, and none of the inbound messages that "
+                            "make a file ready ({receivers:join=, }) named the row's {n} input file(s) waited on from "
+                            "{start} to {end}: the outside did not report them whole (P194); premises: a file turns "
+                            "ready by such a message or that answer, no other writer of it is read"),
     "process-under": ("; {mover} runs in a process under it ({chain:join=, }), which the kill reaches as it signals that "
                       "process's descendants too: the map records whom it signals, not that (a premise)"),
     "process-end-asked": "how its process ended is asked of the records on {machine}, {start} .. {end} ({n} ask(s), kept)",
