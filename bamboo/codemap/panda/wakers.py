@@ -219,16 +219,18 @@ def _wakers(
     if inserts is not None:
         # One per write and line, however many reach records hold the write: their routes and statements together.
         merged: dict[
-            tuple[str, str, str, str, int, bool], tuple[set[tuple[str, ...]], set[str]]
+            tuple[str, str, str, str, int, bool], tuple[set[tuple[str, ...]], set[str], set[str]]
         ] = {}
         for text, subject, value in asked:
-            for owner, line, stated, routes, by in inserts.of(subject, value):
-                ways, names = merged.setdefault(
-                    (text, subject, value, owner, line, stated), (set(), set())
+            for owner, line, stated, routes, by, none in inserts.of(subject, value):
+                ways, names, nones = merged.setdefault(
+                    (text, subject, value, owner, line, stated), (set(), set(), set())
                 )
                 ways.update(tuple(route) for route in routes)
                 names.update(by)
-        for (text, subject, value, owner, line, stated), (ways, names) in merged.items():
+                if none:
+                    nones.add(none)
+        for (text, subject, value, owner, line, stated), (ways, names, nones) in merged.items():
             pairs = asked[(text, subject, value)]
             by = sorted(names)
             out.append(
@@ -242,6 +244,7 @@ def _wakers(
                     stated=stated,
                     kind=WAKER_INSERT,
                     routes=[list(route) for route in sorted(ways)],
+                    routes_none="" if ways else "; ".join(sorted(nones)),
                     keyed_by=by,
                     keyed_at=at(pairs, by, owner),
                 )
@@ -302,8 +305,10 @@ class _Inserts:
 
     def of(
         self, subject: str, value: str
-    ) -> list[tuple[str, int, bool, list[list[str]], list[str]]]:
-        """``(owner, line, stated, routes, keyed_by)`` for each ``INSERT`` that can give *subject* the *value*."""
+    ) -> list[tuple[str, int, bool, list[list[str]], list[str], str]]:
+        """``(owner, line, stated, routes, keyed_by, routes_none)`` for each ``INSERT`` that can give *subject* the
+        *value*: a literal's on every route into its function, and where none is placed, why
+        (:attr:`~bamboo.codemap.models.Waker.routes_none`)."""
         cls, _, attr = subject.partition(".")
         out = []
         for table in self.tables.get(cls) or {cls.lower()}:
@@ -316,7 +321,9 @@ class _Inserts:
                     handing, unknown = found
                     ways = [(True, handing), (False, unknown)]
                 elif _literal(column.value) == value:
-                    ways = [(True, [])]
+                    # Written on every route into the function: a reader asks who calls it as for a parameter's.
+                    held = self._routes(node)
+                    ways = [(True, [chain for chain, _constants in held[0]] if held is not None else [])]
                 else:
                     continue
                 others = {
@@ -326,9 +333,10 @@ class _Inserts:
                     if column.path and not routes:
                         continue
                     by = self._keyed_by(owner, others, routes)
+                    none = "" if routes else self._unrouted(node)
                     for line in write.lines:
                         out.append(
-                            (owner, line, stated, [list(route) for route in routes], by)
+                            (owner, line, stated, [list(route) for route in routes], by, none)
                         )
         return out
 
@@ -340,7 +348,7 @@ class _Inserts:
         held = self._routes(node)
         if held is None or path not in held[1]:
             return None
-        routes, _parameters = held
+        routes, _parameters, _stops = held
         handing, unknown = [], []
         for chain, constants in routes:
             got = constants.get(path)
@@ -350,8 +358,16 @@ class _Inserts:
                 handing.append(chain)
         return handing, unknown
 
+    def _unrouted(self, node) -> str:
+        """Why no route into the reach node's function is given: :meth:`Calls.routes`' stops, or that the function
+        is not read."""
+        held = self._routes(node)
+        if held is None:
+            return "its function not read"
+        return "; ".join(held[2]) or "no call placed at it"
+
     def _routes(self, node) -> Optional[tuple]:
-        """``([(chain, {parameter: constant})], parameters)`` for the reach node's function, read once."""
+        """``([(chain, {parameter: constant})], parameters, stops)`` for the reach node's function, read once."""
         if node.owner in self.held:
             return self.held[node.owner]
         from bamboo.codemap.calls import UNSET, Target
@@ -386,7 +402,7 @@ class _Inserts:
         parameters = named - rebound
         owned = self.calls.types.method_class(file, func)
         target = Target(file, func, owned[1] if owned else None)
-        routes, _stops = self.calls.routes(target)
+        routes, stops = self.calls.routes(target)
         read = []
         for route in routes:
             constants = {}
@@ -395,7 +411,7 @@ class _Inserts:
                 if got is not UNSET:
                     constants[name] = got
             read.append((route.chain, constants))
-        self.held[node.owner] = (read, parameters)
+        self.held[node.owner] = (read, parameters, stops)
         return self.held[node.owner]
 
     def _keyed_by(
@@ -548,7 +564,9 @@ class _Born:
             subject, _, value = pair.partition("=")
             restricted[subject].add(value)
         table = site.tables[0].lower()
-        held: dict[tuple[str, int], tuple[list[BornTerm], set[tuple[str, ...]], set[str], list[str]]] = {}
+        held: dict[
+            tuple[str, int], tuple[list[BornTerm], set[tuple[str, ...]], set[str], list[str], set[str]]
+        ] = {}
         for node, write in self.by_table.get(table, []):
             columns = {one.column.lower(): one for one in write.columns}
             best: Optional[tuple[tuple[int, int, int], list[BornTerm]]] = None
@@ -576,13 +594,18 @@ class _Born:
             routes = {tuple(chain) for chain, _constants in read[0]} if read is not None else set()
             others = {one.path for one in write.columns if one.path}
             by = self.inserts._keyed_by(node.named_as, others, sorted(routes))
+            none = "" if routes else self.inserts._unrouted(node)
             pairs = [pair for pair in site.selects if self._admits(pair, columns, table)]
             for line in write.lines:
-                terms_held, ways, names, kept = held.setdefault((node.named_as, line), (said, set(), set(), pairs))
+                terms_held, ways, names, kept, nones = held.setdefault(
+                    (node.named_as, line), (said, set(), set(), pairs, set())
+                )
                 ways.update(routes)
                 names.update(by)
+                if none:
+                    nones.add(none)
         out = []
-        for (owner, line), (said, ways, names, pairs) in held.items():
+        for (owner, line), (said, ways, names, pairs, nones) in held.items():
             met = [one.term for one in said if not one.added]
             out.append(
                 Waker(
@@ -595,6 +618,7 @@ class _Born:
                     stated=not any(one.holds == BORN_OPEN for one in said if not one.added),
                     kind=WAKER_BORN,
                     routes=[list(route) for route in sorted(ways)],
+                    routes_none="" if ways else "; ".join(sorted(nones)),
                     keyed_by=sorted(names),
                     born=said,
                 )

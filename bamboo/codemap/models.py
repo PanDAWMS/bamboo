@@ -3476,9 +3476,18 @@ class Waker(BaseModel):
     routes: list[list[str]] = Field(
         default_factory=list,
         description=(
-            "An insert whose column takes a parameter: the routes into its function (``file:line`` of each call, the "
-            "call into it first) handing the value -- or, not stated, handing a constant not known; empty for a "
-            "literal and a branch."
+            "An insert's routes into its function (``file:line`` of each call, the call into it first): where its "
+            "column takes a parameter, those handing the value -- or, not stated, handing a constant not known --; "
+            "where it writes a literal, every one, the literal written on each (insertTaskParamsPanda's ``incexec``, "
+            "from the API's resubmission); empty for a branch, and where none is placed (*routes_none*)."
+        ),
+    )
+    routes_none: str = Field(
+        default="",
+        description=(
+            "An insert's with no route: why -- the reasons the corpus's calls into its function may be missing "
+            "(:meth:`~bamboo.codemap.calls.Calls.routes`' stops), ``no call placed at it``, or ``its function not "
+            "read`` -- so a reader tells a function no caller is placed at from one not read.  Empty otherwise."
         ),
     )
     keyed_by: list[str] = Field(
