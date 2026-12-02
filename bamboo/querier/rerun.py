@@ -18758,10 +18758,12 @@ class Rerun:
         names where the time went -- prepareTasksToBeFinished_JEDI's 61 s of 64 between 3909's line for its 5th task
         (14:34:03,306) and 3934's 'skip ... due to deadlock' (14:35:04,187).  Said with the two lines' rows, the calls
         the function makes between those rows (the map's reach record: 3931's setScoutJobData_JEDI), and the key the
-        first line prints (a hole naming an identity attribute of *cls*); the lines those calls and what they reach
-        (:data:`GAP_CALL_DEPTH` calls) print under that key over the gap, on the pass's machine, are asked: each one's
-        first and last, and the last line before the gap's end.  Premises said: the lines are one pass's (as P8 cuts
-        them); a gap in its prints is not proof it did nothing else.  None where fewer than two lines are read."""
+        first line prints (a hole naming an identity attribute of *cls*); the key's own lines over the gap on the pass's
+        machine are asked (the door's P107: no run read on from them), each placed by its mark's function: those calls
+        and what they reach (:data:`GAP_CALL_DEPTH` calls), each one's first and last, and the last line before the
+        gap's end with its text; another function's (rr33's r7: setScoutJobDataToTasks_JEDI on the same task) said
+        apart, the lines carrying no process id.  Premises said: the lines are one pass's (as P8 cuts them); a gap in
+        its prints is not proof it did nothing else.  None where fewer than two lines are read."""
         start = W.when(began)
         recs = sorted(((W.when(r.stamp), i, r) for i, r in enumerate(p.records) if W.when(r.stamp) >= start),
                       key=lambda x: (x[0], x[1]))
@@ -18798,8 +18800,10 @@ class Rerun:
                  "key": key or "", "machine": p.machine.split(".")[0] if getattr(p, "machine", "") else ""}
         if not calls or key is None:
             return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-not-asked", {})})
-        owners = sorted({o for _, to in calls for o, d in MR.reached([to]).items() if d <= self.GAP_CALL_DEPTH} |
-                        {to for _, to in calls})
+        # as a run's mark names its function (file::name): the reach record spells a method with its class
+        owners = sorted({f"{o.partition('::')[0]}::{o.partition('::')[2].rpartition('.')[2]}"
+                         for o in {o for _, to in calls for o, d in MR.reached([to]).items() if d <= self.GAP_CALL_DEPTH}
+                         | {to for _, to in calls}})
         files_of: set[str] = set()
         for o in owners:
             try:
@@ -18812,28 +18816,40 @@ class Rerun:
         lo, hi = W._down(ta), W._down(tb + datetime.timedelta(seconds=1))
         asking = W.Asking((lo, hi), getattr(p, "machine", None), T.Said("for-the-gap-s-callees", {
             "key": key, "start": lo, "end": hi}), strings=(key,))
-        runs, missed, _holes = self._ask(key, files, asking, owners_of(owners), quiet=True)
+        # the key's own lines alone (the door's P107: no run read on from them), each placed by its mark's function
+        got, missed = self._records_asked(files, asking, key, lines=True)
         if missed:
             self._keep_unanswered(missed)
             return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-asked", {"key": key, "n": len(owners)})})
+        named_owner = {o.rpartition("::")[2]: o for o in owners}
         by_owner: dict[str, list] = {}
-        for rs in runs.values():
-            for run in rs:
-                who = next((o for o in owners if of_mover(run, o)), None)
-                if who is None:
-                    continue
-                by_owner.setdefault(who, []).extend(r for r in run.records if ta < W.when(r.stamp) < tb)
+        others: dict[str, list] = {}
+        for rec in got:
+            if not ta < W.when(rec.stamp) < tb:
+                continue
+            named = re.match(r"([A-Za-z_]\w*) <", str(rec.token))
+            who = named_owner.get(named[1]) if named else None
+            if who is not None:
+                by_owner.setdefault(who, []).append(rec)
+            else:
+                # a function the gap's calls do not reach, or a mark naming none: another caller on the key
+                others.setdefault(named[1] if named else str(rec.token)[:40], []).append(rec)
         lines = {o: sorted(rs, key=lambda r: W.when(r.stamp)) for o, rs in by_owner.items() if rs}
         if not lines:
             return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-none", {"key": key, "n": len(owners)})})
         last_o = max(lines, key=lambda o: W.when(lines[o][-1].stamp))
+
+        def callee(name: str, rs: list) -> T.Said:
+            rs = sorted(rs, key=lambda r: W.when(r.stamp))
+            return T.Said("a-gap-callee", {"callee": name.rpartition("::")[2].rpartition(".")[2],
+                                           "first": rs[0].stamp[:23], "last": rs[-1].stamp[:23], "n": len(rs)})
+
         return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-read", {
-            "key": key, "callees": [T.Said("a-gap-callee", {"callee": o.rpartition("::")[2].rpartition(".")[2],
-                                                             "first": rs[0].stamp[:23], "last": rs[-1].stamp[:23],
-                                                             "n": len(rs)})
-                                    for o, rs in sorted(lines.items(), key=lambda x: W.when(x[1][0].stamp))],
+            "key": key, "callees": [callee(o, rs) for o, rs in sorted(lines.items(), key=lambda x: W.when(x[1][0].stamp))],
             "last": last_o.rpartition("::")[2].rpartition(".")[2], "at": lines[last_o][-1].stamp[:23],
-            "end": rb.stamp[:23]})})
+            "said": _gap_line(lines[last_o][-1]), "end": rb.stamp[:23],
+            "others": T.Said("the-gap-others", {"others": [callee(o, rs) for o, rs in sorted(
+                others.items(), key=lambda x: min(W.when(r.stamp) for r in x[1]))]}) if others else ""})})
 
     def _moved_across(self, fn: R.Function, rel: str, func: str, keyed: list, c: Caller, before: str) -> tuple[list, list]:
         """U2X (B) (out/gm/qk-design.md U2X): a caller across a send (:func:`across_sends`) whose call moved the row ends
@@ -19745,18 +19761,30 @@ class Rerun:
                 col = written.setdefault(str(w.subject).rpartition(".")[2], (set(), set()))
                 col[0].add(str(w.value))
                 col[1].add((_bare(str(getattr(w, "owner", ""))), getattr(w, "line", None)))
-                said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": []})
+                said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": [],
+                                               "writer": [], "closed": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
                 refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
                                  else None)
                 keyed = [by_name[n] for n in getattr(w, "keyed_by", None) or [] if n in by_name]
+                # P200: the writer's own gate on the way to its insert, run on the value and the row's
+                gated = (self._writer_gate(str(getattr(w, "owner", "")), int(getattr(w, "line", 0) or 0),
+                                           str(w.subject), str(w.value), own_cols, str(observed))
+                         if getattr(w, "owner", "") else None)
+                # a writer that refuses the value on every way: its routes are listed, none open (P200)
+                blocked = gated is not None and gated[0] == "refused"
+
+                def put(kind: str, text: Any, short: str, said: dict = said, blocked: bool = blocked) -> None:
+                    said["closed" if blocked else kind].append(short if blocked else text)
+
                 if not w.routes:
                     # an insert of a literal: the map gives no route into its function (Waker.routes), so who calls it
                     # is not read -- open (insertTaskParamsPanda's incexec at 3852, a resubmission)
                     short = f"{_bare(str(w.owner)).rpartition('::')[2].rpartition('.')[2]}:{w.line}"
-                    said["unrouted"].append(short)
-                    open_inside.append(f"{key} {short}")
+                    put("unrouted", short, short)
+                    if not blocked:
+                        open_inside.append(f"{key} {short}")
                 for route in w.routes:
                     file, _, line = str(route[-1]).rpartition(":")
                     node = R.def_holding(file, int(line)) if line.isdigit() else None
@@ -19765,23 +19793,30 @@ class Rerun:
                     callers = _client_callers(fn) if fn in eps else []
                     if (closed := self._route_shut(route, subject)) is not None:
                         # P199 (b1): a step of the route is under a guard a spec method reads false on the row (P43)
-                        said["shut"].append((short, closed))
+                        put("shut", (short, closed), short)
                     elif fn in eps:
                         # an endpoint takes requests from outside, whoever else calls its client (walk-w58's after)
-                        said["outside"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]})")
+                        put("outside", f"{eps[fn].route} ({fn.rpartition('::')[2]})", f"{eps[fn].route} ({fn.rpartition('::')[2]})")
                         if callers:
-                            said["open"].append(f"{', '.join(c.rpartition('/')[2] for c in callers)} through the "
-                                                f"client of {eps[fn].route}")
-                            open_inside.append(f"{key} {short}")
+                            put("open", f"{', '.join(c.rpartition('/')[2] for c in callers)} through the client of "
+                                        f"{eps[fn].route}", short)
+                            if not blocked:
+                                open_inside.append(f"{key} {short}")
                     elif _bare(fn) in handlers:
-                        said["outside"].append(f"{short} (a message's handler)")
+                        put("outside", f"{short} (a message's handler)", short)
                     elif (reach := {_bare(f) for f in MR.reached([fn])} if fn else set()) and (refusing := [
                             r for r in keyed if _bare(str(r.owner)) in reach and asked not in (r.selects or [])]):
-                        said["refused"].append(f"{short} (keyed by {', '.join(_site_short(r.name) for r in refusing)}, "
-                                               f"whose rows are not at {observed})")
+                        put("refused", f"{short} (keyed by {', '.join(_site_short(r.name) for r in refusing)}, "
+                                       f"whose rows are not at {observed})", short)
                     else:
-                        said["open"].append(short)
-                        open_inside.append(f"{key} {short}")
+                        put("open", short, short)
+                        if not blocked:
+                            open_inside.append(f"{key} {short}")
+                if gated is not None:
+                    said["writer"].append(gated[1])
+        for d in routes.values():
+            d["writer"] = [T.Said(x.kind, {**x.facts, "routes": sorted(set(d["closed"]))})
+                           if x.kind == "command-writer-refused" else x for x in d["writer"]]
         # a column every insert of the rows writes with one value (comm_owner=DEFT) is held by every row: no exit
         everywhere = {k for k, (vals, at) in written.items() if len(vals) == 1
                       and at == set().union(*(x for _, x in written.values()))
@@ -19799,15 +19834,16 @@ class Rerun:
                 out.append(T.Said("command-exit", {"value": v, "parts": [T.Said("command-rejected", {
                     "reader": f"{_bare(no[0]).rpartition('::')[2].rpartition('.')[2]}:{no[1]}", "observed": observed,
                     "tests": no[2], "given": T.Said("command-rejected-given", {"taken": no[3]}) if no[3] else "",
-                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"] + d["unrouted"]
-                                         + [s for s, _ in d["shut"]]))})]}))
+                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"] + d["unrouted"] + d["closed"]
+                                         + [s for s, _ in d["shut"]]))})] + list({T.text(x): x for x in d["writer"]}.values())}))
             else:
                 shut_at = list({T.text(c): c for _, c in d["shut"]}.values())
                 out.append(T.Said("command-exit", {"value": v, "parts": [
                     T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + (
                     [T.Said("command-shut", {"at": shut_at})] if shut_at else []) + (
                     [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + (
-                    [T.Said("command-unrouted", {"at": sorted(set(d["unrouted"]))})] if d["unrouted"] else [])}))
+                    [T.Said("command-unrouted", {"at": sorted(set(d["unrouted"]))})] if d["unrouted"] else []) + list(
+                    {T.text(x): x for x in d["writer"]}.values())}))
         shut = {v for v, no in refusals.items() if no is not None}
         return out + every_said, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
 
@@ -19837,6 +19873,107 @@ class Rerun:
                 if spx is not None and spx[0] is False:
                     return T.Said("a-way-in-shut", {"caller": cfn.shown, "line": int(line), "guard": g, "method": spx[1],
                                                     "cls": spx[2], "key": spx[4]})
+        return None
+
+    def _writer_gate(self, owner: str, line: int, column: str, value: str, own: set[str], observed: str
+                     ) -> tuple[str, T.Said] | None:
+        """P200 (the investigator's walk-w58 problem 1 and its after-section; tmaeno's OK 2026-12-02): the writer's own
+        gate on the way to its insert -- sendCommandTaskPanda's 4048 ``if not allowed``, *allowed* from 4047's
+        ``_check_command_allowed(comStr, task_status, prodRole, comComment)``, a call the map's Runnable is asked at.  The
+        call is run (P43's run_definition) with each argument bound by the map: the insert's command parameter (its
+        SetFrom: comStr) to *value*, a name read from the row's own column (its GuardFrom: task_status) to *observed*,
+        a parameter annotated ``bool`` (prodRole, the request's) both ways, any other parameter None; the insert's path
+        conditions reading the call's targets are evaluated on what it returns.  ``("refused", said)`` where every way
+        blocks the insert; ``("only", said)`` where some ways do, naming the request's values that pass; None where
+        none blocks, or the call or an argument is not read so."""
+        fragment = mapdump.fragment()
+        rel, _, qual = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], [line])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        st = R.statement_at(fn.node, line) if fn is not None else None
+        if fn is None or st is None:
+            return None
+        norm = lambda c: " ".join(E.strip_annotation(c).split())  # noqa: E731
+        path = [norm(c) for c in pathcond.arm_condition(cast(ast.stmt, st)) if not E.read_elsewhere(c)]
+        commanded = {str(x.name) for sf in getattr(fragment, "set_froms", None) or []
+                     if _bare(str(sf.owner)) == _bare(owner) and int(sf.statement) == line
+                     and str(sf.column).lower() == column.lower()
+                     for x in getattr(sf, "sources", None) or [] if getattr(x, "kind", "") == "parameter"}
+        if not commanded:
+            return None
+        rowed = {str(g.name) for g in guard_froms(owner) if getattr(g, "sources", None)
+                 and all(getattr(x, "kind", "") == "rows" and str(getattr(x, "column", "")).lower() in own
+                         for x in g.sources)}
+        node = cast(ast.FunctionDef, fn.node)
+        params = {a.arg: (ast.unparse(a.annotation) if a.annotation is not None else "")
+                  for a in [*node.args.args, *node.args.kwonlyargs]}
+        lo, hi = node.lineno, getattr(node, "end_lineno", None) or node.lineno
+        try:
+            from bamboo.codemap.evaluate import UNKNOWN as UNDECIDED
+            from bamboo.codemap.panda.rundef import Corpus, run_definition
+        except ImportError:
+            return None
+        for r in getattr(fragment, "runnables", None) or []:
+            if not getattr(r, "runnable", False):
+                continue
+            for at in getattr(r, "asked_at", None) or []:
+                f, _, n = str(at).rpartition(":")
+                if f != rel or not n.isdigit() or not lo <= int(n) <= hi:
+                    continue
+                cs = R.statement_at(node, int(n))
+                if not (isinstance(cs, ast.Assign) and isinstance(cs.value, ast.Call)) or cs.value.keywords:
+                    continue
+                tgt = cs.targets[0]
+                names = ([e.id for e in tgt.elts if isinstance(e, ast.Name)] if isinstance(tgt, (ast.Tuple, ast.List))
+                         else [tgt.id] if isinstance(tgt, ast.Name) else [])
+                tests = [c for c in path if any(isinstance(x, ast.Name) and x.id in names
+                                                for x in ast.walk(ast.parse(c, mode="eval")))]
+                if not names or not tests:
+                    continue
+                choices: list[list[Any]] = []
+                for a in cs.value.args:
+                    if not isinstance(a, ast.Name):
+                        return None
+                    if a.id in commanded:
+                        choices.append([value])
+                    elif a.id in rowed:
+                        choices.append([observed])
+                    elif a.id in params:
+                        choices.append([True, False] if params[a.id] == "bool" else [None])
+                    else:
+                        return None
+                corpus = self.__dict__.get("_spx_corpus")
+                if corpus is None:
+                    corpus = self.__dict__["_spx_corpus"] = Corpus(Path(os.environ.get("PANDA_PIN", "")))
+                ways: list[tuple[tuple, bool]] = []
+                gave: list[str] = []
+                read = {x.id for c in tests for x in ast.walk(ast.parse(c, mode="eval")) if isinstance(x, ast.Name)}
+                for combo in itertools.product(*choices):
+                    got = run_definition(corpus, r, {}, args=combo, kwargs=None).value
+                    vals = ([got] if len(names) == 1 else list(got) if isinstance(got, (tuple, list))
+                            and len(got) == len(names) else None)
+                    if vals is None or got is UNDECIDED or any(v is UNDECIDED for v in vals):
+                        return None
+                    env = E.shared.Env()
+                    for nm, v in zip(names, vals, strict=True):
+                        env.put(nm, v, f"{str(r.owner).rpartition('::')[2]} run")
+                    ways.append((combo, any(E.shared.evaluate(c, env) is False for c in tests)))
+                    gave = gave or [f"{nm}={v!r}" for nm, v in zip(names, vals, strict=True)
+                                    if nm in read]
+                gate = str(r.owner).rpartition("::")[2].rpartition(".")[2]
+                writer = f"{qual.rpartition('.')[2]}:{n}"
+                if all(b for _, b in ways):
+                    return "refused", T.Said("command-writer-refused", {
+                        "observed": observed, "writer": writer, "gate": gate, "got": gave})
+                if not any(b for _, b in ways):
+                    return None
+                free = [i for i, ch in enumerate(choices) if len(ch) > 1]
+                passing = [f"{cast(ast.Name, cs.value.args[i]).id} is {sorted({c[i] for c, b in ways if not b})[0]}"
+                           for i in free if len({c[i] for c, b in ways if not b}) == 1]
+                return "only", T.Said("command-writer-only", {
+                    "observed": observed, "writer": writer, "gate": gate, "passing": passing or ["some request"]})
         return None
 
     def _arms_by_spec_row(self, owner: str, subject: str, observed: str) -> T.Said | None:

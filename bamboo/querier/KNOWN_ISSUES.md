@@ -5347,6 +5347,19 @@ are said with their level and message (3934's WARNING 'skip ... due to deadlock'
 read yet (new readings, to design): the writer-side gate on a command (_check_command_allowed: retry at exhausted
 needs a production role); NJ-assigned-stuck's dispatch blocks read by their dataset names (datasetlock_ok).
 
+*Changed (P200, and P198's second half on rr33's records, 2026-12-02, tmaeno's OK; the investigator's walk-w58 and
+its after-section):* (1) a command's writer-side gate was not read: sendCommandTaskPanda refuses retry at exhausted
+unless the request has a production role (_check_command_allowed 3974-3977, called at 4047, tested at 4048).
+`_writer_gate` runs the call a Runnable is asked at in the insert's function, whose targets the insert's path
+conditions read, with the command parameter (the insert's SetFrom) bound to the value, a name of the row's own column
+(its GuardFrom) to the row's value, a bool parameter both ways and any other None: refused every way -- said, its
+routes listed and none open; only some ways -- "only where prodRole is True" beside its routes.  NT-exhausted-stuck:
+retry taken only with a production role; resume, avalanche and release refused by the writer as by the reader.
+(2) P198's second half, on records-r7: the key's own lines over the gap are read alone (the door's P107; asking the
+owners' marks beside them pulled other runs in), each placed by its mark's function (the reach record's class
+dropped, so of_mover's name matches); another caller's lines on the same key (setScoutJobDataToTasks_JEDI) are said
+apart, the lines carrying no process id; the last line before the gap's end is said with its text.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

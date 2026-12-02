@@ -318,6 +318,11 @@ TEMPLATES: dict[str, str] = {
     "command-open": "from PanDA's {at:join=, } (not read)",
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
+    # P200: the writer's own gate on the way to its insert, run on the value and the row's
+    "command-writer-refused": ("refused at {observed} by its writer, {writer}, where {gate} run on it gives "
+                               "{got:join=, } on every way, so its routes into it move nothing ({routes:join=, }) (P200)"),
+    "command-writer-only": ("taken at {observed} by its writer, {writer}, only where {passing:join=, } ({gate} run on "
+                            "it, the request's values both ways) (P200)"),
     # walk-w58's after-section: a column every insert writes with one value names no command
     "command-on-every-row": "{column}={value} on every command row (each insert writes it), no exit of its own",
     # P199 (b1): a route a step of which is under a guard a spec method reads false on the row
@@ -540,8 +545,11 @@ TEMPLATES: dict[str, str] = {
     "the-gap-not-asked": "; what they printed then is not asked (no call between, or no key the first line prints)",
     "the-gap-asked": "; their lines and those of what they reach ({n} function(s)) under {key} over the gap are asked",
     "the-gap-none": "; none of them nor what they reach ({n} function(s)) printed a line under {key} then",
-    "the-gap-read": ("; under {key} then: {callees:join=, }; the last line before {end} is {last}'s at {at}, none of "
-                     "them printing after it"),
+    "the-gap-read": ("; under {key} then: {callees:join=, }; the last line before {end} is {last}'s at {at}{said}, "
+                     "none of them printing after it{others}"),
+    "the-gap-others": ("; under the key then also functions those calls do not reach -- another caller on it: "
+                       "{others:join=, }; the lines carry no process id, so which of the calls printed each line then "
+                       "is not told"),
     "a-gap-callee": "{callee} {first} .. {last} ({n} line(s))",
     "a-gap-line": ", {level} {text!r}",
     "a-gap-line-bare": ", {text!r}",
