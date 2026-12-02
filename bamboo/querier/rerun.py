@@ -1589,6 +1589,15 @@ def _kill_prints(kill: Any) -> list[tuple[Any, int]]:
     return out
 
 
+def _literal_weight(row: Any) -> int:
+    """P194: how much literal text a print's best-read shape or map pattern holds -- the most specific print of a
+    function is the one with the most (``{dsn} site= type=`` over ``{event_type} start``)."""
+    sums = [sum(len(t.strip()) for k, t in shape if k == "lit") for shape in row.shapes]
+    sums += [sum(len(re.sub(r"\\(.)", r"\1", seg, flags=re.S).strip()) for seg in R._MAP_HOLE.split(pattern))
+             for pattern in row.map_patterns]
+    return max(sums, default=0)
+
+
 def _longest_literal(row: Any) -> str:
     """P193: a print's longest stretch of literal text, by its shapes and the map's patterns (a ``str.format`` call is
     one hole to the shapes built here; the map's pattern holds its text: 'killing worker since daemon')."""
@@ -13711,10 +13720,12 @@ class Rerun:
         crossing a boundary (Rucio's transfer-done and datasetlock_ok, handed to process_file_callback and
         process_dataset_callback), asked over *span* in their handlers' logs by the names of the row's input files waited
         on -- those not 'ready' as read, else (a late value's rows, read after the stay) each -- by the rows' lfn and
-        dispatchDBlock, which those handlers print.  ``("outside", said)`` where
-        none came, with whether a line of the cut's function prints the answer (none: an answer no log prints,
-        tmaeno's 11-29 kind); ``("came", said)`` where one came; ``("asked", said)`` where the asks wait on records
-        (kept).  None where no answer decides a cut, or nothing names the files (said)."""
+        dispatchDBlock, which those handlers print.  ``("came", said)`` where one came; ``("asked", said)`` where the
+        asks wait on records (kept).  Where none came, the absence is read only by the handlers' own lines of any name
+        in the same log and span (:meth:`_handlers_printed`; the harness's check before rr31: their prints are DEBUG,
+        and process_file_callback prints only for the activities its config lists): ``("outside", said)`` where they
+        printed, ``("unread", said)`` where none of their lines is there, ``("live-asked", said)`` where those wait on
+        records.  None where no answer decides a cut, or nothing names the files (said)."""
         answers: list[tuple[str, Any, str, int, str]] = []
         for lc in lcs:
             conds = {" ".join(str(c).split()) for c in getattr(lc, "conditions", None) or []}
@@ -13747,7 +13758,9 @@ class Rerun:
             except Unrecorded as e:
                 unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
                 continue
-            came += [r for r in records if any(s in f"{r.token} {r.text}" for s in strings)]
+            # a record's slack past the span is not the span's (rr31: MJ-assigned-late's 'done' 2 s after its end)
+            came += [r for r in records if any(s in f"{r.token} {r.text}" for s in strings)
+                     and str(span[0])[:19] <= str(r.stamp)[:19] <= str(span[1])[:19]]
         said: dict[str, Any] = {
             "answers": _outside_answer_saids(answers),
             "receivers": sorted({str(r.msg_type) for r in receivers}), "n": len(files),
@@ -13757,8 +13770,57 @@ class Rerun:
             return "asked", said
         if came:
             first = min(came, key=lambda r: r.stamp)
-            return "came", {**said, "m": len(came), "first": first.stamp[:23]}
-        return "outside", said
+            try:
+                before = (datetime.datetime.fromisoformat(str(span[1])[:19])
+                          - datetime.datetime.fromisoformat(first.stamp[:23].replace(",", "."))).total_seconds()
+            except ValueError:
+                before = None
+            return "came", {**said, "m": len(came), "first": first.stamp[:23],
+                            "before": "" if before is None else f", {before:.1f} s before {str(span[1])[:19]}"}
+        live, unanswered = self._handlers_printed(handlers, logs, span)
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return "live-asked", said
+        if not live:
+            return "unread", said
+        return "outside", {**said, "live": len({id(rec) for _, rec in live}),
+                           "printing": sorted({h.rpartition("::")[2] for h, _ in live})}
+
+    def _handlers_printed(self, handlers: list[str], logs: list[str], span: tuple[str, str]
+                          ) -> tuple[list[tuple[str, Any]], list]:
+        """P194 (the harness's check before rr31): the lines *handlers* print, of any name, in *logs* over *span* --
+        ``(handler, record)`` each, and the asks left waiting.  A handler's name missing from its log says the
+        message did not come only where the handler printed then: process_file_callback's 123 and
+        process_dataset_callback's 96 are DEBUG, and the first prints only for the activities its configuration
+        lists.  Each handler's one print with the most literal text (``start`` and ``done`` would take every
+        callback's lines; 96's ``{dsn} site= type=`` and 123's ``start for lfn=`` are its own), asked by its longest
+        literal (:func:`_longest_literal`), a record read as the handler's line by its row (``Row.matches``)."""
+        rows: list[tuple[str, Any]] = []
+        for h in handlers:
+            rel, _, func = _bare(h).partition("::")
+            try:
+                fn = R.function(rel, func)
+            except (LookupError, ValueError, SyntaxError):
+                continue
+            own = [r for r in (fn.rows if fn is not None else []) if _longest_literal(r)]
+            if own:
+                rows.append((h, max(own, key=_literal_weight)))
+        strings = tuple(sorted({_longest_literal(r) for _, r in rows}))
+        if not strings:
+            return [], []
+        asking = W.Asking(span, None, T.Said("for-the-handlers-lines", {"handlers": [h.rpartition("::")[2] for h in handlers]}),
+                          strings=strings)
+        window = self.window(asking)
+        live: list[tuple[str, Any]] = []
+        unanswered: list = []
+        for name in self.logs.names(logs):
+            try:
+                records = self.logs.log(name, self.args.key, window, machine=None, strings=strings).records
+            except Unrecorded as e:
+                unanswered += [(ask, why or T.text(asking.why)) for ask, why in e.asks]
+                continue
+            live += [(h, rec) for rec in records for h, r in rows if r.matches(rec, self.mode)[0]]
+        return live, unanswered
 
     #: P159: a span of the window with no record of the key shorter than this is not read for the mover's calls
     CALLS_GAP = datetime.timedelta(minutes=20)

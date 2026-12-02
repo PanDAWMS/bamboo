@@ -5216,6 +5216,20 @@ Measured (x9l -> x9m, tree-QX109M: P194 before walk-w57's amendment; 67 runs): N
 and NJ-transferring-stuck changed (the P194 lines; asks 1 -> 3, 0 -> 1), no END changed, nothing else; all END.
 The amendment changes only those lines' wording (singles x9n-s1 / x9n-s1d on tree-QX109M3).
 
+*Changed (P194's absence, 2026-12-02, the harness's check before rr31 and rr31's records):* a name missing from the
+inbound messages' log ended the cut outside, though process_dataset_callback's 96 and process_file_callback's 123
+print only at DEBUG and the second only for the activities its configuration lists -- rr31 gave NJ-assigned-stuck
+0 lines (that log had given 0 lines in 5 earlier asks), and MJ-assigned-late its block's datasetlock_ok but no lfn
+line.  `_handlers_printed` now reads the absence by the handlers' own lines of any name in the same log and span:
+each handler's one print with the most literal text (`_literal_weight`: 96's `site=`, 123's `start for lfn=`; not
+`start` or `done`, which every callback prints), asked by its longest literal, a record kept where the handler's row
+matches it.  They printed: END outside as before, saying how many lines and whose, with the premise that a message
+its handler leaves before printing is not read.  None: `inbound-messages-unread`, the stage as before P194.  Not
+recorded: `inbound-messages-live-asked`, kept.  And a came line counts only lines inside the span (rr31's 'done' 2 s
+after MJ-assigned-late's end was counted) and says how long before the span's end the first came (MJ-assigned-late:
+13:33:45,434, 0.6 s before; its stay ended then).  Not measured as a whole: the change reaches only P194's three
+cases (x9m: nothing else moved); singles x9o-s2 / x9o-s2d on tree-QX109M5, all END as before.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

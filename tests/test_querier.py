@@ -34018,15 +34018,19 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
                 raise Unrecorded([(N(key="cb"), "")])
             return N(records=answer[0])
         r.logs = N(names=lambda files: list(files), log=log)
+        # the handlers' own lines, of any name, read the absence (the harness's check before rr31)
+        live = [([("m.py::H.cb", N())], [])]
+        r._handlers_printed = lambda handlers, logs, span: live[0]
         lc = N(owner="d.py::main.A.run", conditions=["t61", " t65 "])
         span = ("2026-11-15 04:17:33", "2026-11-15 10:17:33")
         kind, said = r._outside_cut([lc], span)
         got["none"] = [kind, RR.T.text(RR.T.Said("cut-decided-outside", {"cut": "CUT", **said})), seen[-1],
                        list(asked_logs)]
         answer[0] = [N(token="t", text="transfer-done start for lfn=F2 activity=x", stamp="2026-11-15 05:00:00,000"),
-                     N(token="t", text="transfer-done start for lfn=F1 activity=x", stamp="2026-11-15 06:00:00,000")]
+                     N(token="t", text="transfer-done start for lfn=F1 activity=x", stamp="2026-11-15 06:00:00,000"),
+                     N(token="t", text="done D_dis1", stamp="2026-11-15 10:17:34,000")]
         kind, said = r._outside_cut([lc], span)
-        got["came"] = [kind, said["m"], said["first"]]
+        got["came"] = [kind, said["m"], said["first"], said["before"]]
         answer[0] = None
         kind, said = r._outside_cut([lc], span)
         got["asked"] = [kind, [a.key for a, _ in r.unanswered]]
@@ -34035,6 +34039,21 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
         kind, said = r._outside_cut([lc], span)
         got["late"] = [kind, said["n"], seen[-1][4]]
         got["no answer"] = r._outside_cut([N(owner="d.py::main.A.run", conditions=["t70"])], span)
+        r.unanswered = []
+        live[0] = ([], [])
+        got["unread"] = r._outside_cut([lc], span)[0]
+        live[0] = ([], [(N(key="lv"), "")])
+        got["live-asked"] = [r._outside_cut([lc], span)[0], [a.key for a, _ in r.unanswered]]
+        # _handlers_printed itself: asked by each print's longest literal, a record kept where the handler's row reads it
+        row = N(shapes=[[("lit", "start for lfn="), ("hole", "f")]], map_patterns=[],
+                matches=lambda rec, mode: (14, "x") if "start for lfn=" in rec.text else (0, ""))
+        done = N(shapes=[[("lit", "done")]], map_patterns=[], matches=lambda rec, mode: (4, "x") if "done" in rec.text else (0, ""))
+        RR.R.function = lambda rel, func, arms=(), within=(): N(rows=[done, row, N(shapes=[], map_patterns=[])])
+        r.mode = "outside"
+        answer[0] = [N(token="t", text="transfer-done start for lfn=OTHER activity=y", stamp="2026-11-15 05:00:00,000"),
+                     N(token="t", text="done", stamp="2026-11-15 05:00:01,000")]
+        got["handlers"] = [[h, rec.text] for h, rec in RR.Rerun._handlers_printed(r, ["m.py::H.cb"], ["panda-cb.log"], span)[0]]
+        got["handlers asked"] = seen[-1][4]
         # a print naming the answer, and one only of a value holding it (968's str(replicaMap))
         import ast
         stmt = lambda text, line: N(stmt=ast.increment_lineno(ast.parse(text).body[0], line - 1))
@@ -34059,13 +34078,23 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
                     "test at 52 with end (from SiteMapper), flag: no print of the function names it (rep); a print of "
                     "a value holding it is not read, and none of the inbound messages that make a file ready "
                     "(transfer-done) named the row's 1 input file(s) waited on from 2026-11-15 04:17:33 to 2026-11-15 "
-                    "10:17:33: the outside did not report them whole (P194); premises: a file turns ready by such a "
-                    "message or that answer, no other writer of it is read"), got
-    assert got["came"] == ["came", 1, "2026-11-15 06:00:00,000"], got
+                    "10:17:33, while their handlers printed 1 line(s) of other names then (H.cb): the outside did not "
+                    "report them whole (P194); premises: a file turns ready by such a message or that answer, no other "
+                    "writer of it is read, and a message its handler leaves before printing (by its configuration) is "
+                    "not read"), got
+    # a line past the span's end (the record's slack) is not counted
+    assert got["came"] == ["came", 1, "2026-11-15 06:00:00,000", ", 15453.0 s before 2026-11-15 10:17:33"], got
     assert got["asked"] == ["asked", ["cb"]], got
     # a late value's rows, every input file ready as read: each is waited on
     assert got["late"] == ["outside", 2, ["D_dis1", "F1", "F2"]], got
     assert got["no answer"] is None, got
+    # none named and no line of the handlers then: their level or config may keep them off, the absence not read;
+    # their lines not recorded: asked
+    assert got["unread"] == "unread", got
+    assert got["live-asked"] == ["live-asked", ["lv"]], got
+    assert got["handlers"] == [["m.py::H.cb", "transfer-done start for lfn=OTHER activity=y"]], got
+    # the handler's one print with the most literal text: not 'done', which every callback prints
+    assert got["handlers asked"] == ["start for lfn="], got
     # not named: that alone is said, not that no log prints the answer (walk-w57 3.2)
     assert got["printed"] == "printed (rep) at 7", got
     assert got["not named"] == ("no print of the function names it (rep); a print of a value holding it is not read"), got
