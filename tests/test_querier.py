@@ -34061,6 +34061,120 @@ def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
     assert got["open"] == ["process_tasks:7"], got
 
 
+def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(tmp_path):
+    """P199 (b1), (c) (tmaeno's OK 2026-12-02; the investigator's walk-w58).  ``_route_shut``: a step of a command's
+    route under a guard a spec method reads false on the row (P43's ``_guard_by_spec_row``) shuts the route -- the HPO
+    finish under 2293's ``is_hpo_workflow()``; ``_command_exits`` says it so, the route not open.
+    ``_arms_by_spec_row``: a waiting mover's arms read the same way -- the arm left writes another value (kick's
+    finishing, no DF) or the observed one again (DF: no move); none shut, nothing said.  ``_waits_said`` adds it."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        core = ast.parse(textwrap.dedent('''
+        def process_tasks(self, spec):
+            if not self.dry:
+                if spec.is_hpo():
+                    n = 1
+                    self.send(spec.id, "finish")
+                self.send(spec.id, "kill")
+        '''))
+        kick = ast.parse(textwrap.dedent('''
+        def kick(self, rows):
+            for tid, rule in rows:
+                spec = Spec()
+                if spec.disable():
+                    new = "exhausted"
+                else:
+                    new = "finishing"
+        '''))
+        for m in (core, kick):
+            RR.pathcond.attach_parents(m)
+        fns = {"process_tasks": N(node=core.body[0], shown="process_tasks", rel="core.py"),
+               "kick": N(node=kick.body[0], shown="kick", rel="k.py")}
+        RR.R.function = lambda rel, func, *a, **k: fns[func]
+        at = {"core.py:5": "core.py::process_tasks", "core.py:6": "core.py::process_tasks",
+              "core.py:7": "core.py::process_tasks"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        truth = {"hpo": False, "df": False}
+        guards = []
+
+        def spx(self, fn, line, guard, subject):
+            guards.append([line, guard])
+            if "is_hpo" in guard:
+                return (truth["hpo"] if not guard.startswith("not") else not truth["hpo"]), "is_hpo", "T", [], "7"
+            if "disable" in guard:
+                return (truth["df"] if not guard.startswith("not") else not truth["df"]), "disable", "T", [], "7"
+            return None
+
+        RR.Rerun._guard_by_spec_row = spx
+        r = RR.Rerun.__new__(RR.Rerun)
+        got = {"finish": RR.T.text(r._route_shut(["tb.py:1", "core.py:6"], "T.status")),
+               "kill": r._route_shut(["tb.py:1", "core.py:7"], "T.status")}
+        truth["hpo"] = True
+        got["finish hpo"] = r._route_shut(["tb.py:1", "core.py:6"], "T.status")
+
+        junctions = [N(subject="T.status", owner="k.py::kick", branches=[N(line=6, outcome="exhausted"),
+                                                                         N(line=8, outcome="finishing")])]
+        RR.mapdump.fragment = lambda: N(junctions=junctions)
+        no_df = r._arms_by_spec_row("k.py::kick", "T.status", "exhausted")
+        got["no df"] = RR.T.text(no_df)
+        truth["df"] = True
+        got["df"] = RR.T.text(r._arms_by_spec_row("k.py::kick", "T.status", "exhausted"))
+        RR.Rerun._guard_by_spec_row = lambda self, fn, line, guard, subject: None
+        got["unread"] = r._arms_by_spec_row("k.py::kick", "T.status", "exhausted")
+        got["waits"] = [RR.T.text(s) for s in RR._waits_said(
+            {"p/k.py::kick": ("k.py::kick@3", "2026-11-24 15:20:22", no_df),
+             "p/b.py::record": ("b.py::record@9", "2026-11-24 15:20:22", None)}, {"p/k.py::kick", "p/b.py::record"})]
+
+        RR.Rerun._guard_by_spec_row = spx
+        truth["hpo"] = False
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="finish",
+                    routes=[["tb.py:1", "core.py:6"], ["tb.py:1", "core.py:5"]], keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[])]
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[], endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {}
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        got["guards"] = guards[:3]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the finish route's step at 6 is under spec.is_hpo(), false on the row: shut; kill's at 7 is not under it
+    assert got["finish"] == ("process_tasks:6 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43)"), got
+    assert got["kill"] is None and got["finish hpo"] is None, got
+    assert got["guards"][:2] == [[6, "not self.dry"], [6, "spec.is_hpo()"]], got
+    # no DF: the arm writing exhausted is shut, the arm left writes finishing; DF: the arm left writes exhausted again
+    assert got["no df"] == (" -- then its arm writing exhausted at 6 is shut, under 'spec.disable()', false by running "
+                            "T.disable() on T 7's row (P43), so the arm left writes finishing (P199)"), got
+    assert got["df"] == (" -- then its arm writing finishing at 8 is shut, under 'not (spec.disable())', false by "
+                         "running T.disable() on T 7's row (P43), so the arm left writes exhausted again: it does not "
+                         "move the row (P199)"), got
+    assert got["unread"] is None, got
+    # grouped by statement, turn and the arms' reading
+    assert got["waits"] == [
+        "b.py::record can take it, by b.py::record@9, only once its clock term turns true for the row, from 2026-11-24 "
+        "15:20:22, after the window",
+        "k.py::kick can take it, by k.py::kick@3, only once its clock term turns true for the row, from 2026-11-24 "
+        "15:20:22, after the window -- then its arm writing exhausted at 6 is shut, under 'spec.disable()', false by "
+        "running T.disable() on T 7's row (P43), so the arm left writes finishing (P199)"], got
+    # the shut route is said so and is not open; kill's stays open
+    assert got["commands"] == [
+        "comm_cmd=finish shut on the row at process_tasks:6 under 'spec.is_hpo()', false by running T.is_hpo() on T "
+        "7's row (P43), and at process_tasks:5 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43) "
+        "(P199)",
+        "comm_cmd=kill from PanDA's process_tasks:7 (not read)"], got
+    assert got["open"] == ["process_tasks:7"], got
+
+
 def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_who_writes_them(tmp_path):
     """P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7; tmaeno: an END made correct is the current work).
     (a) Q4's movers refused by a clock term that turns after the window are said, grouped by statement and time.
@@ -34073,12 +34187,12 @@ def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_w
         import bamboo.querier.rerun as RR
 
         waits = RR.T.Said("ruled-and-waits", {"ruled": "RULED", "waits": [RR.T.Said("mover-waits-on-its-term", {
-            "movers": ["kick", "record"], "statement": "kick@1968", "turn": "2026-11-24 15:20:22"})]})
+            "movers": ["kick", "record"], "statement": "kick@1968", "turn": "2026-11-24 15:20:22", "arms": ""})]})
         got = {"waits": RR.T.text(waits)}
         # each mover named with its file, grouped by statement and turn; a mover not among the entries left out
-        said = RR._waits_said({"p/s/copyArchive.py::main": ("copyArchive.py::main@499", "2026-12-07 16:37:09.5"),
-                               "p/s/x.py::Kick.run": ("copyArchive.py::main@499", "2026-12-07 16:37:09"),
-                               "p/s/add_sub.py::main": ("add_sub.py::main@9", "2026-12-08 00:00:00")},
+        said = RR._waits_said({"p/s/copyArchive.py::main": ("copyArchive.py::main@499", "2026-12-07 16:37:09.5", None),
+                               "p/s/x.py::Kick.run": ("copyArchive.py::main@499", "2026-12-07 16:37:09", None),
+                               "p/s/add_sub.py::main": ("add_sub.py::main@9", "2026-12-08 00:00:00", None)},
                               {"p/s/copyArchive.py::main", "p/s/x.py::Kick.run"})
         got["named"] = [RR.T.text(s) for s in said]
 

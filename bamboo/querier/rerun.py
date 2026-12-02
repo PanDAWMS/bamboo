@@ -7384,16 +7384,20 @@ def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: se
     return blocked
 
 
-def _waits_said(waits: dict[str, tuple[str, Any]], owners: set[str]) -> list[T.Said]:
+def _waits_said(waits: dict[str, tuple[str, Any, T.Said | None]], owners: set[str]) -> list[T.Said]:
     """P196 (a): the movers of *owners* their own select refuses by a clock term that turns after the window (*waits*:
-    owner -> (statement, turn)), grouped by statement and turn, each named with its file as the command exits' callers
-    are (copyArchive.py::main, not main: WJ-activated-stuck's, beside add_sub's and datasetManager's)."""
-    by_statement: dict[tuple[str, str], list[str]] = {}
+    owner -> (statement, turn, its arms read on the row)), grouped by statement, turn and that reading, each named with
+    its file as the command exits' callers are (copyArchive.py::main, not main: WJ-activated-stuck's, beside add_sub's
+    and datasetManager's).  P199 (c): the arms its spec guards shut on the row, and what the arms left write."""
+    by_statement: dict[tuple[str, str, str], tuple[list[str], T.Said | None]] = {}
     for o in sorted(waits):
         if o in owners:
-            by_statement.setdefault((waits[o][0], str(waits[o][1])[:19]), []).append(o.rpartition("/")[2])
-    return [T.Said("mover-waits-on-its-term", {"movers": sorted(movers), "statement": st, "turn": turn})
-            for (st, turn), movers in sorted(by_statement.items())]
+            st, turn, arms = waits[o]
+            by_statement.setdefault((st, str(turn)[:19], T.text(arms) if arms is not None else ""),
+                                    ([], arms))[0].append(o.rpartition("/")[2])
+    return [T.Said("mover-waits-on-its-term", {"movers": sorted(movers), "statement": st, "turn": turn,
+                                               "arms": arms if arms is not None else ""})
+            for (st, turn, _), (movers, arms) in sorted(by_statement.items())]
 
 
 def _answer_printed(owner: str, line: int, name: str) -> T.Said:
@@ -19551,7 +19555,7 @@ class Rerun:
         handlers = {_bare(str(h)) for r in getattr(fragment, "message_receivers", None) or []
                     for h in [*(getattr(r, "handled_by", None) or []), r.receiver]}
         asked = f"{subject}={observed}"
-        routes: dict[str, dict[str, list[str]]] = {}
+        routes: dict[str, dict[str, list[Any]]] = {}
         refusals: dict[str, tuple[str, int, list[str], list[str]] | None] = {}
         own_cols = {f"{tb}.{subject.partition('.')[2].lower()}" for tb in row_tables}
         open_inside: list[str] = []
@@ -19566,7 +19570,7 @@ class Rerun:
                 if getattr(w, "kind", "") != "insert" or not w.value or not w.routes:
                     continue
                 key = f"{str(w.subject).rpartition('.')[2]}={w.value}"
-                said = routes.setdefault(key, {"outside": [], "refused": [], "open": []})
+                said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
                 refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
@@ -19578,7 +19582,10 @@ class Rerun:
                     fn = R.owner_of(file, node) if node is not None else ""
                     short = f"{fn.rpartition('::')[2] or file.rpartition('/')[2]}:{line}"
                     callers = _client_callers(fn) if fn in eps else []
-                    if fn in eps and not callers:
+                    if (closed := self._route_shut(route, subject)) is not None:
+                        # P199 (b1): a step of the route is under a guard a spec method reads false on the row (P43)
+                        said["shut"].append((short, closed))
+                    elif fn in eps and not callers:
                         said["outside"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]})")
                     elif callers:
                         said["open"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]}) through the client "
@@ -19599,12 +19606,82 @@ class Rerun:
                 out.append(T.Said("command-exit", {"value": v, "parts": [T.Said("command-rejected", {
                     "reader": f"{_bare(no[0]).rpartition('::')[2].rpartition('.')[2]}:{no[1]}", "observed": observed,
                     "tests": no[2], "given": T.Said("command-rejected-given", {"taken": no[3]}) if no[3] else "",
-                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"]))})]}))
+                    "routes": sorted(set(d["outside"] + d["refused"] + d["open"] + [s for s, _ in d["shut"]]))})]}))
             else:
-                out.append(T.Said("command-exit", {"value": v, "parts": [T.Said(f"command-{k}", {"at": sorted(set(d[k]))})
-                                                                        for k in ("outside", "refused", "open") if d[k]]}))
+                shut_at = list({T.text(c): c for _, c in d["shut"]}.values())
+                out.append(T.Said("command-exit", {"value": v, "parts": [
+                    T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + (
+                    [T.Said("command-shut", {"at": shut_at})] if shut_at else []) + (
+                    [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else [])}))
         shut = {v for v, no in refusals.items() if no is not None}
         return out, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
+
+    def _route_shut(self, route: list, subject: str) -> T.Said | None:
+        """P199 (b1) (the investigator's walk-w58 (i)): a step of a command's *route* -- a call on the way into the
+        insert -- under a guard a spec method reads false on the row (:meth:`_guard_by_spec_row`, P43, the map's
+        Runnable asked at the guard): _check_task_with_unprocessed_inputs's finish at 2313 under 2293's
+        ``original_task_spec.is_hpo_workflow()``, false where the task's splitRule holds no HO.  The object the method
+        is run on is taken as the row's, as P43 takes it.  The first such step, said as P43's way in shut; None where
+        none is read so."""
+        for site in route:
+            file, _, line = str(site).rpartition(":")
+            if not line.isdigit():
+                continue
+            try:
+                node = R.def_holding(file, int(line))
+                owner = R.owner_of(file, node) if node is not None else ""
+                rel, _, qual = _bare(owner).partition("::")
+                cfn = R.function(rel, qual.rpartition(".")[2], [int(line)]) if qual else None
+            except (LookupError, ValueError, SyntaxError, OSError):
+                continue
+            stmt = R.statement_at(cfn.node, int(line)) if cfn is not None else None
+            if cfn is None or stmt is None:
+                continue
+            for g in pathcond.arm_condition(cast(ast.stmt, stmt)):
+                spx = self._guard_by_spec_row(cfn, int(line), g, subject)
+                if spx is not None and spx[0] is False:
+                    return T.Said("a-way-in-shut", {"caller": cfn.shown, "line": int(line), "guard": g, "method": spx[1],
+                                                    "cls": spx[2], "key": spx[4]})
+        return None
+
+    def _arms_by_spec_row(self, owner: str, subject: str, observed: str) -> T.Said | None:
+        """P199 (c) (the investigator's walk-w58): the arms of *owner* writing *subject* (the map's junction branches),
+        each read by a guard a spec method reads false on the row (:meth:`_guard_by_spec_row`, P43) -- shut.
+        kickExhaustedTasks_JEDI writes exhausted at 1980 under 1978's ``taskSpec.disableAutoFinish()`` and finishing at
+        1982 in its else: where the row's splitRule holds no DF, 1980 is shut and the arm left writes finishing.  Where
+        every arm left writes *observed*, the mover rewrites the value: it does not move the row.  None where no arm is
+        read shut (nothing to add to what the mover is said to do)."""
+        fragment = mapdump.fragment()
+        branches = [b for j in getattr(fragment, "junctions", None) or [] if j.subject == subject
+                    and _bare(j.owner) == _bare(owner) for b in j.branches if b.line is not None]
+        rel, _, qual = _bare(owner).partition("::")
+        if not branches or not qual:
+            return None
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], sorted({b.line for b in branches}))
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        if fn is None:
+            return None
+        shut: list[T.Said] = []
+        left: set[str] = set()
+        for b in branches:
+            stmt = R.statement_at(fn.node, b.line)
+            if stmt is None:
+                return None
+            value = str(b.outcome or "")
+            for g in pathcond.arm_condition(cast(ast.stmt, stmt)):
+                spx = self._guard_by_spec_row(fn, b.line, g, subject)
+                if spx is not None and spx[0] is False:
+                    shut.append(T.Said("an-arm-shut", {"value": value, "line": b.line, "guard": g, "method": spx[1],
+                                                       "cls": spx[2], "key": spx[4]}))
+                    break
+            else:
+                left.add(value)
+        if not shut or not left:
+            return None
+        kind = "mover-arms-stay" if left == {str(observed)} else "mover-arms-left"
+        return T.Said(kind, {"shut": shut, "left": sorted(left)})
 
     def _site_rows_no_waker_wrote(self, site: str, subject: str, key: str, start: str, end: str) -> T.Said | None:
         """B: the selection *site* takes only rows its wakers write (the map's ``wakers``, A2's reading of the site's
@@ -24383,8 +24460,11 @@ class Rerun:
                 if kind == "refused" and mq.turns_after:
                     # P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7): a mover its own select refuses by a
                     # clock term that turns after the window -- the stay's exit inside PanDA, waiting on time
-                    self.__dict__.setdefault("_waits_on_time", {}).setdefault(
-                        owner, (f"{st.owner.rpartition('/')[2]}@{st.line}", min(mq.turns_after)))
+                    waits = self.__dict__.setdefault("_waits_on_time", {})
+                    if owner not in waits:
+                        # P199 (c): what it writes once it takes the row, its arms read on the row (P43)
+                        waits[owner] = (f"{st.owner.rpartition('/')[2]}@{st.line}", min(mq.turns_after),
+                                        self._arms_by_spec_row(owner, q.subject, str(q.observed)))
                 if kind != "refused" and self._statement_true(st, mq):
                     kind = "takes it"
                 self.say(f"  {name} <- {st.owner.split('::')[-1]}@{st.line}: {kind} then")

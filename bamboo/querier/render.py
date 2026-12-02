@@ -302,7 +302,13 @@ TEMPLATES: dict[str, str] = {
     # P196: Q4's movers refused by a clock term that turns after the window: the exit inside PanDA, waiting on time
     "ruled-and-waits": "{ruled}; inside PanDA, {waits:join=; } (P196)",
     "mover-waits-on-its-term": ("{movers:join=, } can take it, by {statement}, only once its clock term turns true for "
-                                "the row, from {turn}, after the window"),
+                                "the row, from {turn}, after the window{arms}"),
+    # P199 (c): what such a mover writes, its arms read on the row by their spec guards (P43)
+    "mover-arms-left": " -- then {shut:join=; }, so the arm left writes {left:join=, } (P199)",
+    "mover-arms-stay": (" -- then {shut:join=; }, so the arm left writes {left:join=, } again: it does not move the row "
+                        "(P199)"),
+    "an-arm-shut": ("its arm writing {value} at {line} is shut, under {guard!r}, false by running {cls}.{method}() on "
+                    "{cls} {key}'s row (P43)"),
     # P196 (b): the command rows S1's movers take, by who writes them
     "ruled-and-commands": ("{ruled}; the command rows its movers take come from {commands:join=; } -- whether a "
                            "command its reader is not shown to refuse acts on a row at this value is not read (P196)"),
@@ -310,6 +316,8 @@ TEMPLATES: dict[str, str] = {
     "command-outside": "outside at {at:join=, }",
     "command-refused": "from PanDA's {at:join=, }",
     "command-open": "from PanDA's {at:join=, } (not read)",
+    # P199 (b1): a route a step of which is under a guard a spec method reads false on the row
+    "command-shut": "shut on the row at {at:join=, and at } (P199)",
     "command-rejected": ("refused at {observed} by its reader, {reader} ({tests:join=; }{given}), so none of its routes "
                          "moves the row ({routes:join=, }) (P199)"),
     "command-rejected-given": "; given its other tests on the way there passed: {taken:join=; }",

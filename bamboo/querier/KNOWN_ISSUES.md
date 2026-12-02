@@ -5290,6 +5290,21 @@ over a list a method gives (statusToRetry()) is not read, so retry, incexec, kil
 Open (P199's rest, a map ask): a route's guard read on the row (HPO's is_hpo_workflow), its key's source (a workflow
 step's target), file channels (recov.*), and kickExhaustedTasks_JEDI's DF clause on the waiting mover.
 
+*Changed (P199 (b1), (c), 2026-12-02, tmaeno's OK; the investigator's walk-w58):* two readings of P199's rest need no
+map part: the map already asks its Runnables at the guards (task_complex_module.py:2293 is_hpo_workflow,
+task_standalone_module.py:1978 disableAutoFinish), and P43's `_guard_by_spec_row` runs them on the row.
+`_route_shut` reads each step of a command's route (a call on the way into the insert) by its path conditions: one a
+spec method reads false on the row shuts the route (`command-shut`), not open -- NT-exhausted-stuck's finish from
+_check_task_with_unprocessed_inputs (2313, 2376), under 2293, the task's splitRule holding no HO.
+`_arms_by_spec_row` reads a mover waiting on its clock term the same way, by its arms on the subject (the map's
+junction branches): the waits clause says the arm shut and what the arm left writes -- kickExhaustedTasks_JEDI's
+exhausted arm (1980, under 1978's disableAutoFinish()) shut where the splitRule holds no DF, so it writes finishing;
+where every arm left writes the observed value, it says the mover does not move the row.  The object the method runs
+on is taken as the row's, as P43 takes it.  NT-exhausted-stuck's END stays plain: retry and incexec (through
+RecoverLostFilesCore's client calls) and kill (cancel_target, a workflow step's target) stay open.  Open (asked of the
+map, to-map-p199-p197-asks): an insert's keyed_by through an object's field (the step's target_id), and file channels
+(recov.* written by the HTTP handlers, read by recover_lost_files_daemon's glob).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
