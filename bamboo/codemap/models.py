@@ -3496,7 +3496,20 @@ class Waker(BaseModel):
             "The :class:`ReadSiteNode` names whose rows fill a key of the write holding the branch "
             "(:attr:`KeyFrom.sources` of kind ``rows``), sorted: restartTasksForContentsUpdate_JEDI's 1844 is "
             "keyed by its 1830's rows.  For an insert, those its other parameter columns are carried from on its "
-            "routes: 4038's ``COMM_TASK`` from getAchievedTasks_JEDI's 3297 on the route through TypicalWatchDogBase."
+            "routes: 4038's ``COMM_TASK`` from getAchievedTasks_JEDI's 3297 on the route through TypicalWatchDogBase -- "
+            "and, where no walk of rows names one on a route, those its parameter's ParameterFroms read back through "
+            "the callers: a field of an object a row read filled names that row's statement (*keyed_stops* says why "
+            "none)."
+        ),
+    )
+    keyed_stops: list[str] = Field(
+        default_factory=list,
+        description=(
+            "An insert's: on a route whose key column's parameter no walk of rows names a statement for, each way "
+            "its ParameterFroms read back through the callers that ends before rows, and why -- the function and "
+            "parameter, and the stop (``cancel_target's step_spec: no_caller``, its call through a plugin not "
+            "placed) -- so a reader tells a way not keyed from one not read, beside the rows the route's other ways "
+            "name.  Sorted; empty where every way is read to rows."
         ),
     )
     keyed_at: list[str] = Field(
