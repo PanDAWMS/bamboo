@@ -9966,6 +9966,51 @@ class GuardFrom(BaseModel):
             "where a print of *leads* is there."
         ),
     )
+    kept_printed: list["KeptPrinted"] = Field(
+        default_factory=list,
+        description=(
+            "Each print of the function holding, under a literal key of a container, the value *name* holds at the "
+            "test (:class:`KeptPrinted`): a reader reads the value off the print's item where no print holds the "
+            "name itself."
+        ),
+    )
+
+
+class KeptPrinted(BaseModel):
+    """A print of a :class:`GuardFrom`'s function holding, under a literal key of a container, the value the guard's
+    name holds at its test (:attr:`GuardFrom.kept_printed`).  The store ``C[K] = name`` is, of the name's bindings and
+    it, the last on every way to the test; the print's f-string hole reads ``C``, and the print is on every way from
+    the store to the function's end (a ``return`` or its last statement) with no binding of ``C`` and no change of
+    ``C`` at ``K`` (or at a key not read) on a way between (:func:`bamboo.codemap.panda.changes.object_changes`) --
+    the store run again in a later turn of a loop is one.  ``getScoutJobData_JEDI`` (pin s) stores ``maxWallTime``
+    into ``extraInfo["maxCpuConsumptionTime"]`` at 943, tests ``maxWallTime < 60 * 60`` at 948, and prints
+    ``extra={str(extraInfo)}`` at 1140 before its ``return``: a reader reads the value at 948 off that print's
+    ``extraInfo['maxCpuConsumptionTime']``."""
+
+    store: str = Field(description="``file:line`` of the store ``C[K] = name``.")
+    container: str = Field(description="``C``, as the source spells it: ``extraInfo``.")
+    key: str = Field(
+        description="``K``, as a step reads it (:attr:`HeldSource.steps`): ``['maxCpuConsumptionTime']``."
+    )
+    statement: str = Field(description="``file:line`` of the print statement (:attr:`PrintStatement.line`).")
+    hole: int = Field(
+        description="Which hole of the print's message reads ``C``, counted from 0 as :attr:`HeldPrinted.hole`."
+    )
+    expression: str = Field(description="The hole's expression as the print's source spells it: ``str(extraInfo)``.")
+    steps: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The part of ``C`` the hole holds, each step as applied: empty for the whole, ``*key*`` first where it "
+            "holds the item (``extraInfo['maxCpuConsumptionTime']``)."
+        ),
+    )
+    through: list[HeldThrough] = Field(
+        default_factory=list,
+        description=(
+            "Each call outside the corpus the hole hands that part to, in the order run, as "
+            ":attr:`HeldPrinted.through`: ``str`` for ``str(extraInfo)``."
+        ),
+    )
 
 
 class TurnPrints(BaseModel):

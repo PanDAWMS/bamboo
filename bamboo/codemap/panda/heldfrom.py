@@ -131,6 +131,7 @@ from bamboo.codemap.models import (
     HeldThrough,
     HoleRow,
     JunctionNode,
+    KeptPrinted,
     KeyFrom,
     KeySource,
     KeyStop,
@@ -149,7 +150,7 @@ from bamboo.codemap.panda import changes as changes_mod
 from bamboo.codemap.panda import flow, specwrites, sqltext
 from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
 from bamboo.codemap.panda.recognizers import factories
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.reaching import reaching, reaching_end
 from bamboo.codemap.setters import Setters, setting_none
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -7048,6 +7049,8 @@ def guard_froms(
     for guard in found.values():
         guard.arms.sort()
         guard.calls.sort()
+    # And of each guard's name, the prints holding its value at the test under a container's key.
+    _kept_printed(found.values(), trees, reader)
     # And of each constant a guard's way ends at, the tests its assignment runs under: which way of each it needs --
     # and so of a ParameterFrom's and a FieldFrom's, where a guard's way goes on past its end (E1, F1').
     _at_conditions(
@@ -7998,6 +8001,110 @@ def _put(
         one.before.append(ref)
     if either and ref not in one.either:
         one.either.append(ref)
+
+
+def _kept_printed(guards: Iterable[GuardFrom], trees: dict[str, ast.AST], reader: _Reader) -> None:
+    """Each guard's :attr:`GuardFrom.kept_printed`: the stores ``C[K] = name`` of its function, ``K`` a literal, that
+    are, of the name's bindings and the store, the last on every way to the test; for each, the prints whose
+    f-string hole reads ``C`` (:meth:`_Reader._hole_of`, the item at ``K`` or the whole), on every way from the store
+    to the function's end (a ``return`` or its last statement), with no binding of ``C`` (:func:`flow.changed_between`)
+    and no change of ``C`` at ``K`` or at a key not read (:func:`changes.object_changes`) on a way between -- the
+    store itself run again in a later turn of a loop is one: the print after the loop holds the last turn's."""
+    functions: dict[str, list[ast.AST]] = {}
+    stores: dict[int, dict[str, list[ast.Assign]]] = {}
+    for guard in guards:
+        file = guard.owner.partition("::")[0]
+        tree = trees.get(file)
+        if tree is None:
+            continue
+        if file not in functions:
+            functions[file] = [node for node in walk(tree) if isinstance(node, _FUNCTIONS)]
+        func = _function_holding(functions[file], guard.test_line)
+        if func is None:
+            continue
+        if id(func) not in stores:
+            stores[id(func)] = collections.defaultdict(list)
+            for node in own_nodes(func):
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.value, ast.Name)
+                    and isinstance(target := node.targets[0], ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and isinstance(target.slice, ast.Constant)
+                    and isinstance(target.slice.value, (str, int))
+                    and not isinstance(target.slice.value, bool)
+                ):
+                    stores[id(func)][node.value.id].append(node)
+        kept = stores[id(func)].get(guard.name)
+        test = next(
+            (
+                node
+                for node in own_nodes(func)
+                if isinstance(node, (ast.If, ast.While)) and node.lineno == guard.test_line
+            ),
+            None,
+        )
+        if not kept or test is None:
+            continue
+        guard.kept_printed = [
+            printed for store in kept for printed in _prints_kept(store, test, file, func, guard.name, reader)
+        ]
+
+
+def _prints_kept(
+    store: ast.Assign, test: ast.stmt, file: str, func: ast.AST, name: str, reader: _Reader
+) -> list[KeptPrinted]:
+    """The prints holding, under *store*'s key, the value *name* holds at *test* (:func:`_kept_printed`)."""
+    sites = [func.args, *(one.site for one in pathcond.bindings(func, name) if not one.nested)]  # type: ignore[attr-defined]
+    if reaching(test, [*sites, store]) != [store]:
+        return []
+    target = store.targets[0]
+    container = target.value.id  # type: ignore[attr-defined]
+    key = target.slice.value  # type: ignore[attr-defined]
+    spot = _key_spot(target.slice)  # type: ignore[attr-defined]
+    bound = [one.site for one in pathcond.bindings(func, container) if not one.nested]
+    returns = [node for node in own_nodes(func) if isinstance(node, ast.Return)]
+    found: list[KeptPrinted] = []
+    for statement in own_nodes(func):
+        if not isinstance(statement, ast.Expr) or (message := _printed_message(statement)) is None:
+            continue
+        holes = [part.value for part in message.values if isinstance(part, ast.FormattedValue)]
+        held = [
+            (number, read)
+            for number, hole in enumerate(holes)
+            if (read := reader._hole_of(hole, container, file, func)) is not None and read[0][:1] in ((), (spot,))
+        ]
+        if not held:
+            continue
+        if reaching_end(func, [store], [statement]) or any(reaching(one, [store], [statement]) for one in returns):
+            continue
+        if flow.changed_between(store, statement, bound):
+            continue
+        if any(
+            change.key in (repr(key), changes_mod.EVERY)
+            for change in changes_mod.object_changes(reader.calls, file, func, container, store, statement)
+        ):
+            continue
+        for number, (steps, made) in held:
+            found.append(
+                KeptPrinted(
+                    store=f"{file}:{store.lineno}",
+                    container=container,
+                    key=spot,
+                    statement=f"{file}:{statement.lineno}",
+                    hole=number,
+                    expression=ast.unparse(holes[number]),
+                    steps=list(steps),
+                    through=[
+                        HeldThrough(
+                            call=call.call, at=call.at, gives=call.gives, hooks=list(call.hooks), after_steps=call.steps
+                        )
+                        for call in made
+                    ],
+                )
+            )
+    return found
 
 
 def _selected_columns(read_sites: Iterable[ReadSiteNode], trees: dict[str, ast.AST]) -> tuple[set[str], set[str]]:
