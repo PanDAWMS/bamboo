@@ -7745,6 +7745,13 @@ class MapFragment(BaseModel):
             "(:class:`FieldsGiven`), by owner and line."
         ),
     )
+    file_channels: list["FileChannel"] = Field(
+        default_factory=list,
+        description=(
+            "Each file one function writes and another lists by a pattern holding its name (:class:`FileChannel`), "
+            "by reader, then writer."
+        ),
+    )
     declaration_yields: dict[str, int] = Field(
         default_factory=dict,
         description=(
@@ -9842,6 +9849,45 @@ class MadeString(BaseModel):
 
     at: str = Field(description="``owner:line`` of the string, as the stop at it says the site.")
     parts: list[StringPart] = Field(default_factory=list, description="The parts, in the order the string has them.")
+
+
+#: :attr:`PathPiece.kind`: a text the code spells; a configuration value (``pandaserver.config.panda_config.cache_dir``);
+#: anything else, which a run fills.
+PIECE_TEXT, PIECE_CONFIG, PIECE_HOLE = "text", "config", "hole"
+
+
+class PathPiece(BaseModel):
+    """One piece of a path a :class:`FileChannel` side spells, in order."""
+
+    kind: str = Field(description="``text``, ``config`` or ``hole`` (:data:`PIECE_TEXT` ...).")
+    text: str = Field(
+        description=(
+            "The text (``/recov.``, a pattern's ``*`` in it), the configuration value spelled through the module's "
+            "imports, or the hole's expression as the source spells it (``str(uuid.uuid4())``)."
+        )
+    )
+
+
+class FileChannel(BaseModel):
+    """A file one function writes into a directory and another lists by a pattern holding its name: a channel between
+    two processes the calls do not show (:mod:`bamboo.codemap.panda.filechannels`).  ``file_server_api`` 743 (pin s)
+    writes ``f"{panda_config.cache_dir}/recov.{str(uuid.uuid4())}"`` in ``put_file_recovery_request``, an HTTP
+    handler, and ``recover_lost_files_daemon`` 121 lists ``panda_config.cache_dir + "/" + prefixEVP + "*"`` and
+    hands each file to ``RecoverLostFilesCore.main``: a reader of the daemon's run takes its start at the writer's.
+
+    One per (writer, reader) pair: both paths start from one configuration value, the pattern's text after it spells
+    a name's start, and it matches the written name with each hole any text.  Whether the two processes see one
+    directory is the deployment's; a written name that is a hole there (an uploaded file's own) is not read as one.
+    """
+
+    writer: str = Field(description="``file:line`` of the call writing the file (``open`` under ``w``, a copy, a move).")
+    writer_owner: str = Field(description="The writing function (``file::name``).")
+    written: list[PathPiece] = Field(description="The written path, piece by piece, adjacent texts joined.")
+    reader: str = Field(description="``file:line`` of the call listing files by the pattern (``glob.glob``).")
+    reader_owner: str = Field(description="The listing function (``file::name``).")
+    pattern: list[PathPiece] = Field(description="The pattern, piece by piece, adjacent texts joined.")
+    directory: str = Field(description="The configuration value both paths start from.")
+    prefix: str = Field(description="The pattern's text after it, to its first wildcard: ``/recov.``.")
 
 
 class GuardFrom(BaseModel):

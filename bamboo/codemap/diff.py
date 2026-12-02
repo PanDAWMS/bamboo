@@ -524,6 +524,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: the fields a function gives one object from one other object under "
         "the same tests -- see FieldsGiven; a dump's section compare reads them"
     ),
+    "file_channels": (
+        "records beside the nodes, not nodes: each file one function writes and another lists by a pattern holding "
+        "its name -- see FileChannel; a dump's section compare reads them"
+    ),
     "declaration_yields": _REPORT,
     "annotation_readings": _REPORT,
     "spec_annotation_forms": _REPORT,
