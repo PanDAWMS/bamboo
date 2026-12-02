@@ -33986,9 +33986,11 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
         from types import SimpleNamespace as N
         import bamboo.querier.rerun as RR
 
-        rec = lambda t, text="x", token="prep < vo=None >": N(stamp=f"2026-11-13 {t}", text=text, token=token)
-        p = N(records=[rec("14:34:02,500"), rec("14:34:03,306", "go jediTaskID=7"), rec("14:35:04,187", "skip"),
-                       rec("14:35:06,000")], last="2026-11-13 14:35:06,000", machine="m1.x")
+        rec = lambda t, text="x", token="prep < vo=None >", level="DEBUG": N(stamp=f"2026-11-13 {t}", text=text,
+                                                                              message=text, token=token, level=level)
+        p = N(records=[rec("14:34:02,500"), rec("14:34:03,306", "go jediTaskID=7"),
+                       rec("14:35:04,187", "skip", level="WARNING"), rec("14:35:06,000")],
+              last="2026-11-13 14:35:06,000", machine="m1.x")
         holes = [N(expression="jediTaskID"), N(expression="taskSpec.status")]
         fn = N(owner="t.py::prep", rel="t.py", rows=[N(line=10, map_rows=[N(holes=holes, prefix_holes=[])])])
         RR.R.seen = lambda fn, p, mode: N(unambiguous={5: [0], 10: [1], 30: [2], 40: [3]})
@@ -34025,8 +34027,10 @@ def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
-    head = ("; 60.9 s of it lie between its line at 10 (2026-11-13 14:34:03,306) and its line at 30 (2026-11-13 "
-            "14:35:04,187) on m1, the calls it makes between those lines: setScout at 20")
+    # each edge line with its level and message, as recorded (walk-w58's after-section: 3934's 'skip ... deadlock')
+    head = ("; 60.9 s of it lie between its line at 10 (2026-11-13 14:34:03,306, DEBUG 'go jediTaskID=7') and its "
+            "line at 30 (2026-11-13 14:35:04,187, WARNING 'skip') on m1, the calls it makes between those lines: "
+            "setScout at 20")
     tail = (" (P198); premises: the lines are one pass's, and a gap in its prints is not proof it did nothing else")
     # the reached within 3 calls (not far, 4) and the call itself, by the key 7 over the gap, on the pass's machine
     assert got["asked"] == head + "; their lines and those of what they reach (2 function(s)) under 7 over the gap are asked" + tail, got
@@ -34094,7 +34098,9 @@ def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
                                                {"jedi_tasks.status"}, at)
         got = {"resume": ask("resume", "exhausted"), "resume paused": ask("resume", "paused"),
                "retry": ask("retry", "exhausted"), "release": ask("release", "exhausted"),
-               "kill": ask("kill", "exhausted")}
+               "kill": ask("kill", "exhausted"),
+               "owner": RR._reader_refusal("p/r.py::R.reader", {15, 17}, "PRODSYS_COMM.comm_owner", "DEFT",
+                                           {"jedi_tasks.status"}, "exhausted")}
 
         RR._reader_refusal = lambda owner, arms, column, value, own, observed: (
             (11, ["commandStr == 'retry'"], ["row found"]) if value == "retry" else None)
@@ -34124,6 +34130,8 @@ def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
     # (isOK alone) is reached; kill sets nothing
     assert got["resume paused"] is None and got["retry"] is None, got
     assert got["release"] is None and got["kill"] is None, got
+    # comm_owner: no name of the reader holds it, so its tests say nothing of the value (walk-w58's after-section)
+    assert got["owner"] is None, got
     assert got["commands"] == [
         "comm_cmd=kill from PanDA's process_tasks:7 (not read)",
         "comm_cmd=retry refused at exhausted by its reader, takeCommands:11 (commandStr == 'retry'; given its other tests "
@@ -34204,9 +34212,14 @@ def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(t
         RR.Rerun._guard_by_spec_row = spx
         truth["hpo"] = False
         wakers = [N(kind="insert", subject="COMM.comm_cmd", value="finish",
-                    routes=[["tb.py:1", "core.py:6"], ["tb.py:1", "core.py:5"]], keyed_by=[]),
+                    routes=[["tb.py:1", "core.py:6"], ["tb.py:1", "core.py:5"]], keyed_by=[],
+                    owner="p/ev.py::DB.send", line=4077),
                   N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
-                    keyed_by=[]),
+                    keyed_by=[], owner="p/ev.py::DB.send", line=4077),
+                  N(kind="insert", subject="COMM.comm_owner", value="DEFT", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.send", line=4077),
+                  N(kind="insert", subject="COMM.comm_owner", value="DEFT", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.insertTaskParams", line=3852),
                   N(kind="insert", subject="COMM.comm_cmd", value="incexec", routes=[], keyed_by=[],
                     owner="p/ev.py::DB.insertTaskParams", line=3852)]
         RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
@@ -34246,8 +34259,9 @@ def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(t
         "7's row (P43), and at process_tasks:5 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43) "
         "(P199)",
         "comm_cmd=incexec from PanDA's insertTaskParams:3852 (its callers not given by the map: not read)",
-        "comm_cmd=kill from PanDA's process_tasks:7 (not read)"], got
-    # an insert of a literal, no route given: said, and open
+        "comm_cmd=kill from PanDA's process_tasks:7 (not read)",
+        "comm_owner=DEFT on every command row (each insert writes it), no exit of its own"], got
+    # an insert of a literal, no route given: said, and open; comm_owner, on every row, not an exit
     assert got["open"] == ["insertTaskParams:3852", "process_tasks:7"], got
 
 
@@ -34307,7 +34321,8 @@ def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_w
     assert got["commands"] == [
         "comm_cmd=finish outside at Proc.handle:3 (a message's handler), task/finish (finish), from PanDA's Dog.act:5 "
         "(keyed by getAchieved@12, whose rows are not at exhausted), from PanDA's process_tasks:7 (not read)",
-        "comm_cmd=retry from PanDA's task/retry (retry) through the client Recover.py::main calls (not read)"], got
+        "comm_cmd=retry outside at task/retry (retry), from PanDA's Recover.py::main through the client of task/retry "
+        "(not read)"], got
     assert got["open"] == ["process_tasks:7", "retry:10"], got
 
 

@@ -318,6 +318,8 @@ TEMPLATES: dict[str, str] = {
     "command-open": "from PanDA's {at:join=, } (not read)",
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
+    # walk-w58's after-section: a column every insert writes with one value names no command
+    "command-on-every-row": "{column}={value} on every command row (each insert writes it), no exit of its own",
     # P199 (b1): a route a step of which is under a guard a spec method reads false on the row
     "command-shut": "shut on the row at {at:join=, and at } (P199)",
     "command-rejected": ("refused at {observed} by its reader, {reader} ({tests:join=; }{given}), so none of its routes "
@@ -531,7 +533,8 @@ TEMPLATES: dict[str, str] = {
     "after-a-colon": ": {what}",
     "the-step-ended-at": "and the step went on to {last}, {rest} s after{gap}",
     # P198: where a long step's time went, by the widest gap in its pass's own lines
-    "the-step-s-gap": ("; {gap} s of it lie between its line at {a} ({at_a}) and its line at {b} ({at_b}) on {machine}"
+    "the-step-s-gap": ("; {gap} s of it lie between its line at {a} ({at_a}{said_a}) and its line at {b} ({at_b}{said_b}) "
+                       "on {machine}"
                        ", the calls it makes between those lines: {calls:join=, }{read} (P198); premises: the lines are "
                        "one pass's, and a gap in its prints is not proof it did nothing else"),
     "the-gap-not-asked": "; what they printed then is not asked (no call between, or no key the first line prints)",
@@ -540,6 +543,8 @@ TEMPLATES: dict[str, str] = {
     "the-gap-read": ("; under {key} then: {callees:join=, }; the last line before {end} is {last}'s at {at}, none of "
                      "them printing after it"),
     "a-gap-callee": "{callee} {first} .. {last} ({n} line(s))",
+    "a-gap-line": ", {level} {text!r}",
+    "a-gap-line-bare": ", {text!r}",
     "for-the-gap-s-callees": "for the lines under {key} from {start} to {end}, of the calls a step's gap holds (P198)",
     "the-step-s-end-not-read": "and where the step ended is not read ({callee}'s run under its own mark is not in the records)",
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",

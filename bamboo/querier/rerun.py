@@ -7341,6 +7341,12 @@ def _asked_where(src: Any, home: str) -> str:
     return ", ".join(_asked_line(a, home) for a in ats) or str(getattr(src, "line", "") or "")
 
 
+def _gap_line(rec: Any) -> T.Said:
+    """P198: a line of the step's pass as the gap's edge says it -- its level and its message, as recorded."""
+    level, text = str(getattr(rec, "level", "") or ""), str(getattr(rec, "message", "") or rec.text)
+    return T.Said("a-gap-line", {"level": level, "text": text}) if level else T.Said("a-gap-line-bare", {"text": text})
+
+
 def _answer_beside(owner: str, line: int, name: str) -> list[T.Said]:
     """P194 (walk-w57 3.1): the other names *owner*'s test at *line* reads beside the answer *name*, each with what
     the map's GuardFrom says it comes from (constants left out) -- ActivatorWithRuleThr's 952 reads repInfo, Rucio's
@@ -7382,6 +7388,7 @@ def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: se
         return None
     gfs = guard_froms(owner)
     env = E.shared.Env()
+    commanded: set[str] = set()
     for g in gfs:
         srcs = list(getattr(g, "sources", None) or [])
         cols = {str(getattr(s, "column", "") or "").lower() for s in srcs}
@@ -7389,6 +7396,7 @@ def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: se
             continue
         if cols == {column.lower()}:
             env.put(str(g.name), value, "the command's value")
+            commanded.add(str(g.name))
         elif cols <= own:
             env.put(str(g.name), observed, "the row's value in the stay")
     norm = lambda c: " ".join(E.strip_annotation(c).split())  # noqa: E731
@@ -7401,6 +7409,15 @@ def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: se
             if lines:
                 falses.setdefault(norm(str(g.test)), []).append((str(g.name), lines))
     bound = set(env.values)
+    if not commanded:
+        # no name of the reader holds this column (comm_owner): its tests say nothing of the value (walk-w58's after)
+        return None
+
+    def reads_command(c: str) -> bool:
+        try:
+            return any(isinstance(n, ast.Name) and n.id in commanded for n in ast.walk(ast.parse(c, mode="eval")))
+        except SyntaxError:
+            return False
 
     def reads(c: str) -> bool:
         try:
@@ -7424,7 +7441,7 @@ def _reader_refusal(owner: str, arms: set[int], column: str, value: str, own: se
                     extra = ([x for x in (norm(y) for y in pathcond.arm_condition(lt) if not E.read_elsewhere(y))
                               if x not in path] if lt else [])
                     read, taken = [x for x in extra if reads(x)], [x for x in extra if not reads(x)]
-                    if (not read or not all(E.shared.evaluate(x, env) is True for x in read)
+                    if (not any(reads_command(x) for x in read) or not all(E.shared.evaluate(x, env) is True for x in read)
                             or any(E.shared.evaluate(x, env) is False for x in taken)):
                         continue
                     off = E.shared.Env(values=dict(env.values))
@@ -18776,6 +18793,7 @@ class Rerun:
         key = values[0] if len(set(values)) == 1 else None
         facts = {"gap": f"{(tb - ta).total_seconds():.1f}", "a": la if la is not None else "?", "at_a": ra.stamp[:23],
                  "b": lb if lb is not None else "?", "at_b": rb.stamp[:23],
+                 "said_a": _gap_line(ra), "said_b": _gap_line(rb),
                  "calls": [f"{to.rpartition('::')[2].rpartition('.')[2]} at {line}" for line, to in calls],
                  "key": key or "", "machine": p.machine.split(".")[0] if getattr(p, "machine", "") else ""}
         if not calls or key is None:
@@ -19712,6 +19730,7 @@ class Rerun:
         refusals: dict[str, tuple[str, int, list[str], list[str]] | None] = {}
         own_cols = {f"{tb}.{subject.partition('.')[2].lower()}" for tb in row_tables}
         open_inside: list[str] = []
+        written: dict[str, tuple[set[str], set[tuple[str, Any]]]] = {}
         for e in entries:
             owner = e["owner"]
             arms = {b.line for j in getattr(fragment, "junctions", None) or [] if j.subject == subject
@@ -19723,6 +19742,9 @@ class Rerun:
                 if getattr(w, "kind", "") != "insert" or not w.value:
                     continue
                 key = f"{str(w.subject).rpartition('.')[2]}={w.value}"
+                col = written.setdefault(str(w.subject).rpartition(".")[2], (set(), set()))
+                col[0].add(str(w.value))
+                col[1].add((_bare(str(getattr(w, "owner", ""))), getattr(w, "line", None)))
                 said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
@@ -19744,12 +19766,13 @@ class Rerun:
                     if (closed := self._route_shut(route, subject)) is not None:
                         # P199 (b1): a step of the route is under a guard a spec method reads false on the row (P43)
                         said["shut"].append((short, closed))
-                    elif fn in eps and not callers:
+                    elif fn in eps:
+                        # an endpoint takes requests from outside, whoever else calls its client (walk-w58's after)
                         said["outside"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]})")
-                    elif callers:
-                        said["open"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]}) through the client "
-                                            f"{', '.join(c.rpartition('/')[2] for c in callers)} calls")
-                        open_inside.append(f"{key} {short}")
+                        if callers:
+                            said["open"].append(f"{', '.join(c.rpartition('/')[2] for c in callers)} through the "
+                                                f"client of {eps[fn].route}")
+                            open_inside.append(f"{key} {short}")
                     elif _bare(fn) in handlers:
                         said["outside"].append(f"{short} (a message's handler)")
                     elif (reach := {_bare(f) for f in MR.reached([fn])} if fn else set()) and (refusing := [
@@ -19759,6 +19782,17 @@ class Rerun:
                     else:
                         said["open"].append(short)
                         open_inside.append(f"{key} {short}")
+        # a column every insert of the rows writes with one value (comm_owner=DEFT) is held by every row: no exit
+        everywhere = {k for k, (vals, at) in written.items() if len(vals) == 1
+                      and at == set().union(*(x for _, x in written.values()))
+                      and any(len(v2) > 1 for k2, (v2, _) in written.items() if k2 != k)}
+        every_said = [T.Said("command-on-every-row", {"column": k, "value": next(iter(written[k][0]))})
+                      for k in sorted(everywhere)]
+        held = {f"{k}={next(iter(written[k][0]))}" for k in everywhere}
+        for k in held:
+            routes.pop(k, None)
+            refusals.pop(k, None)
+        open_inside = [o for o in open_inside if o.partition(" ")[0] not in held]
         out = []
         for v, d in sorted(routes.items()):
             if (no := refusals.get(v)) is not None:
@@ -19775,7 +19809,7 @@ class Rerun:
                     [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + (
                     [T.Said("command-unrouted", {"at": sorted(set(d["unrouted"]))})] if d["unrouted"] else [])}))
         shut = {v for v, no in refusals.items() if no is not None}
-        return out, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
+        return out + every_said, sorted({o.partition(" ")[2] for o in open_inside if o.partition(" ")[0] not in shut})
 
     def _route_shut(self, route: list, subject: str) -> T.Said | None:
         """P199 (b1) (the investigator's walk-w58 (i)): a step of a command's *route* -- a call on the way into the

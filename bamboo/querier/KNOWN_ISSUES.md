@@ -5335,6 +5335,18 @@ is now said "its callers not given by the map: not read" (`command-unrouted`) an
 outside on it.  Open (asked of the map, to-map-literal-insert-routes, its part RL): the routes into a literal
 insert's function, read then as any other route.
 
+*Changed (the investigator's check of the outputs, walk-w58's after-section, 2026-12-02):* three readings above were
+wrong or short.  (1) With inserts of a literal said, comm_owner=DEFT -- which both inserts write on every command row
+-- came in as a command, and `_reader_refusal` refused it at exhausted by 4406: no GuardFrom of the reader binds
+comm_owner, so every commandStr test was taken as passed.  Now a column no name of the reader holds refuses nothing,
+a blocking line must read the command's name, and a column every insert writes with one value (another column
+telling the commands apart) is said on every command row, no exit (`command-on-every-row`).  (2) An endpoint whose
+client PanDA code also calls (task/retry, task/reload_input through RecoverLostFilesCore) was said only as PanDA's
+route: it is said outside at the endpoint too, the client's caller beside it (still open).  (3) P198's edge lines
+are said with their level and message (3934's WARNING 'skip ... due to deadlock' is in the records already).  Not
+read yet (new readings, to design): the writer-side gate on a command (_check_command_allowed: retry at exhausted
+needs a production role); NJ-assigned-stuck's dispatch blocks read by their dataset names (datasetlock_ok).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
