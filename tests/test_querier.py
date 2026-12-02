@@ -35777,3 +35777,57 @@ def test_p159_g_a_take_inside_the_select_belongs_to_the_select_running_across_it
     assert got["none"] == [None, "no selection ran across 2026-11-13 14:35:06.139"], got
     assert got["no after"][0] is None, got
     assert got["batch_of"][0] is None, got
+
+
+def test_p199_b2_a_route_s_key_read_by_the_map_s_kb(tmp_path):
+    """P199 (b2) on the map's KB (codemap-xlix ddac710).  A keyed reader refuses a route only where it selects on the
+    question's subject and never at the observed value (``_selects_other``): RecoverLostFilesCore main's 221 keys
+    retry by output datasets, taking tasks at any status -- open, not refused; getAchievedTasks_JEDI's 3303 selects
+    tasks at running -- refused, as before.  An open route whose outermost function's way the map stops
+    (``Waker.keyed_stops``: cancel_target's step_spec, its call through a plugin not placed) says so, the insert's
+    own columns' stops (made here) left out (``_route_key_stops``)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        at = {"st.py:7": "st.py::Handler.cancel_target", "rl.py:5": "rl.py::main", "wd.py:3": "wd.py::Dog.doAction"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        RR.Rerun._route_shut = lambda self, route, subject: None
+        RR.Rerun._writer_gate = lambda self, *a: None
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        stops = ["cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the "
+                 "receiver's class is not declared (step_handler 1)", "cancel_target's step_spec: no_caller",
+                 "sendCommandTaskPanda's comm_comment@4069: made here"]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "st.py:7"]],
+                    keyed_by=[], keyed_stops=stops, owner="tb.py::send", line=4077),
+                  N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "rl.py:5"]],
+                    keyed_by=["rl.py::main@221"], keyed_stops=[], owner="tb.py::send", line=4077),
+                  N(kind="insert", subject="COMM.comm_cmd", value="finish", routes=[["tb.py:1", "wd.py:3"]],
+                    keyed_by=["wd.py::Dog.doAction@3303"], keyed_stops=[], owner="tb.py::send", line=4077)]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        sites = [N(name="rl.py::main@221", owner="rl.py::main", selects=["D.type=output"]),
+                 N(name="wd.py::Dog.doAction@3303", owner="wd.py::Dog.doAction", selects=["T.status=running"])]
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=sites, endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {s: None for s in starts}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got = {"commands": [RR.T.text(s) for s in said], "open": open_,
+               "other": [RR._selects_other(s, "T.status", "T.status=exhausted") for s in sites],
+               "stops none": RR._route_key_stops(N(), "st.py::Handler.cancel_target")}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # 221 selects no pair of T.status: it refuses nothing; 3303 selects T.status at running only: it refuses
+    assert got["other"] == [False, True], got
+    assert got["stops none"] == [], got
+    assert got["commands"] == [
+        "comm_cmd=finish from PanDA's Dog.doAction:3 (keyed by doAction@3303, whose rows are not at exhausted)",
+        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key read to no rows: "
+        "cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
+        "is not declared (step_handler 1); cancel_target's step_spec: no_caller (KB)",
+        "comm_cmd=retry from PanDA's main:5 (not read)"], got
+    assert got["open"] == ["Handler.cancel_target:7", "main:5"], got

@@ -3082,6 +3082,25 @@ AT_HAND = "<at hand>"
 _BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
 
 
+def _selects_other(site: Any, subject: str, asked: str) -> bool:
+    """Whether the read *site* selects its rows on *subject* (a pair of it in ``selects``) and never at *asked*: its rows
+    then are not at the asked value.  A site selecting on no pair of *subject* takes rows at any value of it -- the map's
+    KB keys sendCommandTaskPanda's retry by RecoverLostFilesCore main's 221, which selects output datasets, not tasks by
+    status -- and refuses nothing."""
+    pairs = [str(p) for p in getattr(site, "selects", None) or []]
+    return asked not in pairs and any(p.partition("=")[0] == subject for p in pairs)
+
+
+def _route_key_stops(waker: Any, fn: str) -> list[str]:
+    """The map's ``Waker.keyed_stops`` (KB) of the way that stops at the route's outermost function *fn*: each
+    ``"<function>'s <parameter>: <stop>"`` naming it -- cancel_target's step_spec, its call through a plugin not placed
+    -- the stops of the insert's own columns (``made here``, ``a field of self``) left out, which are no way of the
+    route's.  [] on a map before KB."""
+    name = _bare(fn).rpartition("::")[2].rpartition(".")[2]
+    return [str(s) for s in getattr(waker, "keyed_stops", None) or []
+            if name and str(s).partition("'s ")[0] == name and not str(s).endswith(("made here", "a field of self"))]
+
+
 def _site_short(site: str) -> str:
     """A read site's name as said: ``panda:file::function@line`` -> ``function@line``."""
     owner, _, line = site.removeprefix("panda:").rpartition("@")
@@ -19883,7 +19902,7 @@ class Rerun:
                 col[0].add(str(w.value))
                 col[1].add((_bare(str(getattr(w, "owner", ""))), getattr(w, "line", None)))
                 said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": [],
-                                               "writer": [], "closed": []})
+                                               "writer": [], "closed": [], "unkeyed": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
                 refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
@@ -19926,11 +19945,15 @@ class Rerun:
                     elif _bare(fn) in handlers:
                         put("outside", f"{short} (a message's handler)", short)
                     elif (reach := {_bare(f) for f in MR.reached([fn])} if fn else set()) and (refusing := [
-                            r for r in keyed if _bare(str(r.owner)) in reach and asked not in (r.selects or [])]):
+                            r for r in keyed if _bare(str(r.owner)) in reach and _selects_other(r, subject, asked)]):
                         put("refused", f"{short} (keyed by {', '.join(_site_short(r.name) for r in refusing)}, "
                                        f"whose rows are not at {observed})", short)
                     else:
                         put("open", short, short)
+                        # the map's KB: why the route's key is read to no rows, where its outermost function's way
+                        # stops (cancel_target's step_spec: its call through a plugin not placed)
+                        if (stops := _route_key_stops(w, fn)) and not blocked:
+                            said["unkeyed"].append(T.Said("command-unkeyed", {"at": short, "stops": stops}))
                         if not blocked:
                             open_inside.append(f"{key} {short}")
                 if gated is not None:
@@ -19962,7 +19985,8 @@ class Rerun:
                 out.append(T.Said("command-exit", {"value": v, "parts": [
                     T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + (
                     [T.Said("command-shut", {"at": shut_at})] if shut_at else []) + (
-                    [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + (
+                    [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + list(
+                    {T.text(x): x for x in d["unkeyed"]}.values()) + (
                     [T.Said("command-unrouted", {"at": sorted(set(d["unrouted"]))})] if d["unrouted"] else []) + list(
                     {T.text(x): x for x in d["writer"]}.values())}))
         shut = {v for v, no in refusals.items() if no is not None}

@@ -318,6 +318,7 @@ TEMPLATES: dict[str, str] = {
     "command-open": "from PanDA's {at:join=, } (not read)",
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
+    "command-unkeyed": "{at}'s key read to no rows: {stops:join=; } (KB)",
     # P200: the writer's own gate on the way to its insert, run on the value and the row's
     "command-writer-refused": ("refused at {observed} by its writer, {writer}, where {gate} run on it gives "
                                "{got:join=, } on every way, so its routes into it move nothing ({routes:join=, }) (P200)"),

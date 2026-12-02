@@ -5385,6 +5385,19 @@ handler's rest stays not read, and the END kind is kept.  re.search needs the sh
 built on pin s); without it the test reads UNKNOWN and the output is as before.  `_handler_rows` is shared with
 `_handlers_printed` and catches OSError (a file outside the corpus).
 
+*Changed (P199 (b2) on the map's KB, 2026-12-02, tmaeno's OK of P199's rest; the map's KB, codemap-xlix ddac710):*
+KB keys an insert waker's route by the rows its key parameter is handed (`Waker.keyed_by`) and says each way that
+ends before rows (`Waker.keyed_stops`).  Two readings follow.  A keyed reader refused a route wherever its `selects`
+lacked the asked pair, also a reader that selects on another table: KB keys sendCommandTaskPanda's retry and incexec
+by RecoverLostFilesCore main's 221, which selects output datasets and takes tasks at any status.  `_selects_other`
+refuses only where the reader selects on the question's subject and never at the observed value; no output moved
+(retry's route is an endpoint's; x110k, six singles).  An open route now says the stops of its outermost function's
+way (`_route_key_stops`, `command-unkeyed`), the insert's own columns' (made here, a field of self) left out:
+NT-exhausted-stuck's kill from cancel_target:674, whose step_spec has no caller placed (workflow_core.py:563 calls it
+through a plugin whose class is not declared).  Open: P199 (b2) itself -- the rows say no workflow step targets the
+task (the harness's hand round, read 2026-12-02 16:09:21 by the database's clock), but the route is keyed by no rows
+until the map places that call (its part PL), so the kill route stays open and the END plain.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
