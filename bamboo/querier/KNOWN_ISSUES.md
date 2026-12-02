@@ -5315,6 +5315,18 @@ of another file with its file's name), a container made empty with where it is p
 read said so, and a caller's print of it.  Which way the run took is not read (said).  P194's other follow-up --
 952's rse_endpoint named from DEFAULT_SITE -- is dropped: tmaeno's panda-server change removes DEFAULT_SITE.
 
+*Changed (P198, 2026-12-02, tmaeno's OK; the investigator's walk-w57 2):* P8's END said the step the stay began in
+went on long after it (NT-scouted-late: prepareTasksToBeFinished_JEDI's pass, 64 s) without where the time went.
+`_step_gap` reads the step's pass's own lines from the stay's start: the widest gap between two in a row (60.9 s
+between 3909's line for the pass's 5th task and 3934's 'skip ... due to deadlock'), their rows, the calls the
+function makes between those rows (the map's reach record, its owner spelled with the class: setScoutJobData_JEDI
+at 3931), and the key the first line prints (a hole naming an identity attribute of the row's class).  Those calls'
+and what they reach within 3 calls, their lines under that key over the gap on the pass's machine, are asked; read,
+each one's first and last line and the last before the gap's end are said; none, said so.  Premises said: the lines
+are one pass's; a gap in its prints is not proof it did nothing else.  A reached def its file holds twice names no
+file of its own (its lines are read where another's file is asked).  Open: the records round for NT-scouted-late
+(asked of the harness).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

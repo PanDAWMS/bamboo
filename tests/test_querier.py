@@ -19750,7 +19750,9 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
                 r.say = lambda words: r.said.append(words)
                 r.ended = []
                 r.end = lambda said: r.ended.append(said)
-                r._step_end = lambda bare, files, since, until, key: day + "14:35:06,032"
+                # P198: the step's pass (its last record) and its gap, read apart (test_p198)
+                r._step_pass = lambda bare, files, since, until, key: (None, N(last=day + "14:35:06,032"))
+                r._step_gap = lambda fn, p, began, cls: None
                 r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: ({"panda-JediDBProxy.log": runs}, [], {})
                 return r
 
@@ -33970,6 +33972,75 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                            "which module a daemon runs is the deployed config's, not read (a premise)"), got
     assert got["end"] == ("every pass stopped; the process each pass ran in was killed before its call returned: at "
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
+
+
+def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp_path):
+    """P198 (the investigator's walk-w57 2, NT-scouted-late 4; tmaeno's OK 2026-12-02).  ``Rerun._step_gap``: of P8's
+    step's pass, its own lines from the stay's start, the widest gap between two in a row -- their rows, the calls the
+    function makes between those rows (the map's reach record, its owner spelled with the class), the key the first
+    line prints in a hole naming an identity attribute; those calls' and what they reach within GAP_CALL_DEPTH, their
+    lines under the key over the gap asked: kept where the records lack them, each one's first and last and the last
+    before the gap's end where read, none said so.  No key printed: not asked."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        rec = lambda t, text="x", token="prep < vo=None >": N(stamp=f"2026-11-13 {t}", text=text, token=token)
+        p = N(records=[rec("14:34:02,500"), rec("14:34:03,306", "go jediTaskID=7"), rec("14:35:04,187", "skip"),
+                       rec("14:35:06,000")], last="2026-11-13 14:35:06,000", machine="m1.x")
+        holes = [N(expression="jediTaskID"), N(expression="taskSpec.status")]
+        fn = N(owner="t.py::prep", rel="t.py", rows=[N(line=10, map_rows=[N(holes=holes, prefix_holes=[])])])
+        RR.R.seen = lambda fn, p, mode: N(unambiguous={5: [0], 10: [1], 30: [2], 40: [3]})
+        RR.FO._reach = lambda: {"t.py::Mod.prep": N(calls=[N(line=20, to="u.py::U.setScout"),
+                                                           N(line=50, to="u.py::U.other")]),
+                                "v.py::Mod.prep": N(calls=[N(line=25, to="v.py::V.no")])}
+        RR.trace.hole_values = lambda m, text, token, whole=False: (["7", "running"], []) if "jediTaskID" in text else None
+        RR._identity_attrs = lambda cls: ["T.jediTaskID"]
+        RR.MR.reached = lambda starts: {"u.py::U.setScout": 0, "u.py::U.metrics": 1, "u.py::U.far": 4}
+        RR.owners_of = lambda ids: {}
+        RR.of_mover = lambda run, o: run.owner == o
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "x"
+        kept, asked = [], []
+        r._keep_unanswered = lambda m: kept.append(m)
+        r.files_of = lambda o, today, lines: ["panda-x.log"]
+        answers = [({}, [("ask", "why")], {})]
+
+        def ask(key, names, asking, owners=None, whole=False, quiet=False):
+            asked.append([key, names, list(asking.window), asking.machine, list(asking.strings)])
+            return answers[0]
+
+        r._ask = ask
+        got = {"asked": RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T")), "ask": asked[-1], "kept": len(kept)}
+        run = lambda owner, *ts: N(owner=owner, records=[rec(t) for t in ts])
+        answers[0] = ({"panda-x.log": [run("u.py::U.setScout", "14:34:03,400", "14:34:10,000"),
+                                       run("u.py::U.metrics", "14:34:10,100", "14:34:11,000", "14:35:04,500")]}, [], {})
+        got["read"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        answers[0] = ({"panda-x.log": []}, [], {})
+        got["none"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        RR._identity_attrs = lambda cls: ["T.other"]
+        got["no key"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        got["one line"] = r._step_gap(fn, N(records=p.records[:1], last=p.last, machine="m1"), "2026-11-13 14:34:02", "T")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    head = ("; 60.9 s of it lie between its line at 10 (2026-11-13 14:34:03,306) and its line at 30 (2026-11-13 "
+            "14:35:04,187) on m1, the calls it makes between those lines: setScout at 20")
+    tail = (" (P198); premises: the lines are one pass's, and a gap in its prints is not proof it did nothing else")
+    # the reached within 3 calls (not far, 4) and the call itself, by the key 7 over the gap, on the pass's machine
+    assert got["asked"] == head + "; their lines and those of what they reach (2 function(s)) under 7 over the gap are asked" + tail, got
+    assert got["ask"] == ["7", ["panda-x.log"], ["2026-11-13 14:34:03", "2026-11-13 14:35:05"], "m1.x", ["7"]], got
+    assert got["kept"] == 1, got
+    # each one's lines inside the gap (metrics's at 14:35:04,500 is after it), and the last before its end
+    assert got["read"] == head + ("; under 7 then: setScout 2026-11-13 14:34:03,400 .. 2026-11-13 14:34:10,000 (2 "
+                                  "line(s)), metrics 2026-11-13 14:34:10,100 .. 2026-11-13 14:34:11,000 (2 line(s)); "
+                                  "the last line before 2026-11-13 14:35:04,187 is metrics's at 2026-11-13 14:34:11,000, "
+                                  "none of them printing after it") + tail, got
+    assert got["none"] == head + "; none of them nor what they reach (2 function(s)) printed a line under 7 then" + tail, got
+    assert got["no key"] == head + ("; what they printed then is not asked (no call between, or no key the first line "
+                                    "prints)") + tail, got
+    assert got["one line"] is None, got
 
 
 def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):

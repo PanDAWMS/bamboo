@@ -527,7 +527,18 @@ TEMPLATES: dict[str, str] = {
     "cycles-beside-premises": "; premises: {premises:join=; }",
     "cycles-beside-why-not-read": "why is not read",
     "after-a-colon": ": {what}",
-    "the-step-ended-at": "and the step went on to {last}, {rest} s after",
+    "the-step-ended-at": "and the step went on to {last}, {rest} s after{gap}",
+    # P198: where a long step's time went, by the widest gap in its pass's own lines
+    "the-step-s-gap": ("; {gap} s of it lie between its line at {a} ({at_a}) and its line at {b} ({at_b}) on {machine}"
+                       ", the calls it makes between those lines: {calls:join=, }{read} (P198); premises: the lines are "
+                       "one pass's, and a gap in its prints is not proof it did nothing else"),
+    "the-gap-not-asked": "; what they printed then is not asked (no call between, or no key the first line prints)",
+    "the-gap-asked": "; their lines and those of what they reach ({n} function(s)) under {key} over the gap are asked",
+    "the-gap-none": "; none of them nor what they reach ({n} function(s)) printed a line under {key} then",
+    "the-gap-read": ("; under {key} then: {callees:join=, }; the last line before {end} is {last}'s at {at}, none of "
+                     "them printing after it"),
+    "a-gap-callee": "{callee} {first} .. {last} ({n} line(s))",
+    "for-the-gap-s-callees": "for the lines under {key} from {start} to {end}, of the calls a step's gap holds (P198)",
     "the-step-s-end-not-read": "and where the step ended is not read ({callee}'s run under its own mark is not in the records)",
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",
     "why-each-pass-took-its-way": "why each pass took its way, which {caller}'s own log ({files:join=, }) would say",

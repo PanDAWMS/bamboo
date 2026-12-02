@@ -18670,7 +18670,10 @@ class Rerun:
             early = sorted((q for q in prev or [] if max(q[4]) < min(c.lines)), key=lambda q: (reached[q[5]][1], min(q[4])))
             if prev is not None and early and min(q[0] for q in prev)[:19] <= began <= max(q[1] for q in prev)[:23]:
                 step = early[0]
-                last = self._step_end(step[3], printing[step[3]][2], step[0], at, up.key)
+                stepped = self._step_pass(step[3], printing[step[3]][2], step[0], at, up.key)
+                last = stepped[1].last if stepped is not None else None
+                # P198: where the step's time went, by the widest gap in its own lines
+                gap = self._step_gap(stepped[0], stepped[1], began, cls) if stepped is not None else None
                 premises.append(T.Said("one-process-a-machine", {"caller": func, "machine": step[2].split(".")[0]}))
                 # P159 (d): the caller's cycles on the other machines, beside it
                 others = self._read_beside(lambda: self._cycles_passed_beside(
@@ -18678,7 +18681,8 @@ class Rerun:
                 self.end(T.Said("took-it-in-the-next-step", {
                     "mover": mover.rpartition("::")[2], "at": at[:23], "machine": step[2].split(".")[0], "caller": func,
                     "callee": step[3].rpartition("::")[2], "lines": sorted(step[4]), "mover_lines": c.lines, "began": began,
-                    "rest": T.Said("the-step-ended-at", {"last": last[:23], "rest": f"{(W.when(last) - W.when(began)).total_seconds():.1f}"})
+                    "rest": T.Said("the-step-ended-at", {"last": last[:23], "rest": f"{(W.when(last) - W.when(began)).total_seconds():.1f}",
+                                                         "gap": gap or ""})
                     if last else T.Said("the-step-s-end-not-read", {"callee": step[3].rpartition("::")[2]}),
                     "passes": said, "others": others or "", "premises": premises}))
                 return True
@@ -18705,6 +18709,11 @@ class Rerun:
         pass of PostProcessor's prepareTasksToBeFinished_JEDI went on to 14:35:06,032 over other tasks, though the key's
         last record in it is at 14:34:02.  None where its run is not in the records (the ask is kept for the next
         round)."""
+        got = self._step_pass(bare, files, since, until, key)
+        return got[1].last if got is not None else None
+
+    def _step_pass(self, bare: str, files: set[str], since: str, until: str, key: str) -> tuple[R.Function, Any] | None:
+        """:meth:`_step_end`'s pass itself, with the callee's function: ``(fn, pass)``; None as there."""
         rel, _, name = bare.partition("::")
         try:
             fn = R.function(rel, name)
@@ -18720,8 +18729,93 @@ class Rerun:
                     continue
                 for p in passes_of(fn, run, self.mode)[0]:
                     if p.first[:23] <= since[:23] <= p.last[:23]:
-                        return p.last
+                        return fn, p
         return None
+
+    #: P198: how many calls deep the functions a gap's calls reach are asked for their lines under the key
+    GAP_CALL_DEPTH = 3
+
+    def _step_gap(self, fn: R.Function, p: Any, began: str, cls: str) -> T.Said | None:
+        """P198 (the investigator's walk-w57 2, NT-scouted-late 4; tmaeno's OK 2026-12-02): where P8's step went on
+        long after the stay began, the widest gap between two of its pass's own lines from the stay's start to its end
+        names where the time went -- prepareTasksToBeFinished_JEDI's 61 s of 64 between 3909's line for its 5th task
+        (14:34:03,306) and 3934's 'skip ... due to deadlock' (14:35:04,187).  Said with the two lines' rows, the calls
+        the function makes between those rows (the map's reach record: 3931's setScoutJobData_JEDI), and the key the
+        first line prints (a hole naming an identity attribute of *cls*); the lines those calls and what they reach
+        (:data:`GAP_CALL_DEPTH` calls) print under that key over the gap, on the pass's machine, are asked: each one's
+        first and last, and the last line before the gap's end.  Premises said: the lines are one pass's (as P8 cuts
+        them); a gap in its prints is not proof it did nothing else.  None where fewer than two lines are read."""
+        start = W.when(began)
+        recs = sorted(((W.when(r.stamp), i, r) for i, r in enumerate(p.records) if W.when(r.stamp) >= start),
+                      key=lambda x: (x[0], x[1]))
+        if len(recs) < 2:
+            return None
+        k = max(range(len(recs) - 1), key=lambda j: recs[j + 1][0] - recs[j][0])
+        (ta, ia, ra), (tb, ib, rb) = recs[k], recs[k + 1]
+        seen = R.seen(fn, p, self.mode)
+        line_of = {i: line for line, idx in seen.unambiguous.items() for i in idx}
+        la, lb = line_of.get(ia), line_of.get(ib)
+        # the reach record spells the owner with its class (TaskComplexModule.prepareTasksToBeFinished_JEDI)
+        fname = fn.owner.partition("::")[2].rpartition(".")[2]
+        node = next((n for o, n in FO._reach().items() if o.partition("::")[0] == fn.rel
+                     and o.partition("::")[2].rpartition(".")[2] == fname), None)
+        calls = sorted({(int(c.line), str(c.to)) for c in (getattr(node, "calls", None) or [])
+                        if la is not None and lb is not None and la < int(c.line) < lb and getattr(c, "to", None)})
+        ident = {a.partition(".")[2] for a in _identity_attrs(cls)}
+        row = next((r for r in fn.rows if r.line == la), None)
+        values: list[str] = []
+        for m in getattr(row, "map_rows", None) or []:
+            for whole in (True, False):
+                read = trace.hole_values(m, ra.text, ra.token, whole=whole)
+                if read is None:
+                    continue
+                values += [str(v).strip().strip("'\"") for h, v in [*zip(m.holes, read[0], strict=False),
+                                                                    *zip(m.prefix_holes, read[1], strict=False)]
+                           if v and str(h.expression).rpartition(".")[2] in ident]
+                break
+        key = values[0] if len(set(values)) == 1 else None
+        facts = {"gap": f"{(tb - ta).total_seconds():.1f}", "a": la if la is not None else "?", "at_a": ra.stamp[:23],
+                 "b": lb if lb is not None else "?", "at_b": rb.stamp[:23],
+                 "calls": [f"{to.rpartition('::')[2].rpartition('.')[2]} at {line}" for line, to in calls],
+                 "key": key or "", "machine": p.machine.split(".")[0] if getattr(p, "machine", "") else ""}
+        if not calls or key is None:
+            return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-not-asked", {})})
+        owners = sorted({o for _, to in calls for o, d in MR.reached([to]).items() if d <= self.GAP_CALL_DEPTH} |
+                        {to for _, to in calls})
+        files_of: set[str] = set()
+        for o in owners:
+            try:
+                files_of.update(self.files_of(o, [], []))
+            except (LookupError, ValueError, SyntaxError, OSError):
+                # a def its file holds more than once (two __init__s) names no file by itself; its lines are still read
+                # where another's file is asked
+                continue
+        files = sorted(files_of)
+        lo, hi = W._down(ta), W._down(tb + datetime.timedelta(seconds=1))
+        asking = W.Asking((lo, hi), getattr(p, "machine", None), T.Said("for-the-gap-s-callees", {
+            "key": key, "start": lo, "end": hi}), strings=(key,))
+        runs, missed, _holes = self._ask(key, files, asking, owners_of(owners), quiet=True)
+        if missed:
+            self._keep_unanswered(missed)
+            return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-asked", {"key": key, "n": len(owners)})})
+        by_owner: dict[str, list] = {}
+        for rs in runs.values():
+            for run in rs:
+                who = next((o for o in owners if of_mover(run, o)), None)
+                if who is None:
+                    continue
+                by_owner.setdefault(who, []).extend(r for r in run.records if ta < W.when(r.stamp) < tb)
+        lines = {o: sorted(rs, key=lambda r: W.when(r.stamp)) for o, rs in by_owner.items() if rs}
+        if not lines:
+            return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-none", {"key": key, "n": len(owners)})})
+        last_o = max(lines, key=lambda o: W.when(lines[o][-1].stamp))
+        return T.Said("the-step-s-gap", {**facts, "read": T.Said("the-gap-read", {
+            "key": key, "callees": [T.Said("a-gap-callee", {"callee": o.rpartition("::")[2].rpartition(".")[2],
+                                                             "first": rs[0].stamp[:23], "last": rs[-1].stamp[:23],
+                                                             "n": len(rs)})
+                                    for o, rs in sorted(lines.items(), key=lambda x: W.when(x[1][0].stamp))],
+            "last": last_o.rpartition("::")[2].rpartition(".")[2], "at": lines[last_o][-1].stamp[:23],
+            "end": rb.stamp[:23]})})
 
     def _moved_across(self, fn: R.Function, rel: str, func: str, keyed: list, c: Caller, before: str) -> tuple[list, list]:
         """U2X (B) (out/gm/qk-design.md U2X): a caller across a send (:func:`across_sends`) whose call moved the row ends
