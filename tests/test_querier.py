@@ -33955,6 +33955,57 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
 
 
+def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_who_writes_them(tmp_path):
+    """P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7; tmaeno: an END made correct is the current work).
+    (a) Q4's movers refused by a clock term that turns after the window are said, grouped by statement and time.
+    (b) ``Rerun._command_exits``: the command rows a mover takes, by each value's routes -- an endpoint whose client no
+    PanDA code calls, or a message's handler: outside; an endpoint whose client PanDA calls: open, the caller named; a
+    PanDA caller reaching a keyed_by selection not at the value: refused; else open."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        waits = RR.T.Said("ruled-and-waits", {"ruled": "RULED", "waits": [RR.T.Said("mover-waits-on-its-term", {
+            "movers": ["kick", "record"], "statement": "kick@1968", "turn": "2026-11-24 15:20:22"})]})
+        got = {"waits": RR.T.text(waits)}
+
+        at = {"api.py:10": "api.py::retry", "api.py:20": "api.py::finish", "dog.py:5": "dog.py::Dog.act",
+              "core.py:7": "core.py::process_tasks", "msg.py:3": "msg.py::Proc.handle", "cl.py:9": "cl.py::retry_task"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "api.py:10"]], keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="finish", keyed_by=["panda:y.py::getAchieved@12"],
+                    routes=[["tb.py:1", "api.py:20"], ["tb.py:1", "dog.py:5"], ["tb.py:1", "core.py:7"],
+                            ["tb.py:1", "msg.py:3"]]),
+                  N(kind="born", subject="COMM", value="", routes=[["tb.py:1", "api.py:10"]], keyed_by=[])]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[N(name="panda:y.py::getAchieved@12", owner="y.py::getAchieved", selects=["T.status=running"])],
+            endpoints=[N(function="api.py::retry", route="task/retry"), N(function="api.py::finish", route="task/finish")],
+            message_receivers=[N(receiver="msg.py::Proc.process", handled_by=["msg.py::Proc.handle"])])
+        RR.SR.sends_into = lambda fn: {"api.py::retry": ("cl.py:9",), "api.py::finish": ()}.get(fn, ())
+        RR.SR.calls_into = lambda rel, qual: [("tools/Recover.py::main", (3,))] if qual == "retry_task" else []
+        RR.MR.reached = lambda starts: {"dog.py::Dog.act": 0, "y.py::getAchieved": 2} if starts == ["dog.py::Dog.act"] else {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["waits"] == ("RULED; inside PanDA, kick, record can take it, by kick@1968, only once its clock term turns "
+                            "true for the row, from 2026-11-24 15:20:22, after the window (P196)"), got
+    # finish: its endpoint's client no PanDA code calls, and a message's handler: outside; Dog.act reaches the selection
+    # finish is keyed by, at running only: refused; process_tasks: not read.  retry: its client Recover.py's main calls
+    assert got["commands"] == [
+        "comm_cmd=finish outside at Proc.handle:3 (a message's handler), task/finish (finish), from PanDA's Dog.act:5 "
+        "(keyed by getAchieved@12, whose rows are not at exhausted), from PanDA's process_tasks:7 (not read)",
+        "comm_cmd=retry from PanDA's task/retry (retry) through the client Recover.py::main calls (not read)"], got
+    assert got["open"] == ["process_tasks:7", "retry:10"], got
+
+
 def test_p195_a_kill_is_bound_to_the_pass_by_no_end_of_its_run_between(tmp_path):
     """P195 (the investigator's walk-w54, NJ-holding-late 3; tmaeno: an END made correct is the current work).
     ``Rerun._run_bound``: the run a kill ended is the pass's where no end line of that run -- the map's run_ends of the

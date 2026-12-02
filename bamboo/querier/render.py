@@ -299,6 +299,17 @@ TEMPLATES: dict[str, str] = {
     "a-mover-with-a-run-to-hand": "a mover with a run of the key in a log to hand{window}{unsearched}",
     "every-mover-ruled-out": ("none of the {n} mover(s) moved it in the window: each is ruled out above "
                               "({how:join=, }), for the reason said there"),
+    # P196: Q4's movers refused by a clock term that turns after the window: the exit inside PanDA, waiting on time
+    "ruled-and-waits": "{ruled}; inside PanDA, {waits:join=; } (P196)",
+    "mover-waits-on-its-term": ("{movers:join=, } can take it, by {statement}, only once its clock term turns true for "
+                                "the row, from {turn}, after the window"),
+    # P196 (b): the command rows S1's movers take, by who writes them
+    "ruled-and-commands": ("{ruled}; the command rows its movers take come from {commands:join=; } -- whether each "
+                           "command acts on a row at this value is not read (P196)"),
+    "command-exit": "{value} {parts:join=, }",
+    "command-outside": "outside at {at:join=, }",
+    "command-refused": "from PanDA's {at:join=, }",
+    "command-open": "from PanDA's {at:join=, } (not read)",
     # P192: Q4 where a mover moves it on only on a request from outside PanDA
     "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside "
                                       "PanDA{holding}, entered at {routes:join=, }{keyed}, which no PanDA code sends: "

@@ -5242,6 +5242,22 @@ read.  Not used: the kill line's `now_ts - worker.dem_ts` as the run's start (th
 worker's pipe, 638) and the run's start line (no map part gives a run's start prints).  NJ-holding-late asks 6 lines
 of panda-daemons.log (r9 asked 'add_main finish looping' and the like, which cannot answer 'finish looping').
 
+*Changed (P196, 2026-12-02, the investigator's walk-w53; in scope by tmaeno's word of 2026-12-02):*
+NT-exhausted-stuck's END said "END outside: ... reactivateTask moves it on only on a request from outside PanDA",
+omitting the exit inside PanDA that waits on time and the command exits.  (a) A mover S1 refuses by a clock term that
+turns true after the window (`Missed.turns_after`, filled by `_compared`) is said after Q4's reading, grouped by
+statement and time (`ruled-and-waits`): kickExhaustedTasks_JEDI and record_task_status_change, by 1968, from 11-24
+15:20:22.  (b) `_command_exits`: the command rows S1's movers take (`agents.waker_readers`' insert wakers), by value
+and by each route's outermost function -- an endpoint whose client no PanDA code calls (`_client_callers`: Client's
+finish_task and kill_task) or a message's handler: outside; a PanDA caller reaching a selection the waker is keyed
+by that does not select the row's value: refused (TypicalWatchDogBase's finish by getAchievedTasks_JEDI at running /
+pending, AtlasProdWatchDog's pause by getTasksWithCriteria_JEDI at running); else open (getTasksToBeProcessed_JEDI's
+finish at 3360, the workflow's cancel_target kill, TaskRefiner's resume, and retry / reload_input through the client
+RecoverLostFilesCore.main calls).  (c) An open route keeps the END from "outside": NT-exhausted-stuck's END is a
+plain END now.  Open: whether each command acts on a row at the value (getTasksToExecCommand_JEDI's per-command tests
+over taskStatus, through JediTaskSpec's status lists) is not read; nor where the open routes' keys come from.
+P192's own outside reading (`_outside_only`) is unchanged.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

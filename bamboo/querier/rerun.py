@@ -1567,6 +1567,22 @@ def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]
         "keyed": T.Said("outside-keyed", {"movers": names(after), "routes": routes(after)}) if after else ""})
 
 
+def _client_callers(endpoint: str) -> list[str]:
+    """P196 (b): the corpus functions that call the client functions sending into *endpoint* (:func:`sources.sends_into`,
+    :func:`sources.calls_into`) -- RecoverLostFilesCore.main calls Client.retry_task, which sends into task/retry; none
+    calls Client.finish_task.  ``[]``: a request comes only from outside PanDA (the client run by its users)."""
+    out: set[str] = set()
+    for site in SR.sends_into(endpoint):
+        file, _, line = str(site).rpartition(":")
+        node = R.def_holding(file, int(line)) if line.isdigit() else None
+        fn = R.owner_of(file, node) if node is not None else ""
+        if not fn:
+            return [str(site)]
+        rel, _, qual = fn.partition("::")
+        out |= {str(o) for o, _ in SR.calls_into(rel, qual)}
+    return sorted(out)
+
+
 def _kill_prints(kill: Any) -> list[tuple[Any, int]]:
     """P193: of a kill's ways (``KillWay``: *caller* calls *to* at *line*, its ``prints`` before the call there), up
     each way from the kill the nearest one that prints, with each print: the line printed at the kill's moment --
@@ -4785,6 +4801,9 @@ class Missed:
     #: when the stay began, where the window is one moment (stuck's as_of, ``since`` = ``moved``): the observed value's
     #: last statuslog row (:meth:`Rerun._stamps_itself`); None: ``since``
     began: datetime.datetime | None = None
+    #: P196: the times a clock term read false for the row all the window turns true for it, after the window
+    #: (:meth:`Rerun._compared`): kickExhaustedTasks_JEDI's modificationTime<:timeLimit from 11-24 15:20:22
+    turns_after: list = field(default_factory=list)
 
 
 @dataclass
@@ -13197,8 +13216,27 @@ class Rerun:
             entry["verdict"] = "through-ruled-out"
             entry["reasons"].append({"code": "P189", "record": said})
         if (ruled := _every_mover_ruled_out(entries, ran, unsearched)) is not None:
+            # P196 (walk-w53): the movers refused by a clock term that turns after the window are said after it -- the
+            # stay's exit inside PanDA, waiting on time (kickExhaustedTasks_JEDI from 11-24 15:20:22)
+            waits = self.__dict__.get("_waits_on_time") or {}
+            by_statement: dict[tuple[str, str], list[str]] = {}
+            for o in sorted(waits):
+                if any(e["owner"] == o for e in entries):
+                    by_statement.setdefault((waits[o][0], str(waits[o][1])[:19]), []).append(o.split("::")[-1])
+            if timed := [T.Said("mover-waits-on-its-term", {"movers": sorted(movers), "statement": st, "turn": turn})
+                         for (st, turn), movers in sorted(by_statement.items())]:
+                ruled = T.Said("ruled-and-waits", {"ruled": ruled, "waits": timed})
+            # P196 (b) (walk-w53): the command rows a mover takes, by who writes them -- an endpoint or a message's
+            # handler (outside), a PanDA caller whose key's rows cannot hold the value (refused), or not read (open)
+            commands, open_inside = self._command_exits(entries, q)
+            if commands:
+                ruled = T.Said("ruled-and-commands", {"ruled": ruled, "commands": commands})
             # Q4: none ran, and every mover is ruled out by what is read above
-            if outside := _outside_only(entries, writers):
+            if (outside := _outside_only(entries, writers)) and open_inside:
+                # P196 (c): an exit inside PanDA not read -- not the outside's alone
+                self.end(_outside_said(ruled, outside))
+                return None
+            if outside:
                 # P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): a mover that moves it on only on a request
                 # from outside PanDA did not run in the stay -- no request it served took the row: the stay ends at
                 # the outside, an END of its own kind (tmaeno, 11-29), Q4's reading its context.  P192 (b) (walk-w53):
@@ -19385,6 +19423,66 @@ class Rerun:
         return T.Said("site-restricts-the-row-out", {"site": _site_short(site), "column": subject, "values": values,
                                                       "held": held, "start": start, "end": end})
 
+    def _command_exits(self, entries: list, q: Stuck) -> tuple[list[T.Said], list[str]]:
+        """P196 (b), (c) (the investigator's walk-w53, NT-exhausted-stuck 7; tmaeno: an END made correct is the current
+        work): the command rows S1's movers take -- the map's wakers of the selections whose rows alone key their writes
+        (:func:`agents.waker_readers`: getTasksToExecCommand_JEDI's 4339, sendCommandTaskPanda's inserts) -- by each
+        value inserted (comm_cmd=retry, =finish, ...), each route into the insert by its outermost call's function: an
+        endpoint into which no PanDA code sends, or a message's handler -- outside; a PanDA caller reaching a selection
+        the waker is keyed by (``Waker.keyed_by``) none of which selects the row's value -- refused (TypicalWatchDogBase's
+        finish keyed by getAchievedTasks_JEDI's rows at running / pending); else open, named.  Whether each command
+        acts on a row at the value (its arm's tests) is not read.  ``(one said per value, the open callers)``."""
+        fragment = mapdump.fragment()
+        subject, observed = q.subject, q.observed
+        cls = subject.partition(".")[0]
+        row_tables = {t.name.lower() for t in getattr(fragment, "tables", None) or [] if t.rows_of == cls}
+        kfs, rss = getattr(fragment, "key_froms", None) or [], getattr(fragment, "read_sites", None) or []
+        by_name = {r.name: r for r in rss}
+        eps = {str(e.function): e for e in getattr(fragment, "endpoints", None) or []}
+        handlers = {_bare(str(h)) for r in getattr(fragment, "message_receivers", None) or []
+                    for h in [*(getattr(r, "handled_by", None) or []), r.receiver]}
+        asked = f"{subject}={observed}"
+        routes: dict[str, dict[str, list[str]]] = {}
+        open_inside: list[str] = []
+        for e in entries:
+            owner = e["owner"]
+            arms = {b.line for j in getattr(fragment, "junctions", None) or [] if j.subject == subject
+                    and _bare(j.owner) == _bare(owner) for b in j.branches}
+            found = AG.waker_readers(kfs, rss, row_tables, owner, subject, arms, KEY_ROWS) if arms else None
+            if not found:
+                continue
+            for w in found[1]:
+                if getattr(w, "kind", "") != "insert" or not w.value or not w.routes:
+                    continue
+                said = routes.setdefault(f"{str(w.subject).rpartition('.')[2]}={w.value}", {"outside": [], "refused": [],
+                                                                                           "open": []})
+                keyed = [by_name[n] for n in getattr(w, "keyed_by", None) or [] if n in by_name]
+                for route in w.routes:
+                    file, _, line = str(route[-1]).rpartition(":")
+                    node = R.def_holding(file, int(line)) if line.isdigit() else None
+                    fn = R.owner_of(file, node) if node is not None else ""
+                    short = f"{fn.rpartition('::')[2] or file.rpartition('/')[2]}:{line}"
+                    callers = _client_callers(fn) if fn in eps else []
+                    if fn in eps and not callers:
+                        said["outside"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]})")
+                    elif callers:
+                        said["open"].append(f"{eps[fn].route} ({fn.rpartition('::')[2]}) through the client "
+                                            f"{', '.join(c.rpartition('/')[2] for c in callers)} calls")
+                        open_inside.append(short)
+                    elif _bare(fn) in handlers:
+                        said["outside"].append(f"{short} (a message's handler)")
+                    elif (reach := {_bare(f) for f in MR.reached([fn])} if fn else set()) and (refusing := [
+                            r for r in keyed if _bare(str(r.owner)) in reach and asked not in (r.selects or [])]):
+                        said["refused"].append(f"{short} (keyed by {', '.join(_site_short(r.name) for r in refusing)}, "
+                                               f"whose rows are not at {observed})")
+                    else:
+                        said["open"].append(short)
+                        open_inside.append(short)
+        out = [T.Said("command-exit", {"value": v, "parts": [T.Said(f"command-{k}", {"at": sorted(set(d[k]))})
+                                                            for k in ("outside", "refused", "open") if d[k]]})
+               for v, d in sorted(routes.items())]
+        return out, sorted(set(open_inside))
+
     def _site_rows_no_waker_wrote(self, site: str, subject: str, key: str, start: str, end: str) -> T.Said | None:
         """B: the selection *site* takes only rows its wakers write (the map's ``wakers``, A2's reading of the site's
         function's own arms: getTasksToExecCommand_JEDI's 4339, PRODSYS_COMM's command rows), the table written here
@@ -24157,7 +24255,13 @@ class Rerun:
                 out.append((owner, "", "by key"))
                 continue
             for st in paths[owner]:
+                mq.turns_after.clear()
                 kind, said = self._passed_over(st, mq)
+                if kind == "refused" and mq.turns_after:
+                    # P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7): a mover its own select refuses by a
+                    # clock term that turns after the window -- the stay's exit inside PanDA, waiting on time
+                    self.__dict__.setdefault("_waits_on_time", {}).setdefault(
+                        owner, (f"{st.owner.split('::')[-1]}@{st.line}", min(mq.turns_after)))
                 if kind != "refused" and self._statement_true(st, mq):
                     kind = "takes it"
                 self.say(f"  {name} <- {st.owner.split('::')[-1]}@{st.line}: {kind} then")
@@ -27828,6 +27932,7 @@ class Rerun:
             # col < now + offset  <=>  now > col - offset
             turn = _when(str(held)) - datetime.timedelta(seconds=v.offset_seconds)
             if op in ("<", "<=") and turn > q.moved:
+                q.turns_after.append(turn)
                 return f"with {_value_words(v)}: true for the row from {turn}, after {q.end}"
             if op in (">", ">=") and turn < q.since:
                 return f"with {_value_words(v)}: true for the row until {turn}, before {q.start}"
