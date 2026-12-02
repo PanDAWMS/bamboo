@@ -33986,6 +33986,12 @@ def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_w
         waits = RR.T.Said("ruled-and-waits", {"ruled": "RULED", "waits": [RR.T.Said("mover-waits-on-its-term", {
             "movers": ["kick", "record"], "statement": "kick@1968", "turn": "2026-11-24 15:20:22"})]})
         got = {"waits": RR.T.text(waits)}
+        # each mover named with its file, grouped by statement and turn; a mover not among the entries left out
+        said = RR._waits_said({"p/s/copyArchive.py::main": ("copyArchive.py::main@499", "2026-12-07 16:37:09.5"),
+                               "p/s/x.py::Kick.run": ("copyArchive.py::main@499", "2026-12-07 16:37:09"),
+                               "p/s/add_sub.py::main": ("add_sub.py::main@9", "2026-12-08 00:00:00")},
+                              {"p/s/copyArchive.py::main", "p/s/x.py::Kick.run"})
+        got["named"] = [RR.T.text(s) for s in said]
 
         at = {"api.py:10": "api.py::retry", "api.py:20": "api.py::finish", "dog.py:5": "dog.py::Dog.act",
               "core.py:7": "core.py::process_tasks", "msg.py:3": "msg.py::Proc.handle", "cl.py:9": "cl.py::retry_task"}
@@ -34014,6 +34020,9 @@ def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_w
     got = json.loads(out.splitlines()[-1])
     assert got["waits"] == ("RULED; inside PanDA, kick, record can take it, by kick@1968, only once its clock term turns "
                             "true for the row, from 2026-11-24 15:20:22, after the window (P196)"), got
+    # with its file: WJ-activated-stuck's main is copyArchive's, beside other scripts' mains
+    assert got["named"] == ["copyArchive.py::main, x.py::Kick.run can take it, by copyArchive.py::main@499, only once its "
+                            "clock term turns true for the row, from 2026-12-07 16:37:09, after the window"], got
     # finish: its endpoint's client no PanDA code calls, and a message's handler: outside; Dog.act reaches the selection
     # finish is keyed by, at running only: refused; process_tasks: not read.  retry: its client Recover.py's main calls
     assert got["commands"] == [

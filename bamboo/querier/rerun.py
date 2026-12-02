@@ -7302,6 +7302,18 @@ def _answer_beside(owner: str, line: int, name: str) -> list[T.Said]:
         for n, f in sorted(beside.items())]})] if beside else []
 
 
+def _waits_said(waits: dict[str, tuple[str, Any]], owners: set[str]) -> list[T.Said]:
+    """P196 (a): the movers of *owners* their own select refuses by a clock term that turns after the window (*waits*:
+    owner -> (statement, turn)), grouped by statement and turn, each named with its file as the command exits' callers
+    are (copyArchive.py::main, not main: WJ-activated-stuck's, beside add_sub's and datasetManager's)."""
+    by_statement: dict[tuple[str, str], list[str]] = {}
+    for o in sorted(waits):
+        if o in owners:
+            by_statement.setdefault((waits[o][0], str(waits[o][1])[:19]), []).append(o.rpartition("/")[2])
+    return [T.Said("mover-waits-on-its-term", {"movers": sorted(movers), "statement": st, "turn": turn})
+            for (st, turn), movers in sorted(by_statement.items())]
+
+
 def _answer_printed(owner: str, line: int, name: str) -> T.Said:
     """P194: whether a line of *owner* prints *name*, the outside answer its test at *line* reads -- FinisherThr's 707
     prints nOkTokens.  Where none names it, that alone is said, not that no log prints the answer (walk-w57 3.2):
@@ -13220,13 +13232,7 @@ class Rerun:
         if (ruled := _every_mover_ruled_out(entries, ran, unsearched)) is not None:
             # P196 (walk-w53): the movers refused by a clock term that turns after the window are said after it -- the
             # stay's exit inside PanDA, waiting on time (kickExhaustedTasks_JEDI from 11-24 15:20:22)
-            waits = self.__dict__.get("_waits_on_time") or {}
-            by_statement: dict[tuple[str, str], list[str]] = {}
-            for o in sorted(waits):
-                if any(e["owner"] == o for e in entries):
-                    by_statement.setdefault((waits[o][0], str(waits[o][1])[:19]), []).append(o.split("::")[-1])
-            if timed := [T.Said("mover-waits-on-its-term", {"movers": sorted(movers), "statement": st, "turn": turn})
-                         for (st, turn), movers in sorted(by_statement.items())]:
+            if timed := _waits_said(self.__dict__.get("_waits_on_time") or {}, {e["owner"] for e in entries}):
                 ruled = T.Said("ruled-and-waits", {"ruled": ruled, "waits": timed})
             # P196 (b) (walk-w53): the command rows a mover takes, by who writes them -- an endpoint or a message's
             # handler (outside), a PanDA caller whose key's rows cannot hold the value (refused), or not read (open)
@@ -24280,7 +24286,7 @@ class Rerun:
                     # P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7): a mover its own select refuses by a
                     # clock term that turns after the window -- the stay's exit inside PanDA, waiting on time
                     self.__dict__.setdefault("_waits_on_time", {}).setdefault(
-                        owner, (f"{st.owner.split('::')[-1]}@{st.line}", min(mq.turns_after)))
+                        owner, (f"{st.owner.rpartition('/')[2]}@{st.line}", min(mq.turns_after)))
                 if kind != "refused" and self._statement_true(st, mq):
                     kind = "takes it"
                 self.say(f"  {name} <- {st.owner.split('::')[-1]}@{st.line}: {kind} then")

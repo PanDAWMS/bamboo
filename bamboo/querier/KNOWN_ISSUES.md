@@ -5273,6 +5273,11 @@ the absence of the names it prints not read, and the stage goes on as before P19
 (c) `_handlers_printed` counted the handlers' lines over the whole record, which runs past the span (its day
 files): one count for NJ-assigned-stuck's 6 h and 13 h spans.  Its lines are cut to the span, as the came lines are.
 
+*Changed (P196's names, 2026-12-02, x9q's WJ-activated-stuck):* P196's clause on the movers waiting on time named
+them, and the statement refusing them, by the function alone ("main can take it, by main@499"), which does not say
+whose main it is (copyArchive's, beside add_sub's and datasetManager's in the same output).  `_waits_said` groups
+them by statement and turn, each named with its file as the command exits' callers are (copyArchive.py::main).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
