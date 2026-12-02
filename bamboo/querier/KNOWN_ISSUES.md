@@ -5305,6 +5305,16 @@ RecoverLostFilesCore's client calls) and kill (cancel_target, a workflow step's 
 map, to-map-p199-p197-asks): an insert's keyed_by through an object's field (the step's target_id), and file channels
 (recov.* written by the HTTP handlers, read by recover_lost_files_daemon's glob).
 
+*Changed (P194's follow-up, 2026-12-02, in scope by tmaeno's OK; the investigator's walk-w57, its after-section):* an
+outside answer was said by whose answer it is and the test reading it, not by what the call asked, though the
+asked arguments are the answer's other input (FinisherThr's list_file_replicas at datasetManager.py:697 asks with
+rses ['dummy'] by default: no token is found then, whatever the outside holds).  `_answer_asked` names, after the
+call, each parameter of the boundary's function the map's ParameterFrom reads, by the ways its value comes whole at
+that call (a source with no paths; a part of another left out): the source's name and steps, where it ends (a line
+of another file with its file's name), a container made empty with where it is put into, a value the map does not
+read said so, and a caller's print of it.  Which way the run took is not read (said).  P194's other follow-up --
+952's rse_endpoint named from DEFAULT_SITE -- is dropped: tmaeno's panda-server change removes DEFAULT_SITE.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

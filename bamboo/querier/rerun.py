@@ -7277,9 +7277,68 @@ def _outside_answer_saids(answers: Iterable[tuple[str, Any, str, int, str]]) -> 
     it."""
     return [T.Said("an-outside-answer", {
         "system": str(getattr(b, "system", "")), "interface": str(b.interface).rpartition("::")[2],
-        "site": site.rpartition("/")[2], "test": line, "beside": _answer_beside(owner, line, name),
-        "printed": _answer_printed(owner, line, name)})
+        "site": site.rpartition("/")[2], "asked": _answer_asked(b, site), "test": line,
+        "beside": _answer_beside(owner, line, name), "printed": _answer_printed(owner, line, name)})
         for owner, b, site, line, name in answers]
+
+
+def _answer_asked(boundary: Any, site: str) -> T.Said | str:
+    """P194's follow-up (the investigator's walk-w57, its after-section; tmaeno's OK 2026-12-02): what the call at
+    *site* asked the outside system -- each parameter of the boundary's function the map's ParameterFrom reads, with
+    the ways its value comes whole (a source with no *paths*; one with paths is a part of another) on the routes ending
+    at *site*: FinisherThr's list_file_replicas at datasetManager.py:697 asks with rses ['dummy'] (665),
+    [job.destinationSE] (670) or [tmpNucleus.default_ddm_endpoint_out] (677) -- with ['dummy'], no token can be found
+    whatever the outside holds.  A caller's print of what it hands (ParameterFrom.printed) is named.  Which way the run
+    took is not read here.  ``''`` where the map reads no parameter of it."""
+    file, _, qual = _bare(str(boundary.interface)).partition("::")
+    name = qual.rpartition(".")[2]
+    params: list[T.Said] = []
+    for p in getattr(mapdump.fragment(), "parameter_froms", None) or []:
+        pfile, _, pqual = _bare(str(p.owner)).partition("::")
+        if pfile != file or pqual.rpartition(".")[2] != name:
+            continue
+        ways: dict[str, T.Said] = {}
+        for src in getattr(p, "sources", None) or []:
+            route = [str(r) for r in getattr(src, "route", None) or []]
+            if getattr(src, "paths", None) or not route or route[-1] != site:
+                continue
+            where = _asked_where(src, site.rpartition(":")[0])
+            if getattr(src, "made_empty", ""):
+                # a container made empty, holding what its puts give
+                puts = [_asked_line(str(c.at), site.rpartition(":")[0]) for c in getattr(src, "changes", None) or []]
+                way = T.Said("an-asked-way-filled", {"name": str(src.name), "held": str(src.made_empty), "at": where,
+                                                     "puts": T.Said("an-asked-puts", {"at": puts}) if puts else ""})
+            elif getattr(src, "kind", "") == "unknown" or not getattr(src, "name", ""):
+                way = T.Said("an-asked-way-unread", {"at": where})
+            else:
+                way = T.Said("an-asked-way", {"what": str(src.name) + "".join(getattr(src, "steps", None) or []),
+                                              "at": where})
+            ways.setdefault(T.text(way), way)
+        printed = sorted({str(h.statement).rpartition(":")[2] for h in getattr(p, "printed", None) or []
+                          if str(getattr(h, "at", "")) == site})
+        if ways:
+            params.append(T.Said("an-asked-parameter", {
+                "name": str(p.parameter), "ways": list(ways.values()),
+                "printed": T.Said("an-asked-printed", {"lines": printed}) if printed else ""}))
+    return T.Said("answer-asked", {"params": sorted(params, key=T.text)}) if params else ""
+
+
+def _asked_line(at: str, home: str) -> str:
+    """``file:line`` *at* as the asked arguments say it: the line alone in *home* (the call's file), else with its
+    file's name."""
+    file, _, line = at.rpartition(":")
+    same = file == home or file.endswith("/" + home) or home.endswith("/" + file)
+    return line if same or not file else f"{file.rpartition('/')[2]}:{line}"
+
+
+def _asked_where(src: Any, home: str) -> str:
+    """Where a ParameterFrom's source ends (its *at*, else a parameter's function and line), as :func:`_asked_line`
+    says it."""
+    ats = [str(a) for a in getattr(src, "at", None) or []]
+    site_owner = str(getattr(src, "site_owner", None) or "")
+    if not ats and site_owner and getattr(src, "line", None):
+        ats = [f"{_bare(site_owner).partition('::')[0]}:{src.line}"]
+    return ", ".join(_asked_line(a, home) for a in ats) or str(getattr(src, "line", "") or "")
 
 
 def _answer_beside(owner: str, line: int, name: str) -> list[T.Said]:

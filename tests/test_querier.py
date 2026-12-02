@@ -34459,6 +34459,56 @@ def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tm
     assert got["not named"] == ("no print of the function names it (rep); a print of a value holding it is not read"), got
 
 
+def test_p194_an_outside_answer_names_what_its_call_asked(tmp_path):
+    """P194's follow-up (the investigator's walk-w57, its after-section; tmaeno's OK 2026-12-02).  ``_answer_asked``:
+    an outside answer is said with what its call asked -- each parameter of the boundary's function the map's
+    ParameterFrom reads, by the ways its value comes whole on the routes ending at the call (a part of another, with
+    paths, left out; another call's left out), a way of a value not read said so, a caller's print of it named; none
+    read, nothing said.  ``_outside_answer_saids`` puts it after the call."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        src = lambda kind, name, at, route=("d.py:43",), paths=(): N(kind=kind, name=name, at=[at], route=list(route),
+                                                                     paths=list(paths))
+        b = N(interface="ddm.py::RucioAPI.ask", system="DDM / Rucio", call_sites=["d.py:43", "d.py:50"])
+        pfs = [N(owner="ddm.py::ask", parameter="rses", printed=[],
+                 sources=[src("container", "['dummy']", "d.py:30"), src("constant", "'dummy'", "d.py:30", paths=["[0]"]),
+                          src("container", "[job.dest]", "d.py:33"),
+                          src("object", "JobSpec", "j.py:5", route=["t.py:1", "d.py:43"], paths=["[0]"]),
+                          src("constant", "None", "ddm.py:8", route=["d.py:50"]),
+                          N(kind="object", name="JobSpec", steps=[".dest"], at=["p/j.py:5"], route=["d.py:43"], paths=[])]),
+               N(owner="ddm.py::ask", parameter="files", printed=[],
+                 sources=[N(kind="unknown", name="[]", made_empty="collection", at=["p/d.py:36"],
+                            changes=[N(at="p/d.py:38")], route=["d.py:43"], paths=[])]),
+               N(owner="ddm.py::ask", parameter="lfns", printed=[N(at="d.py:43", statement="d.py:40"),
+                                                                   N(at="d.py:50", statement="d.py:48")],
+                 sources=[src("unknown", "", "d.py:35")]),
+               N(owner="other.py::ask", parameter="x", printed=[], sources=[src("constant", "1", "d.py:31")])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=pfs)
+        got = {"asked": RR.T.text(RR._answer_asked(b, "d.py:43")), "other": RR.T.text(RR._answer_asked(b, "d.py:50"))}
+        RR._answer_beside = lambda owner, line, name: []
+        RR._answer_printed = lambda owner, line, name: RR.T.Said("an-answer-print-not-read", {})
+        got["said"] = [RR.T.text(s) for s in RR._outside_answer_saids([("d.py::A.run", b, "d.py:43", 52, "rep")])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=[])
+        got["none"] = RR._answer_asked(b, "d.py:43")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # an object by its steps, in another file with the file's name; a container made empty, by its puts
+    assert got["asked"] == ("; asked with files [], a collection made at 36 and put into at 38; lfns set at 35, its "
+                            "value not read, printed by the caller at 40; rses ['dummy'] (30) or [job.dest] (33) or "
+                            "JobSpec.dest (j.py:5) -- which way the run took is not read"), got
+    # another call of the same function: its own ways only (lfns has none there, so it is not said)
+    assert got["other"] == "; asked with rses None (ddm.py:8) -- which way the run took is not read", got
+    assert got["none"] == "", got
+    assert got["said"] == ["DDM / Rucio's answer to RucioAPI.ask (called at d.py:43; asked with files [], a collection "
+                           "made at 36 and put into at 38; lfns set at 35, its value not read, printed by the caller at "
+                           "40; rses ['dummy'] (30) or [job.dest] (33) or JobSpec.dest (j.py:5) -- which way the run "
+                           "took is not read), read by the test at 52: whether a log prints it is not read"], got
+
+
 def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):
     """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
     the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row

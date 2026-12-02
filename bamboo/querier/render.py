@@ -591,8 +591,16 @@ TEMPLATES: dict[str, str] = {
     "for-the-inbound-messages": ("for the inbound messages ({receivers:join=, }) naming the row's {n} input file(s) "
                                  "waited on, as the cut's outside answer is said (P194)"),
     "guards-decided-outside": "(P194) a guard settled here is decided by {answers:join=; }",
-    "an-outside-answer": ("{system}'s answer to {interface} (called at {site}), read by the test at {test}{beside:join=}: "
-                          "{printed}"),
+    "an-outside-answer": ("{system}'s answer to {interface} (called at {site}{asked}), read by the test at "
+                          "{test}{beside:join=}: {printed}"),
+    # P194's follow-up: what the call asked, each parameter by the ways its value comes whole (the map's ParameterFrom)
+    "answer-asked": "; asked with {params:join=; } -- which way the run took is not read",
+    "an-asked-parameter": "{name} {ways:join= or }{printed}",
+    "an-asked-way": "{what} ({at})",
+    "an-asked-way-unread": "set at {at}, its value not read",
+    "an-asked-way-filled": "{name}, a {held} made at {at}{puts}",
+    "an-asked-puts": " and put into at {at:join=, }",
+    "an-asked-printed": ", printed by the caller at {lines:join=, }",
     "answer-read-with": " with {names:join=, }",
     "an-answer-beside": "{name} (from {froms:join=, })",
     "an-answer-beside-bare": "{name}",
