@@ -5180,6 +5180,274 @@ there, and only the project venv's installed panda-server let them through (seve
 None for any other name, importing nothing.  A real run reads the same functions for the helpers' names and None for
 the rest, as before.
 
+*Changed (P159 (d) and P17, 2026-12-01, the investigator's walk-w56, its audit of u64):* P159 (d)'s cycles beside
+P8's END took part 2's reading alone (`_passed_left`'s first item) and dropped its premises and what no log prints of
+the selections it leaves, which (C) says: NT-scouted-late's END said the 9 selections' terms true for the row and
+stopped, where NT-breaking-late's and NT-passed-late's say "not known: what left the row out ... -- no log prints
+which".  It says both now (`cycles-beside-premises`, `which-left-it-out`).  And P17's unprinted-lock reading
+(`kept-off-by-an-unprinted-lock`) began with no "; " where (C) joins its kept readings with nothing between:
+NT-passed-late's "some at oncethe 75 selection(s)".  Measured (x9k -> x9l, T 11c29b4's tree and this; 68 runs in
+both): those two changed, nothing else.
+
+*Changed (P194, 2026-12-01, the investigator's u41 question 9 (1), walk-w35, walk-w55 (b), walk-w56; tmaeno's OK):* a
+loop cut or a guard an outside service's answer decides was said by its condition alone: NJ-assigned-stuck 2's
+ActivatorWithRuleThr loop "printed 963 and not 968" (D-4) and S2's P26 cut, MJ-assigned-late 2's, NJ-transferring-
+stuck 1's `nTokens <= nOkTokens` false.  `_outside_answers` follows the map's GuardFrom from the tests a cut is
+printed under (or a settled guard) -- a constant set under another test, an object's field changed under another --
+to a name holding a call's value whose route begins at an asking outbound boundary's call site (965 <- 962 under
+961 <- 958 under 952 <- repInfo, DDM / Rucio's answer to `RucioAPI.list_dataset_replicas` called at 943; 708's
+nOkTokens from `list_file_replicas` at 697); `_answer_printed` says whether a line of the function prints it (707
+does), and `_answer_beside` the test's other names with what the map says they come from (952 reads repInfo against
+rse_endpoint, from SiteMapper: the site's input endpoints, configuration; walk-w57 3.1).  Where no print names the
+answer, that alone is said, not that no log prints it: 968 prints `str(replicaMap)`, which holds the answer repInfo
+is taken from, when a later job of the run gets there (walk-w57 3.2).  `_outside_cut` then reads PanDA's
+record of the other side before saying it: the inbound message receivers the map marks as crossing a boundary
+(Rucio's transfer-done and datasetlock_ok, to process_file_callback / process_dataset_callback), asked over the cut's
+window in their handlers' logs by the names of the row's input files waited on (not 'ready' as read, else -- a late
+value's rows -- each; the rows' lfn and dispatchDBlock, which those handlers print).  None came: END outside, at S2's
+cut (`cut-decided-outside`) and at D-4's END (`handed-none-decided-outside`), with the premise that a file turns
+ready by such a message or that answer (no other writer of the file's status is read: the map's KeyFroms give their
+lines, not their values).  One came: said with its time, the cut's stop or D-4's END as before.  Asked: kept, as
+before.  A settled guard so decided is said beside its reading (`guards-decided-outside`), not ended.
+Open (walk-w57 3.2): a failed call reads as no answer (944-945 make it `{}`) and prints nothing, which the line does
+not say; and a later job's 968 line holding the block's replicas, under its own PandaID, is not asked -- by the
+dispatch block's name in panda-datasetManager.log over the cut's runs it would be a record, not an absence.
+Measured (x9l -> x9m, tree-QX109M: P194 before walk-w57's amendment; 67 runs): NJ-assigned-stuck, MJ-assigned-late
+and NJ-transferring-stuck changed (the P194 lines; asks 1 -> 3, 0 -> 1), no END changed, nothing else; all END.
+The amendment changes only those lines' wording (singles x9n-s1 / x9n-s1d on tree-QX109M3).
+
+*Changed (P194's absence, 2026-12-02, the harness's check before rr31 and rr31's records):* a name missing from the
+inbound messages' log ended the cut outside, though process_dataset_callback's 96 and process_file_callback's 123
+print only at DEBUG and the second only for the activities its configuration lists -- rr31 gave NJ-assigned-stuck
+0 lines (that log had given 0 lines in 5 earlier asks), and MJ-assigned-late its block's datasetlock_ok but no lfn
+line.  `_handlers_printed` now reads the absence by the handlers' own lines of any name in the same log and span:
+each handler's one print with the most literal text (`_literal_weight`: 96's `site=`, 123's `start for lfn=`; not
+`start` or `done`, which every callback prints), asked by its longest literal, a record kept where the handler's row
+matches it.  They printed: END outside as before, saying how many lines and whose, with the premise that a message
+its handler leaves before printing is not read.  None: `inbound-messages-unread`, the stage as before P194.  Not
+recorded: `inbound-messages-live-asked`, kept.  And a came line counts only lines inside the span (rr31's 'done' 2 s
+after MJ-assigned-late's end was counted) and says how long before the span's end the first came (MJ-assigned-late:
+13:33:45,434, 0.6 s before; its stay ended then).  Not measured as a whole: the change reaches only P194's three
+cases (x9m: nothing else moved); singles x9o-s2 / x9o-s2d on tree-QX109M5, all END as before.
+
+*Changed (P195, 2026-12-02, the investigator's walk-w54; in scope by tmaeno's word of 2026-12-02):*
+P193 read the kill of a stopped pass's process as the first such kill line on the pass's machine after its last
+record, binding kill and pass by time order alone.  `_run_bound` binds them by the run the kill ended: the map's
+`run_ends` of the dispatch on the kill's chain (daemon_loop's `the_module.main` at 261 / 273: returned 269 'finish
+looping', 274 'finish'; raised 278 'failed to run daemon') asked on the pass's machine from its first record to the
+kill (`_kill_print`, now with the ask's reason), a line counting where one of its values names the module.  None:
+the pass ran in the run the kill ended (`process-run-bound`), premise: one run of a daemon at a time under its
+master.  One: not bound (`process-run-not-bound`).  Not recorded: asked (`process-run-asked`).  No run_ends: not
+read.  Not used: the kill line's `now_ts - worker.dem_ts` as the run's start (the map's dem_ts source stops at the
+worker's pipe, 638) and the run's start line (no map part gives a run's start prints).  NJ-holding-late asks 6 lines
+of panda-daemons.log (r9 asked 'add_main finish looping' and the like, which cannot answer 'finish looping').
+
+*Changed (P196, 2026-12-02, the investigator's walk-w53; in scope by tmaeno's word of 2026-12-02):*
+NT-exhausted-stuck's END said "END outside: ... reactivateTask moves it on only on a request from outside PanDA",
+omitting the exit inside PanDA that waits on time and the command exits.  (a) A mover S1 refuses by a clock term that
+turns true after the window (`Missed.turns_after`, filled by `_compared`) is said after Q4's reading, grouped by
+statement and time (`ruled-and-waits`): kickExhaustedTasks_JEDI and record_task_status_change, by 1968, from 11-24
+15:20:22.  (b) `_command_exits`: the command rows S1's movers take (`agents.waker_readers`' insert wakers), by value
+and by each route's outermost function -- an endpoint whose client no PanDA code calls (`_client_callers`: Client's
+finish_task and kill_task) or a message's handler: outside; a PanDA caller reaching a selection the waker is keyed
+by that does not select the row's value: refused (TypicalWatchDogBase's finish by getAchievedTasks_JEDI at running /
+pending, AtlasProdWatchDog's pause by getTasksWithCriteria_JEDI at running); else open (getTasksToBeProcessed_JEDI's
+finish at 3360, the workflow's cancel_target kill, TaskRefiner's resume, and retry / reload_input through the client
+RecoverLostFilesCore.main calls).  (c) An open route keeps the END from "outside": NT-exhausted-stuck's END is a
+plain END now.  Open: whether each command acts on a row at the value (getTasksToExecCommand_JEDI's per-command tests
+over taskStatus, through JediTaskSpec's status lists) is not read; nor where the open routes' keys come from.
+P192's own outside reading (`_outside_only`) is unchanged.
+
+*Changed (P194's outside, 2026-12-02, rr32's records and the harness's reading of them):* rr32 answered
+NJ-assigned-stuck's handlers' lines: process_dataset_callback's 96 printed on every machine all the span,
+process_file_callback's 123 none.  Two faults showed.  (a) An END outside was closed by the mover's history: P161's
+`Rerun.caller` closed every stop of a caller branch so (ActivatorWithRuleThr's branch, its turn's cut read as the
+outside's, ended "not read on the row, but ... wrote no row in the stay"), and P166's fork closed the mover's branch
+that stop stood in.  A stop coded `OUTSIDE` now goes up as the branch's END outside in both, as where no history is
+read (P161 and P166 (b) keep a branch its records read), and a fork's branch line says "END outside:" for one, not
+"STOP".  (b) The outside was read from one handler's lines while the other printed none.  123 is gated by the
+processor's configuration before its print (62: no activity listed, the handler is not called; 117-118: the
+message's activity not listed, it returns), so its silence fits that as well as no message coming; the
+configuration is not in the data.  A handler that printed none beside one that did: `inbound-messages-quiet-unread`,
+the absence of the names it prints not read, and the stage goes on as before P194 (NJ-assigned-stuck: the D-4 END).
+(c) `_handlers_printed` counted the handlers' lines over the whole record, which runs past the span (its day
+files): one count for NJ-assigned-stuck's 6 h and 13 h spans.  Its lines are cut to the span, as the came lines are.
+
+*Changed (P196's names, 2026-12-02, x9q's WJ-activated-stuck):* P196's clause on the movers waiting on time named
+them, and the statement refusing them, by the function alone ("main can take it, by main@499"), which does not say
+whose main it is (copyArchive's, beside add_sub's and datasetManager's in the same output).  `_waits_said` groups
+them by statement and turn, each named with its file as the command exits' callers are (copyArchive.py::main).
+
+*Changed (P199 (a), 2026-12-02, tmaeno's OK; the investigator's walk-w58 1):* P196's command exits left every route
+"not read", though the reader of the command rows refuses some commands by the task's status.  `_reader_refusal`
+reads getTasksToExecCommand_JEDI's own tests with the map's GuardFroms: the names read from the command's column
+(prodsys_comm.comm_cmd) bound to the route's value and those read from the row's own column to the row's value (the
+map's evaluator, as P25); every arm writing the row unreached or blocked, a name its path tests (isOK) set False at
+a line whose conditions reading the command or the row hold -- the command is refused there, its routes not open.
+Conditions reading neither (the task's row found, 4383) are taken as passed, said.  NT-exhausted-stuck: resume
+(4406), avalanche (4411) and release (4416) refused at exhausted; TaskRefiner's resume route no longer open.  A test
+over a list a method gives (statusToRetry()) is not read, so retry, incexec, kill and finish stay as P196 read them.
+Open (P199's rest, a map ask): a route's guard read on the row (HPO's is_hpo_workflow), its key's source (a workflow
+step's target), file channels (recov.*), and kickExhaustedTasks_JEDI's DF clause on the waiting mover.
+
+*Changed (P199 (b1), (c), 2026-12-02, tmaeno's OK; the investigator's walk-w58):* two readings of P199's rest need no
+map part: the map already asks its Runnables at the guards (task_complex_module.py:2293 is_hpo_workflow,
+task_standalone_module.py:1978 disableAutoFinish), and P43's `_guard_by_spec_row` runs them on the row.
+`_route_shut` reads each step of a command's route (a call on the way into the insert) by its path conditions: one a
+spec method reads false on the row shuts the route (`command-shut`), not open -- NT-exhausted-stuck's finish from
+_check_task_with_unprocessed_inputs (2313, 2376), under 2293, the task's splitRule holding no HO.
+`_arms_by_spec_row` reads a mover waiting on its clock term the same way, by its arms on the subject (the map's
+junction branches): the waits clause says the arm shut and what the arm left writes -- kickExhaustedTasks_JEDI's
+exhausted arm (1980, under 1978's disableAutoFinish()) shut where the splitRule holds no DF, so it writes finishing;
+where every arm left writes the observed value, it says the mover does not move the row.  The object the method runs
+on is taken as the row's, as P43 takes it.  NT-exhausted-stuck's END stays plain: retry and incexec (through
+RecoverLostFilesCore's client calls) and kill (cancel_target, a workflow step's target) stay open.  Open (asked of the
+map, to-map-p199-p197-asks): an insert's keyed_by through an object's field (the step's target_id), and file channels
+(recov.* written by the HTTP handlers, read by recover_lost_files_daemon's glob).
+
+*Changed (P194's follow-up, 2026-12-02, in scope by tmaeno's OK; the investigator's walk-w57, its after-section):* an
+outside answer was said by whose answer it is and the test reading it, not by what the call asked, though the
+asked arguments are the answer's other input (FinisherThr's list_file_replicas at datasetManager.py:697 asks with
+rses ['dummy'] by default: no token is found then, whatever the outside holds).  `_answer_asked` names, after the
+call, each parameter of the boundary's function the map's ParameterFrom reads, by the ways its value comes whole at
+that call (a source with no paths; a part of another left out): the source's name and steps, where it ends (a line
+of another file with its file's name), a container made empty with where it is put into, a value the map does not
+read said so, and a caller's print of it.  Which way the run took is not read (said).  P194's other follow-up --
+952's rse_endpoint named from DEFAULT_SITE -- is dropped: tmaeno's panda-server change removes DEFAULT_SITE.
+
+*Changed (P198, 2026-12-02, tmaeno's OK; the investigator's walk-w57 2):* P8's END said the step the stay began in
+went on long after it (NT-scouted-late: prepareTasksToBeFinished_JEDI's pass, 64 s) without where the time went.
+`_step_gap` reads the step's pass's own lines from the stay's start: the widest gap between two in a row (60.9 s
+between 3909's line for the pass's 5th task and 3934's 'skip ... due to deadlock'), their rows, the calls the
+function makes between those rows (the map's reach record, its owner spelled with the class: setScoutJobData_JEDI
+at 3931), and the key the first line prints (a hole naming an identity attribute of the row's class).  Those calls'
+and what they reach within 3 calls, their lines under that key over the gap on the pass's machine, are asked; read,
+each one's first and last line and the last before the gap's end are said; none, said so.  Premises said: the lines
+are one pass's; a gap in its prints is not proof it did nothing else.  A reached def its file holds twice names no
+file of its own (its lines are read where another's file is asked).  Open: the records round for NT-scouted-late
+(asked of the harness).
+
+*Changed (P196 (b)'s inserts of a literal, 2026-12-02, in scope by tmaeno's word that an END made correct is the
+current work; the investigator's walk-w58):* `_command_exits` skipped an insert waker with no routes -- the map gives
+routes only for an insert whose column takes a parameter -- so insertTaskParamsPanda's incexec at 3852 (a
+resubmission of the same task name, an exit by request in walk-w58's hand END) was not said at all.  Such an insert
+is now said "its callers not given by the map: not read" (`command-unrouted`) and counted open, so no END turns
+outside on it.  Open (asked of the map, to-map-literal-insert-routes, its part RL): the routes into a literal
+insert's function, read then as any other route.
+
+*Changed (the investigator's check of the outputs, walk-w58's after-section, 2026-12-02):* three readings above were
+wrong or short.  (1) With inserts of a literal said, comm_owner=DEFT -- which both inserts write on every command row
+-- came in as a command, and `_reader_refusal` refused it at exhausted by 4406: no GuardFrom of the reader binds
+comm_owner, so every commandStr test was taken as passed.  Now a column no name of the reader holds refuses nothing,
+a blocking line must read the command's name, and a column every insert writes with one value (another column
+telling the commands apart) is said on every command row, no exit (`command-on-every-row`).  (2) An endpoint whose
+client PanDA code also calls (task/retry, task/reload_input through RecoverLostFilesCore) was said only as PanDA's
+route: it is said outside at the endpoint too, the client's caller beside it (still open).  (3) P198's edge lines
+are said with their level and message (3934's WARNING 'skip ... due to deadlock' is in the records already).  Not
+read yet (new readings, to design): the writer-side gate on a command (_check_command_allowed: retry at exhausted
+needs a production role); NJ-assigned-stuck's dispatch blocks read by their dataset names (datasetlock_ok).
+
+*Changed (P200, and P198's second half on rr33's records, 2026-12-02, tmaeno's OK; the investigator's walk-w58 and
+its after-section):* (1) a command's writer-side gate was not read: sendCommandTaskPanda refuses retry at exhausted
+unless the request has a production role (_check_command_allowed 3974-3977, called at 4047, tested at 4048).
+`_writer_gate` runs the call a Runnable is asked at in the insert's function, whose targets the insert's path
+conditions read, with the command parameter (the insert's SetFrom) bound to the value, a name of the row's own column
+(its GuardFrom) to the row's value, a bool parameter both ways and any other None: refused every way -- said, its
+routes listed and none open; only some ways -- "only where prodRole is True" beside its routes.  NT-exhausted-stuck:
+retry taken only with a production role; resume, avalanche and release refused by the writer as by the reader.
+(2) P198's second half, on records-r7: the key's own lines over the gap are read alone (the door's P107; asking the
+owners' marks beside them pulled other runs in), each placed by its mark's function (the reach record's class
+dropped, so of_mover's name matches); another caller's lines on the same key (setScoutJobDataToTasks_JEDI) are said
+apart, the lines carrying no process id; the last line before the gap's end is said with its text.
+
+*Changed (P198's second half by run, 2026-12-02, the harness's reading of rr33's records):* P198 grouped the gap's
+lines by function, so setScoutJobData_JEDI's two runs -- the step's at 14:34:03,307 and another call's at
+14:34:49,008, after setScoutJobDataToTasks_JEDI's line in the same millisecond -- read as one span to 14:34:49, as if
+the step's call printed then.  The lines are now cut by mark into runs and by function into passes; a call between
+the gap's two lines that no loop there holds runs once in the turn, so its first pass is the step's and a later one
+another call's, as is a function the calls do not reach; a pass beginning before another call's first line is the
+step's, and only those after it are said "not told".  Lines of one millisecond keep their file's order (the last
+before 3934 is updateJobMetrics_JEDI's 'start tags=walltime', not its 'done' of the same stamp).
+
+*Changed (P198's step's-call premise, 2026-12-02, the harness's reading of x10d-s2):* which run of a once-called
+function in the gap is the step's call is not in the lines (no process id); it rests on timing -- setScoutJobData_JEDI's
+first run begins 0.001 s after 3909's line, and the step can wait between 3909 and 3931.  The output now says it
+under the step's call as a premise, with the interval, so a reader can weigh it.
+
+*Changed (P201, 2026-12-02, tmaeno's OK; the investigator's walk-w55 rec. 2 and walk-w58's after-section):* P194
+asked the inbound handlers by the row's files' lfn and dispatchDBlock alike, and where one handler printed nothing
+(process_file_callback, its configuration maybe gating it) read every name's absence as not read.  A handler that
+did print then may say more: `_names_printed` evaluates its print row's path conditions that read a name its
+GuardFrom takes from the message alone (process_dataset_callback's dsn, 89: dropped unless it ends _dis<N> or
+_sub<N>) with that name bound to each asked string -- the names it would print and none came are said as not
+reported by the outside then (`quiet-partly-read`, counts only: a block name may hold a person's name); the quiet
+handler's rest stays not read, and the END kind is kept.  re.search needs the shared evaluator's part EV (the map's,
+built on pin s); without it the test reads UNKNOWN and the output is as before.  `_handler_rows` is shared with
+`_handlers_printed` and catches OSError (a file outside the corpus).
+
+*Changed (P199 (b2) on the map's KB, 2026-12-02, tmaeno's OK of P199's rest; the map's KB, codemap-xlix ddac710):*
+KB keys an insert waker's route by the rows its key parameter is handed (`Waker.keyed_by`) and says each way that
+ends before rows (`Waker.keyed_stops`).  Two readings follow.  A keyed reader refused a route wherever its `selects`
+lacked the asked pair, also a reader that selects on another table: KB keys sendCommandTaskPanda's retry and incexec
+by RecoverLostFilesCore main's 221, which selects output datasets and takes tasks at any status.  `_selects_other`
+refuses only where the reader selects on the question's subject and never at the observed value; no output moved
+(retry's route is an endpoint's; x110k, six singles).  An open route now says the stops of its outermost function's
+way (`_route_key_stops`, `command-unkeyed`), the insert's own columns' (made here, a field of self) left out:
+NT-exhausted-stuck's kill from cancel_target:674, whose step_spec has no caller placed (workflow_core.py:563 calls it
+through a plugin whose class is not declared).  Open: P199 (b2) itself -- the rows say no workflow step targets the
+task (the harness's hand round, read 2026-12-02 16:09:21 by the database's clock), but the route is keyed by no rows
+until the map places that call (its part PL), so the kill route stays open and the END plain.
+
+*Changed (P197 and P199 (b3), 2026-12-03, tmaeno's OK of the designs; the investigator's walk-w57 1 and walk-w58; the
+map's SA, GB, PC and FC, codemap-xlix 5b334e0):* P197: an attribute's END in its writer's shown run stopped at the
+writer (NR-T mergeWalltime at setScoutJobData_JEDI:1217), though its value came back through a call.  `_through_call`
+reads the column's SetFrom sources through the writer's own call at the inputs a callee's guard decides
+(GuardFrom.calls), each guard read on the value its kept print holds in the pass (GuardFrom.kept_printed):
+getScoutJobData_JEDI's 948 held on maxWallTime 38 (1140's extra, stored at 943), so 949's 0 was taken.  A callee the
+writer calls more than once, its print in the pass as many times, is read by the calls' order
+(`_callee_print_of_call`, a premise said); a guard over the read guard's store is not said (941 over 943); the others
+are said not read (954's preset, which the same pass wrote at 1192: a further part).  P199 (b3): an endpoint's client
+caller whose every corpus caller is a file channel's reader, or nested in one (`_client_channel`), is said with the
+channel's writers: an endpoint writes from outside; any other is not read and keeps the route open (UserIF's
+put_file_recovery_request, the legacy server's, which the map's endpoints do not read).  NT-exhausted-stuck's END
+stays plain: the kill from cancel_target waits on the map's PL, and the legacy writer is not read.
+
+*Changed (P203, 2026-12-03, tmaeno's OK of the designs P202-P204; the investigator's walk-w59 2; the map's WC,
+codemap-xlix 8e1fd27):* P58's reading of an object's last store said "where its arm ran (its path's tests); else as
+its row filled it" without reading the tests.  `_arm_path_read` reads each: a test whose GuardFrom reads its name back
+to one literal (2257's `not to_skip`: 2237's False alone reaches it, 2251's True leaving by 2253); a test on an
+attribute of a parameter the function annotates with a spec class, read on that class's row the question's row
+references (`_guard_by_spec_attr`, P43's way for an attribute; the row asked, place row, where the rows file lacks it);
+and a test the caller of the call the store ran in decides by dropping the object (`_drop_read`, the map's
+GuardFrom.at_conditions / at_exits: 2268's `to_skip = True` would leave by 2290 or 2289 to 3363, which drops the
+task, and the job was made from it, so 2266's `tmp_res is None` is false where the place's other tests are read
+true).  All true: the arm ran and the row's own value is no way; one false: the row's own value, the store not run.
+NR-J prodUserName's task row is not in its rows file: the label test is asked (the harness's round, on tmaeno's OK),
+the reading as before until it is laid.
+
+*Changed (P203 on rr34's task row, 2026-12-03, the harness's round on tmaeno's OK):* with NR-J prodUserName's task
+row laid (rr34, read 2026-12-03 05:50:28), the step says 2272's arm ran -- 2257's not to_skip by 2237's False alone,
+the label test on the row, 2266's tmp_res is None false by the drop at 3363 -- and the row's own userName (2131) is
+no way.  Three readings were made exact: a path test is read by the GuardFrom on the way to the arm first (the same
+text is tested at 2241 too, with no arm); the row's fetch time is said (the row is as read now, the task done: its
+label taken as unchanged since the job was made); the place's True is said handed back under the caller's name.
+
+*Changed (P203's drop by exit kind, 2026-12-03, the investigator's check of P203's output, walk-w59):* the drop
+clause said 2268's True, "handed back as to_skip_task, would leave by raise at 2289, return at 2290 to 3363": a raise
+is not handed back.  `_drop_read` says each exit by its kind: a return hands the flag back to the caller's drop (2290
+to 3363); a raise leaves the call with no return (2289, in no try of _check_task_with_unprocessed_inputs, reaches
+getTasksToBeProcessed_JEDI's except at 3539).  The object came back by 3360's return, so neither way ran; the
+reading stands.  Open (asked of the map): the map's raise exits (WayExit) count a raise a try of its own function
+can catch too; P203 reads every raise exit as leaving the call, so such a way would be read shut where it stays open
+(no case now).
+
+*Changed (P203 reads the map's WR, 2026-12-03):* the map's raise exits (WayExit) no longer hold a raise a try of
+its own function takes (WR: the run goes on in the handler); a raise under a handler the map cannot read (a class
+not resolved) carries `open_handlers`.  `_drop_read` takes a raise exit as leaving the call (no return) only where
+it has none; a place with a raise that has some is left undecided.  The open point of the entry above (a raise its
+own function catches read as leaving the call) is closed by WR.  NR-J prodUserName's step 2 is word for word as
+before on wrs (2289's raise has no handler in _check_task_with_unprocessed_inputs).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

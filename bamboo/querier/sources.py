@@ -1186,6 +1186,16 @@ def calls_into(rel: str, qual: str) -> list[tuple[str, tuple[int, ...]]]:
     return list(_sends_in(mapdump.key(fragment))[1].get((rel, qual), [])) if fragment is not None else []
 
 
+def calls_into_named(rel: str, name: str) -> list[tuple[str, tuple[int, ...]]]:
+    """:func:`calls_into` by the function's bare name, whatever class the map names it under: getScoutJobData_JEDI is
+    ``TaskUtilsModule.getScoutJobData_JEDI`` in the map, ``getScoutJobData_JEDI`` where its def is asked."""
+    fragment = mapdump.fragment()
+    if fragment is None:
+        return []
+    return [x for (r, q), v in _sends_in(mapdump.key(fragment))[1].items()
+            if r == rel and q.rpartition(".")[2] == name for x in v]
+
+
 def _by_the_path(sources: list, entered: tuple[str, ...]) -> tuple[list, list[str]]:
     """Of a ``ParameterFrom``'s *sources*, those that come in by one of the calls *entered* (``file:line``, the first
     of a source's route: S4b's (e)), and the call each of the others comes in by.  All, with none left out, where

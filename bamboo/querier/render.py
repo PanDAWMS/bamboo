@@ -299,6 +299,50 @@ TEMPLATES: dict[str, str] = {
     "a-mover-with-a-run-to-hand": "a mover with a run of the key in a log to hand{window}{unsearched}",
     "every-mover-ruled-out": ("none of the {n} mover(s) moved it in the window: each is ruled out above "
                               "({how:join=, }), for the reason said there"),
+    # P196: Q4's movers refused by a clock term that turns after the window: the exit inside PanDA, waiting on time
+    "ruled-and-waits": "{ruled}; inside PanDA, {waits:join=; } (P196)",
+    "mover-waits-on-its-term": ("{movers:join=, } can take it, by {statement}, only once its clock term turns true for "
+                                "the row, from {turn}, after the window{arms}"),
+    # P199 (c): what such a mover writes, its arms read on the row by their spec guards (P43)
+    "mover-arms-left": " -- then {shut:join=; }, so the arm left writes {left:join=, } (P199)",
+    "mover-arms-stay": (" -- then {shut:join=; }, so the arm left writes {left:join=, } again: it does not move the row "
+                        "(P199)"),
+    "an-arm-shut": ("its arm writing {value} at {line} is shut, under {guard!r}, false by running {cls}.{method}() on "
+                    "{cls} {key}'s row (P43)"),
+    # P196 (b): the command rows S1's movers take, by who writes them
+    "ruled-and-commands": ("{ruled}; the command rows its movers take come from {commands:join=; } -- whether a "
+                           "command its reader is not shown to refuse acts on a row at this value is not read (P196)"),
+    "command-exit": "{value} {parts:join=, }",
+    "command-outside": "outside at {at:join=, }",
+    "command-refused": "from PanDA's {at:join=, }",
+    "command-open": "from PanDA's {at:join=, } (not read)",
+    # P196 (b): an insert of a literal, the map giving no route into its function
+    "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
+    "command-unkeyed": "{at}'s key read to no rows: {stops:join=; } (KB)",
+    "command-client-channel": "{caller} is run by {readers:join=, } on the {prefix:join=, }* files {writers:join=; } (FC)",
+    "a-channel-writer-endpoint": "{fn} writes from outside ({route})",
+    "a-channel-writer-unread": "{fn} writes, no endpoint the map reads and no caller placed: not read",
+    "values-through-calls": "{calls:join=}",
+    "value-through-a-call": "; its value came back through {callee} (the call at {call}): {reads:join=; } (P197)",
+    "a-callee-guard-held": ("'{test}' at {line} held on {name} = {value!r} ({where}: {kept}, stored at {store}{premise}), "
+                            "so the binding at {at:join=, } was taken"),
+    "a-callee-guard-failed": ("'{test}' at {line} did not hold on {name} = {value!r} ({where}: {kept}, stored at "
+                              "{store}{premise}), so the binding at {at:join=, } was not taken"),
+    "callee-guards-not-read": "{guards:join=, } not read: no print of the callee holds {names:join=, }",
+    "a-callee-guard-at": "'{test}' at {line} (before {at:join=, })",
+    "a-callee-print-premise": "; {premise}",
+    # P200: the writer's own gate on the way to its insert, run on the value and the row's
+    "command-writer-refused": ("refused at {observed} by its writer, {writer}, where {gate} run on it gives "
+                               "{got:join=, } on every way, so its routes into it move nothing ({routes:join=, }) (P200)"),
+    "command-writer-only": ("taken at {observed} by its writer, {writer}, only where {passing:join=, } ({gate} run on "
+                            "it, the request's values both ways) (P200)"),
+    # walk-w58's after-section: a column every insert writes with one value names no command
+    "command-on-every-row": "{column}={value} on every command row (each insert writes it), no exit of its own",
+    # P199 (b1): a route a step of which is under a guard a spec method reads false on the row
+    "command-shut": "shut on the row at {at:join=, and at } (P199)",
+    "command-rejected": ("refused at {observed} by its reader, {reader} ({tests:join=; }{given}), so none of its routes "
+                         "moves the row ({routes:join=, }) (P199)"),
+    "command-rejected-given": "; given its other tests on the way there passed: {taken:join=; }",
     # P192: Q4 where a mover moves it on only on a request from outside PanDA
     "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside "
                                       "PanDA{holding}, entered at {routes:join=, }{keyed}, which no PanDA code sends: "
@@ -501,10 +545,30 @@ TEMPLATES: dict[str, str] = {
     "cycles-beside-none-passed": ("; of {caller}'s cycles for label {label} on {machines} machine(s), none selected between "
                                   "the row's becoming selectable and the one that took it (P159)"),
     "cycles-beside-passed": ("; {n} cycle(s) of {caller} for label {label} on {on} machine(s) selected from {first} to "
-                             "{last} and did not take it, {callee} returning {counts:join=, } row(s){why} (P159)"),
+                             "{last} and did not take it, {callee} returning {counts:join=, } row(s){why:join=} (P159)"),
+    "cycles-beside-premises": "; premises: {premises:join=; }",
     "cycles-beside-why-not-read": "why is not read",
     "after-a-colon": ": {what}",
-    "the-step-ended-at": "and the step went on to {last}, {rest} s after",
+    "the-step-ended-at": "and the step went on to {last}, {rest} s after{gap}",
+    # P198: where a long step's time went, by the widest gap in its pass's own lines
+    "the-step-s-gap": ("; {gap} s of it lie between its line at {a} ({at_a}{said_a}) and its line at {b} ({at_b}{said_b}) "
+                       "on {machine}"
+                       ", the calls it makes between those lines: {calls:join=, }{read} (P198); premises: the lines are "
+                       "one pass's, and a gap in its prints is not proof it did nothing else"),
+    "the-gap-not-asked": "; what they printed then is not asked (no call between, or no key the first line prints)",
+    "the-gap-asked": "; their lines and those of what they reach ({n} function(s)) under {key} over the gap are asked",
+    "the-gap-none": "; none of them nor what they reach ({n} function(s)) printed a line under {key} then",
+    "the-gap-read": ("; under {key} then, the step's call: {callees:join=, }{premise}{others}; the last line before "
+                     "{end} is {last}'s at {at}{said}, none printing after it"),
+    "the-gap-step-premise": (" (premise: the first run of {callees:join=, } in the gap is the step's call, beginning "
+                             "{after} s after its line at {line} -- by its time, the lines carrying no process id)"),
+    "the-gap-others": ("; another call on the key: {others:join=, } (a second run of a function the step calls once "
+                       "there, {once:join=, }, or a function its calls do not reach); after that call's first line, "
+                       "which call printed is not told: {untold:join=, }"),
+    "a-gap-callee": "{callee} {first} .. {last} ({n} line(s))",
+    "a-gap-line": ", {level} {text!r}",
+    "a-gap-line-bare": ", {text!r}",
+    "for-the-gap-s-callees": "for the lines under {key} from {start} to {end}, of the calls a step's gap holds (P198)",
     "the-step-s-end-not-read": "and where the step ended is not read ({callee}'s run under its own mark is not in the records)",
     "the-caller-s-passes-by-its-callees": "{caller}'s passes on the row, read by its callees' runs: {passes:join=; }; premises: {premises:join=; }; not known: {unknown}",
     "why-each-pass-took-its-way": "why each pass took its way, which {caller}'s own log ({files:join=, }) would say",
@@ -549,10 +613,85 @@ TEMPLATES: dict[str, str] = {
     "every-pass-stopped-ends": "{stopped}; how the process each pass ran in ended: {ends:join=; } (P193)",
     "process-killed": ("its process ended at {at} on {machine}: {print} printed \"{text}\" ({values:join=, }) -- the "
                        "map's kill at {kill}, by way of {way} when {conditions:join= and }, signals the process {target} "
-                       "runs in{under}{named}"),
+                       "runs in{under}{named}{bound}"),
+    # P195: the kill bound to the pass by the run it ended
+    "process-run-bound": ("; no run of {modules:join=, } ended on {machine} from the pass's first record ({start}) to "
+                          "the kill ({kill}) -- none of its run's end lines ({prints:join=, }) -- so the pass ran in the "
+                          "run the kill ended (P195); premise: one run of a daemon at a time under its master"),
+    "process-run-not-bound": ("; a run of {modules:join=, } ended on {machine} at {at} ({print}), between the pass's "
+                              "first record ({start}) and the kill ({kill}): the kill is not bound to the pass's run (P195)"),
+    "process-run-asked": ("; whether a run of {modules:join=, } ended on {machine} from the pass's first record ({start}) "
+                          "to the kill ({kill}) is asked of the records (P195)"),
+    "process-run-not-read": ("; whether a run of {modules:join=, } ended on {machine} from the pass's first record "
+                             "({start}) to the kill ({kill}) is not read: the map gives no end line of the run (P195)"),
+    "before-the-kill-for-run-ends": "from the pass's first record to the kill, for {print}'s lines, a run's end (P195)",
     "process-named-module": ("; the line's daemon is taken as the module of that name ({modules:join=, }): which module "
                              "a daemon runs is the deployed config's, not read (a premise)"),
     "process-killed-above": "at {at} on {machine}, as said above",
+    # P194: a loop cut an outside service's answer decides, read by the inbound messages that would make it pass
+    "for-the-inbound-messages": ("for the inbound messages ({receivers:join=, }) naming the row's {n} input file(s) "
+                                 "waited on, as the cut's outside answer is said (P194)"),
+    "guards-decided-outside": "(P194) a guard settled here is decided by {answers:join=; }",
+    "an-outside-answer": ("{system}'s answer to {interface} (called at {site}{asked}), read by the test at "
+                          "{test}{beside:join=}: {printed}"),
+    # P194's follow-up: what the call asked, each parameter by the ways its value comes whole (the map's ParameterFrom)
+    "answer-asked": "; asked with {params:join=; } -- which way the run took is not read",
+    "an-asked-parameter": "{name} {ways:join= or }{printed}",
+    "an-asked-way": "{what} ({at})",
+    "an-asked-way-unread": "set at {at}, its value not read",
+    "an-asked-way-filled": "{name}, a {held} made at {at}{puts}",
+    "an-asked-puts": " and put into at {at:join=, }",
+    "an-asked-printed": ", printed by the caller at {lines:join=, }",
+    "answer-read-with": " with {names:join=, }",
+    "an-answer-beside": "{name} (from {froms:join=, })",
+    "an-answer-beside-bare": "{name}",
+    "an-answer-printed": "printed ({name}) at {lines:join=, }",
+    "an-answer-print-not-named": ("no print of the function names it ({name}); a print of a value holding it is not "
+                                  "read"),
+    "an-answer-print-not-read": "whether a log prints it is not read",
+    "for-the-handlers-lines": ("for the lines the inbound messages' handlers ({handlers:join=, }) print, of any name, "
+                               "to read the row's names' absence (P194)"),
+    "inbound-messages-unread": ("(P194) the cut is decided by {answers:join=; }; none of the inbound messages "
+                                "({receivers:join=, }) named the row's {n} input file(s) from {start} to {end}, and no "
+                                "line of their handlers' prints is in the log then: their level or configuration may "
+                                "keep them off, so that absence is not read"),
+    "inbound-messages-live-asked": ("(P194) the cut is decided by {answers:join=; }; none of the inbound messages "
+                                    "({receivers:join=, }) named the row's {n} input file(s) from {start} to {end}; "
+                                    "their handlers' own lines then are asked, to read that absence"),
+    "inbound-messages-quiet-unread": ("(P194) the cut is decided by {answers:join=; }; none of the inbound "
+                                      "messages ({receivers:join=, }) named the row's {n} input file(s) from "
+                                      "{start} to {end}; their handlers printed {live} line(s) of other names "
+                                      "then ({printing:join=, }), but {quiet:join=, } none: a configuration "
+                                      "gating it before its print fits that as well as no message coming, so "
+                                      "that absence is not read"),
+    # P201: a live handler's own test on the message's name lets some asked names through to its print
+    "inbound-messages-quiet-partly-read": ("(P194) the cut is decided by {answers:join=; }; none of the inbound "
+                                           "messages ({receivers:join=, }) named the row's {n} input file(s) from "
+                                           "{start} to {end}; their handlers printed {live} line(s) of other names "
+                                           "then ({printing:join=, }), and {by:join=; }: none came, so the outside "
+                                           "did not report those then (P201); {quiet:join=, } printed none: a "
+                                           "configuration gating it before its print fits that as well as no message "
+                                           "coming, so the absence of the rest is not read"),
+    "a-handler-would-print": "{handler} would print {k} of the asked names (its test at {at:join=, } lets them through)",
+    "inbound-messages-asked": ("(P194) the cut is decided by {answers:join=; }; the inbound messages ({receivers:join=, }) "
+                               "naming the row's {n} input file(s) from {start} to {end} are asked"),
+    "inbound-messages-came": ("(P194) the cut is decided by {answers:join=; }, but {m} line(s) of the inbound messages "
+                              "({receivers:join=, }) named the row's input files from {start} to {end}, the first at "
+                              "{first}{before}: the outside reported them then; what PanDA did after it is read on as "
+                              "before"),
+    "handed-none-decided-outside": ("{handed}; that turn's cut is decided by {answers:join=; }, and none of the "
+                                    "inbound messages that make a file ready ({receivers:join=, }) named the row's {n} "
+                                    "input file(s) waited on from {start} to {end}, while their handlers printed "
+                                    "{live} line(s) of other names then ({printing:join=, }): the outside did not "
+                                    "report them whole (P194); premises: a file turns ready by such a message or that "
+                                    "answer, no other writer of it is read, and a message its handler leaves before "
+                                    "printing (by its configuration) is not read"),
+    "cut-decided-outside": ("{cut}; that cut is decided by {answers:join=; }, and none of the inbound messages that "
+                            "make a file ready ({receivers:join=, }) named the row's {n} input file(s) waited on from "
+                            "{start} to {end}, while their handlers printed {live} line(s) of other names then "
+                            "({printing:join=, }): the outside did not report them whole (P194); premises: a file turns "
+                            "ready by such a message or that answer, no other writer of it is read, and a message its "
+                            "handler leaves before printing (by its configuration) is not read"),
     "process-under": ("; {mover} runs in a process under it ({chain:join=, }), which the kill reaches as it signals that "
                       "process's descendants too: the map records whom it signals, not that (a premise)"),
     "process-end-asked": "how its process ended is asked of the records on {machine}, {start} .. {end} ({n} ask(s), kept)",
@@ -832,7 +971,7 @@ TEMPLATES: dict[str, str] = {
     "kick-callers-none-ran": "none of them ran in the logs read",
     "kick-callers-asked": "the logs of {asked:join=, } there are not in the records: asked",
     "for-the-kicks-callers": "for {caller}'s runs of {key} near the waker's write, from {start} to {end} (P77)",
-    "kept-off-by-an-unprinted-lock": "the {n} selection(s) passed over before it and the take at {take} fit {callee}'s own lock ({term}, {span}) set on the row between {lo} and {hi}, which its take prints no key for: the selections then were {selections:join=; } (P17)",
+    "kept-off-by-an-unprinted-lock": "; the {n} selection(s) passed over before it and the take at {take} fit {callee}'s own lock ({term}, {span}) set on the row between {lo} and {hi}, which its take prints no key for: the selections then were {selections:join=; } (P17)",
     "a-selection-that-may-have-locked": "{machine}'s from {after} to {at} (got {count}), {after_it}{process}",
     "then-said": "; {what}",
     "for-a-selection-s-calls": "for {callee}'s calls naming the row from {start} to {end}, on every machine (S3)",
@@ -1083,7 +1222,7 @@ TEMPLATES: dict[str, str] = {
     "reading-to-give-every-count-the-passes": "reading 2 to give every count the passes printed",
     "s-print-at-among-its-rows": "{func}'s print at {printed_line} among its rows",
     "said": "{what} = {found}",
-    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{counted}{clock}",
+    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{through}{counted}{clock}",
     # what an attribute's END leaves unread of its value reaching the row (KNOWN_ISSUES.md K41)
     "row-written-later-not-read": "; its row is written by a later statement or call, which is not read (KNOWN_ISSUES.md K41)",
     "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "
