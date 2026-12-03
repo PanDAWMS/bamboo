@@ -9890,6 +9890,50 @@ class FileChannel(BaseModel):
     prefix: str = Field(description="The pattern's text after it, to its first wildcard: ``/recov.``.")
 
 
+#: How a way leaves the function a place of it is in (:attr:`WayExit.kind`): a ``return`` or a ``raise`` of the
+#: function, or a ``continue`` / ``break`` of a loop holding the place and the read the value goes on to.
+EXIT_RETURN = "return"
+EXIT_RAISE = "raise"
+EXIT_CONTINUE = "continue"
+EXIT_BREAK = "break"
+EXIT_KINDS = (EXIT_RETURN, EXIT_RAISE, EXIT_CONTINUE, EXIT_BREAK)
+
+
+class WayExit(BaseModel):
+    """An exit a run passing a place of a way can take while the name the place binds still holds its value, before
+    the value is read on -- an entry of :attr:`GuardFrom.at_exits` (and a ParameterFrom's, a FieldFrom's, a SetFrom's).
+
+    The value is read on at the record's own read in the place's function (a guard's test, a write's statement, a
+    field's store), or, on a ParameterFrom's way, at the caller's call handing it in (the last of *route*); where the
+    function holds neither, the way leaves by a ``return`` (a callee's value handed back).  An exit is a ``return`` or a ``raise`` of the
+    function, or a ``continue`` / ``break`` of a loop holding the place and that read, a run can reach from the
+    place without passing the read or another binding of the name -- and, where the place binds a literal, not
+    ruled out by a test reading it (:func:`bamboo.codemap.pathcond.ruled_out_at`).
+    ``_check_task_with_unprocessed_inputs`` (pin s) sets ``to_skip = True`` at 2275; a run from there leaves by the
+    ``raise`` at 2289 under ``not self._commit()`` or by the ``return to_skip, ...`` at 2290, which hands the value
+    back: a reader that sees the caller read the value on takes 2289's tests false on that way."""
+
+    at: str = Field(description="``file:line`` of the exit statement.")
+    kind: str = Field(description=f"One of {', '.join(EXIT_KINDS)}.")
+    hands: bool = Field(
+        default=False,
+        description=(
+            "A ``return`` of a function the way leaves by a return (no read of it there) whose value holds the "
+            "place's: the name returned whole, or an element of a returned tuple (*position*)."
+        ),
+    )
+    position: Optional[int] = Field(
+        default=None, description="Where *hands*, the element of the returned tuple holding it; None for the whole."
+    )
+    tests: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the exit runs under (:func:`bamboo.codemap.pathcond.arm_condition`) that the place's do not "
+            "say: what a run from the place takes true to leave there."
+        ),
+    )
+
+
 class GuardFrom(BaseModel):
     """What a name one test of a function reads holds, way by way, read back across calls -- for a reader deciding
     the test with a run's values: the querier's H3 reading an arm's guards in the rows' values.
@@ -9992,13 +10036,21 @@ class GuardFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), and each place a put is made on a "
-            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), -> the tests the statement "
+            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), each place a put is made on a "
+            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), and each place a way's value "
+            "was chosen (:attr:`HeldSource.chosen`: a binding one of several, a return) -> the tests the statement "
             "there runs under, as a junction's path condition spells them "
             "(:func:`bamboo.codemap.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
             "the flag -- archiveJob's flag set at 1759 under ``isEventServiceJob(job)`` -- or adds to the container -- "
             "doForPreStaging's ``user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)`` under "
             "``userTotal > maxSize``.  A place whose statement is not read (a parameter's default) is not listed."
+        ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place of *at_conditions* in a function -> the exits a run from it can take while its value is held, "
+            "before the value is read on (:class:`WayExit`), by line; a place with none, and a return, not listed."
         ),
     )
     at_prints: dict[str, list["TurnPrints"]] = Field(
@@ -10139,11 +10191,16 @@ class ParameterFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set and each place a "
-            "put is made on a container made empty one ends at -> the tests the statement there runs under.  "
-            "``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` (``setOldModTime = True``) -> the tests "
-            "at 940 and 943 it runs under -- a guard reading the parameter learns which way of the caller handed it."
+            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set, each place a "
+            "put is made on a container made empty one ends at, and each place a way's value was chosen -> the tests "
+            "the statement there runs under.  ``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` "
+            "(``setOldModTime = True``) -> the tests at 940 and 943 it runs under -- a guard reading the parameter "
+            "learns which way of the caller handed it."
         ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the handing call.",
     )
 
 
@@ -10248,12 +10305,16 @@ class FieldFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set "
-            "and each place a put is made on a container made empty one ends at -> the tests the statement there runs "
-            "under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
+            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set, "
+            "each place a put is made on a container made empty one ends at, and each place a way's value was chosen "
+            "-> the tests the statement there runs under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
             "``GlobalShares.py:31`` (``leaves.append(self)``) -> ``not self.children`` -- a share is a leaf of the "
             "list only where it has no children.  Not of *changes*: a put on the field itself is no source's."
         ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the binding's store.",
     )
 
 
@@ -10437,6 +10498,21 @@ class SetFrom(BaseModel):
     )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end, as a GuardFrom's.")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    under: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the write's statement runs under (:func:`bamboo.codemap.pathcond.arm_condition`): "
+            "``reassignShare`` (pin s) runs its ``UPDATE`` at 500 only past ``if not self.is_valid_share(gshare): "
+            "... return``, so ``not (not self.is_valid_share(gshare))``.  Which way of each a run took is the run's."
+        ),
+    )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict, description="As :attr:`GuardFrom.at_conditions`, of *sources*."
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the write's statement.",
+    )
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
     _reads: list = PrivateAttr(default_factory=list)
     #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).

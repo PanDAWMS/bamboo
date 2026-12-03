@@ -76,6 +76,10 @@ from bamboo.codemap.models import (
     CHANGE_ROW,
     CHANGE_STORE,
     CHANGE_UNREAD,
+    EXIT_BREAK,
+    EXIT_CONTINUE,
+    EXIT_RAISE,
+    EXIT_RETURN,
     FIELD_ANNOTATED,
     FIELD_ASSIGN,
     FIELD_AUGMENTED,
@@ -144,6 +148,7 @@ from bamboo.codemap.models import (
     RowKeyTie,
     RunStart,
     SetFrom,
+    WayExit,
     WriteFrom,
 )
 from bamboo.codemap.panda import changes as changes_mod
@@ -7054,15 +7059,28 @@ def guard_froms(
     # And of each guard's name, the prints holding its value at the test under a container's key.
     _kept_printed(found.values(), trees, reader)
     # And of each constant a guard's way ends at, the tests its assignment runs under: which way of each it needs --
-    # and so of a ParameterFrom's and a FieldFrom's, where a guard's way goes on past its end (E1, F1').
+    # and so of a ParameterFrom's and a FieldFrom's, where a guard's way goes on past its end (E1, F1'); of each place
+    # a way's value was chosen, too, and of a SetFrom's; with the exits a run from each can take before the value is
+    # read on (P202 / P203).
     _at_conditions(
         [
-            *((guard, guard.sources) for guard in found.values()),
-            *((one, one.sources) for one in reader.parameters.values()),
-            *((one, [source for binding in one.bindings for source in binding.sources]) for one in reader.fields.values()),
+            *(
+                (guard, [(source, (_read_line(guard.owner, guard.test_line),)) for source in guard.sources])
+                for guard in found.values()
+            ),
+            *(
+                (one, [(source, tuple(source.route[-1:])) for source in one.sources])
+                for one in reader.parameters.values()
+            ),
+            *(
+                (one, [(source, (binding.at,)) for binding in one.bindings for source in binding.sources])
+                for one in reader.fields.values()
+            ),
+            *((one, [(source, (_read_line(one.owner, one.statement),)) for source in one.sources]) for one in sets),
         ],
         trees,
     )
+    _set_under(sets, trees)
     return (
         sorted(found.values(), key=lambda one: (one.owner, one.test_line, one.name)),
         sorted(
@@ -7075,58 +7093,250 @@ def guard_froms(
     )
 
 
-def _at_conditions(records: Iterable[tuple[Any, list[HeldSource]]], trees: dict[str, ast.AST]) -> None:
-    """Fill the *at_conditions* of each record of *records* -- a :class:`GuardFrom`, :class:`ParameterFrom` or
-    :class:`FieldFrom`, with its sources --: for each place a constant of them is set, and each place a put is made on
-    a container made empty one of them ends at, the tests the statement holding it runs under
-    (:func:`pathcond.arm_condition`), read once per place."""
+def _read_line(owner: str, line: int) -> str:
+    """``file:line`` of a record's own read in its function *owner* (``file::name``)."""
+    return f"{owner.split('::', 1)[0]}:{line}"
+
+
+def _at_conditions(
+    records: Iterable[tuple[Any, Sequence[tuple[HeldSource, Sequence[str]]]]], trees: dict[str, ast.AST]
+) -> None:
+    """Fill the *at_conditions* and *at_exits* of each record of *records* -- a :class:`GuardFrom`,
+    :class:`ParameterFrom`, :class:`FieldFrom` or :class:`SetFrom`, each source with where its value is read on
+    (``file:line``: a guard's test, a field's store, a write's statement, the call handing a parameter's value in --
+    not a call of the way whose return the value is, where it comes up) --: for each place a constant of them is
+    set, each place a put is made on a container made empty one ends at, and each place a way's value was chosen
+    (:attr:`HeldSource.chosen`), the tests the statement holding it runs under (:func:`pathcond.arm_condition`),
+    read once per place; and the exits a run from it can take before the value is read on (:func:`_way_exits`)."""
     read: dict[str, Optional[list[str]]] = {}
     lines: dict[str, dict[int, ast.stmt]] = {}
-    for record, sources in records:
-        for source in sources:
+    exits: dict[tuple[str, tuple[str, ...], Optional[str]], list[WayExit]] = {}
+    for record, held in records:
+        for source, reads in held:
             if source.kind == KEY_CONSTANT:
                 places = list(source.at)
             elif source.made_empty:
                 # A membership or an item of a container a loop filled: where each put was made (BK-2).
                 places = [change.at for change in source.changes if change.at]
             else:
-                continue
+                places = []
+            places += [one for one in source.chosen if one not in places]
+            on_way = tuple(reads)
             for at in places:
                 conditions = _conditions_at(at, trees, read, lines)
-                if conditions is not None:
-                    record.at_conditions[at] = conditions
+                if conditions is None:
+                    continue
+                record.at_conditions[at] = conditions
+                key = (at, on_way, source.name if source.kind == KEY_CONSTANT and at in source.at else None)
+                if key not in exits:
+                    exits[key] = _way_exits(at, on_way, key[2], trees, lines)
+                if exits[key]:
+                    kept = record.at_exits.setdefault(at, [])
+                    kept += [one for one in exits[key] if one not in kept]
+                    kept.sort(key=lambda one: _by_line(one.at))
+
+
+def _set_under(sets: Iterable[SetFrom], trees: dict[str, ast.AST]) -> None:
+    """Each SetFrom's *under*: the tests its write's statement runs under (:func:`pathcond.arm_condition`)."""
+    for one in sets:
+        call = one._call
+        if call is None:
+            continue
+        tree = trees.get(one.owner.split("::", 1)[0])
+        if tree is not None and getattr(call, "parent", None) is None:
+            pathcond.attach_parents(tree)
+        statement = next((node for node in pathcond.ancestors(call) if isinstance(node, ast.stmt)), None)
+        if statement is not None:
+            one.under = list(pathcond.arm_condition(statement))
+
+
+def _by_line(at: str) -> tuple[str, int]:
+    file, _sep, line = at.rpartition(":")
+    return file, int(line) if line.isdigit() else 0
+
+
+def _place_statement(at: str, trees: dict[str, ast.AST], lines: dict[str, dict[int, ast.stmt]]) -> Optional[ast.stmt]:
+    """The simple statement holding *at* (``file:line``) -- the line may be inside it, a dict literal's or an
+    f-string's spread over several --, or the header of a loop, a test or a ``with`` holding it; ``None`` where none
+    holds it (a parameter's default, on its ``def``'s line)."""
+    file, _sep, line = at.rpartition(":")
+    tree = trees.get(file)
+    if tree is None or not line.isdigit():
+        return None
+    if file not in lines:
+        held: dict[int, ast.stmt] = {}
+        for one in walk(tree):
+            if isinstance(one, ast.stmt) and not isinstance(one, _HOLDING_STATEMENTS):
+                for number in range(one.lineno, (one.end_lineno or one.lineno) + 1):
+                    held.setdefault(number, one)
+        # Then a holding statement's header -- a loop's iterable, a test, a ``with``'s items -- where no simple
+        # statement is: ``for tmpJobStatus in ["defined", ...]:``.  Not a def's or a class's.
+        for one in walk(tree):
+            if isinstance(one, _HOLDING_STATEMENTS) and not isinstance(one, _DEFINITIONS):
+                body = getattr(one, "body", None) or [one]
+                for number in range(one.lineno, max(one.lineno, body[0].lineno - 1) + 1):
+                    held.setdefault(number, one)
+        lines[file] = held
+    statement = lines[file].get(int(line))
+    if statement is not None and getattr(statement, "parent", None) is None:
+        pathcond.attach_parents(tree)
+    return statement
 
 
 def _conditions_at(
     at: str, trees: dict[str, ast.AST], read: dict[str, Optional[list[str]]], lines: dict[str, dict[int, ast.stmt]]
 ) -> Optional[list[str]]:
-    """The tests the simple statement holding *at* (``file:line``) runs under -- the line may be inside it, a dict
-    literal's or an f-string's spread over several --, or the header of a loop, a test or a ``with`` holding it;
-    ``None`` where none holds it (a parameter's default, on its ``def``'s line)."""
+    """The tests the statement holding *at* runs under (:func:`_place_statement`); ``None`` where none holds it."""
     if at not in read:
-        file, _sep, line = at.rpartition(":")
-        tree = trees.get(file)
-        statement = None
-        if tree is not None and line.isdigit():
-            if file not in lines:
-                held: dict[int, ast.stmt] = {}
-                for one in walk(tree):
-                    if isinstance(one, ast.stmt) and not isinstance(one, _HOLDING_STATEMENTS):
-                        for number in range(one.lineno, (one.end_lineno or one.lineno) + 1):
-                            held.setdefault(number, one)
-                # Then a holding statement's header -- a loop's iterable, a test, a ``with``'s items -- where no simple
-                # statement is: ``for tmpJobStatus in ["defined", ...]:``.  Not a def's or a class's.
-                for one in walk(tree):
-                    if isinstance(one, _HOLDING_STATEMENTS) and not isinstance(one, _DEFINITIONS):
-                        body = getattr(one, "body", None) or [one]
-                        for number in range(one.lineno, max(one.lineno, body[0].lineno - 1) + 1):
-                            held.setdefault(number, one)
-                lines[file] = held
-            statement = lines[file].get(int(line))
-        if statement is not None and getattr(statement, "parent", None) is None:
-            pathcond.attach_parents(tree)  # type: ignore[arg-type]
+        statement = _place_statement(at, trees, lines)
         read[at] = list(pathcond.arm_condition(statement)) if statement is not None else None
     return read[at]
+
+
+def _way_exits(
+    at: str,
+    on_way: Sequence[str],
+    constant: Optional[str],
+    trees: dict[str, ast.AST],
+    lines: dict[str, dict[int, ast.stmt]],
+) -> list[WayExit]:
+    """The exits a run from the statement at *at* can take while the names it binds hold its value, before the value
+    is read on (:class:`WayExit`): *on_way* (``file:line``) in its function is where the value is read on -- none
+    there, and it leaves by a ``return``.  An exit is a ``return`` or a
+    ``raise`` of the function, a ``continue`` / ``break`` of a loop holding the place and a read, that a run reaches
+    from the place without passing a read or another binding of a name it binds, each test the function's flags
+    decide -- and, where the place binds a name to *constant* (a literal's text), that name -- walked by its arm
+    alone (:func:`pathcond.flag_reached`): a test on the way, not only one holding the exit.  A way ends at its first
+    exit -- a ``continue`` does not walk on into the next turn's -- and the place is no exit of its own.  None for a place not in a function, or on a read itself (a value handed at
+    once); a ``return`` reaches no other exit."""
+    statement = _place_statement(at, trees, lines)
+    if statement is None:
+        return []
+    func = pathcond.enclosing_function(statement)
+    if func is None:
+        return []
+    file = at.rpartition(":")[0]
+    reads: list[ast.stmt] = []
+    for line in on_way:
+        if line.rpartition(":")[0] != file:
+            continue
+        one = _place_statement(line, trees, lines)
+        if one is not None and pathcond.enclosing_function(one) is func and all(one is not other for other in reads):
+            reads.append(one)
+    if any(one is statement for one in reads):
+        return []
+    names = _bound_names(statement)
+    rebound = [
+        binding.site
+        for name in names
+        for binding in pathcond.bindings(func, name)
+        if not binding.nested and binding.site is not statement
+    ]
+    ruled = _literal_bound(statement, constant)
+    exits = [one for one in _exit_statements(func, statement, reads) if one[0] is not statement]
+    # A way ends at its first exit: a ``continue`` does not walk on into the next turn's.
+    stops = [*reads, *rebound, *(one for one, _kind in exits)]
+    reached = pathcond.flag_reached(func, statement, stops, dict([ruled]) if ruled is not None else None)
+    held = pathcond.arm_condition(statement)
+    found: list[WayExit] = []
+    for exit_statement, kind in exits:
+        if id(exit_statement) not in reached:
+            continue
+        if any(exit_statement is one for one in reads):
+            continue
+        hands, position = False, None
+        if isinstance(exit_statement, ast.Return) and not reads:
+            hands, position = _handed(exit_statement, names)
+        found.append(
+            WayExit(
+                at=f"{file}:{exit_statement.lineno}",
+                kind=kind,
+                hands=hands,
+                position=position,
+                tests=[one for one in pathcond.arm_condition(exit_statement) if one not in held],
+            )
+        )
+    return found
+
+
+def _bound_names(statement: ast.stmt) -> list[str]:
+    """The plain names *statement* binds; for a put into a container (``C[k] = v``, ``C.append(v)``), the
+    container's name, whose binding again drops what was put."""
+    targets: list[ast.expr]
+    if isinstance(statement, (ast.For, ast.AsyncFor)):
+        targets = [statement.target]
+    elif isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        targets = pathcond.targets_of(statement)
+    elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+        called = statement.value.func
+        targets = [called.value] if isinstance(called, ast.Attribute) else []
+    else:
+        targets = []
+    names: list[str] = []
+    for target in targets:
+        bound = [name for name, _slot, _unpacked in pathcond.names_bound_by(target)]
+        if not bound:
+            root = target
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            bound = [root.id] if isinstance(root, ast.Name) else []
+        names += [one for one in bound if one not in names]
+    return names
+
+
+def _literal_bound(statement: ast.stmt, constant: Optional[str]) -> Optional[tuple[str, object]]:
+    """``(name, value)`` where *statement* binds one plain name to the literal *constant* spells; else ``None``."""
+    if constant is None or not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
+        return None
+    targets = pathcond.targets_of(statement)
+    if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+        return None
+    try:
+        value = ast.literal_eval(statement.value)
+    except (ValueError, SyntaxError, TypeError):
+        return None
+    return (targets[0].id, value) if repr(value) == constant else None
+
+
+def _exit_statements(func: ast.AST, statement: ast.stmt, reads: Sequence[ast.stmt]) -> list[tuple[ast.stmt, str]]:
+    """The ``return`` and ``raise`` statements of *func*, and its ``continue`` / ``break`` whose loop holds
+    *statement* and one of *reads*, in line order, each with its kind (:data:`~bamboo.codemap.models.EXIT_KINDS`)."""
+    found: list[tuple[ast.stmt, str]] = []
+    for node in walk(func):
+        if not isinstance(node, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+            continue
+        if pathcond.enclosing_function(node) is not func:
+            continue
+        if isinstance(node, (ast.Return, ast.Raise)):
+            found.append((node, EXIT_RETURN if isinstance(node, ast.Return) else EXIT_RAISE))
+            continue
+        loop = next(
+            (one for one in pathcond.ancestors(node) if isinstance(one, (ast.For, ast.AsyncFor, ast.While))), None
+        )
+        if loop is None or not _inside(statement, loop) or not any(_inside(one, loop) for one in reads):
+            continue
+        found.append((node, EXIT_CONTINUE if isinstance(node, ast.Continue) else EXIT_BREAK))
+    return sorted(found, key=lambda one: (one[0].lineno, one[0].col_offset))
+
+
+def _inside(node: ast.AST, holder: ast.AST) -> bool:
+    return any(one is holder for one in pathcond.ancestors(node))
+
+
+def _handed(exit_statement: ast.Return, names: Sequence[str]) -> tuple[bool, Optional[int]]:
+    """``(True, position)`` where the ``return``'s value is one of *names* -- a name the place binds, or the container
+    it puts into --, whole (*position* None) or as an element of a returned tuple; ``(False, None)`` otherwise.  The
+    exit is one a run reaches from the place without another binding of the name, so the name holds its value."""
+    value = exit_statement.value
+    elements: list[tuple[Optional[int], ast.expr]]
+    if isinstance(value, ast.Tuple):
+        elements = list(enumerate(value.elts))
+    else:
+        elements = [(None, value)] if value is not None else []
+    for position, element in elements:
+        if isinstance(element, ast.Name) and element.id in names:
+            return True, position
+    return False, None
 
 
 #: Definitions: a place on a ``def``'s line is a parameter's default, read by no statement.

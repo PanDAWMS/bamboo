@@ -9129,7 +9129,7 @@ def test_a_record_with_more_sources_than_the_reader_keeps_says_how_many(tmp_path
             reader.ask_parameter(rel, func, "msg")
             reader.settle()
         (found,) = reader.parameters.values()
-        heldfrom._at_conditions([(found, found.sources)], trees)
+        heldfrom._at_conditions([(found, [(source, ()) for source in found.sources])], trees)
         return found
 
     capped_parameter, kept_parameter = parameter(2), parameter(3)

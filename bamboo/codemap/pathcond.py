@@ -3719,6 +3719,15 @@ def flag_reaches(
     return id(place) in _flag_walk(func, start, dict(values or {}), None, stops, tracked, frozenset())[2]
 
 
+def flag_reached(
+    func: ast.AST, start: ast.stmt, stops: Sequence[ast.AST] = (), values: Optional[dict[str, object]] = None
+) -> frozenset[int]:
+    """The ``id`` of each statement :func:`flag_reaches`' walk from *start* comes to -- *stops* among them, not gone on
+    from --, with *values* held from *start* on: one walk for every place asked of it.  A ``to_skip = True`` nested
+    under two tests, followed by ``if to_skip: ... return``, comes to no statement after that ``if``."""
+    return frozenset(_flag_walk(func, start, dict(values or {}), None, stops, (), frozenset())[2])
+
+
 def flag_arrival(
     func: ast.AST, start: ast.stmt, place: ast.AST, values: dict[str, object], tracked: Sequence[str] = ()
 ) -> Optional[dict[str, object]]:
