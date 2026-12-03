@@ -10981,9 +10981,15 @@ class Runnable(BaseModel):
     reads: list[str] = Field(
         default_factory=list,
         description=(
-            "What its own statements read of what it is handed -- ``job.specialHandling``, ``self.splitRule`` --: "
-            "the fields an object a reader builds from a run's row must hold; a class's constant is not one.  The "
-            "definitions it calls are read for whether they are runnable, not for these."
+            "What it reads of what it is handed -- ``job.specialHandling``, ``self.splitRule`` --: its own "
+            "statements' reads, and those of each definition it calls that is runnable (no stop through its own "
+            "calls), carried into its terms through the call (``JediTaskSpec.useBuild`` reads ``self.splitRule`` "
+            "through ``self.check_split_rule``): the fields an object a reader builds from a run's row must hold; a "
+            "class's constant is not one.  A run on laid rows may read more: it runs on past a :attr:`laid` select "
+            "into definitions that are not runnable (``get_share_for_task``'s ``task.processingType``, read in "
+            "``compare_share_task``, which reaches a select).  What a run read is its "
+            ":class:`~bamboo.codemap.panda.rundef.Ran`'s *reads*; each field of a handed object it reached that the "
+            "reader did not give is said in its *why*, and leaves the value unknown."
         ),
     )
     stops: list[RunStop] = Field(default_factory=list, description="Why it is not runnable, each place.")
