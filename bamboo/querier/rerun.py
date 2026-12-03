@@ -29558,7 +29558,8 @@ class Rerun:
         lo, hi = fn.node.lineno, fn.node.end_lineno or fn.node.lineno
         known: dict[str, bool] = {}
         why: dict[str, str] = {}
-        for g in guard_froms(f"{rel}::{cdef.name}"):
+        # a test on the way to the arm first: the same text may be tested earlier too (2241's and 2257's not to_skip)
+        for g in sorted(guard_froms(f"{rel}::{cdef.name}"), key=lambda g: line not in (getattr(g, "arms", None) or [])):
             reading = _held_reading(g, rel, lo, hi)
             if reading is None or reading[0] != "constant":
                 continue
@@ -29637,7 +29638,8 @@ class Rerun:
         got = E.shared.evaluate(E.strip_annotation(cond), env)
         if got is not True and got is not False:
             return None
-        return got, f"read on {cls} {key}'s row (P43's way)"
+        when = f" as fetched {entry['as_of']}" if entry.get("as_of") else ""
+        return got, f"read on {cls} {key}'s row{when} (P43's way)"
 
     def _drop_read(self, via: str, known: dict[str, bool]) -> dict[str, tuple[bool, str]]:
         """P203 (b) (the map's WC: GuardFrom.at_conditions / at_exits): the call *via*'s caller tests a name its call
@@ -29680,8 +29682,8 @@ class Rerun:
                 at = place.rpartition(":")[2]
                 left = ", ".join(f"{e.kind} at {str(e.at).rpartition(':')[2]}" for e in ways)
                 out[_norm_test(unknown[0])] = (False, (
-                    f"'{unknown[0]}' false: {at}'s {g.name} = True under it would leave by {left} to {g.test_line}, "
-                    f"which drops the object, and the object went on past it"))
+                    f"'{unknown[0]}' false: {at}'s True under it, handed back as {g.name}, would leave by {left} to "
+                    f"{g.test_line}, which drops the object, and the object went on past it"))
         return out
 
     def _guard_by_handed(self, owner: str, guard: str) -> tuple[bool, str, str] | None:

@@ -5425,6 +5425,13 @@ true).  All true: the arm ran and the row's own value is no way; one false: the 
 NR-J prodUserName's task row is not in its rows file: the label test is asked (the harness's round, on tmaeno's OK),
 the reading as before until it is laid.
 
+*Changed (P203 on rr34's task row, 2026-12-03, the harness's round on tmaeno's OK):* with NR-J prodUserName's task
+row laid (rr34, read 2026-12-03 05:50:28), the step says 2272's arm ran -- 2257's not to_skip by 2237's False alone,
+the label test on the row, 2266's tmp_res is None false by the drop at 3363 -- and the row's own userName (2131) is
+no way.  Three readings were made exact: a path test is read by the GuardFrom on the way to the arm first (the same
+text is tested at 2241 too, with no arm); the row's fetch time is said (the row is as read now, the task done: its
+label taken as unchanged since the job was made); the place's True is said handed back under the caller's name.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

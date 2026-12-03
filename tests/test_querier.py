@@ -36008,7 +36008,7 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
         RR.R.def_holding = lambda file, line: fns[file] if file in fns else None
         RR.R.function = lambda rel, name, within=None: fns[rel]
         RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
-        RR._held_reading = lambda g, rel, lo, hi: ("constant", False, 3) if g.name == "to_skip" else None
+        RR._held_reading = lambda g, rel, lo, hi: ("constant", False, 3 if g.test_line == 4 else 1) if g.name == "to_skip" else None
         path = ["not to_skip", "original_task_spec.prodSourceLabel in ['user']", "not (tmp_res is None)"]
         exits = {"tc.py:8": [N(kind="return", hands=True, at="tc.py:11", position=0)]}
         drop = N(test_line=5, test="to_skip_task", name="to_skip_task",
@@ -36016,7 +36016,8 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
                           N(kind="constant", name="False", route=["tg.py:4"], at=["tc.py:3"], chosen=[])],
                  at_exits=exits, at_conditions={"tc.py:8": ["not to_skip", "original_task_spec.prodSourceLabel in ['user']",
                                                              "tmp_res is None"]})
-        gfs = {"tc.py::check": [N(test_line=4, test="not to_skip", name="to_skip")], "tg.py::getTasks": [drop]}
+        gfs = {"tc.py::check": [N(test_line=2, test="not to_skip", name="to_skip", arms=[]),
+                                 N(test_line=4, test="not to_skip", name="to_skip", arms=[10])], "tg.py::getTasks": [drop]}
         RR.guard_froms = lambda owner: gfs.get(owner, [])
         r = RR.Rerun.__new__(RR.Rerun)
         r.rows_asks, r.hop = {}, "H3"
@@ -36025,7 +36026,7 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
         got = {}
         r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
         got["user"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
-        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "managed"}}}}}
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "managed"}, "as_of": "2026-12-03 05:50:28"}}}}
         got["managed"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
         r.data = {}
         got["no row"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
@@ -36047,10 +36048,10 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
     assert got["user"] == [True, [
         "'not to_skip' at 4: to_skip holds False alone there (at 3)",
         "'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row (P43's way)",
-        "'tmp_res is None' false: 8's to_skip_task = True under it would leave by return at 11 to 5, which drops the "
-        "object, and the object went on past it"]], got
-    assert got["managed"] == [False, ["'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row "
-                                      "(P43's way)"]], got
+        "'tmp_res is None' false: 8's True under it, handed back as to_skip_task, would leave by return at 11 to 5, "
+        "which drops the object, and the object went on past it"]], got
+    assert got["managed"] == [False, ["'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row as "
+                                      "fetched 2026-12-03 05:50:28 (P43's way)"]], got
     assert got["no row"] == [None, []], got
     assert got["asked"] == [{"kind": "row", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 77}}}], got
     assert got["leaks"] == [None, []], got
