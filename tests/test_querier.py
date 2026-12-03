@@ -36074,3 +36074,117 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
                               "at tc.py:10 not run: x (P203)"), got
     assert got["open"].endswith("where its arm ran (not to_skip; original_task_spec.prodSourceLabel in ['user']; not "
                                 "(tmp_res is None)); else as its row filled it at tc.py:2130"), got
+
+
+def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
+    """P204 (tmaeno's OK; the investigator's walk-w59 3; the map's LR).  ``laidrun``: the rows file's laid answers,
+    its hops' too, by the function asking; the object a way hands a record, read back through the ParameterFroms on
+    its route to the object built, its fields the stores whose arms run on the task params (a key's value, a literal;
+    a store of anything else unread, a field no store runs for unset); the records whose def chooses the way; one run.
+    ``_computed_ways`` keeps a way whose run gives the value and says it, drops one giving another; the END says the
+    run with its premises."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        from bamboo.codemap import pathcond
+        import bamboo.querier.laidrun as L
+        import bamboo.querier.rerun as RR
+
+        got = {}
+        data = {"answers": {"own": {"rows": [1]}},
+                "hops": [{"rows": {"answers": {"get_shares": {"rows": [{"NAME": "a"}], "as_of": "T1"}}}}],
+                "task_params": {"value": json.dumps({"label": "user", "site": None}), "as_of": "T0"}}
+        got["answers"] = sorted(L.answers(data))
+        got["fn"] = L.asked_function("panda:p/e.py::EntityModule.get_shares@182")
+
+        common = ast.parse(textwrap.dedent('''
+        def common(self, m):
+            spec = Spec()
+            spec.label = m['label']
+            if 'group' in m:
+                spec.group = m['group']
+            if 'site' in m:
+                spec.site = self.siteName
+            spec.kind = 'x'
+        ''')).body[0]
+        pathcond.attach_parents(common)
+        P = lambda k: N(kind="parameter", name="m", site_owner="p/r.py::common", steps=[f"['{k}']"])
+        obj = N(kind="object", name="Spec", site_owner="p/S.py::Spec", route=["p/r.py:501"], changes=[
+            N(kind="store", key=".label", at="p/r.py:4", value=[P("label")]),
+            N(kind="store", key=".group", at="p/r.py:6", value=[P("group")]),
+            N(kind="store", key=".site", at="p/r.py:8", value=[N(kind="parameter", name="m", site_owner="p/r.py::common",
+                                                                   steps=[]), N(kind="self_field", name="self.siteName")]),
+            N(kind="store", key=".kind", at="p/r.py:9", value=[N(kind="constant", name="'x'", steps=[])])])
+        pfs = [N(owner="p/e.py::get", parameter="task",
+                 sources=[N(kind="parameter", name="task_spec", site_owner="p/u.py::initial", route=["p/b.py:2101"])]),
+               N(owner="p/u.py::initial", parameter="task_spec",
+                 sources=[N(kind="constant", name="None", route=["p/c.py:344"]), obj]),
+               N(owner="p/r.py::common", parameter="m",
+                 sources=[N(kind="rows", name="x", column="jedi_taskparams.taskparams", steps=[], route=["p/t.py:211"])])]
+        records = [N(owner="p/pool.py::fetch", line=50, asked=["returned"], asked_at=["p/pool.py:94"]),
+                   N(owner="p/e.py::get", line=10, asked=["returned"], asked_at=["p/b.py:2101"])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=pfs, runnables=records)
+        defs = {"p/e.py": N(lineno=10), "p/pool.py": N(lineno=50), "p/r.py": common}
+        L.R.def_holding = lambda rel, line: defs.get(rel)
+        L.R.owner_of = lambda rel, node: "p/r.py::common"
+        L.R.function = lambda rel, name, within=(): N(node=ast.parse(f"def {name}(self, task): pass").body[0])
+        way = N(kind="call", name="self.pool.get", route=["p/pool.py:94", "p/b.py:2101", "p/r.py:501"],
+                chosen=["p/u.py:144", "p/e.py:12"])
+        got["records"] = [(i, r.owner) for i, r in L.way_records(way)]
+        got["object"] = L.object_on("p/e.py::get", "task", way.route, 1).name
+        tests = {"'group' in m": False, "'site' in m": True}
+        read = lambda owner, guard, line: tests.get(guard)
+        f = L.fields_of(obj, L.params_of(data), read)
+        got["fields"] = [f.given, f.unread, f.unset]
+        L.corpus = lambda: N(object=lambda cls, fields: N(cls=cls, fields=fields))
+        def run(rec, args, laid):
+            rows = laid("panda:p/e.py::get_shares@182", "SELECT NAME FROM T", {})
+            value = "User Analysis" if args[0].fields.get("label") == "user" and rows else "Other"
+            return N(value=value, reads=("label", "group"), why=(), premises=("laid: p/e.py::get_shares@182 answered 1 time(s)",))
+        L.run = run
+        ran = L.run_way(way, data, read)
+        got["ran"] = [ran.record.owner, ran.value, sorted(ran.used), ran.unset, ran.unread, ran.cls]
+
+        # _computed_ways: the run keeps the way giving the value, drops one giving another; the END says it
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.data, r.mode, r.lines = data, "", []
+        r.say = lambda s: r.lines.append(s)
+        r._way_run = lambda s: ran if s is way else None
+        wf = N(owner="p/r.py::common", line=501, subject="Spec.share", role="value",
+               sources=[N(kind="constant", name="'Undefined'", steps=[], chosen=["p/e.py:11"], route=[]), way])
+        RR.mapdump.fragment = lambda: N(write_froms=[wf], parameter_froms=pfs, runnables=records)
+        RR.SR.holds_its_end = lambda s: True
+        RR.HC.not_reached = lambda *a, **k: None
+        reading = N(owner="p/r.py::common", lines=[501])
+        kept = r._computed_ways("Spec.share", "User Analysis", [reading])
+        got["kept"] = [list(k.lines) for k in kept]
+        got["said"] = list(r.lines)
+        got["end"] = RR.T.text(r._laid_runs[(RR._bare("p/r.py::common"), 501, "Spec.share")])
+        r.lines.clear()
+        ran.value = "Other"
+        r.__dict__.pop("_laid_runs")
+        got["off"] = [list(k.lines) for k in r._computed_ways("Spec.share", "User Analysis", [reading])]
+        got["off said"] = list(r.lines)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["answers"] == ["get_shares", "own"] and got["fn"] == "get_shares", got
+    # the pool's fetch holds no line choosing the way: only the record whose def chooses it
+    assert got["records"] == [[1, "p/e.py::get"]] and got["object"] == "Spec", got
+    # label read in the params, kind a literal; site's store is no key of them (unread); group's store does not run
+    assert got["fields"] == [{"label": "user", "kind": "x"}, ["site"], ["group"]], got
+    assert got["ran"] == ["p/e.py::get", "User Analysis", ["get_shares"], ["group"], ["site"], "p/S.py::Spec"], got
+    assert got["kept"] == [[501]], got
+    assert got["said"] == [
+        "  common:501, a value made with 2 way(s): the constant 'Undefined' at e.py:11 (not 'User Analysis') off the "
+        "rows; left: self.pool.get() at e.py:12, run on the laid rows: get gives 'User Analysis' (P204) (P83 "
+        "(b))"], got
+    assert got["end"] == (
+        "; its value is get's on the laid rows, 'User Analysis': on the Spec the way hands it, its fields as the stores "
+        "before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its key not "
+        "in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid row(s) as "
+        "fetched T1, taken as they were at the write; laid: e.py::get_shares@182 answered 1 time(s) (P204)"), got
+    # a run giving another value drops the way: no way left, the line is no candidate
+    assert got["off"] == [], got
+    assert got["off said"][0].endswith("run on the laid rows, get gives 'Other', not 'User Analysis' (P204)); no "
+                                       "candidate (P83 (b))"), got

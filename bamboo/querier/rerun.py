@@ -140,6 +140,7 @@ from bamboo.querier import held as HD
 from bamboo.querier import heldcol as HC
 from bamboo.querier import hop as HOP
 from bamboo.querier import key_holes as KH
+from bamboo.querier import laidrun as LR
 from bamboo.querier import locks as LK
 from bamboo.querier import map_reach as MR
 from bamboo.querier import mapdump
@@ -8925,12 +8926,15 @@ class Rerun:
                     upto = str(w.row["time"])[:19] if w.row else hi
                     for words in self._rows_writer_marks(sites, q.subject, str(q.observed), upto):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
+                # P204: its value run on the laid rows, where H1 ran its way (_computed_ways)
+                runs = self.__dict__.get("_laid_runs") if attribute else None
+                laid = runs.get((_bare(chosen.candidate.owner), chosen.line, q.subject), "") if runs else ""
                 if shown:
                     # P197: the value that came back through a call, its inputs the callee's guards decide
                     through = self._through_call(chosen.candidate.owner, q.subject, question) if attribute else ""
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
-                                                         "store": store, "through": through, "counted": counted,
-                                                         "clock": clock}))
+                                                         "store": store, "through": through, "laid": laid,
+                                                         "counted": counted, "clock": clock}))
                     return None
                 holes = [T.Said("log-on", {"log": log, "machines": list(dict.fromkeys(h.partition(": ")[0] for h in hs))})
                          for log, hs in w.unsearched.items()]
@@ -8947,7 +8951,7 @@ class Rerun:
                     "said": said, "how": how, "at": at,
                     "by_elimination": (T.Said("the-only-writer-left") if a.only_way else T.Said("by-elimination") if not branch else ""),
                     "holes": T.Said("not-searched-there", {"holes": holes}) if holes else "", "store": store,
-                    "counted": counted, "clock": clock,
+                    "laid": laid, "counted": counted, "clock": clock,
                 }))
                 return None
             unread = [T.Said("guard-read-false" if got is False else "guard-not-read-held" if g in held else "guard-not-read",
@@ -11958,6 +11962,15 @@ class Rerun:
                         why = next((T.text(got) for at in s.chosen
                                     if (got := HC.not_reached(at, self.data, None, self.mode, None, through))
                                     is not None), None)
+                    # P204: a way left whose value a record of the map's LR gives, run on the rows file's laid rows
+                    if why is None and (ran := self._way_run(s)) is not None and ran.known:
+                        fn = str(ran.record.owner).rpartition("::")[2].rpartition(".")[2]
+                        if str(ran.value) != str(value):
+                            why = T.text(T.Said("a-way-run-off", {"fn": fn, "value": ran.value, "observed": value}))
+                        else:
+                            said += T.text(T.Said("a-way-run-left", {"fn": fn, "value": ran.value}))
+                            self.__dict__.setdefault("_laid_runs", {})[(_bare(r.owner), line, subject)] = \
+                                self._laid_run_said(ran)
                     (out if why else left).append(f"{said} ({why})" if why else said)
                 where = f"  {r.owner.split('::')[-1]}:{line}, a value made with {len(sources)} way(s)"
                 if not out:
@@ -11972,6 +11985,43 @@ class Rerun:
             elif lines:
                 kept.append(r.model_copy(update={"lines": lines}))
         return kept
+
+    def _way_run(self, source: Any) -> LR.WayRun | None:
+        """P204 (the investigator's walk-w59 3; the map's LR): *source*, a value way, run on the rows file's laid rows
+        (:func:`laidrun.run_way`) -- get_share_for_task on the taskSpec extractCommon built from its params, its
+        GLOBAL_SHARES laid -- the stores' conditions read on the task params (:mod:`heldcol`).  Kept per way."""
+        key = (str(getattr(source, "name", "")), tuple(str(x) for x in getattr(source, "route", None) or []),
+               tuple(str(x) for x in getattr(source, "chosen", None) or []))
+        kept = self.__dict__.setdefault("_way_runs", {})
+        if not isinstance(getattr(self, "data", None), dict):
+            return None
+        if key not in kept:
+            def read_test(owner: str, guard: str, line: int) -> bool | None:
+                got = HC.read(owner, guard, line, self.data, None, self.mode, None)
+                v = None if got is None else got.value
+                return v if v is True or v is False else None
+            try:
+                kept[key] = LR.run_way(source, self.data, read_test)
+            except (ImportError, LookupError, ValueError, SyntaxError, OSError):
+                kept[key] = None
+        return cast("LR.WayRun | None", kept[key])
+
+    def _laid_run_said(self, ran: LR.WayRun) -> T.Said:
+        """P204: a value run on the laid rows, said: the record, its value, the object handed (its fields' params as
+        fetched, those it took None for that the run read), the laid answers it was given, and the map's premises."""
+        reads = {str(x) for x in getattr(ran.ran, "reads", None) or []}
+        unset = [f for f in ran.unset if f in reads]
+        held = (self.data.get("task_params") or {}) if isinstance(self.data.get("task_params"), dict) else {}
+        cls = ran.cls.rpartition("::")[2]
+        return T.Said("a-value-run-on-laid-rows", {
+            "fn": str(ran.record.owner).rpartition("::")[2].rpartition(".")[2], "value": ran.value, "cls": cls,
+            "params_as_of": str(held.get("as_of") or "(not given)"),
+            "unset": T.Said("laid-unset", {"fields": unset, "cls": cls}) if unset else "",
+            "answers": [T.Said("laid-answer", {"fn": name, "count": len(entry.get("rows") or []),
+                                               "as_of": str(entry.get("as_of") or "(not given)")})
+                        for name, entry in sorted(ran.used.items())],
+            "premises": [re.sub(r"[\w./-]*/([\w]+\.py)", r"\1", str(p)) for p in getattr(ran.ran, "premises", None) or []],
+        })
 
     def _copied_off(self, subject: str, value: str, readings: list) -> None:
         """P83 (walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; out/gm/qk-design.md, P83 (a), delegated

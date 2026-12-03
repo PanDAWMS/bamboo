@@ -5448,6 +5448,20 @@ it has none; a place with a raise that has some is left undecided.  The open poi
 own function catches read as leaving the call) is closed by WR.  NR-J prodUserName's step 2 is word for word as
 before on wrs (2289's raise has no handler in _check_task_with_unprocessed_inputs).
 
+*Changed (P204, 2026-12-03, tmaeno's OK; the investigator's walk-w59 3; the map's LR):* a value way the map gives as
+a call's result (P83 (b2)'s ways) is run on rows the rows file lays.  `laidrun` takes the laid answers (the rows
+file's `answers` and its hops', by the function asking: NR-J gshare's get_shares, 40 rows of GLOBAL_SHARES from a hand
+round), finds the map's records whose return is the way's value (asked "returned" on its route, their def choosing
+it: EntityModule.get_share_for_task at TaskBuffer 2101), and hands each the object the way hands it, read back through
+the map's ParameterFroms to the object the outer function built (extractCommon's taskSpec): its fields the store
+changes whose arms run on the task params (heldcol), a store of anything but a key of the params or a literal not read
+(the map's F1: 234's site), a field no store runs for taken as None (the constructor's value, which the map does not
+read).  `_computed_ways` keeps a way whose run gives the value and says it, and drops one whose run gives another; the
+END says the run, the params' and the rows' fetch times, and the map's premises (a fresh proxy, reload_shares' store,
+the laid rows' order).  NR-J gshare's stage 3: extractCommon:501 wrote 'User Analysis' as get_share_for_task gives it
+on the laid rows.  Open: a record's reads miss a callee's that stops (task.processingType; the run still says a field
+it reaches unhanded); an object made by its constructor's run would replace the None taken.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
