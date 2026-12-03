@@ -3082,6 +3082,58 @@ AT_HAND = "<at hand>"
 _BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
 
 
+def _keyed_item(value: Any, key: str) -> Any:
+    """*value*'s item at *key*, the map's ``KeptPrint.key`` (``['maxCpuConsumptionTime']``), each step a literal
+    index; UNKNOWN where a step is no literal or not in the value."""
+    try:
+        node = ast.parse(f"_v{key}", mode="eval").body
+    except SyntaxError:
+        return E.UNKNOWN
+    steps = []
+    while isinstance(node, ast.Subscript):
+        try:
+            steps.append(ast.literal_eval(node.slice))
+        except ValueError:
+            return E.UNKNOWN
+        node = node.value
+    if not (isinstance(node, ast.Name) and node.id == "_v"):
+        return E.UNKNOWN
+    for step in reversed(steps):
+        try:
+            value = value[step]
+        except (KeyError, IndexError, TypeError):
+            return E.UNKNOWN
+    return value
+
+
+def _client_channel(caller: str, eps: dict, route: str) -> tuple[T.Said, bool] | None:
+    """P199 (b3) (the investigator's walk-w58; the map's FC, MapFragment.file_channels): where every corpus caller of
+    *caller* -- a function calling an endpoint's client -- is a channel's reader or nested in one (RecoverLostFilesCore
+    main, run by recover_lost_files_daemon main's EvpThr on the recov.* files it lists), the channels' writers: an
+    endpoint (file_server/upload_file_recovery_request) writes from outside; any other (UserIF's
+    put_file_recovery_request, the legacy server's, which the map's endpoints do not read) is not read.  ``(said, every
+    writer an endpoint)``; None where a caller is no reader's, or the map has no channels."""
+    chans = list(getattr(mapdump.fragment(), "file_channels", None) or [])
+    rel, _, qual = caller.partition("::")
+    ups = {str(o) for o, _ in SR.calls_into(rel, qual)} - {caller}
+    if not chans or not ups:
+        return None
+    readers: set[str] = set()
+    for up in ups:
+        reader = next((str(c.reader_owner) for c in chans
+                       if up == str(c.reader_owner) or up.startswith(f"{c.reader_owner}.")), None)
+        if reader is None:
+            return None
+        readers.add(reader)
+    writers = {str(c.writer_owner): c for c in chans if str(c.reader_owner) in readers}
+    said = [T.Said("a-channel-writer-endpoint", {"fn": w.rpartition("::")[2], "route": str(eps[w].route)}) if w in eps
+            else T.Said("a-channel-writer-unread", {"fn": w.rpartition("::")[2]}) for w in sorted(writers)]
+    return T.Said("command-client-channel", {
+        "caller": caller.rpartition("/")[2], "route": route, "readers": sorted(r.rpartition("/")[2] for r in readers),
+        "prefix": sorted({str(c.prefix).lstrip("/") for c in writers.values()}), "writers": said}), all(
+        w in eps for w in writers)
+
+
 def _selects_other(site: Any, subject: str, asked: str) -> bool:
     """Whether the read *site* selects its rows on *subject* (a pair of it in ``selects``) and never at *asked*: its rows
     then are not at the asked value.  A site selecting on no pair of *subject* takes rows at any value of it -- the map's
@@ -8824,8 +8876,11 @@ class Rerun:
                     for words in self._rows_writer_marks(sites, q.subject, str(q.observed), upto):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
                 if shown:
+                    # P197: the value that came back through a call, its inputs the callee's guards decide
+                    through = self._through_call(chosen.candidate.owner, q.subject, question) if attribute else ""
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
-                                                         "store": store, "counted": counted, "clock": clock}))
+                                                         "store": store, "through": through, "counted": counted,
+                                                         "clock": clock}))
                     return None
                 holes = [T.Said("log-on", {"log": log, "machines": list(dict.fromkeys(h.partition(": ")[0] for h in hs))})
                          for log, hs in w.unsearched.items()]
@@ -19902,7 +19957,7 @@ class Rerun:
                 col[0].add(str(w.value))
                 col[1].add((_bare(str(getattr(w, "owner", ""))), getattr(w, "line", None)))
                 said = routes.setdefault(key, {"outside": [], "refused": [], "open": [], "shut": [], "unrouted": [],
-                                               "writer": [], "closed": [], "unkeyed": []})
+                                               "writer": [], "closed": [], "unkeyed": [], "channel": []})
                 # P199 (a): the reader refuses the command at the row's value -- none of its routes moves the row
                 got = _reader_refusal(owner, arms, str(w.subject), str(w.value), own_cols, str(observed))
                 refusals[key] = ((owner, *got) if got is not None and refusals.get(key, (owner, *got)) is not None
@@ -19937,8 +19992,12 @@ class Rerun:
                     elif fn in eps:
                         # an endpoint takes requests from outside, whoever else calls its client (walk-w58's after)
                         put("outside", f"{eps[fn].route} ({fn.rpartition('::')[2]})", f"{eps[fn].route} ({fn.rpartition('::')[2]})")
-                        if callers:
-                            put("open", f"{', '.join(c.rpartition('/')[2] for c in callers)} through the client of "
+                        # P199 (b3), the map's FC: a client caller a daemon runs on the files a channel's writers
+                        # leave is said with them; it stays open where a writer is not read as outside
+                        chans = {c: _client_channel(c, eps, str(eps[fn].route)) for c in callers}
+                        said["channel"] += [x[0] for x in chans.values() if x is not None]
+                        if (left := [c for c, x in chans.items() if x is None or not x[1]]):
+                            put("open", f"{', '.join(c.rpartition('/')[2] for c in left)} through the client of "
                                         f"{eps[fn].route}", short)
                             if not blocked:
                                 open_inside.append(f"{key} {short}")
@@ -19983,7 +20042,8 @@ class Rerun:
             else:
                 shut_at = list({T.text(c): c for _, c in d["shut"]}.values())
                 out.append(T.Said("command-exit", {"value": v, "parts": [
-                    T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + (
+                    T.Said(f"command-{k}", {"at": sorted(set(d[k]))}) for k in ("outside", "refused") if d[k]] + list(
+                    {T.text(x): x for x in d["channel"]}.values()) + (
                     [T.Said("command-shut", {"at": shut_at})] if shut_at else []) + (
                     [T.Said("command-open", {"at": sorted(set(d["open"]))})] if d["open"] else []) + list(
                     {T.text(x): x for x in d["unkeyed"]}.values()) + (
@@ -23457,6 +23517,150 @@ class Rerun:
         """``(value, where)``: what the callee's print at *statement* holds in its hole *expression*, its one record
         inside the pass *run* (the callee's runs of the key in its own logs, on the pass's machine, over the pass);
         None where none or more than one is, or its log is not in the records (the ask kept)."""
+        got = self._callee_print_hits(run, at, statement)
+        if got is None:
+            return None
+        cdef, row, line, hits = got
+        seen: dict = vars(self).setdefault("_callee_hits", {})
+        if len(hits) > 1 and (once := (run.machine, run.first, run.last, statement, "said")) not in seen:
+            seen[once] = []
+            self.say(f"  {cdef.name}'s print at {line} is in the pass {len(hits)} times: which its call at {at} gave "
+                     "is not read")
+        if len(hits) != 1:
+            return None
+        return self._hole_read(cdef, row, line, hits[0], expression)
+
+    def _hole_read(self, cdef: Any, row: Any, line: int, hit: Any, expression: str) -> tuple[Any, str] | None:
+        text = row.capture(hit).get(expression)
+        value = _hole_value(text) if text is not None else E.UNKNOWN
+        if value is E.UNKNOWN:
+            return None
+        return value, f"{cdef.name}'s print at {line}, its hole {expression}, at {hit.span}"
+
+    def _through_call(self, owner: str, subject: str, run: Any) -> T.Said | str:
+        """P197 (tmaeno's OK; the investigator's walk-w57 1; the map's SA, GB and PC): the written column's value that
+        came back through a call -- the map's SetFrom of the column at the writer *owner*, its sources' *route* the
+        writer's own call -- read at its inputs in the callee that a guard of the callee decides (a GuardFrom whose
+        *calls* hold the input's line): the guard is read on the value the callee's print in the pass *run* holds for
+        its name (``GuardFrom.kept_printed``: the container's key the name was stored under, printed whole).
+        setScoutJobData_JEDI's mergeWalltime comes back through getScoutJobData_JEDI at 1207: 948's ``maxWallTime < 60
+        * 60`` held on 38 (1140's extra, maxCpuConsumptionTime stored at 943), so 949's 0 was taken.  A guard over the
+        store a read guard's print shows ran held (941's ``walltimeList != []`` over 943): not said again; the others
+        no print holds are said not read (954's preset).  "" where no input is under a guard."""
+        attr = subject.rpartition(".")[2].lower()
+        sfs = [sf for sf in getattr(mapdump.fragment(), "set_froms", None) or []
+               if str(getattr(sf, "column", "")).rpartition(".")[2] == attr]
+        if not sfs:
+            return ""
+        mine = _bare(owner)
+        # the writer's call -> the callee's guards by (test line, test): the guard records, the inputs' lines, the callee
+        by_call: dict[str, dict[tuple[int, str], tuple[list, set[int], str]]] = {}
+        for sf in sfs:
+            if _bare(str(sf.owner)) != mine or str(getattr(sf, "column", "")).rpartition(".")[2] != attr:
+                continue
+            for s in getattr(sf, "sources", None) or []:
+                route = [str(x) for x in getattr(s, "route", None) or []]
+                if len(route) != 1:
+                    continue
+                for site in getattr(s, "at", None) or []:
+                    crel, _, cl = str(site).rpartition(":")
+                    cdef = R.def_holding(crel, int(cl)) if cl.isdigit() else None
+                    if cdef is None:
+                        continue
+                    for g in guard_froms(f"{crel}::{cdef.name}"):
+                        if int(cl) in (getattr(g, "calls", None) or []):
+                            gs, ats, _ = by_call.setdefault(route[0], {}).setdefault(
+                                (int(g.test_line), str(g.test)), ([], set(), cdef.name))
+                            if g not in gs:
+                                gs.append(g)
+                            ats.add(int(cl))
+        said = []
+        for call, guards in sorted(by_call.items()):
+            callee = next(iter(guards.values()))[2]
+            read: list[T.Said] = []
+            stores: set[int] = set()
+            unread: list[tuple[int, str, set[int], list[str], list]] = []
+            for (line, test), (gs, ats, _) in sorted(guards.items()):
+                got = self._callee_guard(run, owner, call, line, test, gs, ats)
+                if got is None:
+                    unread.append((line, test, ats, sorted({str(g.name) for g in gs}), gs))
+                    continue
+                read.append(got[0])
+                stores.add(got[1])
+            # a guard over a store the read prints show ran held
+            unread = [u for u in unread if not any(s in (getattr(g, "calls", None) or []) for g in u[4] for s in stores)]
+            parts: list[T.Said] = list(read)
+            if unread:
+                parts.append(T.Said("callee-guards-not-read", {
+                    "guards": [T.Said("a-callee-guard-at", {"test": test, "line": line, "at": sorted(ats)})
+                               for line, test, ats, _, _ in unread],
+                    "names": sorted({n for u in unread for n in u[3]})}))
+            said.append(T.Said("value-through-a-call", {"callee": callee, "call": call.rpartition(":")[2],
+                                                        "reads": parts}))
+        return T.Said("values-through-calls", {"calls": said}) if said else ""
+
+    def _callee_guard(self, run: Any, owner: str, call: str, line: int, test: str, gs: list,
+                      ats: set[int]) -> tuple[T.Said, int] | None:
+        """P197: the callee's guard *test* at *line* read on the value its one name's kept print holds in the pass
+        (:meth:`_callee_print_of_call`); ``(said, the store's line)``, None where it is not read so."""
+        kept = [k for g in gs for k in getattr(g, "kept_printed", None) or []]
+        if run is None or len(gs) != 1 or len(kept) != 1:
+            return None
+        g, k = gs[0], kept[0]
+        got = self._callee_print_of_call(run, owner, call, str(k.statement), str(k.expression))
+        item = _keyed_item(got[0], str(k.key)) if got is not None else E.UNKNOWN
+        if got is None or item is E.UNKNOWN:
+            return None
+        env = E.shared.Env()
+        env.put(str(g.name), item, got[1])
+        res = E.shared.evaluate(test, env)
+        if res is not True and res is not False:
+            return None
+        store = str(k.store).rpartition(":")[2]
+        return T.Said("a-callee-guard-held" if res else "a-callee-guard-failed", {
+            "test": test, "line": line, "name": str(g.name), "value": item, "where": got[1], "at": sorted(ats),
+            "kept": f"{k.container}{k.key}", "store": store,
+            "premise": T.Said("a-callee-print-premise", {"premise": got[2]}) if got[2] else ""}), int(store) if store.isdigit() else -1
+
+    def _callee_print_of_call(self, run, writer: str, at: str, statement: str,
+                              expression: str) -> tuple[Any, str, str] | None:
+        """P197: :meth:`_callee_print` for the call at *at* where the writer *writer* calls the callee more than once:
+        where the pass holds as many records of the print as the writer has calls into the callee, none in a loop,
+        the call's record is the one at its place in the calls' order -- setScoutJobData_JEDI calls
+        getScoutJobData_JEDI at 1169 and, for a merge, 1207: the second 1140 of the pass is 1207's.  ``(value, where,
+        premise)``; None where the counts differ or the print is not read."""
+        got = self._callee_print_hits(run, at, statement)
+        if got is None:
+            return None
+        cdef, row, line, hits = got
+        crel = statement.rpartition(":")[0]
+        # the map names a method by its class (TaskUtilsModule.getScoutJobData_JEDI), the writer as it was asked
+        wrel, _, wqual = _bare(writer).partition("::")
+        sites = sorted({int(n) for o, ns in SR.calls_into_named(crel, cdef.name)
+                        if _bare(str(o)).partition("::")[0] == wrel
+                        and _bare(str(o)).partition("::")[2].rpartition(".")[2] == wqual.rpartition(".")[2]
+                        for n in (ns if isinstance(ns, (list, tuple)) else [ns])})
+        call = int(at.rpartition(":")[2]) if at.rpartition(":")[2].isdigit() else None
+        try:
+            wfn = R.function(wrel, wqual.rpartition(".")[2], within=[call]) if call is not None else None
+        except (LookupError, ValueError, SyntaxError, OSError):
+            wfn = None
+        if call is None or call not in sites or len(hits) != len(sites) or wfn is None:
+            return None
+        stmts = [R.statement_at(wfn.node, n) for n in sites]
+        if any(s is None or _loops_holding(s, wfn.node) for s in stmts):
+            return None
+        read = self._hole_read(cdef, row, line, sorted(hits, key=lambda r: r.stamp)[sites.index(call)], expression)
+        if read is None:
+            return None
+        premise = (f"the pass's {len(hits)} records of the print are its {len(sites)} calls' ({', '.join(map(str, sites))}), "
+                   "each run once, in their order" if len(sites) > 1 else "")
+        return read[0], read[1], premise
+
+    def _callee_print_hits(self, run, at: str, statement: str) -> tuple[Any, Any, int, list] | None:
+        """The callee's print at *statement*: its def, its row, its line and its records inside the pass *run* (the
+        callee's runs of the key in its own logs, on the pass's machine, over the pass); None where the print is not
+        read or its log is not in the records (the ask kept)."""
         crel, _, cline = statement.rpartition(":")
         if not cline.isdigit():
             return None
@@ -23494,18 +23698,8 @@ class Rerun:
                     for i, _, _ in R.seen(cfn, r, self.mode).hits.get(row.line, ()):
                         if run.first <= r.records[i].stamp <= run.last:
                             found.append(r.records[i])
-            if len(found) > 1:
-                self.say(f"  {cdef.name}'s print at {line} is in the pass {len(found)} times: which its call at {at} gave "
-                         "is not read")
             read[once] = found if not unanswered else []
-        hits = read[once]
-        if len(hits) != 1:
-            return None
-        text = row.capture(hits[0]).get(expression)
-        value = _hole_value(text) if text is not None else E.UNKNOWN
-        if value is E.UNKNOWN:
-            return None
-        return value, f"{cdef.name}'s print at {line}, its hole {expression}, at {hits[0].span}"
+        return cdef, row, line, list(read[once])
 
     def _callers_judged(self, owner: str, key: str, windows: list[W.Asking], owners: Owners | None,
                         cls: str = "") -> list[T.Said]:

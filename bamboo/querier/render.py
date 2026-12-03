@@ -319,6 +319,18 @@ TEMPLATES: dict[str, str] = {
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
     "command-unkeyed": "{at}'s key read to no rows: {stops:join=; } (KB)",
+    "command-client-channel": "{caller} is run by {readers:join=, } on the {prefix:join=, }* files {writers:join=; } (FC)",
+    "a-channel-writer-endpoint": "{fn} writes from outside ({route})",
+    "a-channel-writer-unread": "{fn} writes, no endpoint the map reads and no caller placed: not read",
+    "values-through-calls": "{calls:join=}",
+    "value-through-a-call": "; its value came back through {callee} (the call at {call}): {reads:join=; } (P197)",
+    "a-callee-guard-held": ("'{test}' at {line} held on {name} = {value!r} ({where}: {kept}, stored at {store}{premise}), "
+                            "so the binding at {at:join=, } was taken"),
+    "a-callee-guard-failed": ("'{test}' at {line} did not hold on {name} = {value!r} ({where}: {kept}, stored at "
+                              "{store}{premise}), so the binding at {at:join=, } was not taken"),
+    "callee-guards-not-read": "{guards:join=, } not read: no print of the callee holds {names:join=, }",
+    "a-callee-guard-at": "'{test}' at {line} (before {at:join=, })",
+    "a-callee-print-premise": "; {premise}",
     # P200: the writer's own gate on the way to its insert, run on the value and the row's
     "command-writer-refused": ("refused at {observed} by its writer, {writer}, where {gate} run on it gives "
                                "{got:join=, } on every way, so its routes into it move nothing ({routes:join=, }) (P200)"),
@@ -1210,7 +1222,7 @@ TEMPLATES: dict[str, str] = {
     "reading-to-give-every-count-the-passes": "reading 2 to give every count the passes printed",
     "s-print-at-among-its-rows": "{func}'s print at {printed_line} among its rows",
     "said": "{what} = {found}",
-    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{counted}{clock}",
+    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{through}{counted}{clock}",
     # what an attribute's END leaves unread of its value reaching the row (KNOWN_ISSUES.md K41)
     "row-written-later-not-read": "; its row is written by a later statement or call, which is not read (KNOWN_ISSUES.md K41)",
     "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "

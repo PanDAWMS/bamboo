@@ -5398,6 +5398,20 @@ through a plugin whose class is not declared).  Open: P199 (b2) itself -- the ro
 task (the harness's hand round, read 2026-12-02 16:09:21 by the database's clock), but the route is keyed by no rows
 until the map places that call (its part PL), so the kill route stays open and the END plain.
 
+*Changed (P197 and P199 (b3), 2026-12-03, tmaeno's OK of the designs; the investigator's walk-w57 1 and walk-w58; the
+map's SA, GB, PC and FC, codemap-xlix 5b334e0):* P197: an attribute's END in its writer's shown run stopped at the
+writer (NR-T mergeWalltime at setScoutJobData_JEDI:1217), though its value came back through a call.  `_through_call`
+reads the column's SetFrom sources through the writer's own call at the inputs a callee's guard decides
+(GuardFrom.calls), each guard read on the value its kept print holds in the pass (GuardFrom.kept_printed):
+getScoutJobData_JEDI's 948 held on maxWallTime 38 (1140's extra, stored at 943), so 949's 0 was taken.  A callee the
+writer calls more than once, its print in the pass as many times, is read by the calls' order
+(`_callee_print_of_call`, a premise said); a guard over the read guard's store is not said (941 over 943); the others
+are said not read (954's preset, which the same pass wrote at 1192: a further part).  P199 (b3): an endpoint's client
+caller whose every corpus caller is a file channel's reader, or nested in one (`_client_channel`), is said with the
+channel's writers: an endpoint writes from outside; any other is not read and keeps the route open (UserIF's
+put_file_recovery_request, the legacy server's, which the map's endpoints do not read).  NT-exhausted-stuck's END
+stays plain: the kill from cancel_target waits on the map's PL, and the legacy writer is not read.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

@@ -35831,3 +35831,142 @@ def test_p199_b2_a_route_s_key_read_by_the_map_s_kb(tmp_path):
         "is not declared (step_handler 1); cancel_target's step_spec: no_caller (KB)",
         "comm_cmd=retry from PanDA's main:5 (not read)"], got
     assert got["open"] == ["Handler.cancel_target:7", "main:5"], got
+
+
+def test_p199_b3_a_client_caller_run_on_a_file_channel(tmp_path):
+    """P199 (b3) (tmaeno's OK of P199's rest; the investigator's walk-w58; the map's FC).  An endpoint's client caller
+    every corpus caller of which is a file channel's reader, or nested in it (RecoverLostFilesCore main, run by
+    recover_lost_files_daemon main's EvpThr), is said with the channel's writers: an endpoint writes from outside, any
+    other is not read; the route stays open only where a writer is not an endpoint (``_client_channel``).  A caller
+    no reader holds, or a map with no channels, reads as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        at = {"api.py:9": "api.py::retry"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        RR.Rerun._route_shut = lambda self, route, subject: None
+        RR.Rerun._writer_gate = lambda self, *a: None
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        RR._client_callers = lambda fn: ["core.py::main"]
+        ups = {"core.py::main": [("d.py::main.Thr.run", (95,)), ("core.py::main", (296,))]}
+        RR.SR.calls_into = lambda rel, qual: ups.get(f"{rel}::{qual}", [])
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "api.py:9"]],
+                    keyed_by=[], keyed_stops=[], owner="tb.py::send", line=4077)]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        chans = [N(reader_owner="d.py::main", writer_owner="fs.py::upload", prefix="/recov."),
+                 N(reader_owner="d.py::main", writer_owner="ui.py::put", prefix="/recov.")]
+        eps = [N(function="api.py::retry", route="task/retry"), N(function="fs.py::upload", route="file_server/upload")]
+        frag = N(tables=[], key_froms=[], read_sites=[], endpoints=eps, message_receivers=[], file_channels=chans,
+                 junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])])
+        RR.mapdump.fragment = lambda: frag
+        RR.MR.reached = lambda starts: {s: None for s in starts}
+        r = RR.Rerun.__new__(RR.Rerun)
+        q = N(subject="T.status", observed="exhausted")
+        got = {}
+        said, got["open one"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["one"] = [RR.T.text(s) for s in said]
+        frag.endpoints = eps + [N(function="ui.py::put", route="put_file_recovery_request")]
+        said, got["open both"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["both"] = [RR.T.text(s) for s in said]
+        ups["core.py::main"] = [("e.py::other", (3,))]
+        said, got["open none"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["none"] = [RR.T.text(s) for s in said]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    channel = "core.py::main is run by d.py::main on the recov.* files upload writes from outside (file_server/upload); "
+    assert got["one"] == [
+        "comm_cmd=retry outside at task/retry (retry), " + channel + "put writes, no endpoint the map reads and no "
+        "caller placed: not read (FC), from PanDA's core.py::main through the client of task/retry (not read)"], got
+    assert got["open one"] == ["retry:9"], got
+    # both writers endpoints: the client route is outside, not open
+    assert got["both"] == [
+        "comm_cmd=retry outside at task/retry (retry), " + channel + "put writes from outside "
+        "(put_file_recovery_request) (FC)"], got
+    assert got["open both"] == [], got
+    # a caller no channel's reader holds: as before
+    assert got["none"] == ["comm_cmd=retry outside at task/retry (retry), from PanDA's core.py::main through the client "
+                           "of task/retry (not read)"], got
+    assert got["open none"] == ["retry:9"], got
+
+
+def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
+    """P197 (tmaeno's OK; the investigator's walk-w57 1; the map's SA, GB and PC).  ``_through_call``: the written
+    column's SetFrom sources through the writer's own call, at inputs a callee's guard decides (GuardFrom.calls), the
+    guard read on the value its kept print holds in the pass (``_callee_print_of_call``, stubbed): held -> the binding
+    taken; a guard over the read guard's store (941 over 943) not said; the others said not read.
+    ``_callee_print_of_call``: two calls, two records -> the call's own by order; counts that differ -> not read.
+    ``_keyed_item`` takes a KeptPrint key."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        rel = "tu.py"
+        src = [N(route=["tu.py:1207"], at=["tu.py:949"]), N(route=["tu.py:1207"], at=["tu.py:955"]),
+               N(route=["tu.py:285", "tu.py:1207"], at=["b.py:366"])]
+        sfs = [N(owner="tu.py::setScout", column="jedi_tasks.mergewalltime", sources=src),
+               N(owner="tu.py::setScout", column="jedi_tasks.mergeramcount", sources=src)]
+        RR.mapdump.fragment = lambda: N(set_froms=sfs)
+        RR.R.def_holding = lambda file, line: N(name="getScout") if file == "tu.py" else None
+        kept = N(statement="tu.py:1140", expression="str(extraInfo)", key="['maxCpu']", container="extraInfo",
+                 store="tu.py:943")
+        gfs = [N(test_line=941, test="walltimeList != []", name="walltimeList", calls=[943, 949, 955], kept_printed=[]),
+               N(test_line=948, test="maxWallTime < 60 * 60", name="maxWallTime", calls=[949], kept_printed=[kept]),
+               N(test_line=954, test="preWalltime > 0", name="preWalltime", calls=[955], kept_printed=[])]
+        RR.guard_froms = lambda owner: gfs if owner == "tu.py::getScout" else []
+        value = {"v": {"maxCpu": 38}}
+        of_call = RR.Rerun._callee_print_of_call
+        RR.Rerun._callee_print_of_call = lambda self, run, writer, at, st, ex: (
+            (value["v"], "getScout's print at 1140", "the pass's 2 records are its 2 calls'") if at == "tu.py:1207" else None)
+        r = RR.Rerun.__new__(RR.Rerun)
+        got = {"held": RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))}
+        value["v"] = {"maxCpu": 7200}
+        got["failed"] = RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))
+        value["v"] = {"other": 1}
+        got["unread"] = RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))
+        got["no column"] = r._through_call("tu.py::setScout", "JediTaskSpec.walltime", object())
+        got["keyed"] = [RR._keyed_item({"a": [1, {"b": 2}]}, "['a'][1]['b']"), RR._keyed_item({"a": 1}, "['z']") is RR.E.UNKNOWN,
+                        RR._keyed_item({"a": 1}, ".a") is RR.E.UNKNOWN]
+
+        # the call's own record by the calls' order
+        recs = [N(stamp="2026-11-13 15:27:31,700", span="r2"), N(stamp="2026-11-13 15:27:31,600", span="r1")]
+        RR.Rerun._callee_print_hits = lambda self, run, at, st: (N(name="getScout"), None, 1140, list(recs))
+        RR.Rerun._hole_read = lambda self, cdef, row, line, hit, ex: (hit.span, f"at {hit.span}")
+        calls = {"n": [("tu.py::TU.setScout", (1169, 1207)), ("tu.py::TU.retryTask", (4995,))]}
+        RR.SR.calls_into_named = lambda crel, name: calls["n"]
+        RR.R.function = lambda rel, name, within=None: N(node="fn")
+        RR.R.statement_at = lambda node, line: f"st{line}"
+        RR._loops_holding = lambda st, node: []
+        RR.Rerun._callee_print_of_call = of_call
+        got["order"] = [list(r._callee_print_of_call(object(), "tu.py::setScout", f"tu.py:{c}", "tu.py:1140", "x"))
+                        for c in (1169, 1207)]
+        calls["n"] = [("tu.py::TU.setScout", (1207,))]
+        got["counts differ"] = r._callee_print_of_call(object(), "tu.py::setScout", "tu.py:1207", "tu.py:1140", "x")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["held"] == (
+        "; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' at 948 held on maxWallTime "
+        "= 38 (getScout's print at 1140: extraInfo['maxCpu'], stored at 943; the pass's 2 records are its 2 calls'), so "
+        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: no print of the callee holds "
+        "preWalltime (P197)"), got
+    assert got["failed"].startswith("; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' "
+                                    "at 948 did not hold on maxWallTime = 7200 "), got
+    assert "so the binding at 949 was not taken" in got["failed"], got
+    # the key not in the printed value: 948 not read, and 941 is not implied then
+    assert got["unread"] == (
+        "; its value came back through getScout (the call at 1207): 'walltimeList != []' at 941 (before 949, 955), "
+        "'maxWallTime < 60 * 60' at 948 (before 949), 'preWalltime > 0' at 954 (before 955) not read: no print of the "
+        "callee holds maxWallTime, preWalltime, walltimeList (P197)"), got
+    assert got["no column"] == "", got
+    assert got["keyed"] == [2, True, True], got
+    # the second record in time is the second call's
+    assert got["order"] == [["r1", "at r1", "the pass's 2 records of the print are its 2 calls' (1169, 1207), each run "
+                                           "once, in their order"],
+                            ["r2", "at r2", "the pass's 2 records of the print are its 2 calls' (1169, 1207), each run "
+                                           "once, in their order"]], got
+    assert got["counts differ"] is None, got
