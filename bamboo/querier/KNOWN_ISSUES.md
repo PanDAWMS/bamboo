@@ -5441,6 +5441,13 @@ reading stands.  Open (asked of the map): the map's raise exits (WayExit) count 
 can catch too; P203 reads every raise exit as leaving the call, so such a way would be read shut where it stays open
 (no case now).
 
+*Changed (P203 reads the map's WR, 2026-12-03):* the map's raise exits (WayExit) no longer hold a raise a try of
+its own function takes (WR: the run goes on in the handler); a raise under a handler the map cannot read (a class
+not resolved) carries `open_handlers`.  `_drop_read` takes a raise exit as leaving the call (no return) only where
+it has none; a place with a raise that has some is left undecided.  The open point of the entry above (a raise its
+own function catches read as leaving the call) is closed by WR.  NR-J prodUserName's step 2 is word for word as
+before on wrs (2289's raise has no handler in _check_task_with_unprocessed_inputs).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

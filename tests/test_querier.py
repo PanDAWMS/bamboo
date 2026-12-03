@@ -35977,7 +35977,8 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
     path tests: ``not to_skip`` by its GuardFrom's one literal; the label test on the annotated spec's class's row
     (``_guard_by_spec_attr``, asked where the rows file lacks it); ``not (tmp_res is None)`` by the caller's drop
     (``_drop_read``: the place binding to_skip true would hand it back to 'if to_skip_task: continue', and the object
-    went on).  A place with an exit that does not hand the flag back decides nothing.  ``_object_way_said`` says the
+    went on).  A place with an exit that does not hand the flag back, or a raise a handler the map cannot read may take
+    (the map's WR: ``open_handlers``), decides nothing.  ``_object_way_said`` says the
     arm ran, or the row's own value, by the reading."""
     out = _ok(_run(tmp_path, """
         import ast, json, textwrap
@@ -36034,6 +36035,8 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
         r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
         exits["tc.py:8"].insert(0, N(kind="raise", hands=False, at="tc.py:9", position=None))
         got["raise"] = r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName")[1][-1]
+        exits["tc.py:8"][0].open_handlers = ["tc.py:12"]
+        got["open handler"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
         exits["tc.py:8"].pop(0)
         exits["tc.py:8"].append(N(kind="continue", hands=False, at="tc.py:9", position=None))
         got["leaks"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
@@ -36063,6 +36066,8 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
     assert got["no row"] == [None, []], got
     assert got["asked"] == [{"kind": "row", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 77}}}], got
     assert got["leaks"] == [None, []], got
+    # a raise under a handler the map cannot read may not leave the call: the place stays undecided (WR)
+    assert got["open handler"] == [None, []], got
     assert got["ran"] == ("the object made at tc.py:2130, its userName stored last at tc.py:10 in the call at tg.py:4, "
                           "where its arm ran: a; b (P203)"), got
     assert got["not ran"] == ("the object made at tc.py:2130, its userName as its row filled it at tc.py:2130, the store "

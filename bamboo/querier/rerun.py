@@ -29648,8 +29648,9 @@ class Rerun:
         true whose every exit hands it back to the drop, or raises out of the call (no return), did not run (2268's
         ``to_skip = True``: 2290's return to 3363, 2289's raise to getTasksToBeProcessed_JEDI's own except at 3539):
         its tests are not all true, and where all but one are *known* true, that one is false (2266's ``tmp_res is
-        None``).  A raise is taken as the map's exit of the function (WayExit): one a ``try`` of the function catches is
-        not told apart there yet.  ``{the test's normal text: (False, why)}``."""
+        None``).  A raise is an exit only where no ``try`` of its function takes it (the map's WR); one under a handler
+        the map cannot read (``WayExit.open_handlers``: the run may go on in it) leaves the place undecided.  ``{the
+        test's normal text: (False, why)}``."""
         vrel, _, vl = via.rpartition(":")
         vdef = R.def_holding(vrel, int(vl)) if vl.isdigit() else None
         if vdef is None:
@@ -29675,7 +29676,8 @@ class Rerun:
                     places |= {str(x) for x in [*(getattr(s, "at", None) or []), *(getattr(s, "chosen", None) or [])]}
             for place in sorted(places & set(exits)):
                 ways = list(exits[place])
-                if not ways or any(not (str(e.kind) == "raise" or (str(e.kind) == "return" and e.hands)) for e in ways):
+                if not ways or any(not ((str(e.kind) == "raise" and not getattr(e, "open_handlers", None))
+                                        or (str(e.kind) == "return" and e.hands)) for e in ways):
                     continue
                 tests = [str(x) for x in conds.get(place) or []]
                 unknown = [x for x in tests if _norm_test(x) not in known]
