@@ -10564,10 +10564,12 @@ RUN_STOPS = (
     RUN_CALLEE,
 )
 #: Why a definition is asked of (:attr:`Runnable.asked`): a call in an arm's path condition can land at it, a JSON
-#: maker on a guard's way is handed it as a hook, a guard's way is the value it returns from a JSON maker.
+#: maker on a guard's way is handed it as a hook, a guard's way is the value it returns from a JSON maker, a write's
+#: value way goes through the value it returns.
 RUN_CONDITION = "condition"
 RUN_HOOK = "hook"
 RUN_DECODER = "decoder"
+RUN_RETURNED = "returned"
 #: How one call makes its value, as :func:`bamboo.codemap.panda.runnable.read_call` reads it: the one reading a
 #: :class:`Runnable`'s stops and a :class:`TraceStep`'s :attr:`TraceStep.calls` share.  Of what it is handed alone --
 #: a builtin, a library function :data:`callfacts.RUNS_ALIKE` holds, a str's, a builtin container's or a library
@@ -10916,6 +10918,37 @@ class AskedCall(BaseModel):
     )
 
 
+class LaidSelect(BaseModel):
+    """A select a run of a :class:`Runnable`'s definition reaches, whose rows a reader may lay: a run on laid rows
+    asks the reader for them at its ``execute`` and hands them to its fetches (:attr:`Runnable.laid`).
+    ``EntityModule.get_shares``' ``SELECT ... FROM ATLAS_PANDA.GLOBAL_SHARES`` at 182, fetched at 183."""
+
+    statement: str = Field(description="The statement's read site (:meth:`ReadSiteNode.make_name`).")
+    at: str = Field(description="``file:line`` of the ``execute``.")
+    fetches: list[str] = Field(
+        default_factory=list,
+        description="``file:line`` of each ``fetch*`` reading its rows: those in its stretch (:func:`sql.regions`).",
+    )
+
+
+class BuiltField(BaseModel):
+    """A field of ``self`` a :class:`Runnable`'s definition reads that a definition it calls on ``self`` builds and
+    stores at its body's top level, where no statement after the store changes the field, another field's object in
+    place, or anything bound before the store (the changes reading, ``self`` and those names handed): a run on laid
+    rows runs the callee to the store and goes on from the call (:attr:`Runnable.built`).  ``is_valid_share`` reads
+    ``self.leave_shares``, which ``reload_shares`` (called at 422) stores at 262 from the rows of the selects before
+    it; what runs after (the HS06 distribution's select, the clock's stores) changes neither the list nor a share."""
+
+    field: str = Field(description="The field, as the definition reads it: ``self.leave_shares``.")
+    call: str = Field(description="``file:line`` of the call on ``self`` in the definition.")
+    by: str = Field(description="The definition called (``file::name``).")
+    store: str = Field(description="``file:line`` of its store of the field.")
+    after: list[RunStop] = Field(
+        default_factory=list,
+        description="Its stops after the store, which a run on laid rows does not reach: none changes the field.",
+    )
+
+
 class Runnable(BaseModel):
     """Whether a reader may run one definition of the corpus with a run's values and get what the run got
     (:mod:`bamboo.codemap.panda.runnable`): ``DataServiceUtils.is_sub_dataset`` in a test on the way to an arm,
@@ -10933,7 +10966,8 @@ class Runnable(BaseModel):
         ),
     )
     asked: list[str] = Field(
-        default_factory=list, description=f"Why it is asked of: {RUN_CONDITION}, {RUN_HOOK}, {RUN_DECODER}."
+        default_factory=list,
+        description=f"Why it is asked of: {RUN_CONDITION}, {RUN_HOOK}, {RUN_DECODER}, {RUN_RETURNED}.",
     )
     asked_at: list[str] = Field(
         default_factory=list,
@@ -10953,6 +10987,21 @@ class Runnable(BaseModel):
         ),
     )
     stops: list[RunStop] = Field(default_factory=list, description="Why it is not runnable, each place.")
+    laid: list[LaidSelect] = Field(
+        default_factory=list,
+        description=(
+            "Each select a run of it reaches -- before the store a :attr:`built` field's call ends at --, whose rows a "
+            "reader may lay: a run on laid rows (:func:`bamboo.codemap.panda.rundef.run_definition`'s *laid*) answers "
+            "it with them.  ``is_valid_share``'s ``get_shares`` 182."
+        ),
+    )
+    built: list[BuiltField] = Field(
+        default_factory=list,
+        description=(
+            "Each field of ``self`` it reads that a definition it calls on ``self`` stores, nothing after the store "
+            "changing it: a run on laid rows runs that definition to the store and on from the call."
+        ),
+    )
 
 
 #: How a use names a value a row's column (:attr:`KeyUse.kind`): a term its statement picks rows by, a key of the
