@@ -4185,10 +4185,15 @@ def test_a_field_s_container_says_the_tests_its_puts_run_under(tmp_path: Path) -
     """AC (F1'): compare_share_task's guard reads its parameter, handed an element of ``self.leave_shares``, which
     262 binds to the list get_leaves made empty and appended to at 31 under ``if not self.children:``: the FieldFrom
     says that test at the put, as a guard says a container's -- a leaf is a share with no children.  The constant
-    ``None`` of 68 runs under no test."""
+    ``None`` of 68 runs under no test.  The places the way's value was chosen too (P202 / P203): get_leaves' binding
+    ``leaves = []`` one of two (the parameter's), and its two returns."""
     fragment = _build(tmp_path, AC_LEAVES, (("compare_share_task", "R1"),), base=AC_ENTITY)
     (record,) = [one for one in fragment.field_froms if one.owner == f"{AC_ENTITY}::EntityModule" and one.field == "leave_shares"]
+    put = _line(AC_SHARES, "P1", AC_LEAVES)
     assert record.at_conditions == {
-        f"{AC_SHARES}:{_line(AC_SHARES, 'P1', AC_LEAVES)}": ["not self.children"],
+        f"{AC_SHARES}:{put}": ["not self.children"],
         f"{AC_ENTITY}:{_line(AC_ENTITY, 'B0', AC_LEAVES)}": [],
+        f"{AC_SHARES}:{put - 6}": ["leaves is None"],
+        f"{AC_SHARES}:{put + 1}": ["not self.children"],
+        f"{AC_SHARES}:{put + 7}": ["not (not self.children)"],
     }

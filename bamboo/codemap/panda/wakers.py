@@ -53,8 +53,18 @@ which is map_todo's.
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Optional, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    NamedTuple,
+    Optional,
+    cast,
+)
 
 from bamboo.codemap import pathcond
 from bamboo.codemap.models import (
@@ -65,6 +75,7 @@ from bamboo.codemap.models import (
     BORN_UNDECIDED,
     BORN_UNTIL,
     BORN_WRITTEN,
+    CHANGE_ROW,
     KEY_PARAMETER,
     KEY_ROWS,
     BornTerm,
@@ -219,16 +230,19 @@ def _wakers(
     if inserts is not None:
         # One per write and line, however many reach records hold the write: their routes and statements together.
         merged: dict[
-            tuple[str, str, str, str, int, bool], tuple[set[tuple[str, ...]], set[str]]
+            tuple[str, str, str, str, int, bool], tuple[set[tuple[str, ...]], set[str], set[str], set[str]]
         ] = {}
         for text, subject, value in asked:
-            for owner, line, stated, routes, by in inserts.of(subject, value):
-                ways, names = merged.setdefault(
-                    (text, subject, value, owner, line, stated), (set(), set())
+            for owner, line, stated, routes, by, none, stopped in inserts.of(subject, value):
+                ways, names, nones, whys = merged.setdefault(
+                    (text, subject, value, owner, line, stated), (set(), set(), set(), set())
                 )
                 ways.update(tuple(route) for route in routes)
                 names.update(by)
-        for (text, subject, value, owner, line, stated), (ways, names) in merged.items():
+                whys.update(stopped)
+                if none:
+                    nones.add(none)
+        for (text, subject, value, owner, line, stated), (ways, names, nones, whys) in merged.items():
             pairs = asked[(text, subject, value)]
             by = sorted(names)
             out.append(
@@ -242,7 +256,9 @@ def _wakers(
                     stated=stated,
                     kind=WAKER_INSERT,
                     routes=[list(route) for route in sorted(ways)],
+                    routes_none="" if ways else "; ".join(sorted(nones)),
                     keyed_by=by,
+                    keyed_stops=sorted(whys),
                     keyed_at=at(pairs, by, owner),
                 )
             )
@@ -258,6 +274,10 @@ def _wakers(
             not w.stated,
         ),
     )
+
+
+#: How many callers out :meth:`_Inserts._handed_rows` reads a key column's parameter.
+HANDED_HOPS = 6
 
 
 class _Inserts:
@@ -299,11 +319,16 @@ class _Inserts:
             for name in names:
                 self.carried[(key_from.owner, name)].extend(rows)
         self.held: dict[str, Optional[tuple]] = {}
+        #: (owner, parameter) -> its ParameterFrom: a key column's parameter read through the callers
+        #: (:meth:`_handed_rows`).
+        self.parameters = {(one.owner, one.parameter): one for one in fragment.parameter_froms}
 
     def of(
         self, subject: str, value: str
-    ) -> list[tuple[str, int, bool, list[list[str]], list[str]]]:
-        """``(owner, line, stated, routes, keyed_by)`` for each ``INSERT`` that can give *subject* the *value*."""
+    ) -> list[tuple[str, int, bool, list[list[str]], list[str], str, list[str]]]:
+        """``(owner, line, stated, routes, keyed_by, routes_none, keyed_stops)`` for each ``INSERT`` that can give
+        *subject* the *value*: a literal's on every route into its function, and where none is placed, why
+        (:attr:`~bamboo.codemap.models.Waker.routes_none`)."""
         cls, _, attr = subject.partition(".")
         out = []
         for table in self.tables.get(cls) or {cls.lower()}:
@@ -316,19 +341,24 @@ class _Inserts:
                     handing, unknown = found
                     ways = [(True, handing), (False, unknown)]
                 elif _literal(column.value) == value:
-                    ways = [(True, [])]
+                    # Written on every route into the function: a reader asks who calls it as for a parameter's.
+                    held = self._routes(node)
+                    ways = [(True, [chain for chain, _constants in held[0]] if held is not None else [])]
                 else:
                     continue
                 others = {
                     one.path for one in write.columns if one.path and one is not column
                 }
+                read = self._routes(node)
+                parameters = read[1] if read is not None else frozenset()
                 for stated, routes in ways:
                     if column.path and not routes:
                         continue
-                    by = self._keyed_by(owner, others, routes)
+                    by, stopped = self._keyed_by(owner, others, routes, parameters)
+                    none = "" if routes else self._unrouted(node)
                     for line in write.lines:
                         out.append(
-                            (owner, line, stated, [list(route) for route in routes], by)
+                            (owner, line, stated, [list(route) for route in routes], by, none, stopped)
                         )
         return out
 
@@ -340,7 +370,7 @@ class _Inserts:
         held = self._routes(node)
         if held is None or path not in held[1]:
             return None
-        routes, _parameters = held
+        routes, _parameters, _stops = held
         handing, unknown = [], []
         for chain, constants in routes:
             got = constants.get(path)
@@ -350,8 +380,16 @@ class _Inserts:
                 handing.append(chain)
         return handing, unknown
 
+    def _unrouted(self, node) -> str:
+        """Why no route into the reach node's function is given: :meth:`Calls.routes`' stops, or that the function
+        is not read."""
+        held = self._routes(node)
+        if held is None:
+            return "its function not read"
+        return "; ".join(held[2]) or "no call placed at it"
+
     def _routes(self, node) -> Optional[tuple]:
-        """``([(chain, {parameter: constant})], parameters)`` for the reach node's function, read once."""
+        """``([(chain, {parameter: constant})], parameters, stops)`` for the reach node's function, read once."""
         if node.owner in self.held:
             return self.held[node.owner]
         from bamboo.codemap.calls import UNSET, Target
@@ -386,7 +424,7 @@ class _Inserts:
         parameters = named - rebound
         owned = self.calls.types.method_class(file, func)
         target = Target(file, func, owned[1] if owned else None)
-        routes, _stops = self.calls.routes(target)
+        routes, stops = self.calls.routes(target)
         read = []
         for route in routes:
             constants = {}
@@ -395,22 +433,100 @@ class _Inserts:
                 if got is not UNSET:
                     constants[name] = got
             read.append((route.chain, constants))
-        self.held[node.owner] = (read, parameters)
+        self.held[node.owner] = (read, parameters, stops)
         return self.held[node.owner]
 
     def _keyed_by(
-        self, owner: str, others: set[str], routes: list[tuple[str, ...]]
-    ) -> list[str]:
+        self, owner: str, others: set[str], routes: list[tuple[str, ...]], parameters: Iterable[str] = ()
+    ) -> tuple[list[str], list[str]]:
         """The statements whose rows the write's other parameter columns are carried from, on *routes* (any route
-        where none is named)."""
-        out = set()
+        where none is named), and why a way is not read: the rows the walk carrying a statement's rows took there
+        (the KeyFroms' ``via``), else -- for one of the function's *parameters*, as handed -- those its ParameterFroms
+        read back through the callers (:meth:`_handed_rows`) -- the step handler's ``cancel_target`` hands
+        sendCommandTaskPanda ``int(step_spec.target_id)``, a field of the step its caller read --, with the stops of
+        the ways that end before rows -- a part of a parameter (``jobInfo.cloud``, ``infoMap['cloud']``) by the
+        parameter's, as a field of a row-filled object is --; any other column is said by what it is (:func:`_made`):
+        ``a field of self`` (``self.myHostName``), else ``made here`` (a local, a parameter bound again)."""
+        out: set[str] = set()
+        stops: set[str] = set()
         for name in others:
-            for source, via in self.carried.get((owner, name), []):
-                if not routes or any(
-                    _ends_with(via, tuple(reversed(route))) for route in routes
-                ):
-                    out.add(source)
-        return sorted(out)
+            carried = self.carried.get((owner, name), [])
+            if not routes:
+                out.update(source for source, _via in carried)
+                continue
+            for route in routes:
+                walked = {source for source, via in carried if _ends_with(via, tuple(reversed(route)))}
+                if walked:
+                    out |= walked
+                    continue
+                root = _handed_root(name, parameters)
+                if root:
+                    found, why = self._handed_rows(owner, root, tuple(route))
+                else:
+                    found, why = set(), [f"{owner.rpartition('::')[2]}'s {name}: {_made(name)}"]
+                out |= found
+                # A way that stops is said beside those that name rows: the route's rows asked by them may miss its.
+                stops.update(why)
+        return sorted(out), sorted(stops)
+
+    def _handed_rows(
+        self, owner: str, parameter: str, route: tuple[str, ...], depth: int = 0
+    ) -> tuple[set[str], list[str]]:
+        """The read statements whose rows *owner*'s *parameter* is handed, read through its ParameterFrom: the ways
+        handed in on *route* -- each call a way went through, the last first, the route's as far as both go (any
+        caller's past the route) --, a statement's rows by its name, a caller's parameter through that caller's
+        ParameterFrom on the rest of the route, an object by the row a row read filled it from (a change
+        :data:`~bamboo.codemap.models.CHANGE_ROW`), up to :data:`HANDED_HOPS` callers out; and where a ParameterFrom
+        gives no way there, its stops, said with the function and the parameter."""
+        held = self.parameters.get((owner, parameter))
+        named = f"{owner.rpartition('::')[2]}'s {parameter}"
+        if held is None:
+            return set(), [f"{named}: not read"]
+        sources = [one for one in held.sources if not route or _on_route(one.route, route)]
+        if not sources:
+            said = [f"{named}: {stop.kind}" + (f" -- {stop.what}" if stop.what else "") for stop in held.stops]
+            return set(), said or [f"{named}: no way handed at {route[0]}"]
+        found: set[str] = set()
+        why: list[str] = []
+        for one in sources:
+            if one.kind == KEY_ROWS:
+                found.add(one.name)
+            elif one.kind == KEY_PARAMETER and one.site_owner and depth < HANDED_HOPS:
+                more, stopped = self._handed_rows(one.site_owner, one.name, route[len(one.route) :], depth + 1)
+                found |= more
+                why += stopped
+            else:
+                found.update(
+                    value.name
+                    for change in one.changes
+                    if change.kind == CHANGE_ROW
+                    for value in change.value
+                    if value.kind == KEY_ROWS
+                )
+        return found, why
+
+
+def _handed_root(path: str, parameters: Iterable[str]) -> str:
+    """The parameter a column's *path* is, or is a part of (``jobInfo.cloud``, ``infoMap['cloud']``), as the caller
+    handed it -- *parameters* are those the function never binds again; ``""`` for a value the function makes: a
+    local, a binding of its own (``getJobAbs@1454``)."""
+    root = re.match(r"[A-Za-z_]\w*", path)
+    return root.group(0) if root is not None and root.group(0) in set(parameters) else ""
+
+
+def _made(path: str) -> str:
+    """What a key column's *path* that is no part of a parameter as handed is: a field of the object the method runs
+    on (``self.myHostName``), else a value the function makes."""
+    return "a field of self" if re.match(r"(self|cls)\b", path) else "made here"
+
+
+def _on_route(went: list[str], route: tuple[str, ...]) -> bool:
+    """Whether a way through the calls *went* (in the order run: the call into the function asked of last) was
+    handed on *route* (that call first, then its callers'): *went*'s calls, last first, are *route*'s as far as both
+    go -- a way handed through another caller is not."""
+    back = tuple(reversed(went))
+    shared = min(len(back), len(route))
+    return bool(back) and back[:shared] == route[:shared]
 
 
 def _ends_with(via: tuple[str, ...], tail: tuple[str, ...]) -> bool:
@@ -548,7 +664,9 @@ class _Born:
             subject, _, value = pair.partition("=")
             restricted[subject].add(value)
         table = site.tables[0].lower()
-        held: dict[tuple[str, int], tuple[list[BornTerm], set[tuple[str, ...]], set[str], list[str]]] = {}
+        held: dict[
+            tuple[str, int], tuple[list[BornTerm], set[tuple[str, ...]], set[str], list[str], set[str], set[str]]
+        ] = {}
         for node, write in self.by_table.get(table, []):
             columns = {one.column.lower(): one for one in write.columns}
             best: Optional[tuple[tuple[int, int, int], list[BornTerm]]] = None
@@ -575,14 +693,22 @@ class _Born:
             read = self.inserts._routes(node)
             routes = {tuple(chain) for chain, _constants in read[0]} if read is not None else set()
             others = {one.path for one in write.columns if one.path}
-            by = self.inserts._keyed_by(node.named_as, others, sorted(routes))
+            by, stopped = self.inserts._keyed_by(
+                node.named_as, others, sorted(routes), read[1] if read is not None else frozenset()
+            )
+            none = "" if routes else self.inserts._unrouted(node)
             pairs = [pair for pair in site.selects if self._admits(pair, columns, table)]
             for line in write.lines:
-                terms_held, ways, names, kept = held.setdefault((node.named_as, line), (said, set(), set(), pairs))
+                terms_held, ways, names, kept, nones, whys = held.setdefault(
+                    (node.named_as, line), (said, set(), set(), pairs, set(), set())
+                )
                 ways.update(routes)
                 names.update(by)
+                whys.update(stopped)
+                if none:
+                    nones.add(none)
         out = []
-        for (owner, line), (said, ways, names, pairs) in held.items():
+        for (owner, line), (said, ways, names, pairs, nones, whys) in held.items():
             met = [one.term for one in said if not one.added]
             out.append(
                 Waker(
@@ -595,7 +721,9 @@ class _Born:
                     stated=not any(one.holds == BORN_OPEN for one in said if not one.added),
                     kind=WAKER_BORN,
                     routes=[list(route) for route in sorted(ways)],
+                    routes_none="" if ways else "; ".join(sorted(nones)),
                     keyed_by=sorted(names),
+                    keyed_stops=sorted(whys),
                     born=said,
                 )
             )

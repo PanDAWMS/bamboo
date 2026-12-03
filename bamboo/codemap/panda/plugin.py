@@ -57,6 +57,7 @@ from bamboo.codemap.panda import (
     exitkeeps,
     fieldsgiven,
     fieldstate,
+    filechannels,
     flow,
     handedguards,
     handlermarks,
@@ -781,6 +782,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         if self._calls is not None:
             fragment.process_starts = processes.process_starts(self._calls, self._modules)
             fragment.module_dispatches = processes.module_dispatches(self._calls, self._modules)
+            # And the files one function writes and another lists by a pattern: a run's start the calls do not show.
+            fragment.file_channels = filechannels.channels(self._calls.types, self._modules)
+            logger.info("PandaCodeMapPlugin: %d file channel(s)", len(fragment.file_channels))
         lap("processes")
         # The flow's premise, over the corpus: no with goes on past a raise in its body.
         fragment.managers_read, fragment.swallowing_managers = flow.swallowing_managers(
@@ -920,6 +924,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 entered=fragment.entered_froms,
             ),
         )
+        logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
         lap("guard sources")
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.

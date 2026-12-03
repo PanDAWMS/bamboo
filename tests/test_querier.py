@@ -3790,7 +3790,7 @@ def test_s3_goes_on_from_a_guards_if_above_the_arm_or_its_else_and_reads_no_guar
     r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], None
     arms = [RR.Arm(6, ["two"], ["not (a == 1)", "b == 1", "s in ['ready']  [in setOnHold()]", "not (d == 1)  [at 9]"]),
             RR.Arm(8, ["three"], ["not (a == 1)", "not (b == 1)", "c == 1"])]
-    went = r.blocked(RR.Blocked(N(node=fn, name="f", shown="f"), 10, [None], [env], arms))
+    went = r.blocked(RR.Blocked(N(rel="p/a.py", node=fn, name="f", shown="f"), 10, [None], [env], arms))
     print(json.dumps(found))
     print(json.dumps(elsewhere))
     print(json.dumps([went.guard, went.line]))
@@ -5609,9 +5609,9 @@ def test_s3_reads_an_early_exit_above_an_arm_as_its_guard_and_says_an_arm_in_an_
             attach_parents(lone)
             r = RR.Rerun.__new__(RR.Rerun)
             r.lines, r.opened, r.hand, r.hand_used, r.hop = [], [], {}, [], None
-            went = r.blocked(RR.Blocked(N(node=func, name="check", shown="check"), 4, [None], [E.Env()], [after, handled]))
+            went = r.blocked(RR.Blocked(N(rel="p/a.py", node=func, name="check", shown="check"), 4, [None], [E.Env()], [after, handled]))
             try:
-                r.blocked(RR.Blocked(N(node=lone, name="lone", shown="lone"), 7, [None], [E.Env()], [Arm(6, ["failed"], [])]))
+                r.blocked(RR.Blocked(N(rel="p/a.py", node=lone, name="lone", shown="lone"), 7, [None], [E.Env()], [Arm(6, ["failed"], [])]))
                 stop = None
             except RR.Stop as e:
                 stop = e.args[0]
@@ -19750,7 +19750,9 @@ def test_a_callers_passes_are_read_by_its_callees_runs(tmp_path):
                 r.say = lambda words: r.said.append(words)
                 r.ended = []
                 r.end = lambda said: r.ended.append(said)
-                r._step_end = lambda bare, files, since, until, key: day + "14:35:06,032"
+                # P198: the step's pass (its last record) and its gap, read apart (test_p198)
+                r._step_pass = lambda bare, files, since, until, key: (None, N(last=day + "14:35:06,032"))
+                r._step_gap = lambda fn, p, began, cls: None
                 r._ask = lambda key, names, asking, owners=None, whole=False, quiet=False: ({"panda-JediDBProxy.log": runs}, [], {})
                 return r
 
@@ -27172,8 +27174,10 @@ def test_p17_the_selections_passed_over_and_the_take_fit_the_selecting_function_
         print(json.dumps({"said": T.text(said), "none": none is None, "asked": asked, "kept": len(r.unanswered)}))
         """))
     got = json.loads(out.splitlines()[-1])
+    # a sentence of its own after the worker's passes ("; "): kept's readings are joined with nothing between
+    # (walk-w56 5: NT-passed-late's "some at oncethe 75 selection(s)")
     assert got["said"] == (
-        "the 4 selection(s) passed over before it and the take at 2026-11-13 14:15:36,290 fit getTasksToBeFinished_JEDI's own "
+        "; the 4 selection(s) passed over before it and the take at 2026-11-13 14:15:36,290 fit getTasksToBeFinished_JEDI's own "
         "lock (lockedTime<:timeLimit, 0:10:00) set on the row between 2026-11-13 14:05:17 and 2026-11-13 14:05:36, which its "
         "take prints no key for: the selections then were aipanda088's from 2026-11-13 14:05:24,754 to 2026-11-13 14:05:26,001 "
         "(got 25), no pass of post_process_tasks on the row there after it before the take; aipanda082's from 2026-11-13 "
@@ -30564,6 +30568,16 @@ def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_histor
             out["excluded"] = "no stop"
         except RR.Excluded:
             out["excluded"] = "excluded"
+
+        def outside(q):
+            raise RR.Stop(T.Said("window-not-asked"), RR.OUTSIDE)
+        r._caller = outside
+        before = len(r.ends)
+        try:
+            r.caller(cp(callers))
+            out["outside"] = "no stop"
+        except RR.Stop as e:
+            out["outside"] = [e.code, len(r.ends) - before]
         r.data = {"statuslog": {"as_of": "2026-11-15 10:17:33", "states": [
             {"status": "assigned", "time": "2026-11-14 21:19:13"},
             {"status": "assigned", "time": "2026-11-14 21:32:49", "time_extended": "2026-11-14 21:32:49.982834"}]}}
@@ -30583,6 +30597,8 @@ def test_p161_a_caller_branch_its_records_do_not_read_ends_on_the_mover_s_histor
                            "writing another value wrote no row in the stay, whatever it handed activateJob: each records "
                            "the row's history (j.py:136), and the history holds no row from s to m (P1, P161)"), got
     assert got["bare"] == "K55" and got["excluded"] == "excluded", got
+    # an END at PanDA's outside (P194's cut, rr32) is the branch's own, not closed by the history
+    assert got["outside"] == ["outside", 0], got
     assert got["stay"] == "window-not-asked", got
     assert got["seen"] == [["2026-11-14 21:32:49.982834", "2026-11-15 10:17:33", "p/j.py::activateJob", [72], True]], got
     assert got["none"] is None, got
@@ -30724,14 +30740,14 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         no_move = [{"owner": "p/jg.py::runImpl", "verdict": "ran",
                     "reasons": [{"code": "history", "record": T.Said("history-shows-no-move", facts)}]}]
 
-        def fresh(said=None):
+        def fresh(said=None, code=None):
             r = object.__new__(RR.Rerun)
             r.lines, r.depth, r.ends, r.rests, r.unread, r.hop, r.end_code = [], 1, [], [], (), None, None
             r.touched, r.row_facts, r.question, r.branches = [], {}, None, []
 
             def stop(q):
                 if said is not None:
-                    raise RR.Stop(T.at("S2", said), "K77")
+                    raise RR.Stop(T.at("S2", said), code or "K77")
                 raise RR.Stop(T.Said("window-not-asked"), "K55")
             r.steps = {RR.Passes: stop, RR.Callers: stop}
             return r
@@ -30739,8 +30755,8 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         def passes(owner):
             return RR.Passes(owner=owner, logs=["a.log"], arms=[], key="7", asking=N(window=("a", "b")))
 
-        def fork(branches, with_movers, said=None):
-            r = fresh(said)
+        def fork(branches, with_movers, said=None, code=None):
+            r = fresh(said, code)
             q = RR.Fork(branches, [str(i) for i in range(len(branches))],
                         movers=(movers if with_movers is True else with_movers or []))
             try:
@@ -30749,7 +30765,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
             except RR.Stop as e:
                 out = ["stop", e.code]
             return out + [[b["kind"] for b in r.branches], [w.kind for _, w in r.ends],
-                          [T.text(w) for _, w in r.ends]]
+                          [T.text(w) for _, w in r.ends], [str(x)[:22] for x in r.lines if str(x).startswith("==== 1: ")]]
 
         got = {"held": fork([passes("p/jg.py::runImpl"), passes("p/cf.py::runImpl")], True),
                "alone": fork([passes("p/jg.py::runImpl")], True),
@@ -30760,6 +30776,7 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
                "read": fork([passes("p/jg.py::runImpl")], True, T.Said("p96-false-at-every-pass", {
                    "where": "f@3694", "polarity": "NOT EXISTS", "inner": "D", "n": 1, "first": "a", "last": "b", "cls": "D",
                    "rows": ["1/2"], "mover": "f", "columns": [], "premises": [], "prints": []})),
+               "outside": fork([passes("p/jg.py::runImpl")], True, T.Said("window-not-asked"), RR.OUTSIDE),
                "map": sorted(RR._history_held(movers)), "bad": RR._history_held([None, {"owner": "x", "reasons": [{}]}])}
         print(json.dumps(got))
     """))
@@ -30775,10 +30792,14 @@ def test_p166_a_mover_s_branch_ends_on_its_history_at_the_movers_fork(tmp_path):
         "records (P1, P170); what stopped its branch is not needed (not asked) (P166)"], got
     assert got["held"][:4] == ["stop", "K55", ["end", "stop"], ["mover-closed-by-history"]], got
     assert got["held"][4] == [text], got
-    assert got["alone"] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
+    assert got["alone"][:4] == ["end", ["end"], ["mover-closed-by-history"], [text]], got
     assert got["none"][:4] == ["stop", "K55", ["stop", "stop"], []], got
     assert got["late"][:4] == ["stop", "K55", ["stop", "stop"], []], got
     assert got["read"][:4] == ["stop", "K77", ["stop"], []], got
+    # an END at PanDA's outside (P194's cut, rr32) is that branch's own: not closed by the history, and said as an END
+    assert got["outside"][:4] == ["stop", "outside", ["stop"], []], got
+    assert got["outside"][5] == ["==== 1: END outside: S"], got
+    assert got["read"][5] == ["==== 1: STOP S2: f@369"], got
     assert got["map"] == ["p/jg.py::runImpl"] and got["bad"] == {}, got
 
 
@@ -33953,6 +33974,795 @@ def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path)
                           "2026-11-13 15:46:44,222 on m2, as said above (P193)"), got
 
 
+def test_p201_a_live_handler_s_own_test_tells_which_asked_names_it_would_print(tmp_path):
+    """P201 (tmaeno's OK 2026-12-02; the investigator's walk-w55 rec. 2 and walk-w58's after-section).
+    ``_names_printed``: a handler's print row's path conditions that read a name its GuardFrom takes from the message
+    alone (kind ``parameter``) are evaluated with that name bound to each asked string: all true, it would print the
+    string; one false, it drops it (process_dataset_callback's 89 drops a name not ending _dis<N> / _sub<N>); a handler
+    with no such condition tells nothing.  ``quiet-partly-read`` says those, by count only."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        mod = ast.parse(textwrap.dedent('''
+        def ds(self, msg):
+            dsn = msg["name"]
+            if dsn != "blockA" and dsn != "blockB":
+                return
+            log(f"{dsn} site=")
+        def cb(self, msg):
+            lfn = msg["lfn"]
+            log(f"start for lfn={lfn}")
+        '''))
+        RR.pathcond.attach_parents(mod)
+        defs = {"ds": mod.body[0], "cb": mod.body[1]}
+        RR.R.function = lambda rel, func, *a, **k: N(node=defs[func.rpartition(".")[2]])
+        RR._handler_rows = lambda hs: [(h, N(line=6 if h.endswith("ds") else 9)) for h in hs]
+        gfs = [N(owner="m.py::H.ds", test_line=4, name="dsn", test="t", sources=[N(kind="parameter")]),
+               N(owner="m.py::H.cb", test_line=9, name="lfn", test="t", sources=[N(kind="parameter")])]
+        RR.mapdump.fragment = lambda: N(guard_froms=gfs)
+        got = {"printed": {h: [v, at] for h, (v, at) in RR._names_printed({"m.py::H.ds", "m.py::H.cb"},
+                                                                           ("blockA", "lfnX", "blockC")).items()}}
+        said = RR.T.Said("inbound-messages-quiet-partly-read", {
+            "answers": ["ANSWER"], "receivers": ["datasetlock_ok", "transfer-done"], "n": 16, "start": "S", "end": "E",
+            "live": 5, "printing": ["ds"], "quiet": ["cb"],
+            "by": [RR.T.Said("a-handler-would-print", {"handler": "ds", "k": 1, "at": [4]})]})
+        got["said"] = RR.T.text(said)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # ds lets blockA through its test at 4 and drops the others; cb tests no message name before its print: nothing
+    assert got["printed"] == {"m.py::H.ds": [["blockA"], [4]]}, got
+    assert got["said"] == ("(P194) the cut is decided by ANSWER; none of the inbound messages (datasetlock_ok, "
+                           "transfer-done) named the row's 16 input file(s) from S to E; their handlers printed 5 "
+                           "line(s) of other names then (ds), and ds would print 1 of the asked names (its test at 4 "
+                           "lets them through): none came, so the outside did not report those then (P201); cb printed "
+                           "none: a configuration gating it before its print fits that as well as no message coming, "
+                           "so the absence of the rest is not read"), got
+
+
+def test_p200_a_command_s_writer_gate_is_run_on_the_value_and_the_row_s(tmp_path):
+    """P200 (the investigator's walk-w58 problem 1 and its after-section; tmaeno's OK 2026-12-02).
+    ``Rerun._writer_gate``: the call a Runnable is asked at in the insert's function, whose targets the insert's path
+    conditions read (sendCommandTaskPanda's 4047 ``_check_command_allowed``), is run with the command parameter (the
+    insert's SetFrom) bound to the value, a name of the row's own column (its GuardFrom) to the row's value, a bool
+    parameter both ways, another None: refused every way, only some ways (naming the request's value that passes), or
+    nothing to say; no SetFrom of the command column, nothing.  ``_command_exits``: a value its writer refuses keeps
+    its routes listed, none open; one taken only so is said beside its routes."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.codemap.panda.rundef as RD
+
+        mod = ast.parse(textwrap.dedent('''
+        def send(self, prodRole: bool, comStr: str, comComment: str | None = None):
+            task_status = self.read()
+            allowed, add_msg = self.gate(comStr, task_status, prodRole, comComment)
+            if not allowed:
+                return False
+            self.insert(comStr)
+        '''))
+        RR.pathcond.attach_parents(mod)
+        RR.R.function = lambda rel, func, *a, **k: N(node=mod.body[0])
+        gfs = [N(owner="p/ev.py::DB.send", test_line=9, name="task_status", test="t",
+                 sources=[N(kind="rows", column="jedi_tasks.status")])]
+        sfs = [N(owner="p/ev.py::DB.send", statement=7, column="prodsys_comm.comm_cmd",
+                 sources=[N(kind="parameter", name="comStr")])]
+        runs = [N(owner="p/ev.py::DB.gate", runnable=True, asked_at=["p/ev.py:4"])]
+        RR.mapdump.fragment = lambda: N(guard_froms=gfs, set_froms=sfs, runnables=runs)
+
+        def gate(com, status, prod, comment):
+            assert comment is None and status == "exhausted"
+            return {"resume": (False, ""), "retry": (prod, "role"), "kill": (True, "")}[com], "x"
+
+        handed = []
+        RD.Corpus = lambda path: None
+        RD.run_definition = lambda corpus, r, fields, args=(), kwargs=None: (
+            handed.append(list(args)) or N(value=gate(*args)[0]))
+        r = RR.Rerun.__new__(RR.Rerun)
+        ask = lambda v, col="PRODSYS_COMM.comm_cmd": r._writer_gate("p/ev.py::DB.send", 7, col, v, {"jedi_tasks.status"},
+                                                                   "exhausted")
+        said = lambda x: [x[0], RR.T.text(x[1])] if x else x
+        got = {"resume": said(ask("resume")), "retry": said(ask("retry")), "kill": ask("kill"),
+               "owner": ask("DEFT", "PRODSYS_COMM.comm_owner"), "handed": handed[:3]}
+
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        gated = {"resume": ("refused", RR.T.Said("command-writer-refused", {
+                     "observed": "exhausted", "writer": "send:4", "gate": "gate", "got": ["allowed=False"]})),
+                 "retry": ("only", RR.T.Said("command-writer-only", {
+                     "observed": "exhausted", "writer": "send:4", "gate": "gate", "passing": ["prodRole is True"]}))}
+        r._writer_gate = lambda owner, line, column, value, own, observed: gated.get(value)
+        at = {"core.py:7": "core.py::process_tasks", "core.py:8": "core.py::process_other"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        r._route_shut = lambda route, subject: None
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value=v, routes=[["tb.py:1", c]], keyed_by=[],
+                    owner="p/ev.py::DB.send", line=7) for v, c in [("resume", "core.py:7"), ("retry", "core.py:8")]]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[], endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {}
+        out, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in out]
+        got["open"] = open_
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["resume"] == ["refused", "refused at exhausted by its writer, send:4, where gate run on it gives "
+                                        "allowed=False on every way, so its routes into it move nothing () (P200)"], got
+    assert got["retry"] == ["only", "taken at exhausted by its writer, send:4, only where prodRole is True (gate run on "
+                                    "it, the request's values both ways) (P200)"], got
+    assert got["kill"] is None and got["owner"] is None, got
+    # the command bound by the insert's SetFrom, the row's column by its GuardFrom, the bool both ways, the rest None
+    assert got["handed"] == [["resume", "exhausted", True, None], ["resume", "exhausted", False, None],
+                             ["retry", "exhausted", True, None]], got
+    # the refused value's route listed, not open; the conditional one said beside its route, which stays open
+    assert got["commands"] == [
+        "comm_cmd=resume refused at exhausted by its writer, send:4, where gate run on it gives allowed=False on every "
+        "way, so its routes into it move nothing (process_tasks:7) (P200)",
+        "comm_cmd=retry from PanDA's process_other:8 (not read), taken at exhausted by its writer, send:4, only where "
+        "prodRole is True (gate run on it, the request's values both ways) (P200)"], got
+    assert got["open"] == ["process_other:8"], got
+
+
+def test_p198_a_long_step_is_split_by_the_widest_gap_in_its_pass_s_own_lines(tmp_path):
+    """P198 (the investigator's walk-w57 2, NT-scouted-late 4; tmaeno's OK 2026-12-02).  ``Rerun._step_gap``: of P8's
+    step's pass, its own lines from the stay's start, the widest gap between two in a row -- their rows, the calls the
+    function makes between those rows (the map's reach record, its owner spelled with the class), the key the first
+    line prints in a hole naming an identity attribute; those calls' and what they reach within GAP_CALL_DEPTH, their
+    lines under the key over the gap asked: kept where the records lack them, each one's first and last and the last
+    before the gap's end where read, none said so.  No key printed: not asked."""
+    out = _ok(_run(tmp_path, """
+        import ast, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        rec = lambda t, text="x", token="prep < vo=None >", level="DEBUG": N(stamp=f"2026-11-13 {t}", text=text,
+                                                                              message=text, token=token, level=level)
+        body = ast.parse("def prep(self):\\n" + "    x = 1\\n" * 40)
+        RR.pathcond.attach_parents(body)
+        p = N(records=[rec("14:34:02,500"), rec("14:34:03,306", "go jediTaskID=7"),
+                       rec("14:35:04,187", "skip", level="WARNING"), rec("14:35:06,000")],
+              last="2026-11-13 14:35:06,000", machine="m1.x")
+        holes = [N(expression="jediTaskID"), N(expression="taskSpec.status")]
+        fn = N(owner="t.py::prep", rel="t.py", node=body.body[0],
+               rows=[N(line=10, map_rows=[N(holes=holes, prefix_holes=[])])])
+        RR.R.seen = lambda fn, p, mode: N(unambiguous={5: [0], 10: [1], 30: [2], 40: [3]})
+        RR.FO._reach = lambda: {"t.py::Mod.prep": N(calls=[N(line=20, to="u.py::U.setScout"),
+                                                           N(line=50, to="u.py::U.other")]),
+                                "v.py::Mod.prep": N(calls=[N(line=25, to="v.py::V.no")])}
+        RR.trace.hole_values = lambda m, text, token, whole=False: (["7", "running"], []) if "jediTaskID" in text else None
+        RR._identity_attrs = lambda cls: ["T.jediTaskID"]
+        RR.MR.reached = lambda starts: {"u.py::U.setScout": 0, "u.py::U.metrics": 1, "u.py::U.far": 4}
+        RR.R.function = lambda rel, name, *a, **k: N(name=name)
+
+        def cut(fn, run, mode):
+            # a pass begins at its function's 'start' (its head's print)
+            parts = []
+            for r in run.records:
+                if r.text == "start" or not parts:
+                    parts.append([])
+                parts[-1].append(r)
+            return [RR.Run(run.log, run.token, ps, []) for ps in parts], ""
+
+        RR.passes_of = cut
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.mode = "x"
+        kept, asked = [], []
+        r._keep_unanswered = lambda m: kept.append(m)
+        r.files_of = lambda o, today, lines: ["panda-x.log"]
+        r.window = lambda asking: asking.window
+        answers = [None]
+
+        def log(name, key, window, machine=None, strings=(), lines=False, **k):
+            asked.append([key, name, list(window), machine, list(strings), lines])
+            if answers[0] is None:
+                raise RR.Unrecorded([("ask", "why")])
+            return N(name=name, records=answers[0])
+
+        r.logs = N(names=lambda files: list(files), log=log)
+        got = {"asked": RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T")), "ask": asked[-1], "kept": len(kept)}
+        line = lambda token, t, text="x": rec(t, text, token=token)
+        answers[0] = [line("setScout < jediTaskID=7 >", "14:34:03,400", "start"),
+                      line("setScout < jediTaskID=7 >", "14:34:10,000", "start"),
+                      line("metrics < jediTaskid=7 >", "14:34:10,100", "start"), line("metrics < jediTaskid=7 >", "14:34:11,000"),
+                      line("metrics < jediTaskid=7 >", "14:35:04,500"), line("toTasks < vo=atlas >", "14:34:09,000")]
+        got["read"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        answers[0] = []
+        got["none"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        RR._identity_attrs = lambda cls: ["T.other"]
+        got["no key"] = RR.T.text(r._step_gap(fn, p, "2026-11-13 14:34:02", "T"))
+        got["one line"] = r._step_gap(fn, N(records=p.records[:1], last=p.last, machine="m1"), "2026-11-13 14:34:02", "T")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # each edge line with its level and message, as recorded (walk-w58's after-section: 3934's 'skip ... deadlock')
+    head = ("; 60.9 s of it lie between its line at 10 (2026-11-13 14:34:03,306, DEBUG 'go jediTaskID=7') and its "
+            "line at 30 (2026-11-13 14:35:04,187, WARNING 'skip') on m1, the calls it makes between those lines: "
+            "setScout at 20")
+    tail = (" (P198); premises: the lines are one pass's, and a gap in its prints is not proof it did nothing else")
+    # the reached within 3 calls (not far, 4) and the call itself, by the key 7 over the gap, on the pass's machine
+    assert got["asked"] == head + "; their lines and those of what they reach (2 function(s)) under 7 over the gap are asked" + tail, got
+    # the key's own lines alone (no run read on from them), on the pass's machine over the gap
+    assert got["ask"] == ["7", "panda-x.log", ["2026-11-13 14:34:03", "2026-11-13 14:35:05"], "m1.x", ["7"], True], got
+    assert got["kept"] == 1, got
+    # each one's lines inside the gap (metrics's at 14:35:04,500 is after it), and the last before its end
+    # cut by run (a 'start' begins one), each placed by its mark's function (the reach record's class dropped):
+    # setScout, called once at 20 (no loop between the lines), its first run the step's, its second another call's;
+    # toTasks, a function the calls do not reach, another call's; metrics, beginning after that call's first line
+    # (09,000), not told (rr33's r7: setScoutJobDataToTasks_JEDI on the same task, the harness's reading)
+    assert got["read"] == head + ("; under 7 then, the step's call: setScout 2026-11-13 14:34:03,400 .. 2026-11-13 "
+                                  "14:34:03,400 (1 line(s)) (premise: the first run of setScout in the gap is the step's "
+                                  "call, beginning 0.094 s after its line at 10 -- by its time, the lines carrying no "
+                                  "process id); another call on the key: setScout 2026-11-13 14:34:10,000 "
+                                  ".. 2026-11-13 14:34:10,000 (1 line(s)), toTasks 2026-11-13 14:34:09,000 .. 2026-11-13 "
+                                  "14:34:09,000 (1 line(s)) (a second run of a function the step calls once there, "
+                                  "setScout, or a function its calls do not reach); after that call's first line, which "
+                                  "call printed is not told: metrics 2026-11-13 14:34:10,100 .. 2026-11-13 14:34:11,000 "
+                                  "(2 line(s)); the last line before 2026-11-13 14:35:04,187 is metrics's at 2026-11-13 "
+                                  "14:34:11,000, DEBUG 'x', none printing after it") + tail, got
+    assert got["none"] == head + "; none of them nor what they reach (2 function(s)) printed a line under 7 then" + tail, got
+    assert got["no key"] == head + ("; what they printed then is not asked (no call between, or no key the first line "
+                                    "prints)") + tail, got
+    assert got["one line"] is None, got
+
+
+def test_p199_the_command_reader_refuses_a_command_at_the_row_s_value(tmp_path):
+    """P199 (a) (tmaeno's OK 2026-12-02; the investigator's walk-w58 1).  ``_reader_refusal``: the reader of the
+    command rows refuses a command at the row's value where every arm writing the row is unreached or blocked -- a
+    name its path tests is set False (a GuardFrom of constants) at a line whose conditions reading the command or
+    the row hold, the command's column and the row's own bound from the map's GuardFroms; its other conditions taken
+    as passed, said.  A test the evaluator cannot read (a list a method gives) refuses nothing.  ``_command_exits``
+    says a refused command so, its routes not open."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        src = textwrap.dedent('''
+        def reader(self, row):
+            isOK = True
+            update_task = True
+            commandStr, taskStatus = row
+            if commandStr == "retry":
+                if taskStatus not in self.statusToRetry():
+                    isOK = False
+            elif commandStr == "resume":
+                if taskStatus not in ["paused", "staging"]:
+                    isOK = False
+            elif commandStr == "release":
+                update_task = False
+            if isOK:
+                new = "x"
+            if isOK and update_task:
+                status = "old"
+        ''')
+        mod = ast.parse(src)
+        RR.pathcond.attach_parents(mod)
+        RR.R.function = lambda rel, func, *a, **k: N(node=mod.body[0])
+        cmd = lambda line, test: N(owner="p/r.py::R.reader", test_line=line, name="commandStr", test=test,
+                                   sources=[N(kind="rows", column="prodsys_comm.comm_cmd")])
+        st = lambda line, test: N(owner="p/r.py::R.reader", test_line=line, name="taskStatus", test=test,
+                                  sources=[N(kind="rows", column="jedi_tasks.status")])
+        const = lambda true, false: [N(kind="constant", name="True", at=[f"p/r.py:{true}"]),
+                                     N(kind="constant", name="False", at=[f"p/r.py:{f}" for f in false])]
+        gfs = [cmd(6, "commandStr == 'retry'"), cmd(9, "commandStr == 'resume'"), cmd(12, "commandStr == 'release'"),
+               st(7, "taskStatus not in self.statusToRetry()"), st(10, "taskStatus not in ['paused', 'staging']"),
+               N(owner="p/r.py::R.reader", test_line=14, name="isOK", test="isOK", sources=const(3, [8, 11])),
+               N(owner="p/r.py::R.reader", test_line=16, name="isOK", test="isOK and update_task",
+                 sources=const(3, [8, 11])),
+               N(owner="p/r.py::R.reader", test_line=16, name="update_task", test="isOK and update_task",
+                 sources=const(4, [13]))]
+        RR.mapdump.fragment = lambda: N(guard_froms=gfs)
+        ask = lambda v, at: RR._reader_refusal("p/r.py::R.reader", {15, 17}, "PRODSYS_COMM.comm_cmd", v,
+                                               {"jedi_tasks.status"}, at)
+        got = {"resume": ask("resume", "exhausted"), "resume paused": ask("resume", "paused"),
+               "retry": ask("retry", "exhausted"), "release": ask("release", "exhausted"),
+               "kill": ask("kill", "exhausted"),
+               "owner": RR._reader_refusal("p/r.py::R.reader", {15, 17}, "PRODSYS_COMM.comm_owner", "DEFT",
+                                           {"jedi_tasks.status"}, "exhausted")}
+
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: (
+            (11, ["commandStr == 'retry'"], ["row found"]) if value == "retry" else None)
+        at = {"core.py:7": "core.py::process_tasks"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[])]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[], endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # resume at exhausted: isOK set False at 11, on both arms (15 under isOK, 17 under isOK and update_task)
+    assert got["resume"] == [11, ["not (commandStr == 'retry')", "commandStr == 'resume'",
+                                  "taskStatus not in ['paused', 'staging']"], []], got
+    # at paused its test is false; a list a method gives is not read; release sets update_task False but the arm at 15
+    # (isOK alone) is reached; kill sets nothing
+    assert got["resume paused"] is None and got["retry"] is None, got
+    assert got["release"] is None and got["kill"] is None, got
+    # comm_owner: no name of the reader holds it, so its tests say nothing of the value (walk-w58's after-section)
+    assert got["owner"] is None, got
+    assert got["commands"] == [
+        "comm_cmd=kill from PanDA's process_tasks:7 (not read)",
+        "comm_cmd=retry refused at exhausted by its reader, takeCommands:11 (commandStr == 'retry'; given its other tests "
+        "on the way there passed: row found), so none of its routes moves the row (process_tasks:7) (P199)"], got
+    # the refused value's route is not open; the other value's is
+    assert got["open"] == ["process_tasks:7"], got
+
+
+def test_p199_a_route_or_a_waiting_mover_s_arm_shut_by_a_spec_guard_on_the_row(tmp_path):
+    """P199 (b1), (c) (tmaeno's OK 2026-12-02; the investigator's walk-w58).  ``_route_shut``: a step of a command's
+    route under a guard a spec method reads false on the row (P43's ``_guard_by_spec_row``) shuts the route -- the HPO
+    finish under 2293's ``is_hpo_workflow()``; ``_command_exits`` says it so, the route not open.  An insert of a
+    literal, the map giving no route into its function, is said and counted open (insertTaskParamsPanda's incexec).
+    ``_arms_by_spec_row``: a waiting mover's arms read the same way -- the arm left writes another value (kick's
+    finishing, no DF) or the observed one again (DF: no move); none shut, nothing said.  ``_waits_said`` adds it."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        core = ast.parse(textwrap.dedent('''
+        def process_tasks(self, spec):
+            if not self.dry:
+                if spec.is_hpo():
+                    n = 1
+                    self.send(spec.id, "finish")
+                self.send(spec.id, "kill")
+        '''))
+        kick = ast.parse(textwrap.dedent('''
+        def kick(self, rows):
+            for tid, rule in rows:
+                spec = Spec()
+                if spec.disable():
+                    new = "exhausted"
+                else:
+                    new = "finishing"
+        '''))
+        for m in (core, kick):
+            RR.pathcond.attach_parents(m)
+        fns = {"process_tasks": N(node=core.body[0], shown="process_tasks", rel="core.py"),
+               "kick": N(node=kick.body[0], shown="kick", rel="k.py")}
+        RR.R.function = lambda rel, func, *a, **k: fns[func]
+        at = {"core.py:5": "core.py::process_tasks", "core.py:6": "core.py::process_tasks",
+              "core.py:7": "core.py::process_tasks"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        truth = {"hpo": False, "df": False}
+        guards = []
+
+        def spx(self, fn, line, guard, subject):
+            guards.append([line, guard])
+            if "is_hpo" in guard:
+                return (truth["hpo"] if not guard.startswith("not") else not truth["hpo"]), "is_hpo", "T", [], "7"
+            if "disable" in guard:
+                return (truth["df"] if not guard.startswith("not") else not truth["df"]), "disable", "T", [], "7"
+            return None
+
+        RR.Rerun._guard_by_spec_row = spx
+        r = RR.Rerun.__new__(RR.Rerun)
+        got = {"finish": RR.T.text(r._route_shut(["tb.py:1", "core.py:6"], "T.status")),
+               "kill": r._route_shut(["tb.py:1", "core.py:7"], "T.status")}
+        truth["hpo"] = True
+        got["finish hpo"] = r._route_shut(["tb.py:1", "core.py:6"], "T.status")
+
+        junctions = [N(subject="T.status", owner="k.py::kick", branches=[N(line=6, outcome="exhausted"),
+                                                                         N(line=8, outcome="finishing")])]
+        RR.mapdump.fragment = lambda: N(junctions=junctions)
+        no_df = r._arms_by_spec_row("k.py::kick", "T.status", "exhausted")
+        got["no df"] = RR.T.text(no_df)
+        truth["df"] = True
+        got["df"] = RR.T.text(r._arms_by_spec_row("k.py::kick", "T.status", "exhausted"))
+        RR.Rerun._guard_by_spec_row = lambda self, fn, line, guard, subject: None
+        got["unread"] = r._arms_by_spec_row("k.py::kick", "T.status", "exhausted")
+        got["waits"] = [RR.T.text(s) for s in RR._waits_said(
+            {"p/k.py::kick": ("k.py::kick@3", "2026-11-24 15:20:22", no_df),
+             "p/b.py::record": ("b.py::record@9", "2026-11-24 15:20:22", None)}, {"p/k.py::kick", "p/b.py::record"})]
+
+        RR.Rerun._guard_by_spec_row = spx
+        truth["hpo"] = False
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="finish",
+                    routes=[["tb.py:1", "core.py:6"], ["tb.py:1", "core.py:5"]], keyed_by=[],
+                    owner="p/ev.py::DB.send", line=4077),
+                  N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "core.py:7"]],
+                    keyed_by=[], owner="p/ev.py::DB.send", line=4077),
+                  N(kind="insert", subject="COMM.comm_owner", value="DEFT", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.send", line=4077),
+                  N(kind="insert", subject="COMM.comm_owner", value="DEFT", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.insertTaskParams", line=3852),
+                  N(kind="insert", subject="COMM.comm_cmd", value="incexec", routes=[], keyed_by=[],
+                    owner="p/ev.py::DB.insertTaskParams", line=3852)]
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[], endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {}
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        got["guards"] = guards[:3]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the finish route's step at 6 is under spec.is_hpo(), false on the row: shut; kill's at 7 is not under it
+    assert got["finish"] == ("process_tasks:6 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43)"), got
+    assert got["kill"] is None and got["finish hpo"] is None, got
+    assert got["guards"][:2] == [[6, "not self.dry"], [6, "spec.is_hpo()"]], got
+    # no DF: the arm writing exhausted is shut, the arm left writes finishing; DF: the arm left writes exhausted again
+    assert got["no df"] == (" -- then its arm writing exhausted at 6 is shut, under 'spec.disable()', false by running "
+                            "T.disable() on T 7's row (P43), so the arm left writes finishing (P199)"), got
+    assert got["df"] == (" -- then its arm writing finishing at 8 is shut, under 'not (spec.disable())', false by "
+                         "running T.disable() on T 7's row (P43), so the arm left writes exhausted again: it does not "
+                         "move the row (P199)"), got
+    assert got["unread"] is None, got
+    # grouped by statement, turn and the arms' reading
+    assert got["waits"] == [
+        "b.py::record can take it, by b.py::record@9, only once its clock term turns true for the row, from 2026-11-24 "
+        "15:20:22, after the window",
+        "k.py::kick can take it, by k.py::kick@3, only once its clock term turns true for the row, from 2026-11-24 "
+        "15:20:22, after the window -- then its arm writing exhausted at 6 is shut, under 'spec.disable()', false by "
+        "running T.disable() on T 7's row (P43), so the arm left writes finishing (P199)"], got
+    # the shut route is said so and is not open; kill's stays open
+    assert got["commands"] == [
+        "comm_cmd=finish shut on the row at process_tasks:6 under 'spec.is_hpo()', false by running T.is_hpo() on T "
+        "7's row (P43), and at process_tasks:5 under 'spec.is_hpo()', false by running T.is_hpo() on T 7's row (P43) "
+        "(P199)",
+        "comm_cmd=incexec from PanDA's insertTaskParams:3852 (its callers not given by the map: not read)",
+        "comm_cmd=kill from PanDA's process_tasks:7 (not read)",
+        "comm_owner=DEFT on every command row (each insert writes it), no exit of its own"], got
+    # an insert of a literal, no route given: said, and open; comm_owner, on every row, not an exit
+    assert got["open"] == ["insertTaskParams:3852", "process_tasks:7"], got
+
+
+def test_p196_an_end_says_the_exits_inside_waiting_on_time_and_the_commands_by_who_writes_them(tmp_path):
+    """P196 (the investigator's walk-w53, NT-exhausted-stuck 4 / 7; tmaeno: an END made correct is the current work).
+    (a) Q4's movers refused by a clock term that turns after the window are said, grouped by statement and time.
+    (b) ``Rerun._command_exits``: the command rows a mover takes, by each value's routes -- an endpoint whose client no
+    PanDA code calls, or a message's handler: outside; an endpoint whose client PanDA calls: open, the caller named; a
+    PanDA caller reaching a keyed_by selection not at the value: refused; else open."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        waits = RR.T.Said("ruled-and-waits", {"ruled": "RULED", "waits": [RR.T.Said("mover-waits-on-its-term", {
+            "movers": ["kick", "record"], "statement": "kick@1968", "turn": "2026-11-24 15:20:22", "arms": ""})]})
+        got = {"waits": RR.T.text(waits)}
+        # each mover named with its file, grouped by statement and turn; a mover not among the entries left out
+        said = RR._waits_said({"p/s/copyArchive.py::main": ("copyArchive.py::main@499", "2026-12-07 16:37:09.5", None),
+                               "p/s/x.py::Kick.run": ("copyArchive.py::main@499", "2026-12-07 16:37:09", None),
+                               "p/s/add_sub.py::main": ("add_sub.py::main@9", "2026-12-08 00:00:00", None)},
+                              {"p/s/copyArchive.py::main", "p/s/x.py::Kick.run"})
+        got["named"] = [RR.T.text(s) for s in said]
+
+        at = {"api.py:10": "api.py::retry", "api.py:20": "api.py::finish", "dog.py:5": "dog.py::Dog.act",
+              "core.py:7": "core.py::process_tasks", "msg.py:3": "msg.py::Proc.handle", "cl.py:9": "cl.py::retry_task"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "api.py:10"]], keyed_by=[]),
+                  N(kind="insert", subject="COMM.comm_cmd", value="finish", keyed_by=["panda:y.py::getAchieved@12"],
+                    routes=[["tb.py:1", "api.py:20"], ["tb.py:1", "dog.py:5"], ["tb.py:1", "core.py:7"],
+                            ["tb.py:1", "msg.py:3"]]),
+                  N(kind="born", subject="COMM", value="", routes=[["tb.py:1", "api.py:10"]], keyed_by=[])]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=[N(name="panda:y.py::getAchieved@12", owner="y.py::getAchieved", selects=["T.status=running"])],
+            endpoints=[N(function="api.py::retry", route="task/retry"), N(function="api.py::finish", route="task/finish")],
+            message_receivers=[N(receiver="msg.py::Proc.process", handled_by=["msg.py::Proc.handle"])])
+        RR.SR.sends_into = lambda fn: {"api.py::retry": ("cl.py:9",), "api.py::finish": ()}.get(fn, ())
+        RR.SR.calls_into = lambda rel, qual: [("tools/Recover.py::main", (3,))] if qual == "retry_task" else []
+        RR.MR.reached = lambda starts: {"dog.py::Dog.act": 0, "y.py::getAchieved": 2} if starts == ["dog.py::Dog.act"] else {}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got["commands"] = [RR.T.text(s) for s in said]
+        got["open"] = open_
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["waits"] == ("RULED; inside PanDA, kick, record can take it, by kick@1968, only once its clock term turns "
+                            "true for the row, from 2026-11-24 15:20:22, after the window (P196)"), got
+    # with its file: WJ-activated-stuck's main is copyArchive's, beside other scripts' mains
+    assert got["named"] == ["copyArchive.py::main, x.py::Kick.run can take it, by copyArchive.py::main@499, only once its "
+                            "clock term turns true for the row, from 2026-12-07 16:37:09, after the window"], got
+    # finish: its endpoint's client no PanDA code calls, and a message's handler: outside; Dog.act reaches the selection
+    # finish is keyed by, at running only: refused; process_tasks: not read.  retry: its client Recover.py's main calls
+    assert got["commands"] == [
+        "comm_cmd=finish outside at Proc.handle:3 (a message's handler), task/finish (finish), from PanDA's Dog.act:5 "
+        "(keyed by getAchieved@12, whose rows are not at exhausted), from PanDA's process_tasks:7 (not read)",
+        "comm_cmd=retry outside at task/retry (retry), from PanDA's Recover.py::main through the client of task/retry "
+        "(not read)"], got
+    assert got["open"] == ["process_tasks:7", "retry:10"], got
+
+
+def test_p195_a_kill_is_bound_to_the_pass_by_no_end_of_its_run_between(tmp_path):
+    """P195 (the investigator's walk-w54, NJ-holding-late 3; tmaeno: an END made correct is the current work).
+    ``Rerun._run_bound``: the run a kill ended is the pass's where no end line of that run -- the map's run_ends of the
+    dispatch on the chain: returned and raised prints -- naming the module is on the pass's machine from its first
+    record to the kill; one there: not bound; not recorded: asked; no run_ends: not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        ends = [N(owner="u.py::daemon_loop", returned=[269], raised=[N(prints=[278])], leaves=[N(prints=[])]),
+                N(owner="u.py::other_loop", returned=[9], raised=[], leaves=[])]
+        RR.mapdump.fragment = lambda: N(run_ends=ends)
+        RR._process_tree = lambda target: {"u.py::daemon_loop": [], "a.py::main": ["daemon_loop's dispatch to a.py::main"]}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.unanswered = []
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
+        asked, lines = [], {}
+
+        def kill_print(caller, line, machine, lo, hi, why=None):
+            asked.append([caller, line, machine, lo, hi, RR.T.text(why)])
+            got = lines.get(line)
+            if got == "unrecorded":
+                return ["panda-daemons.log"], [], [(N(key="d"), "")]
+            return ["panda-daemons.log"], list(got or []), []
+        r._kill_print = kill_print
+        chain = ["daemon_loop's dispatch to a.py::main", "a.py:161 (process)"]
+        bound = lambda: RR.T.text(r._run_bound("u.py::daemon_loop", chain, ["add_main"], "m1.x", "2026-11-13 15:35:38,446",
+                                               "2026-11-13 15:35:49,497"))
+        got = {"none": bound(), "asked": [a[:5] for a in asked]}
+        lines[269] = [("2026-11-13 15:35:40,000", "other_main finish looping", {"dem_name": "other_main"})]
+        got["other"] = bound()
+        lines[278] = [("2026-11-13 15:35:41,000", "failed to run daemon add_main", {"dem_name": "'add_main'"})]
+        got["ended"] = bound()
+        lines[278] = "unrecorded"
+        got["unrecorded"] = [bound(), [a.key for a, _ in r.unanswered]]
+        ends.clear()
+        got["no ends"] = bound()
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the dispatch's run ends on the chain only (other_loop is not the dispatcher), on the pass's machine, from its first
+    # record to the kill
+    assert got["asked"] == [["u.py::daemon_loop", 269, "m1.x", "2026-11-13 15:35:38", "2026-11-13 15:35:49"],
+                            ["u.py::daemon_loop", 278, "m1.x", "2026-11-13 15:35:38", "2026-11-13 15:35:49"]], got
+    assert got["none"] == ("; no run of add_main ended on m1 from the pass's first record (2026-11-13 15:35:38) to the "
+                           "kill (2026-11-13 15:35:49,497) -- none of its run's end lines (daemon_loop:269, "
+                           "daemon_loop:278) -- so the pass ran in the run the kill ended (P195); premise: one run of a "
+                           "daemon at a time under its master"), got
+    # another module's end line does not count
+    assert got["other"] == got["none"], got
+    assert got["ended"] == ("; a run of add_main ended on m1 at 2026-11-13 15:35:41,000 (daemon_loop:278), between the "
+                            "pass's first record (2026-11-13 15:35:38) and the kill (2026-11-13 15:35:49,497): the kill "
+                            "is not bound to the pass's run (P195)"), got
+    assert got["unrecorded"][0].startswith("; whether a run of add_main ended on m1") and got["unrecorded"][1] == ["d"], got
+    assert "the map gives no end line of the run" in got["no ends"], got
+
+
+def test_p194_a_cut_an_outside_answer_decides_is_read_by_the_inbound_messages(tmp_path):
+    """P194 (walk-w55 (b), NJ-assigned-stuck 2, tmaeno's OK 2026-12-01).  ``_outside_answers``: the tests a loop cut
+    is printed under, followed through GuardFrom -- a constant set under another test, an object's field changed under
+    another -- to a name holding a call's value whose route begins at an asking outbound boundary's call site
+    (ActivatorWithRuleThr's 965 <- 962 under 961 <- 958 under 952 <- repInfo from list_dataset_replicas at 943).
+    ``Rerun._outside_cut``: such a cut is read by the inbound message receivers the map marks as crossing a boundary,
+    asked over the span by the names of the row's input files waited on (not 'ready' as read, else each): none came,
+    the outside's; one came, said with its time; the records lack them, asked (kept)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.records import Unrecorded
+
+        src = lambda kind, route=(), changes=(), at=(), name="": N(kind=kind, route=list(route), name=name,
+                                                                   changes=[N(at=a) for a in changes], at=list(at))
+        gf = lambda line, name, sources, arms=(), calls=(): N(owner="d.py::main.A.run", test_line=line, name=name,
+                                                              test=f"t{line}", sources=sources, arms=list(arms),
+                                                              calls=list(calls))
+        asking = N(direction="outbound", verbs=["asks"], call_sites=["d.py:43"], interface="ddm.py::RucioAPI.ask",
+                   system="DDM / Rucio")
+        fragment = N(boundaries=[asking, N(direction="outbound", verbs=["creates"], call_sites=["d.py:44"],
+                                           interface="ddm.py::RucioAPI.make", system="DDM / Rucio")],
+                     guard_froms=[gf(65, "ok", [src("constant", at=["d.py:37"]), src("constant", at=["d.py:62"])],
+                                     calls=[69]),
+                                  gf(61, "f", [src("object", route=["t.py:9"], changes=["d.py:58", "x.py:3"])],
+                                     calls=[62]),
+                                  gf(52, "rep", [src("call", route=["d.py:43"])], arms=[58], calls=[58]),
+                                  gf(52, "end", [src("object", name="SiteMapper"), src("constant", name="None")]),
+                                  gf(52, "flag", [src("constant", name="True")]),
+                                  gf(52, "rep2", [src("call", route=["d.py:43"], name="ask")]),
+                                  gf(70, "n", [src("call", route=["d.py:44"])])],
+                     message_receivers=[N(boundary="b", msg_type="transfer-done", handled_by=["m.py::H.cb"],
+                                          receiver="m.py::H.process"),
+                                        N(boundary="", msg_type="job_status", handled_by=[], receiver="m.py::S.process")])
+        RR.mapdump.fragment = lambda: fragment
+        found, names = RR._outside_answers("d.py::main.A.run", [61, 65])
+        got = {"found": [[b.interface, site, line, name] for b, site, line, name in found], "names": sorted(names),
+               "creates": RR._outside_answers("d.py::main.A.run", [70])[0]}
+
+        r = RR.Rerun.__new__(RR.Rerun)
+        lines = []
+        r.say = lambda line, *a, **k: lines.append(line)
+        r.unanswered, r.hop = [], "S2"
+        r.args = N(key="7")
+        r.window = lambda a: a.window
+        r._keep_unanswered = lambda m, role=None: r.unanswered.extend(m)
+        printed = RR._answer_printed
+        RR._answer_printed = lambda owner, line, name: RR.T.Said("an-answer-print-not-named", {"name": name})
+        asked_logs = []
+        RR.R.own_log_files = lambda owner, today, lines=(): (asked_logs.append(owner), ["panda-cb.log"])[1]
+        file = lambda kind, status, lfn, dis: {"type": {"value": kind}, "status": {"value": status},
+                                               "lfn": {"value": lfn}, "dispatchDBlock": {"value": dis}}
+        r.data = {"files": [file("input", "assigned", "F1", "D_dis1"), file("input", "ready", "F2", "D_dis1"),
+                            file("output", "unknown", "O1", "NULL")]}
+        seen, answer = [], [[]]
+
+        def log(name, key, window, machine=None, strings=()):
+            seen.append([name, key, list(window), machine, list(strings)])
+            if answer[0] is None:
+                raise Unrecorded([(N(key="cb"), "")])
+            return N(records=answer[0])
+        r.logs = N(names=lambda files: list(files), log=log)
+        # the handlers' own lines, of any name, read the absence (the harness's check before rr31)
+        live = [([("m.py::H.cb", N())], [])]
+        r._handlers_printed = lambda handlers, logs, span: live[0]
+        lc = N(owner="d.py::main.A.run", conditions=["t61", " t65 "])
+        span = ("2026-11-15 04:17:33", "2026-11-15 10:17:33")
+        kind, said = r._outside_cut([lc], span)
+        got["none"] = [kind, RR.T.text(RR.T.Said("cut-decided-outside", {"cut": "CUT", **said})), seen[-1],
+                       list(asked_logs)]
+        answer[0] = [N(token="t", text="transfer-done start for lfn=F2 activity=x", stamp="2026-11-15 05:00:00,000"),
+                     N(token="t", text="transfer-done start for lfn=F1 activity=x", stamp="2026-11-15 06:00:00,000"),
+                     N(token="t", text="done D_dis1", stamp="2026-11-15 10:17:34,000")]
+        kind, said = r._outside_cut([lc], span)
+        got["came"] = [kind, said["m"], said["first"], said["before"]]
+        answer[0] = None
+        kind, said = r._outside_cut([lc], span)
+        got["asked"] = [kind, [a.key for a, _ in r.unanswered]]
+        answer[0] = []
+        r.data["files"][0]["status"]["value"] = "ready"
+        kind, said = r._outside_cut([lc], span)
+        got["late"] = [kind, said["n"], seen[-1][4]]
+        got["no answer"] = r._outside_cut([N(owner="d.py::main.A.run", conditions=["t70"])], span)
+        r.unanswered = []
+        live[0] = ([], [])
+        got["unread"] = r._outside_cut([lc], span)[0]
+        live[0] = ([], [(N(key="lv"), "")])
+        got["live-asked"] = [r._outside_cut([lc], span)[0], [a.key for a, _ in r.unanswered]]
+        # rr32: a handler that printed none beside one that did -- a configuration gating it before its print fits
+        # its silence as well as no message coming: not read
+        fragment.message_receivers.append(N(boundary="b", msg_type="datasetlock_ok", handled_by=["m.py::H.dcb"],
+                                            receiver="m.py::H.process"))
+        r.unanswered = []
+        live[0] = ([("m.py::H.dcb", N())], [])
+        kind, said = r._outside_cut([lc], span)
+        got["quiet"] = [kind, RR.T.text(RR.T.Said(f"inbound-messages-{kind}", said))]
+        live[0] = ([("m.py::H.dcb", N()), ("m.py::H.cb", N())], [])
+        got["both"] = r._outside_cut([lc], span)[0]
+        fragment.message_receivers.pop()
+        # _handlers_printed itself: asked by each print's longest literal, a record kept where the handler's row reads it
+        row = N(shapes=[[("lit", "start for lfn="), ("hole", "f")]], map_patterns=[],
+                matches=lambda rec, mode: (14, "x") if "start for lfn=" in rec.text else (0, ""))
+        done = N(shapes=[[("lit", "done")]], map_patterns=[], matches=lambda rec, mode: (4, "x") if "done" in rec.text else (0, ""))
+        RR.R.function = lambda rel, func, arms=(), within=(): N(rows=[done, row, N(shapes=[], map_patterns=[])])
+        r.mode = "outside"
+        answer[0] = [N(token="t", text="transfer-done start for lfn=OTHER activity=y", stamp="2026-11-15 05:00:00,000"),
+                     N(token="t", text="done", stamp="2026-11-15 05:00:01,000"),
+                     N(token="t", text="transfer-done start for lfn=LATER activity=y", stamp="2026-11-15 10:17:34,000")]
+        got["handlers"] = [[h, rec.text] for h, rec in RR.Rerun._handlers_printed(r, ["m.py::H.cb"], ["panda-cb.log"], span)[0]]
+        got["handlers asked"] = seen[-1][4]
+        # a print naming the answer, and one only of a value holding it (968's str(replicaMap))
+        import ast
+        stmt = lambda text, line: N(stmt=ast.increment_lineno(ast.parse(text).body[0], line - 1))
+        RR.R.function = lambda rel, func, lines: N(rows=[stmt("log(f'{rep}')", 7), stmt("log(str(holder))", 9)])
+        got["printed"] = RR.T.text(printed("d.py::main.A.run", 52, "rep"))
+        RR.R.function = lambda rel, func, lines: N(rows=[stmt("log(str(holder))", 9)])
+        got["not named"] = RR.T.text(printed("d.py::main.A.run", 52, "rep"))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # 61's f changed at 58 under 52, whose rep is the asking boundary's answer; 65's ok set at 62 under 61 (x.py's change
+    # is another file's); a creating boundary decides nothing
+    assert got["found"] == [["ddm.py::RucioAPI.ask", "d.py:43", 52, "rep"]], got
+    assert got["names"] == ["end", "f", "flag", "ok", "rep", "rep2"], got
+    assert got["creates"] == [], got
+    none, text, ask, logs = got["none"]
+    assert none == "outside" and logs == ["m.py::H.cb"], got
+    # the input files waited on: the one not ready as read, by its lfn and dispatch block
+    assert ask == ["panda-cb.log", "7", ["2026-11-15 04:17:33", "2026-11-15 10:17:33"], None, ["D_dis1", "F1"]], got
+    # the test's other names beside the answer: from what the map says (constants left out), another answer not
+    assert text == ("CUT; that cut is decided by DDM / Rucio's answer to RucioAPI.ask (called at d.py:43), read by the "
+                    "test at 52 with end (from SiteMapper), flag: no print of the function names it (rep); a print of "
+                    "a value holding it is not read, and none of the inbound messages that make a file ready "
+                    "(transfer-done) named the row's 1 input file(s) waited on from 2026-11-15 04:17:33 to 2026-11-15 "
+                    "10:17:33, while their handlers printed 1 line(s) of other names then (H.cb): the outside did not "
+                    "report them whole (P194); premises: a file turns ready by such a message or that answer, no other "
+                    "writer of it is read, and a message its handler leaves before printing (by its configuration) is "
+                    "not read"), got
+    # a line past the span's end (the record's slack) is not counted
+    assert got["came"] == ["came", 1, "2026-11-15 06:00:00,000", ", 15453.0 s before 2026-11-15 10:17:33"], got
+    assert got["asked"] == ["asked", ["cb"]], got
+    # a late value's rows, every input file ready as read: each is waited on
+    assert got["late"] == ["outside", 2, ["D_dis1", "F1", "F2"]], got
+    assert got["no answer"] is None, got
+    # none named and no line of the handlers then: their level or config may keep them off, the absence not read;
+    # their lines not recorded: asked
+    assert got["unread"] == "unread", got
+    assert got["live-asked"] == ["live-asked", ["lv"]], got
+    # rr32: 123 printed none beside 96 -- its configuration may keep it off before its print (the harness): not read
+    kind, text = got["quiet"]
+    assert kind == "quiet-unread", got
+    assert ("named the row's 2 input file(s) from 2026-11-15 04:17:33 to 2026-11-15 10:17:33; their handlers printed 1 "
+            "line(s) of other names then (H.dcb), but H.cb none: a configuration gating it before its print fits that "
+            "as well as no message coming, so that absence is not read") in text, got
+    assert got["both"] == "outside", got
+    # inside the span only: the record's day file runs past it (rr32)
+    assert got["handlers"] == [["m.py::H.cb", "transfer-done start for lfn=OTHER activity=y"]], got
+    # the handler's one print with the most literal text: not 'done', which every callback prints
+    assert got["handlers asked"] == ["start for lfn="], got
+    # not named: that alone is said, not that no log prints the answer (walk-w57 3.2)
+    assert got["printed"] == "printed (rep) at 7", got
+    assert got["not named"] == ("no print of the function names it (rep); a print of a value holding it is not read"), got
+
+
+def test_p194_an_outside_answer_names_what_its_call_asked(tmp_path):
+    """P194's follow-up (the investigator's walk-w57, its after-section; tmaeno's OK 2026-12-02).  ``_answer_asked``:
+    an outside answer is said with what its call asked -- each parameter of the boundary's function the map's
+    ParameterFrom reads, by the ways its value comes whole on the routes ending at the call (a part of another, with
+    paths, left out; another call's left out), a way of a value not read said so, a caller's print of it named; none
+    read, nothing said.  ``_outside_answer_saids`` puts it after the call."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        src = lambda kind, name, at, route=("d.py:43",), paths=(): N(kind=kind, name=name, at=[at], route=list(route),
+                                                                     paths=list(paths))
+        b = N(interface="ddm.py::RucioAPI.ask", system="DDM / Rucio", call_sites=["d.py:43", "d.py:50"])
+        pfs = [N(owner="ddm.py::ask", parameter="rses", printed=[],
+                 sources=[src("container", "['dummy']", "d.py:30"), src("constant", "'dummy'", "d.py:30", paths=["[0]"]),
+                          src("container", "[job.dest]", "d.py:33"),
+                          src("object", "JobSpec", "j.py:5", route=["t.py:1", "d.py:43"], paths=["[0]"]),
+                          src("constant", "None", "ddm.py:8", route=["d.py:50"]),
+                          N(kind="object", name="JobSpec", steps=[".dest"], at=["p/j.py:5"], route=["d.py:43"], paths=[])]),
+               N(owner="ddm.py::ask", parameter="files", printed=[],
+                 sources=[N(kind="unknown", name="[]", made_empty="collection", at=["p/d.py:36"],
+                            changes=[N(at="p/d.py:38")], route=["d.py:43"], paths=[])]),
+               N(owner="ddm.py::ask", parameter="lfns", printed=[N(at="d.py:43", statement="d.py:40"),
+                                                                   N(at="d.py:50", statement="d.py:48")],
+                 sources=[src("unknown", "", "d.py:35")]),
+               N(owner="other.py::ask", parameter="x", printed=[], sources=[src("constant", "1", "d.py:31")])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=pfs)
+        got = {"asked": RR.T.text(RR._answer_asked(b, "d.py:43")), "other": RR.T.text(RR._answer_asked(b, "d.py:50"))}
+        RR._answer_beside = lambda owner, line, name: []
+        RR._answer_printed = lambda owner, line, name: RR.T.Said("an-answer-print-not-read", {})
+        got["said"] = [RR.T.text(s) for s in RR._outside_answer_saids([("d.py::A.run", b, "d.py:43", 52, "rep")])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=[])
+        got["none"] = RR._answer_asked(b, "d.py:43")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # an object by its steps, in another file with the file's name; a container made empty, by its puts
+    assert got["asked"] == ("; asked with files [], a collection made at 36 and put into at 38; lfns set at 35, its "
+                            "value not read, printed by the caller at 40; rses ['dummy'] (30) or [job.dest] (33) or "
+                            "JobSpec.dest (j.py:5) -- which way the run took is not read"), got
+    # another call of the same function: its own ways only (lfns has none there, so it is not said)
+    assert got["other"] == "; asked with rses None (ddm.py:8) -- which way the run took is not read", got
+    assert got["none"] == "", got
+    assert got["said"] == ["DDM / Rucio's answer to RucioAPI.ask (called at d.py:43; asked with files [], a collection "
+                           "made at 36 and put into at 38; lfns set at 35, its value not read, printed by the caller at "
+                           "40; rses ['dummy'] (30) or [job.dest] (33) or JobSpec.dest (j.py:5) -- which way the run "
+                           "took is not read), read by the test at 52: whether a log prints it is not read"], got
+
+
 def test_p187_the_default_question_s_stay_is_named_by_since_or_held_now(tmp_path):
     """P187 (the harness's AT case; its note that no form asks why the row took X at T): the default question's stay is
     the one --since names; with none, the one stay, or of several the one the row holds now (the statuslog's last row
@@ -34900,6 +35710,12 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
         got["refused"] = [beside(), seen[-1]]
         refused[0] = ""
         got["left"] = beside()
+        # part 2's reading with its premises and what no log prints of the selections it leaves, as (C) says them
+        # (walk-w56 1: NT-scouted-late's END lacked the "not known" clause)
+        r._passed_left = lambda sel, ps, up, label: (RR.T.Said("in-parens", {"what": "left"}),
+                                                     [RR.T.Said("in-parens", {"what": "p1"}), RR.T.Said("in-parens", {"what": "p2"})],
+                                                     [RR.T.Said("which-left-it-out", {"n": 2, "alternatives": ["a", "b"]})])
+        got["left with"] = beside()
         r._passed_left = lambda sel, ps, up, label: ("", [], [])
         got["not read"] = beside()
         passed.clear()
@@ -34920,6 +35736,8 @@ def test_p159_d_the_caller_s_cycles_beside_p8_s_end(tmp_path):
     assert got["refused"] == [head + tail + ":  (refused) (P159)", 80], got
     # part 2's reading is a sentence of its own, after no colon (P159 (g): ": ; the 9 selection(s)" on x7c)
     assert got["left"] == head + tail + " (left) (P159)", got
+    assert got["left with"] == (head + tail + " (left); premises:  (p1);  (p2); not known: what left the row out of each of "
+                                "the other 2 selection(s), one of a; b -- no log prints which (P159)"), got
     assert got["not read"] == head + tail + ": why is not read (P159)", got
     assert got["none"] == ("; of PostProcessor.start's cycles for label user on 3 machine(s), none selected between the "
                            "row's becoming selectable and the one that took it (P159)"), got
@@ -34959,3 +35777,300 @@ def test_p159_g_a_take_inside_the_select_belongs_to_the_select_running_across_it
     assert got["none"] == [None, "no selection ran across 2026-11-13 14:35:06.139"], got
     assert got["no after"][0] is None, got
     assert got["batch_of"][0] is None, got
+
+
+def test_p199_b2_a_route_s_key_read_by_the_map_s_kb(tmp_path):
+    """P199 (b2) on the map's KB (codemap-xlix ddac710).  A keyed reader refuses a route only where it selects on the
+    question's subject and never at the observed value (``_selects_other``): RecoverLostFilesCore main's 221 keys
+    retry by output datasets, taking tasks at any status -- open, not refused; getAchievedTasks_JEDI's 3303 selects
+    tasks at running -- refused, as before.  An open route whose outermost function's way the map stops
+    (``Waker.keyed_stops``: cancel_target's step_spec, its call through a plugin not placed) says so, the insert's
+    own columns' stops (made here) left out (``_route_key_stops``)."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        at = {"st.py:7": "st.py::Handler.cancel_target", "rl.py:5": "rl.py::main", "wd.py:3": "wd.py::Dog.doAction"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        RR.Rerun._route_shut = lambda self, route, subject: None
+        RR.Rerun._writer_gate = lambda self, *a: None
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        stops = ["cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the "
+                 "receiver's class is not declared (step_handler 1)", "cancel_target's step_spec: no_caller",
+                 "sendCommandTaskPanda's comm_comment@4069: made here"]
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="kill", routes=[["tb.py:1", "st.py:7"]],
+                    keyed_by=[], keyed_stops=stops, owner="tb.py::send", line=4077),
+                  N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "rl.py:5"]],
+                    keyed_by=["rl.py::main@221"], keyed_stops=[], owner="tb.py::send", line=4077),
+                  N(kind="insert", subject="COMM.comm_cmd", value="finish", routes=[["tb.py:1", "wd.py:3"]],
+                    keyed_by=["wd.py::Dog.doAction@3303"], keyed_stops=[], owner="tb.py::send", line=4077)]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        sites = [N(name="rl.py::main@221", owner="rl.py::main", selects=["D.type=output"]),
+                 N(name="wd.py::Dog.doAction@3303", owner="wd.py::Dog.doAction", selects=["T.status=running"])]
+        RR.mapdump.fragment = lambda: N(
+            tables=[], key_froms=[], junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])],
+            read_sites=sites, endpoints=[], message_receivers=[])
+        RR.MR.reached = lambda starts: {s: None for s in starts}
+        r = RR.Rerun.__new__(RR.Rerun)
+        said, open_ = r._command_exits([{"owner": "x.py::takeCommands"}], N(subject="T.status", observed="exhausted"))
+        got = {"commands": [RR.T.text(s) for s in said], "open": open_,
+               "other": [RR._selects_other(s, "T.status", "T.status=exhausted") for s in sites],
+               "stops none": RR._route_key_stops(N(), "st.py::Handler.cancel_target")}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # 221 selects no pair of T.status: it refuses nothing; 3303 selects T.status at running only: it refuses
+    assert got["other"] == [False, True], got
+    assert got["stops none"] == [], got
+    assert got["commands"] == [
+        "comm_cmd=finish from PanDA's Dog.doAction:3 (keyed by doAction@3303, whose rows are not at exhausted)",
+        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key read to no rows: "
+        "cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
+        "is not declared (step_handler 1); cancel_target's step_spec: no_caller (KB)",
+        "comm_cmd=retry from PanDA's main:5 (not read)"], got
+    assert got["open"] == ["Handler.cancel_target:7", "main:5"], got
+
+
+def test_p199_b3_a_client_caller_run_on_a_file_channel(tmp_path):
+    """P199 (b3) (tmaeno's OK of P199's rest; the investigator's walk-w58; the map's FC).  An endpoint's client caller
+    every corpus caller of which is a file channel's reader, or nested in it (RecoverLostFilesCore main, run by
+    recover_lost_files_daemon main's EvpThr), is said with the channel's writers: an endpoint writes from outside, any
+    other is not read; the route stays open only where a writer is not an endpoint (``_client_channel``).  A caller
+    no reader holds, or a map with no channels, reads as before."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        at = {"api.py:9": "api.py::retry"}
+        RR.R.def_holding = lambda file, line: f"{file}:{line}" if f"{file}:{line}" in at else None
+        RR.R.owner_of = lambda file, node: at[node]
+        RR.Rerun._route_shut = lambda self, route, subject: None
+        RR.Rerun._writer_gate = lambda self, *a: None
+        RR._reader_refusal = lambda owner, arms, column, value, own, observed: None
+        RR._client_callers = lambda fn: ["core.py::main"]
+        ups = {"core.py::main": [("d.py::main.Thr.run", (95,)), ("core.py::main", (296,))]}
+        RR.SR.calls_into = lambda rel, qual: ups.get(f"{rel}::{qual}", [])
+        wakers = [N(kind="insert", subject="COMM.comm_cmd", value="retry", routes=[["tb.py:1", "api.py:9"]],
+                    keyed_by=[], keyed_stops=[], owner="tb.py::send", line=4077)]
+        RR.AG.waker_readers = lambda kfs, rss, tables, owner, subject, arms, kind: ([], wakers)
+        chans = [N(reader_owner="d.py::main", writer_owner="fs.py::upload", prefix="/recov."),
+                 N(reader_owner="d.py::main", writer_owner="ui.py::put", prefix="/recov.")]
+        eps = [N(function="api.py::retry", route="task/retry"), N(function="fs.py::upload", route="file_server/upload")]
+        frag = N(tables=[], key_froms=[], read_sites=[], endpoints=eps, message_receivers=[], file_channels=chans,
+                 junctions=[N(subject="T.status", owner="x.py::takeCommands", branches=[N(line=4)])])
+        RR.mapdump.fragment = lambda: frag
+        RR.MR.reached = lambda starts: {s: None for s in starts}
+        r = RR.Rerun.__new__(RR.Rerun)
+        q = N(subject="T.status", observed="exhausted")
+        got = {}
+        said, got["open one"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["one"] = [RR.T.text(s) for s in said]
+        frag.endpoints = eps + [N(function="ui.py::put", route="put_file_recovery_request")]
+        said, got["open both"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["both"] = [RR.T.text(s) for s in said]
+        ups["core.py::main"] = [("e.py::other", (3,))]
+        said, got["open none"] = r._command_exits([{"owner": "x.py::takeCommands"}], q)
+        got["none"] = [RR.T.text(s) for s in said]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    channel = "core.py::main is run by d.py::main on the recov.* files upload writes from outside (file_server/upload); "
+    assert got["one"] == [
+        "comm_cmd=retry outside at task/retry (retry), " + channel + "put writes, no endpoint the map reads and no "
+        "caller placed: not read (FC), from PanDA's core.py::main through the client of task/retry (not read)"], got
+    assert got["open one"] == ["retry:9"], got
+    # both writers endpoints: the client route is outside, not open
+    assert got["both"] == [
+        "comm_cmd=retry outside at task/retry (retry), " + channel + "put writes from outside "
+        "(put_file_recovery_request) (FC)"], got
+    assert got["open both"] == [], got
+    # a caller no channel's reader holds: as before
+    assert got["none"] == ["comm_cmd=retry outside at task/retry (retry), from PanDA's core.py::main through the client "
+                           "of task/retry (not read)"], got
+    assert got["open none"] == ["retry:9"], got
+
+
+def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
+    """P197 (tmaeno's OK; the investigator's walk-w57 1; the map's SA, GB and PC).  ``_through_call``: the written
+    column's SetFrom sources through the writer's own call, at inputs a callee's guard decides (GuardFrom.calls), the
+    guard read on the value its kept print holds in the pass (``_callee_print_of_call``, stubbed): held -> the binding
+    taken; a guard over the read guard's store (941 over 943) not said; the others said not read.
+    ``_callee_print_of_call``: two calls, two records -> the call's own by order; counts that differ -> not read.
+    ``_keyed_item`` takes a KeptPrint key."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        rel = "tu.py"
+        src = [N(route=["tu.py:1207"], at=["tu.py:949"]), N(route=["tu.py:1207"], at=["tu.py:955"]),
+               N(route=["tu.py:285", "tu.py:1207"], at=["b.py:366"])]
+        sfs = [N(owner="tu.py::setScout", column="jedi_tasks.mergewalltime", sources=src),
+               N(owner="tu.py::setScout", column="jedi_tasks.mergeramcount", sources=src)]
+        RR.mapdump.fragment = lambda: N(set_froms=sfs)
+        RR.R.def_holding = lambda file, line: N(name="getScout") if file == "tu.py" else None
+        kept = N(statement="tu.py:1140", expression="str(extraInfo)", key="['maxCpu']", container="extraInfo",
+                 store="tu.py:943")
+        gfs = [N(test_line=941, test="walltimeList != []", name="walltimeList", calls=[943, 949, 955], kept_printed=[]),
+               N(test_line=948, test="maxWallTime < 60 * 60", name="maxWallTime", calls=[949], kept_printed=[kept]),
+               N(test_line=954, test="preWalltime > 0", name="preWalltime", calls=[955], kept_printed=[])]
+        RR.guard_froms = lambda owner: gfs if owner == "tu.py::getScout" else []
+        value = {"v": {"maxCpu": 38}}
+        of_call = RR.Rerun._callee_print_of_call
+        RR.Rerun._callee_print_of_call = lambda self, run, writer, at, st, ex: (
+            (value["v"], "getScout's print at 1140", "the pass's 2 records are its 2 calls'") if at == "tu.py:1207" else None)
+        r = RR.Rerun.__new__(RR.Rerun)
+        got = {"held": RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))}
+        value["v"] = {"maxCpu": 7200}
+        got["failed"] = RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))
+        value["v"] = {"other": 1}
+        got["unread"] = RR.T.text(r._through_call("tu.py::setScout", "JediTaskSpec.mergeWalltime", object()))
+        got["no column"] = r._through_call("tu.py::setScout", "JediTaskSpec.walltime", object())
+        got["keyed"] = [RR._keyed_item({"a": [1, {"b": 2}]}, "['a'][1]['b']"), RR._keyed_item({"a": 1}, "['z']") is RR.E.UNKNOWN,
+                        RR._keyed_item({"a": 1}, ".a") is RR.E.UNKNOWN]
+
+        # the call's own record by the calls' order
+        recs = [N(stamp="2026-11-13 15:27:31,700", span="r2"), N(stamp="2026-11-13 15:27:31,600", span="r1")]
+        RR.Rerun._callee_print_hits = lambda self, run, at, st: (N(name="getScout"), None, 1140, list(recs))
+        RR.Rerun._hole_read = lambda self, cdef, row, line, hit, ex: (hit.span, f"at {hit.span}")
+        calls = {"n": [("tu.py::TU.setScout", (1169, 1207)), ("tu.py::TU.retryTask", (4995,))]}
+        RR.SR.calls_into_named = lambda crel, name: calls["n"]
+        RR.R.function = lambda rel, name, within=None: N(node="fn")
+        RR.R.statement_at = lambda node, line: f"st{line}"
+        RR._loops_holding = lambda st, node: []
+        RR.Rerun._callee_print_of_call = of_call
+        got["order"] = [list(r._callee_print_of_call(object(), "tu.py::setScout", f"tu.py:{c}", "tu.py:1140", "x"))
+                        for c in (1169, 1207)]
+        calls["n"] = [("tu.py::TU.setScout", (1207,))]
+        got["counts differ"] = r._callee_print_of_call(object(), "tu.py::setScout", "tu.py:1207", "tu.py:1140", "x")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["held"] == (
+        "; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' at 948 held on maxWallTime "
+        "= 38 (getScout's print at 1140: extraInfo['maxCpu'], stored at 943; the pass's 2 records are its 2 calls'), so "
+        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: no print of the callee holds "
+        "preWalltime (P197)"), got
+    assert got["failed"].startswith("; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' "
+                                    "at 948 did not hold on maxWallTime = 7200 "), got
+    assert "so the binding at 949 was not taken" in got["failed"], got
+    # the key not in the printed value: 948 not read, and 941 is not implied then
+    assert got["unread"] == (
+        "; its value came back through getScout (the call at 1207): 'walltimeList != []' at 941 (before 949, 955), "
+        "'maxWallTime < 60 * 60' at 948 (before 949), 'preWalltime > 0' at 954 (before 955) not read: no print of the "
+        "callee holds maxWallTime, preWalltime, walltimeList (P197)"), got
+    assert got["no column"] == "", got
+    assert got["keyed"] == [2, True, True], got
+    # the second record in time is the second call's
+    assert got["order"] == [["r1", "at r1", "the pass's 2 records of the print are its 2 calls' (1169, 1207), each run "
+                                           "once, in their order"],
+                            ["r2", "at r2", "the pass's 2 records of the print are its 2 calls' (1169, 1207), each run "
+                                           "once, in their order"]], got
+    assert got["counts differ"] is None, got
+
+
+def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
+    """P203 (tmaeno's OK; the investigator's walk-w59 2; the map's WC).  ``_arm_path_read`` reads the store's arm's
+    path tests: ``not to_skip`` by its GuardFrom's one literal; the label test on the annotated spec's class's row
+    (``_guard_by_spec_attr``, asked where the rows file lacks it); ``not (tmp_res is None)`` by the caller's drop
+    (``_drop_read``: the place binding to_skip true would hand it back to 'if to_skip_task: continue', and the object
+    went on).  A place with an exit that does not hand the flag back, or a raise a handler the map cannot read may take
+    (the map's WR: ``open_handlers``), decides nothing.  ``_object_way_said`` says the
+    arm ran, or the row's own value, by the reading."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        check = ast.parse(textwrap.dedent('''
+        def check(self, jediTaskID, original_task_spec: JediTaskSpec, is_dry_run):
+            to_skip = False
+            if not to_skip:
+                if original_task_spec.prodSourceLabel in ['user']:
+                    tmp_res = self.fetch()
+                    if tmp_res is None:
+                        to_skip = True
+                    else:
+                        original_task_spec.userName = tmp_res
+            return to_skip
+        ''')).body[0]
+        caller = ast.parse(textwrap.dedent('''
+        def getTasks(self):
+            for t in ts:
+                to_skip_task = self.check(t, spec, False)
+                if to_skip_task:
+                    continue
+                out.append(spec)
+        ''')).body[0]
+        fns = {"tc.py": N(node=check, rel="tc.py", name="check"), "tg.py": N(node=caller, rel="tg.py", name="getTasks")}
+        RR.R.def_holding = lambda file, line: fns[file] if file in fns else None
+        RR.R.function = lambda rel, name, within=None: fns[rel]
+        RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        RR._held_reading = lambda g, rel, lo, hi: ("constant", False, 3 if g.test_line == 4 else 1) if g.name == "to_skip" else None
+        path = ["not to_skip", "original_task_spec.prodSourceLabel in ['user']", "not (tmp_res is None)"]
+        exits = {"tc.py:8": [N(kind="return", hands=True, at="tc.py:11", position=0)]}
+        drop = N(test_line=5, test="to_skip_task", name="to_skip_task",
+                 sources=[N(kind="constant", name="True", route=["tg.py:4"], at=["tc.py:8"], chosen=[]),
+                          N(kind="constant", name="False", route=["tg.py:4"], at=["tc.py:3"], chosen=[])],
+                 at_exits=exits, at_conditions={"tc.py:8": ["not to_skip", "original_task_spec.prodSourceLabel in ['user']",
+                                                             "tmp_res is None"]})
+        gfs = {"tc.py::check": [N(test_line=2, test="not to_skip", name="to_skip", arms=[]),
+                                 N(test_line=4, test="not to_skip", name="to_skip", arms=[10])], "tg.py::getTasks": [drop]}
+        RR.guard_froms = lambda owner: gfs.get(owner, [])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.rows_asks, r.hop = {}, "H3"
+        r.say = lambda *a, **k: None
+        r._held_once = lambda cls, attr: "77"
+        got = {}
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
+        got["user"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "managed"}, "as_of": "2026-12-03 05:50:28"}}}}
+        got["managed"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        r.data = {}
+        got["no row"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        got["asked"] = [a["rows"] for a in r.rows_asks.values()]
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
+        exits["tc.py:8"].insert(0, N(kind="raise", hands=False, at="tc.py:9", position=None))
+        got["raise"] = r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName")[1][-1]
+        exits["tc.py:8"][0].open_handlers = ["tc.py:12"]
+        got["open handler"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        exits["tc.py:8"].pop(0)
+        exits["tc.py:8"].append(N(kind="continue", hands=False, at="tc.py:9", position=None))
+        got["leaks"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+
+        held = [N(kind="row", key="*", at="tc.py:2130"), N(kind="store", key=".userName", at="tc.py:10", via=["tg.py:4"])]
+        w = N(end=RR.SR.STOP, why="object", steps=(".userName",), held=held, end_at="tc.py:2130")
+        RR.mapdump.fragment = lambda: N(write_froms=[], junctions=[N(owner="tc.py::check", subject="JediTaskSpec.userName",
+                                                                      branches=[N(line=10, path_condition=path)])])
+        got["ran"] = RR._object_way_said(w, lambda rel, line, p, via: (True, ["a", "b"]))
+        got["not ran"] = RR._object_way_said(w, lambda rel, line, p, via: (False, ["x"]))
+        got["open"] = RR._object_way_said(w, lambda rel, line, p, via: (None, []))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["user"] == [True, [
+        "'not to_skip' at 4: to_skip holds False alone there (at 3)",
+        "'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row (P43's way)",
+        "'tmp_res is None' false: 8's True under it would leave by return at 11, handed back as to_skip_task to 5, "
+        "which drops the object; the object came back from 4 and went on past 5"]], got
+    # a raise leaves the call with no return: not handed to the drop (the investigator's walk-w59, P203's check)
+    assert got["raise"] == (
+        "'tmp_res is None' false: 8's True under it would leave by return at 11, handed back as to_skip_task to 5, "
+        "which drops the object, or by raise at 9, out of the call at 4 with no return; the object came back from 4 "
+        "and went on past 5"), got
+    assert got["managed"] == [False, ["'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row as "
+                                      "fetched 2026-12-03 05:50:28 (P43's way)"]], got
+    assert got["no row"] == [None, []], got
+    assert got["asked"] == [{"kind": "row", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 77}}}], got
+    assert got["leaks"] == [None, []], got
+    # a raise under a handler the map cannot read may not leave the call: the place stays undecided (WR)
+    assert got["open handler"] == [None, []], got
+    assert got["ran"] == ("the object made at tc.py:2130, its userName stored last at tc.py:10 in the call at tg.py:4, "
+                          "where its arm ran: a; b (P203)"), got
+    assert got["not ran"] == ("the object made at tc.py:2130, its userName as its row filled it at tc.py:2130, the store "
+                              "at tc.py:10 not run: x (P203)"), got
+    assert got["open"].endswith("where its arm ran (not to_skip; original_task_spec.prodSourceLabel in ['user']; not "
+                                "(tmp_res is None)); else as its row filled it at tc.py:2130"), got

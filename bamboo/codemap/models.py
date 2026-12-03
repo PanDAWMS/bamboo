@@ -3476,9 +3476,18 @@ class Waker(BaseModel):
     routes: list[list[str]] = Field(
         default_factory=list,
         description=(
-            "An insert whose column takes a parameter: the routes into its function (``file:line`` of each call, the "
-            "call into it first) handing the value -- or, not stated, handing a constant not known; empty for a "
-            "literal and a branch."
+            "An insert's routes into its function (``file:line`` of each call, the call into it first): where its "
+            "column takes a parameter, those handing the value -- or, not stated, handing a constant not known --; "
+            "where it writes a literal, every one, the literal written on each (insertTaskParamsPanda's ``incexec``, "
+            "from the API's resubmission); empty for a branch, and where none is placed (*routes_none*)."
+        ),
+    )
+    routes_none: str = Field(
+        default="",
+        description=(
+            "An insert's with no route: why -- the reasons the corpus's calls into its function may be missing "
+            "(:meth:`~bamboo.codemap.calls.Calls.routes`' stops), ``no call placed at it``, or ``its function not "
+            "read`` -- so a reader tells a function no caller is placed at from one not read.  Empty otherwise."
         ),
     )
     keyed_by: list[str] = Field(
@@ -3487,7 +3496,20 @@ class Waker(BaseModel):
             "The :class:`ReadSiteNode` names whose rows fill a key of the write holding the branch "
             "(:attr:`KeyFrom.sources` of kind ``rows``), sorted: restartTasksForContentsUpdate_JEDI's 1844 is "
             "keyed by its 1830's rows.  For an insert, those its other parameter columns are carried from on its "
-            "routes: 4038's ``COMM_TASK`` from getAchievedTasks_JEDI's 3297 on the route through TypicalWatchDogBase."
+            "routes: 4038's ``COMM_TASK`` from getAchievedTasks_JEDI's 3297 on the route through TypicalWatchDogBase -- "
+            "and, where no walk of rows names one on a route, those its parameter's ParameterFroms read back through "
+            "the callers: a field of an object a row read filled names that row's statement (*keyed_stops* says why "
+            "none)."
+        ),
+    )
+    keyed_stops: list[str] = Field(
+        default_factory=list,
+        description=(
+            "An insert's: on a route whose key column's parameter no walk of rows names a statement for, each way "
+            "its ParameterFroms read back through the callers that ends before rows, and why -- the function and "
+            "parameter, and the stop (``cancel_target's step_spec: no_caller``, its call through a plugin not "
+            "placed) -- so a reader tells a way not keyed from one not read, beside the rows the route's other ways "
+            "name.  Sorted; empty where every way is read to rows."
         ),
     )
     keyed_at: list[str] = Field(
@@ -7723,6 +7745,13 @@ class MapFragment(BaseModel):
             "(:class:`FieldsGiven`), by owner and line."
         ),
     )
+    file_channels: list["FileChannel"] = Field(
+        default_factory=list,
+        description=(
+            "Each file one function writes and another lists by a pattern holding its name (:class:`FileChannel`), "
+            "by reader, then writer."
+        ),
+    )
     declaration_yields: dict[str, int] = Field(
         default_factory=dict,
         description=(
@@ -9822,6 +9851,99 @@ class MadeString(BaseModel):
     parts: list[StringPart] = Field(default_factory=list, description="The parts, in the order the string has them.")
 
 
+#: :attr:`PathPiece.kind`: a text the code spells; a configuration value (``pandaserver.config.panda_config.cache_dir``);
+#: anything else, which a run fills.
+PIECE_TEXT, PIECE_CONFIG, PIECE_HOLE = "text", "config", "hole"
+
+
+class PathPiece(BaseModel):
+    """One piece of a path a :class:`FileChannel` side spells, in order."""
+
+    kind: str = Field(description="``text``, ``config`` or ``hole`` (:data:`PIECE_TEXT` ...).")
+    text: str = Field(
+        description=(
+            "The text (``/recov.``, a pattern's ``*`` in it), the configuration value spelled through the module's "
+            "imports, or the hole's expression as the source spells it (``str(uuid.uuid4())``)."
+        )
+    )
+
+
+class FileChannel(BaseModel):
+    """A file one function writes into a directory and another lists by a pattern holding its name: a channel between
+    two processes the calls do not show (:mod:`bamboo.codemap.panda.filechannels`).  ``file_server_api`` 743 (pin s)
+    writes ``f"{panda_config.cache_dir}/recov.{str(uuid.uuid4())}"`` in ``put_file_recovery_request``, an HTTP
+    handler, and ``recover_lost_files_daemon`` 121 lists ``panda_config.cache_dir + "/" + prefixEVP + "*"`` and
+    hands each file to ``RecoverLostFilesCore.main``: a reader of the daemon's run takes its start at the writer's.
+
+    One per (writer, reader) pair: both paths start from one configuration value, the pattern's text after it spells
+    a name's start, and it matches the written name with each hole any text.  Whether the two processes see one
+    directory is the deployment's; a written name that is a hole there (an uploaded file's own) is not read as one.
+    """
+
+    writer: str = Field(description="``file:line`` of the call writing the file (``open`` under ``w``, a copy, a move).")
+    writer_owner: str = Field(description="The writing function (``file::name``).")
+    written: list[PathPiece] = Field(description="The written path, piece by piece, adjacent texts joined.")
+    reader: str = Field(description="``file:line`` of the call listing files by the pattern (``glob.glob``).")
+    reader_owner: str = Field(description="The listing function (``file::name``).")
+    pattern: list[PathPiece] = Field(description="The pattern, piece by piece, adjacent texts joined.")
+    directory: str = Field(description="The configuration value both paths start from.")
+    prefix: str = Field(description="The pattern's text after it, to its first wildcard: ``/recov.``.")
+
+
+#: How a way leaves the function a place of it is in (:attr:`WayExit.kind`): a ``return`` or a ``raise`` of the
+#: function, or a ``continue`` / ``break`` of a loop holding the place and the read the value goes on to.
+EXIT_RETURN = "return"
+EXIT_RAISE = "raise"
+EXIT_CONTINUE = "continue"
+EXIT_BREAK = "break"
+EXIT_KINDS = (EXIT_RETURN, EXIT_RAISE, EXIT_CONTINUE, EXIT_BREAK)
+
+
+class WayExit(BaseModel):
+    """An exit a run passing a place of a way can take while the name the place binds still holds its value, before
+    the value is read on -- an entry of :attr:`GuardFrom.at_exits` (and a ParameterFrom's, a FieldFrom's, a SetFrom's).
+
+    The value is read on at the record's own read in the place's function (a guard's test, a write's statement, a
+    field's store), or, on a ParameterFrom's way, at the caller's call handing it in (the last of *route*); where the
+    function holds neither, the way leaves by a ``return`` (a callee's value handed back).  An exit is a ``return`` or a ``raise`` of the
+    function, or a ``continue`` / ``break`` of a loop holding the place and that read, a run can reach from the
+    place without passing the read or another binding of the name -- and, where the place binds a literal, not
+    ruled out by a test reading it (:func:`bamboo.codemap.pathcond.ruled_out_at`).  A ``raise`` a ``try`` of the
+    function takes is none (the run goes on in the handler): getUserParameter's ``raise RuntimeError(...)`` at 3003
+    under 3006's ``except Exception:``, which returns the values at 3010.
+    ``_check_task_with_unprocessed_inputs`` (pin s) sets ``to_skip = True`` at 2275; a run from there leaves by the
+    ``raise`` at 2289 under ``not self._commit()`` or by the ``return to_skip, ...`` at 2290, which hands the value
+    back: a reader that sees the caller read the value on takes 2289's tests false on that way."""
+
+    at: str = Field(description="``file:line`` of the exit statement.")
+    kind: str = Field(description=f"One of {', '.join(EXIT_KINDS)}.")
+    hands: bool = Field(
+        default=False,
+        description=(
+            "A ``return`` of a function the way leaves by a return (no read of it there) whose value holds the "
+            "place's: the name returned whole, or an element of a returned tuple (*position*)."
+        ),
+    )
+    position: Optional[int] = Field(
+        default=None, description="Where *hands*, the element of the returned tuple holding it; None for the whole."
+    )
+    tests: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the exit runs under (:func:`bamboo.codemap.pathcond.arm_condition`) that the place's do not "
+            "say: what a run from the place takes true to leave there."
+        ),
+    )
+    open_handlers: list[str] = Field(
+        default_factory=list,
+        description=(
+            "A ``raise``'s handlers of the function that may take it -- ``file:line`` of each -- where the map cannot "
+            "tell whether one does (a class not resolved): the run may leave there or go on in one of them.  Empty: "
+            "what it raises leaves the function."
+        ),
+    )
+
+
 class GuardFrom(BaseModel):
     """What a name one test of a function reads holds, way by way, read back across calls -- for a reader deciding
     the test with a run's values: the querier's H3 reading an arm's guards in the rows' values.
@@ -9885,7 +10007,9 @@ class GuardFrom(BaseModel):
             "``ignoreTmpError = False``; and of the places such a way goes through on to its end: each call outside "
             "the corpus or operator (:attr:`HeldThrough.at`), each binding that was one of several reaching its read "
             "(:attr:`HeldSource.chosen`) -- ``if 'log' not in taskParamMap:`` guards ``itemList = "
-            "taskParamMap['jobParameters']`` and the ``+`` under its ``else`` --, and each call of the corpus "
+            "taskParamMap['jobParameters']`` and the ``+`` under its ``else`` -- and each one a value a change on "
+            "the way stores came from (``maxWallTime = 0`` under ``if maxWallTime < 60 * 60:``, stored by way of "
+            "``median``), and each call of the corpus "
             "(:attr:`HeldSource.route`), and each selection by a computed key (:attr:`HeldSource.keyed`); a "
             "selection's own GuardFrom has the selection's line.  Not lines of calls only, then: the lines of the "
             "places it guards."
@@ -9922,13 +10046,21 @@ class GuardFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), and each place a put is made on a "
-            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), -> the tests the statement "
+            "Each place a constant of *sources* is set (:attr:`HeldSource.at`), each place a put is made on a "
+            "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), and each place a way's value "
+            "was chosen (:attr:`HeldSource.chosen`: a binding one of several, a return) -> the tests the statement "
             "there runs under, as a junction's path condition spells them "
             "(:func:`bamboo.codemap.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
             "the flag -- archiveJob's flag set at 1759 under ``isEventServiceJob(job)`` -- or adds to the container -- "
             "doForPreStaging's ``user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)`` under "
             "``userTotal > maxSize``.  A place whose statement is not read (a parameter's default) is not listed."
+        ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description=(
+            "Each place of *at_conditions* in a function -> the exits a run from it can take while its value is held, "
+            "before the value is read on (:class:`WayExit`), by line; a place with none, and a return, not listed."
         ),
     )
     at_prints: dict[str, list["TurnPrints"]] = Field(
@@ -9940,6 +10072,51 @@ class GuardFrom(BaseModel):
             "loop' 707) and in the task's turn of 146, which sets it False at 148.  A reader of a turn's prints: the "
             "place did not run in a turn where a print of *before* is absent or a print of *skips* is there, and ran "
             "where a print of *leads* is there."
+        ),
+    )
+    kept_printed: list["KeptPrinted"] = Field(
+        default_factory=list,
+        description=(
+            "Each print of the function holding, under a literal key of a container, the value *name* holds at the "
+            "test (:class:`KeptPrinted`): a reader reads the value off the print's item where no print holds the "
+            "name itself."
+        ),
+    )
+
+
+class KeptPrinted(BaseModel):
+    """A print of a :class:`GuardFrom`'s function holding, under a literal key of a container, the value the guard's
+    name holds at its test (:attr:`GuardFrom.kept_printed`).  The store ``C[K] = name`` is, of the name's bindings and
+    it, the last on every way to the test; the print's f-string hole reads ``C``, and the print is on every way from
+    the store to the function's end (a ``return`` or its last statement) with no binding of ``C`` and no change of
+    ``C`` at ``K`` (or at a key not read) on a way between (:func:`bamboo.codemap.panda.changes.object_changes`) --
+    the store run again in a later turn of a loop is one.  ``getScoutJobData_JEDI`` (pin s) stores ``maxWallTime``
+    into ``extraInfo["maxCpuConsumptionTime"]`` at 943, tests ``maxWallTime < 60 * 60`` at 948, and prints
+    ``extra={str(extraInfo)}`` at 1140 before its ``return``: a reader reads the value at 948 off that print's
+    ``extraInfo['maxCpuConsumptionTime']``."""
+
+    store: str = Field(description="``file:line`` of the store ``C[K] = name``.")
+    container: str = Field(description="``C``, as the source spells it: ``extraInfo``.")
+    key: str = Field(
+        description="``K``, as a step reads it (:attr:`HeldSource.steps`): ``['maxCpuConsumptionTime']``."
+    )
+    statement: str = Field(description="``file:line`` of the print statement (:attr:`PrintStatement.line`).")
+    hole: int = Field(
+        description="Which hole of the print's message reads ``C``, counted from 0 as :attr:`HeldPrinted.hole`."
+    )
+    expression: str = Field(description="The hole's expression as the print's source spells it: ``str(extraInfo)``.")
+    steps: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The part of ``C`` the hole holds, each step as applied: empty for the whole, ``*key*`` first where it "
+            "holds the item (``extraInfo['maxCpuConsumptionTime']``)."
+        ),
+    )
+    through: list[HeldThrough] = Field(
+        default_factory=list,
+        description=(
+            "Each call outside the corpus the hole hands that part to, in the order run, as "
+            ":attr:`HeldPrinted.through`: ``str`` for ``str(extraInfo)``."
         ),
     )
 
@@ -10024,11 +10201,16 @@ class ParameterFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set and each place a "
-            "put is made on a container made empty one ends at -> the tests the statement there runs under.  "
-            "``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` (``setOldModTime = True``) -> the tests "
-            "at 940 and 943 it runs under -- a guard reading the parameter learns which way of the caller handed it."
+            "As :attr:`GuardFrom.at_conditions`, of *sources*: each place a constant of them is set, each place a "
+            "put is made on a container made empty one ends at, and each place a way's value was chosen -> the tests "
+            "the statement there runs under.  ``updateTask_JEDI``'s ``setOldModTime``: ``JobGenerator.py:944`` "
+            "(``setOldModTime = True``) -> the tests at 940 and 943 it runs under -- a guard reading the parameter "
+            "learns which way of the caller handed it."
         ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the handing call.",
     )
 
 
@@ -10133,12 +10315,16 @@ class FieldFrom(BaseModel):
     at_conditions: dict[str, list[str]] = Field(
         default_factory=dict,
         description=(
-            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set "
-            "and each place a put is made on a container made empty one ends at -> the tests the statement there runs "
-            "under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
+            "As :attr:`GuardFrom.at_conditions`, of the sources of *bindings*: each place a constant of them is set, "
+            "each place a put is made on a container made empty one ends at, and each place a way's value was chosen "
+            "-> the tests the statement there runs under.  ``EntityModule.leave_shares``, bound at entity_module 262 to ``tree.get_leaves()``: "
             "``GlobalShares.py:31`` (``leaves.append(self)``) -> ``not self.children`` -- a share is a leaf of the "
             "list only where it has no children.  Not of *changes*: a put on the field itself is no source's."
         ),
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the binding's store.",
     )
 
 
@@ -10271,8 +10457,10 @@ SET_VALUES = (SET_BIND, SET_LITERAL, SET_COLUMN, SET_EXPRESSION, SET_OBJECT)
 
 
 class SetFrom(BaseModel):
-    """What one write gives a column a guard's way ends at, way by way, read back as :class:`GuardFrom` reads a name
-    -- for a reader asking whether the rows it fetches after a run hold what the guard read.
+    """What one write gives a column a guard's way ends at, or a read site's statement returns, way by way, read back
+    as :class:`GuardFrom` reads a name -- for a reader asking whether the rows it fetches after a run hold what the
+    guard read, or what a column it reads off a record was given (``setScoutJobData_JEDI`` 1222's
+    ``jedi_tasks.mergewalltime``, from ``getScoutJobData_JEDI``'s map at ``'walltime'``).
 
     ``TaskRefinerBase.extractCommon``'s guards read the task's parameters, a way ending at
     ``jedi_taskparams.taskparams``; ``registerTaskInOneShot_JEDI`` 5979 sets that column to ``:taskParams``, a way
@@ -10320,6 +10508,21 @@ class SetFrom(BaseModel):
     )
     sources: list[HeldSource] = Field(default_factory=list, description="Each way's end, as a GuardFrom's.")
     stops: list[KeyStop] = Field(default_factory=list, description="Each way not read to its end.")
+    under: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The tests the write's statement runs under (:func:`bamboo.codemap.pathcond.arm_condition`): "
+            "``reassignShare`` (pin s) runs its ``UPDATE`` at 500 only past ``if not self.is_valid_share(gshare): "
+            "... return``, so ``not (not self.is_valid_share(gshare))``.  Which way of each a run took is the run's."
+        ),
+    )
+    at_conditions: dict[str, list[str]] = Field(
+        default_factory=dict, description="As :attr:`GuardFrom.at_conditions`, of *sources*."
+    )
+    at_exits: dict[str, list[WayExit]] = Field(
+        default_factory=dict,
+        description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the write's statement.",
+    )
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
     _reads: list = PrivateAttr(default_factory=list)
     #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).

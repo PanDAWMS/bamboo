@@ -240,6 +240,10 @@ def _call(node: ast.Call, env: Env) -> Any:
         if unmatched is not UNKNOWN:
             env.used[text_of(node)] = "re.sub: the pattern does not match"
             return unmatched
+        tested = _predicate(node, name, env)
+        if tested is not UNKNOWN:
+            env.used[text_of(node)] = f"called {name}"
+            return tested
         return env.lookup(text_of(node))
     if any(one.arg is None for one in node.keywords):
         return UNKNOWN  # a ** spread: what it hands is not read
@@ -266,6 +270,47 @@ def _sub_unmatched(node: ast.Call, name: str, env: Env) -> Any:
     except re.error:
         return UNKNOWN
     return string if found is None else UNKNOWN
+
+
+#: The matches :func:`_predicate` runs, by the name a reader spells them with.
+_MATCHES: dict[str, Callable[[str, str], Any]] = {
+    "re.search": re.search,
+    "re.match": re.match,
+    "re.fullmatch": re.fullmatch,
+}
+#: The string methods :func:`_predicate` runs: a prefix's and a suffix's test.
+_AFFIXES = ("startswith", "endswith")
+
+
+def _predicate(node: ast.Call, name: str, env: Env) -> Any:
+    """A library test of known strings, run: ``re.search`` / ``re.match`` / ``re.fullmatch`` of a known pattern on a
+    known string -- two arguments by position, no keyword, so no flags -- True where it matches (what a test asks of a
+    match: a Match object is no value to keep) and None where not; a known string's ``startswith`` / ``endswith`` of
+    a known string or tuple of strings, True or False.  :data:`UNKNOWN` otherwise, and where the pattern does not
+    compile.  ``panda_callback_msg_processor``'s ``re.search(r"_dis\\d+$", dsn) is None`` is decided with ``dsn``."""
+    if node.keywords:
+        return UNKNOWN
+    matcher = _MATCHES.get(name)
+    if matcher is not None:
+        if len(node.args) != 2:
+            return UNKNOWN
+        pattern, string = ev(node.args[0], env), ev(node.args[1], env)
+        if not (isinstance(pattern, str) and isinstance(string, str)):
+            return UNKNOWN
+        try:
+            return True if matcher(pattern, string) is not None else None
+        except re.error:
+            return UNKNOWN
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in _AFFIXES and len(node.args) == 1:
+        receiver, affix = ev(func.value, env), ev(node.args[0], env)
+        if not isinstance(receiver, str):
+            return UNKNOWN
+        if isinstance(affix, (list, tuple)) and affix and all(isinstance(one, str) for one in affix):
+            affix = tuple(affix)  # ev gives a tuple's literal as a list
+        if isinstance(affix, (str, tuple)):
+            return receiver.startswith(affix) if func.attr == "startswith" else receiver.endswith(affix)
+    return UNKNOWN
 
 
 def _literal(node: ast.AST) -> Any:
