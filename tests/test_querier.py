@@ -36032,6 +36032,9 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
         got["no row"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
         got["asked"] = [a["rows"] for a in r.rows_asks.values()]
         r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
+        exits["tc.py:8"].insert(0, N(kind="raise", hands=False, at="tc.py:9", position=None))
+        got["raise"] = r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName")[1][-1]
+        exits["tc.py:8"].pop(0)
         exits["tc.py:8"].append(N(kind="continue", hands=False, at="tc.py:9", position=None))
         got["leaks"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
 
@@ -36048,8 +36051,13 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
     assert got["user"] == [True, [
         "'not to_skip' at 4: to_skip holds False alone there (at 3)",
         "'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row (P43's way)",
-        "'tmp_res is None' false: 8's True under it, handed back as to_skip_task, would leave by return at 11 to 5, "
-        "which drops the object, and the object went on past it"]], got
+        "'tmp_res is None' false: 8's True under it would leave by return at 11, handed back as to_skip_task to 5, "
+        "which drops the object; the object came back from 4 and went on past 5"]], got
+    # a raise leaves the call with no return: not handed to the drop (the investigator's walk-w59, P203's check)
+    assert got["raise"] == (
+        "'tmp_res is None' false: 8's True under it would leave by return at 11, handed back as to_skip_task to 5, "
+        "which drops the object, or by raise at 9, out of the call at 4 with no return; the object came back from 4 "
+        "and went on past 5"), got
     assert got["managed"] == [False, ["'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row as "
                                       "fetched 2026-12-03 05:50:28 (P43's way)"]], got
     assert got["no row"] == [None, []], got

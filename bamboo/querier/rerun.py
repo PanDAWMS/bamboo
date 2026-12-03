@@ -29644,10 +29644,12 @@ class Rerun:
     def _drop_read(self, via: str, known: dict[str, bool]) -> dict[str, tuple[bool, str]]:
         """P203 (b) (the map's WC: GuardFrom.at_conditions / at_exits): the call *via*'s caller tests a name its call
         hands back and, true, drops the object (``if to_skip_task: continue`` at getTasksToBeProcessed_JEDI's 3363 on
-        3360's return).  The object went on past the drop, so a place binding the name true whose every exit hands it
-        back or raises did not run (2268's ``to_skip = True``, out by 2290 or 2289): its tests are not all true, and
-        where all but one are *known* true, that one is false (2266's ``tmp_res is None``).  ``{the test's normal text:
-        (False, why)}``."""
+        3360's return).  The object came back by that return and went on past the drop, so a place binding the name
+        true whose every exit hands it back to the drop, or raises out of the call (no return), did not run (2268's
+        ``to_skip = True``: 2290's return to 3363, 2289's raise to getTasksToBeProcessed_JEDI's own except at 3539):
+        its tests are not all true, and where all but one are *known* true, that one is false (2266's ``tmp_res is
+        None``).  A raise is taken as the map's exit of the function (WayExit): one a ``try`` of the function catches is
+        not told apart there yet.  ``{the test's normal text: (False, why)}``."""
         vrel, _, vl = via.rpartition(":")
         vdef = R.def_holding(vrel, int(vl)) if vl.isdigit() else None
         if vdef is None:
@@ -29680,10 +29682,17 @@ class Rerun:
                 if len(unknown) != 1 or any(known[_norm_test(x)] is not True for x in tests if x not in unknown):
                     continue
                 at = place.rpartition(":")[2]
-                left = ", ".join(f"{e.kind} at {str(e.at).rpartition(':')[2]}" for e in ways)
+                legs = []
+                back = [str(e.at).rpartition(":")[2] for e in ways if str(e.kind) == "return"]
+                if back:
+                    legs.append(f"by return at {', '.join(back)}, handed back as {g.name} to {g.test_line}, which drops "
+                                f"the object")
+                raised = [str(e.at).rpartition(":")[2] for e in ways if str(e.kind) == "raise"]
+                if raised:
+                    legs.append(f"by raise at {', '.join(raised)}, out of the call at {vl} with no return")
                 out[_norm_test(unknown[0])] = (False, (
-                    f"'{unknown[0]}' false: {at}'s True under it, handed back as {g.name}, would leave by {left} to "
-                    f"{g.test_line}, which drops the object, and the object went on past it"))
+                    f"'{unknown[0]}' false: {at}'s True under it would leave {', or '.join(legs)}; the object came "
+                    f"back from {vl} and went on past {g.test_line}"))
         return out
 
     def _guard_by_handed(self, owner: str, guard: str) -> tuple[bool, str, str] | None:

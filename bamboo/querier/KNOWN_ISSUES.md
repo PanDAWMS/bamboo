@@ -5432,6 +5432,15 @@ no way.  Three readings were made exact: a path test is read by the GuardFrom on
 text is tested at 2241 too, with no arm); the row's fetch time is said (the row is as read now, the task done: its
 label taken as unchanged since the job was made); the place's True is said handed back under the caller's name.
 
+*Changed (P203's drop by exit kind, 2026-12-03, the investigator's check of P203's output, walk-w59):* the drop
+clause said 2268's True, "handed back as to_skip_task, would leave by raise at 2289, return at 2290 to 3363": a raise
+is not handed back.  `_drop_read` says each exit by its kind: a return hands the flag back to the caller's drop (2290
+to 3363); a raise leaves the call with no return (2289, in no try of _check_task_with_unprocessed_inputs, reaches
+getTasksToBeProcessed_JEDI's except at 3539).  The object came back by 3360's return, so neither way ran; the
+reading stands.  Open (asked of the map): the map's raise exits (WayExit) count a raise a try of its own function
+can catch too; P203 reads every raise exit as leaving the call, so such a way would be read shut where it stays open
+(no case now).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
