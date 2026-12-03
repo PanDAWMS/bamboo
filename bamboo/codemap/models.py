@@ -3512,6 +3512,15 @@ class Waker(BaseModel):
             "name.  Sorted; empty where every way is read to rows."
         ),
     )
+    keyed_fields: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Of *keyed_by*, each statement a way reached through a field of an object its row filled, with that "
+            "field: the object's class and the steps taken of it on the way to the key -- sendCommandTaskPanda's "
+            "``jediTaskID`` from cancel_target's ``int(step_spec.target_id)`` is ``WFStepSpec.target_id`` of "
+            "get_workflow_step@93's row.  Not a statement whose rows are the key directly."
+        ),
+    )
     keyed_at: list[str] = Field(
         default_factory=list,
         description=(
