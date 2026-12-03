@@ -1603,6 +1603,98 @@ def _handled(handler: ast.ExceptHandler) -> list[str]:
     return [ast.unparse(one) for one in (kind.elts if isinstance(kind, ast.Tuple) else [kind])]
 
 
+def raise_taken(file: str, node: ast.Raise, calls) -> tuple[bool, list[ast.ExceptHandler]]:
+    """Whether a ``try`` of *node*'s function takes what it raises -- one holding it in its body, innermost first, has
+    a handler that takes it for sure (:func:`_handler_takes`) --; where none does, the handlers that may, which the map
+    cannot tell (a class not resolved; a bare ``raise`` or a raised name under a handler naming classes).  A run
+    raising where one takes it goes on in the function: getUserParameter's ``raise RuntimeError("Commit error")``
+    (entity_module.py 3003, pin s) is taken by 3006's ``except Exception:``, which hands the values back at 3010.
+    ``(False, [])``: what it raises leaves the function."""
+    raised_by = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    raised = _exception_class(file, raised_by, calls) if raised_by is not None else None
+    spelled = ast.unparse(raised_by) if raised_by is not None else ""
+    may: list[ast.ExceptHandler] = []
+    child: ast.AST = node
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, _SCOPES):
+        if isinstance(current, _TRIES) and any(one is child for one in current.body):
+            for handler in current.handlers:
+                taken = _handler_takes(handler, raised, spelled, file, calls)
+                if taken is True:
+                    return True, []
+                if taken is None:
+                    may.append(handler)
+        child, current = current, getattr(current, "parent", None)
+    return False, may
+
+
+def _handler_takes(
+    handler: ast.ExceptHandler, raised: Optional[tuple], spelled: str, file: str, calls
+) -> Optional[bool]:
+    """Whether *handler* takes an exception of *raised* (``None``: not resolved, *spelled* as the raise spells it):
+    true where it catches every exception or a class it names is *raised* or a base of it, false where every class
+    it names is decided not to be; ``None`` else."""
+    if catches_all(handler):
+        return True
+    named = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    each: list[Optional[bool]] = []
+    for one in named:
+        if one is None:
+            continue
+        tested = _exception_class(file, one, calls)
+        if raised is None or tested is None:
+            each.append(True if spelled and ast.unparse(one) == spelled else None)
+        else:
+            each.append(_derives(raised, tested, calls))
+    if any(one is True for one in each):
+        return True
+    return False if all(one is False for one in each) else None
+
+
+def _exception_class(file: str, expression: ast.expr, calls) -> Optional[tuple]:
+    """*expression*'s class as :func:`_resolved_class` reads it, or ``("builtin", "builtins", name)`` for a builtin
+    exception class it names (a name the module neither declares nor imports); ``None`` where it names neither."""
+    found = _resolved_class(file, expression, calls) if calls is not None else None
+    if found is not None:
+        return found
+    if isinstance(expression, ast.Name):
+        builtin = getattr(builtins, expression.id, None)
+        if isinstance(builtin, type) and issubclass(builtin, BaseException):
+            return ("builtin", "builtins", expression.id)
+    return None
+
+
+def _derives(raised: tuple, tested: tuple, calls) -> Optional[bool]:
+    """Whether *raised* is *tested* or derives from it: a builtin by Python's own classes; a corpus class through its
+    lineage (:meth:`~bamboo.codemap.calls.Types.lineage`), false where every base outside the corpus it reaches is a
+    builtin none of which derives from *tested*; a class of a library only where it is *tested* (``None`` else -- its
+    bases are not read)."""
+    if _same_class(raised, tested):
+        return True
+    if raised[0] == "builtin":
+        if tested[0] == "builtin":
+            return issubclass(getattr(builtins, raised[2]), getattr(builtins, tested[2]))
+        return False
+    if raised[0] == "outside":
+        return False if tested[0] == "corpus" else None
+    unknown = False
+    for where, cls in calls.types.lineage(raised[1], raised[2]):
+        if tested[0] == "corpus" and where == tested[1] and cls is tested[2]:
+            return True
+        for base in calls.types.run_bases(where, cls):
+            if calls.types.class_named(where, pathcond.unsubscripted(base)) is not None:
+                continue
+            outside = _exception_class(where, base, calls)
+            if outside is None or outside[0] != "builtin":
+                if outside is not None and _same_class(outside, tested):
+                    return True
+                unknown = True
+                continue
+            if tested[0] == "builtin" and _derives(outside, tested, calls):
+                return True
+    return None if unknown else False
+
+
 def _turn_ends(node: ast.stmt, loop: ast.AST) -> str:
     """What *node*, an exit in *loop*'s body, ends of the loop (:attr:`TurnKeeps.ends`)."""
     if isinstance(node, (ast.Continue, ast.Break)):

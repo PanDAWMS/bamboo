@@ -152,7 +152,7 @@ from bamboo.codemap.models import (
     WriteFrom,
 )
 from bamboo.codemap.panda import changes as changes_mod
-from bamboo.codemap.panda import flow, specwrites, sqltext
+from bamboo.codemap.panda import exitkeeps, flow, specwrites, sqltext
 from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
 from bamboo.codemap.panda.recognizers import factories
 from bamboo.codemap.reaching import reaching, reaching_end
@@ -7079,6 +7079,7 @@ def guard_froms(
             *((one, [(source, (_read_line(one.owner, one.statement),)) for source in one.sources]) for one in sets),
         ],
         trees,
+        calls,
     )
     _set_under(sets, trees)
     return (
@@ -7099,7 +7100,9 @@ def _read_line(owner: str, line: int) -> str:
 
 
 def _at_conditions(
-    records: Iterable[tuple[Any, Sequence[tuple[HeldSource, Sequence[str]]]]], trees: dict[str, ast.AST]
+    records: Iterable[tuple[Any, Sequence[tuple[HeldSource, Sequence[str]]]]],
+    trees: dict[str, ast.AST],
+    calls: Optional[Calls] = None,
 ) -> None:
     """Fill the *at_conditions* and *at_exits* of each record of *records* -- a :class:`GuardFrom`,
     :class:`ParameterFrom`, :class:`FieldFrom` or :class:`SetFrom`, each source with where its value is read on
@@ -7129,7 +7132,7 @@ def _at_conditions(
                 record.at_conditions[at] = conditions
                 key = (at, on_way, source.name if source.kind == KEY_CONSTANT and at in source.at else None)
                 if key not in exits:
-                    exits[key] = _way_exits(at, on_way, key[2], trees, lines)
+                    exits[key] = _way_exits(at, on_way, key[2], trees, lines, calls)
                 if exits[key]:
                     kept = record.at_exits.setdefault(at, [])
                     kept += [one for one in exits[key] if one not in kept]
@@ -7199,6 +7202,7 @@ def _way_exits(
     constant: Optional[str],
     trees: dict[str, ast.AST],
     lines: dict[str, dict[int, ast.stmt]],
+    calls: Optional[Calls] = None,
 ) -> list[WayExit]:
     """The exits a run from the statement at *at* can take while the names it binds hold its value, before the value
     is read on (:class:`WayExit`): *on_way* (``file:line``) in its function is where the value is read on -- none
@@ -7208,7 +7212,9 @@ def _way_exits(
     decide -- and, where the place binds a name to *constant* (a literal's text), that name -- walked by its arm
     alone (:func:`pathcond.flag_reached`): a test on the way, not only one holding the exit.  A way ends at its first
     exit -- a ``continue`` does not walk on into the next turn's -- and the place is no exit of its own.  None for a place not in a function, or on a read itself (a value handed at
-    once); a ``return`` reaches no other exit."""
+    once); a ``return`` reaches no other exit.  A ``raise`` a ``try`` of the function takes for sure
+    (:func:`~bamboo.codemap.panda.exitkeeps.raise_taken`) is no exit: the way goes on through the handlers; one
+    the map cannot tell is an exit with its *open_handlers*, and the way goes on through them too."""
     statement = _place_statement(at, trees, lines)
     if statement is None:
         return []
@@ -7233,9 +7239,21 @@ def _way_exits(
         if not binding.nested and binding.site is not statement
     ]
     ruled = _literal_bound(statement, constant)
-    exits = [one for one in _exit_statements(func, statement, reads) if one[0] is not statement]
-    # A way ends at its first exit: a ``continue`` does not walk on into the next turn's.
-    stops = [*reads, *rebound, *(one for one, _kind in exits)]
+    exits: list[tuple[ast.stmt, str]] = []
+    opened: dict[int, list[str]] = {}
+    for one, kind in _exit_statements(func, statement, reads):
+        if one is statement:
+            continue
+        if kind == EXIT_RAISE:
+            taken, may = exitkeeps.raise_taken(file, one, calls)  # type: ignore[arg-type]
+            if taken:
+                continue
+            if may:
+                opened[id(one)] = [f"{file}:{handler.lineno}" for handler in may]
+        exits.append((one, kind))
+    # A way ends at its first exit: a ``continue`` does not walk on into the next turn's.  A raise a handler may take
+    # is no stop: the way goes on through the handlers too.
+    stops = [*reads, *rebound, *(one for one, _kind in exits if id(one) not in opened)]
     reached = pathcond.flag_reached(func, statement, stops, dict([ruled]) if ruled is not None else None)
     held = pathcond.arm_condition(statement)
     found: list[WayExit] = []
@@ -7254,6 +7272,7 @@ def _way_exits(
                 hands=hands,
                 position=position,
                 tests=[one for one in pathcond.arm_condition(exit_statement) if one not in held],
+                open_handlers=opened.get(id(exit_statement), []),
             )
         )
     return found

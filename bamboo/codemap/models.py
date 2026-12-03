@@ -9908,7 +9908,9 @@ class WayExit(BaseModel):
     function holds neither, the way leaves by a ``return`` (a callee's value handed back).  An exit is a ``return`` or a ``raise`` of the
     function, or a ``continue`` / ``break`` of a loop holding the place and that read, a run can reach from the
     place without passing the read or another binding of the name -- and, where the place binds a literal, not
-    ruled out by a test reading it (:func:`bamboo.codemap.pathcond.ruled_out_at`).
+    ruled out by a test reading it (:func:`bamboo.codemap.pathcond.ruled_out_at`).  A ``raise`` a ``try`` of the
+    function takes is none (the run goes on in the handler): getUserParameter's ``raise RuntimeError(...)`` at 3003
+    under 3006's ``except Exception:``, which returns the values at 3010.
     ``_check_task_with_unprocessed_inputs`` (pin s) sets ``to_skip = True`` at 2275; a run from there leaves by the
     ``raise`` at 2289 under ``not self._commit()`` or by the ``return to_skip, ...`` at 2290, which hands the value
     back: a reader that sees the caller read the value on takes 2289's tests false on that way."""
@@ -9930,6 +9932,14 @@ class WayExit(BaseModel):
         description=(
             "The tests the exit runs under (:func:`bamboo.codemap.pathcond.arm_condition`) that the place's do not "
             "say: what a run from the place takes true to leave there."
+        ),
+    )
+    open_handlers: list[str] = Field(
+        default_factory=list,
+        description=(
+            "A ``raise``'s handlers of the function that may take it -- ``file:line`` of each -- where the map cannot "
+            "tell whether one does (a class not resolved): the run may leave there or go on in one of them.  Empty: "
+            "what it raises leaves the function."
         ),
     )
 

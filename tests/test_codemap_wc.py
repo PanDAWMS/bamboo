@@ -174,6 +174,173 @@ SOURCES = {
                         continue  # X20
                     if ready:  # T10
                         self.flag = 10  # J10
+
+            def _commit_user(self, task_id):
+                try:
+                    status = True  # W0
+                    if not self._commit():
+                        raise RuntimeError("Commit error")  # Y1
+                    return status  # Y2
+                except Exception:
+                    self._rollback()
+                    return status  # Y3
+
+            def store_user(self, task_id):
+                ok = self._commit_user(task_id)
+                if ok:  # T11
+                    self.flag = 11  # J11
+
+            def _guarded_div(self, value):
+                done = True  # W1
+                try:
+                    if value is None:
+                        raise RuntimeError("missing")  # Y4
+                    self.ratio = 1 / value
+                except (ZeroDivisionError, TypeError):
+                    return False  # Y5
+                return done  # Y6
+
+            def divide(self, value):
+                ok = self._guarded_div(value)
+                if ok:  # T12
+                    self.flag = 12  # J12
+
+            def _share_ok(self, share):
+                valid = True  # W2
+                try:
+                    if share == "bad":
+                        raise ShareError(share)  # Y7
+                    return valid  # Y8
+                except ValueError:
+                    return False  # Y9
+
+            def share(self, share):
+                ok = self._share_ok(share)
+                if ok:  # T13
+                    self.flag = 13  # J13
+
+            def _lookup(self, table, key):
+                hit = True  # W3
+                try:
+                    if key not in table:
+                        raise LookupError(key)  # Y10
+                    return hit  # Y11
+                except FATAL:  # E1
+                    return False  # Y12
+
+            def lookup(self, table, key):
+                ok = self._lookup(table, key)
+                if ok:  # T14
+                    self.flag = 14  # J14
+
+            def _nested(self, value):
+                state = True  # W4
+                try:
+                    try:
+                        self.ratio = 1 / value
+                    except ZeroDivisionError:
+                        raise ValueError("zero")  # Y13
+                    return state  # Y14
+                except Exception:
+                    return state  # Y15
+
+            def nested(self, value):
+                ok = self._nested(value)
+                if ok:  # T15
+                    self.flag = 15  # J15
+
+            def _rethrow(self, value):
+                state = True  # W5
+                try:
+                    self.ratio = 1 / value
+                except Exception:
+                    raise RuntimeError("zero")  # Y16
+                else:
+                    if value > 10:
+                        raise ValueError("big")  # Y17
+                return state  # Y18
+
+            def rethrow(self, value):
+                ok = self._rethrow(value)
+                if ok:  # T16
+                    self.flag = 16  # J16
+
+            def _passed(self, err):
+                state = True  # W6
+                try:
+                    if err is not None:
+                        raise err  # Y19
+                    return state  # Y20
+                except ValueError:  # E2
+                    return False  # Y21
+
+            def passed(self, err):
+                ok = self._passed(err)
+                if ok:  # T17
+                    self.flag = 17  # J17
+
+            def _first(self, err):
+                hit = True  # W7
+                try:
+                    raise err  # Y22
+                except ValueError:  # E3
+                    return hit  # Y23
+
+            def first(self, err):
+                ok = self._first(err)
+                if ok:  # T18
+                    self.flag = 18  # J18
+
+            def _second(self, err):
+                hit = True  # W8
+                try:
+                    raise err  # Y24
+                except:
+                    return hit  # Y25
+
+            def second(self, err):
+                ok = self._second(err)
+                if ok:  # T19
+                    self.flag = 19  # J19
+
+            def _deep(self, value):
+                state = True  # W9
+                try:
+                    try:
+                        if value is None:
+                            raise RuntimeError("none")  # Y26
+                        self.ratio = 1 / value
+                    except ZeroDivisionError:
+                        return False  # Y27
+                    return state  # Y28
+                except Exception:
+                    return state  # Y29
+
+            def deep(self, value):
+                ok = self._deep(value)
+                if ok:  # T20
+                    self.flag = 20  # J20
+
+            def _spelled(self):
+                state = True  # W10
+                try:
+                    if self.broken:  # S1
+                        raise self.Failure("x")  # Y30
+                    return state  # Y31
+                except self.Failure:
+                    return False  # Y32
+
+            def spelled(self):
+                ok = self._spelled()
+                if ok:  # T21
+                    self.flag = 21  # J21
+
+
+        class ShareError(ValueError):
+            pass
+
+
+        FATAL = (KeyError, IndexError)
         """,
 }
 ARMS = (
@@ -187,6 +354,17 @@ ARMS = (
     ("TaskModule.use", "J8"),
     ("TaskModule.process_user", "J9"),
     ("TaskModule.turns_twice", "J10"),
+    ("TaskModule.store_user", "J11"),
+    ("TaskModule.divide", "J12"),
+    ("TaskModule.share", "J13"),
+    ("TaskModule.lookup", "J14"),
+    ("TaskModule.nested", "J15"),
+    ("TaskModule.rethrow", "J16"),
+    ("TaskModule.passed", "J17"),
+    ("TaskModule.first", "J18"),
+    ("TaskModule.second", "J19"),
+    ("TaskModule.deep", "J20"),
+    ("TaskModule.spelled", "J21"),
 )
 
 
@@ -368,3 +546,98 @@ def _write_line(marker: str) -> int:
     ]
     return found
 
+
+
+def _leaving(fragment: MapFragment, test: str, place: str) -> list[tuple[str, str, bool, list[str], list[str]]]:
+    return [
+        (one.at, one.kind, one.hands, one.tests, one.open_handlers)
+        for one in _guard(fragment, test, "ok").at_exits.get(_at(place), [])
+    ]
+
+
+def test_a_raise_a_try_of_its_function_takes_is_no_exit(built: MapFragment) -> None:
+    """getUserParameter's shape (entity_module.py 3003, pin s): ``raise RuntimeError("Commit error")`` under ``except
+    Exception:``, which hands the value back -- the run goes on in the handler, so the raise is no exit and the
+    handler's return is one."""
+    assert _leaving(built, "T11", "W0") == [
+        (_at("Y2"), EXIT_RETURN, True, ["not (not self._commit())"], []),
+        (_at("Y3"), EXIT_RETURN, True, [], []),
+    ]
+
+
+def test_a_raise_no_handler_takes_leaves_the_function(built: MapFragment) -> None:
+    """``RuntimeError`` under ``except (ZeroDivisionError, TypeError)``: builtins, told apart by Python's own classes --
+    the raise leaves the function, nothing open."""
+    assert _leaving(built, "T12", "W1") == [
+        (_at("Y4"), EXIT_RAISE, False, ["value is None"], []),
+        (_at("Y5"), EXIT_RETURN, False, [], []),
+        (_at("Y6"), EXIT_RETURN, True, [], []),
+    ]
+
+
+def test_a_class_of_the_corpus_is_taken_by_a_handler_naming_a_base_of_it(built: MapFragment) -> None:
+    """``ShareError(ValueError)`` under ``except ValueError``: its lineage reaches the handler's class."""
+    assert _leaving(built, "T13", "W2") == [
+        (_at("Y8"), EXIT_RETURN, True, ["not (share == 'bad')"], []),
+        (_at("Y9"), EXIT_RETURN, False, [], []),
+    ]
+
+
+def test_a_raise_the_map_cannot_tell_is_an_exit_with_its_open_handlers(built: MapFragment) -> None:
+    """A handler naming a module's tuple (``except FATAL``), and a raised name (``raise err``) under ``except
+    ValueError``: the class is not resolved -- the raise is an exit and the handler that may take it is open; the run
+    goes on through it too."""
+    assert _leaving(built, "T14", "W3") == [
+        (_at("Y10"), EXIT_RAISE, False, ["key not in table"], [_at("E1")]),
+        (_at("Y11"), EXIT_RETURN, True, ["not (key not in table)"], []),
+        (_at("Y12"), EXIT_RETURN, False, [], []),
+    ]
+    assert _leaving(built, "T17", "W6") == [
+        (_at("Y19"), EXIT_RAISE, False, ["err is not None"], [_at("E2")]),
+        (_at("Y20"), EXIT_RETURN, True, ["not (err is not None)"], []),
+        (_at("Y21"), EXIT_RETURN, False, [], []),
+    ]
+
+
+def test_a_raise_in_a_handler_is_taken_only_by_a_try_around_that_try(built: MapFragment) -> None:
+    """A raise in an inner handler is held in the outer ``try``'s body: its ``except Exception:`` takes it.  One in
+    a handler or the ``else`` of the only ``try`` leaves the function, though its handler catches all."""
+    assert _leaving(built, "T15", "W4") == [
+        (_at("Y14"), EXIT_RETURN, True, [], []),
+        (_at("Y15"), EXIT_RETURN, True, [], []),
+    ]
+    assert _leaving(built, "T16", "W5") == [
+        (_at("Y16"), EXIT_RAISE, False, [], []),
+        (_at("Y17"), EXIT_RAISE, False, ["value > 10"], []),
+        (_at("Y18"), EXIT_RETURN, True, [], []),
+    ]
+
+
+def test_a_raise_is_the_only_way_into_its_handler(built: MapFragment) -> None:
+    """The place just before the ``try``: the way reaches the handler only through the raise.  One a handler may
+    take (``raise err`` under ``except ValueError``) is an exit and the way goes on into the handler's return; one a
+    handler takes for sure (a bare ``except:`` takes whatever is raised) is no exit, and the way goes on all the
+    same."""
+    assert _leaving(built, "T18", "W7") == [
+        (_at("Y22"), EXIT_RAISE, False, [], [_at("E3")]),
+        (_at("Y23"), EXIT_RETURN, True, [], []),
+    ]
+    assert _leaving(built, "T19", "W8") == [(_at("Y25"), EXIT_RETURN, True, [], [])]
+
+
+def test_an_outer_try_takes_what_an_inner_one_does_not(built: MapFragment) -> None:
+    """``RuntimeError`` in the body of an inner ``try`` whose ``except ZeroDivisionError`` does not take it, held in an
+    outer one's body whose ``except Exception:`` does: no exit."""
+    assert _leaving(built, "T20", "W9") == [
+        (_at("Y27"), EXIT_RETURN, False, [], []),
+        (_at("Y28"), EXIT_RETURN, True, [], []),
+        (_at("Y29"), EXIT_RETURN, True, [], []),
+    ]
+
+
+def test_a_class_not_resolved_is_taken_where_the_handler_spells_it_as_the_raise_does(built: MapFragment) -> None:
+    """``raise self.Failure(...)`` under ``except self.Failure:``: neither resolves, both spell one class."""
+    assert _leaving(built, "T21", "W10") == [
+        (_at("Y31"), EXIT_RETURN, True, [f"not (self.broken)  [at {_line(PROXY, 'S1', SOURCES)}]"], []),
+        (_at("Y32"), EXIT_RETURN, False, [], []),
+    ]
