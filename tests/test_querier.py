@@ -35970,3 +35970,93 @@ def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
                             ["r2", "at r2", "the pass's 2 records of the print are its 2 calls' (1169, 1207), each run "
                                            "once, in their order"]], got
     assert got["counts differ"] is None, got
+
+
+def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
+    """P203 (tmaeno's OK; the investigator's walk-w59 2; the map's WC).  ``_arm_path_read`` reads the store's arm's
+    path tests: ``not to_skip`` by its GuardFrom's one literal; the label test on the annotated spec's class's row
+    (``_guard_by_spec_attr``, asked where the rows file lacks it); ``not (tmp_res is None)`` by the caller's drop
+    (``_drop_read``: the place binding to_skip true would hand it back to 'if to_skip_task: continue', and the object
+    went on).  A place with an exit that does not hand the flag back decides nothing.  ``_object_way_said`` says the
+    arm ran, or the row's own value, by the reading."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        check = ast.parse(textwrap.dedent('''
+        def check(self, jediTaskID, original_task_spec: JediTaskSpec, is_dry_run):
+            to_skip = False
+            if not to_skip:
+                if original_task_spec.prodSourceLabel in ['user']:
+                    tmp_res = self.fetch()
+                    if tmp_res is None:
+                        to_skip = True
+                    else:
+                        original_task_spec.userName = tmp_res
+            return to_skip
+        ''')).body[0]
+        caller = ast.parse(textwrap.dedent('''
+        def getTasks(self):
+            for t in ts:
+                to_skip_task = self.check(t, spec, False)
+                if to_skip_task:
+                    continue
+                out.append(spec)
+        ''')).body[0]
+        fns = {"tc.py": N(node=check, rel="tc.py", name="check"), "tg.py": N(node=caller, rel="tg.py", name="getTasks")}
+        RR.R.def_holding = lambda file, line: fns[file] if file in fns else None
+        RR.R.function = lambda rel, name, within=None: fns[rel]
+        RR._identity_attrs = lambda cls: ["JediTaskSpec.jediTaskID"]
+        RR._held_reading = lambda g, rel, lo, hi: ("constant", False, 3) if g.name == "to_skip" else None
+        path = ["not to_skip", "original_task_spec.prodSourceLabel in ['user']", "not (tmp_res is None)"]
+        exits = {"tc.py:8": [N(kind="return", hands=True, at="tc.py:11", position=0)]}
+        drop = N(test_line=5, test="to_skip_task", name="to_skip_task",
+                 sources=[N(kind="constant", name="True", route=["tg.py:4"], at=["tc.py:8"], chosen=[]),
+                          N(kind="constant", name="False", route=["tg.py:4"], at=["tc.py:3"], chosen=[])],
+                 at_exits=exits, at_conditions={"tc.py:8": ["not to_skip", "original_task_spec.prodSourceLabel in ['user']",
+                                                             "tmp_res is None"]})
+        gfs = {"tc.py::check": [N(test_line=4, test="not to_skip", name="to_skip")], "tg.py::getTasks": [drop]}
+        RR.guard_froms = lambda owner: gfs.get(owner, [])
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.rows_asks, r.hop = {}, "H3"
+        r.say = lambda *a, **k: None
+        r._held_once = lambda cls, attr: "77"
+        got = {}
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
+        got["user"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "managed"}}}}}
+        got["managed"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        r.data = {}
+        got["no row"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+        got["asked"] = [a["rows"] for a in r.rows_asks.values()]
+        r.data = {"rows_by_key": {"JediTaskSpec": {"77": {"row": {"prodSourceLabel": "user"}}}}}
+        exits["tc.py:8"].append(N(kind="continue", hands=False, at="tc.py:9", position=None))
+        got["leaks"] = list(r._arm_path_read("tc.py", 10, path, "tg.py:4", "JobSpec.prodUserName"))
+
+        held = [N(kind="row", key="*", at="tc.py:2130"), N(kind="store", key=".userName", at="tc.py:10", via=["tg.py:4"])]
+        w = N(end=RR.SR.STOP, why="object", steps=(".userName",), held=held, end_at="tc.py:2130")
+        RR.mapdump.fragment = lambda: N(write_froms=[], junctions=[N(owner="tc.py::check", subject="JediTaskSpec.userName",
+                                                                      branches=[N(line=10, path_condition=path)])])
+        got["ran"] = RR._object_way_said(w, lambda rel, line, p, via: (True, ["a", "b"]))
+        got["not ran"] = RR._object_way_said(w, lambda rel, line, p, via: (False, ["x"]))
+        got["open"] = RR._object_way_said(w, lambda rel, line, p, via: (None, []))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["user"] == [True, [
+        "'not to_skip' at 4: to_skip holds False alone there (at 3)",
+        "'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row (P43's way)",
+        "'tmp_res is None' false: 8's to_skip_task = True under it would leave by return at 11 to 5, which drops the "
+        "object, and the object went on past it"]], got
+    assert got["managed"] == [False, ["'original_task_spec.prodSourceLabel in ['user']' read on JediTaskSpec 77's row "
+                                      "(P43's way)"]], got
+    assert got["no row"] == [None, []], got
+    assert got["asked"] == [{"kind": "row", "row": {"entity": "JediTaskSpec", "key": {"jediTaskID": 77}}}], got
+    assert got["leaks"] == [None, []], got
+    assert got["ran"] == ("the object made at tc.py:2130, its userName stored last at tc.py:10 in the call at tg.py:4, "
+                          "where its arm ran: a; b (P203)"), got
+    assert got["not ran"] == ("the object made at tc.py:2130, its userName as its row filled it at tc.py:2130, the store "
+                              "at tc.py:10 not run: x (P203)"), got
+    assert got["open"].endswith("where its arm ran (not to_skip; original_task_spec.prodSourceLabel in ['user']; not "
+                                "(tmp_res is None)); else as its row filled it at tc.py:2130"), got

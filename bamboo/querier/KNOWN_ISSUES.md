@@ -5412,6 +5412,19 @@ channel's writers: an endpoint writes from outside; any other is not read and ke
 put_file_recovery_request, the legacy server's, which the map's endpoints do not read).  NT-exhausted-stuck's END
 stays plain: the kill from cancel_target waits on the map's PL, and the legacy writer is not read.
 
+*Changed (P203, 2026-12-03, tmaeno's OK of the designs P202-P204; the investigator's walk-w59 2; the map's WC,
+codemap-xlix 8e1fd27):* P58's reading of an object's last store said "where its arm ran (its path's tests); else as
+its row filled it" without reading the tests.  `_arm_path_read` reads each: a test whose GuardFrom reads its name back
+to one literal (2257's `not to_skip`: 2237's False alone reaches it, 2251's True leaving by 2253); a test on an
+attribute of a parameter the function annotates with a spec class, read on that class's row the question's row
+references (`_guard_by_spec_attr`, P43's way for an attribute; the row asked, place row, where the rows file lacks it);
+and a test the caller of the call the store ran in decides by dropping the object (`_drop_read`, the map's
+GuardFrom.at_conditions / at_exits: 2268's `to_skip = True` would leave by 2290 or 2289 to 3363, which drops the
+task, and the job was made from it, so 2266's `tmp_res is None` is false where the place's other tests are read
+true).  All true: the arm ran and the row's own value is no way; one false: the row's own value, the store not run.
+NR-J prodUserName's task row is not in its rows file: the label test is asked (the harness's round, on tmaeno's OK),
+the reading as before until it is laid.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

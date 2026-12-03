@@ -3082,6 +3082,41 @@ AT_HAND = "<at hand>"
 _BY_OWNER: dict[int, tuple[list, dict[str, list]]] = {}
 
 
+def _norm_test(text: str) -> str:
+    """A test's text in one spelling (its parsed form), for matching a path's test to a GuardFrom's or a place's."""
+    try:
+        return ast.dump(ast.parse(E.strip_annotation(text).strip(), mode="eval").body)
+    except SyntaxError:
+        return text.strip()
+
+
+def _norm_operand(text: str) -> str | None:
+    """Where the test is ``not X``, X in :func:`_norm_test`'s spelling; else None."""
+    try:
+        node = ast.parse(E.strip_annotation(text).strip(), mode="eval").body
+    except SyntaxError:
+        return None
+    return ast.dump(node.operand) if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) else None
+
+
+def _param_class(node: Any, name: str) -> str:
+    """The class a function's parameter *name* is annotated with (``original_task_spec: JediTaskSpec``); "" where none
+    is (PanDA annotates most: a type hint is read before any inference)."""
+    args = getattr(node, "args", None)
+    for a in [*(getattr(args, "posonlyargs", None) or []), *(getattr(args, "args", None) or []),
+              *(getattr(args, "kwonlyargs", None) or [])]:
+        if a.arg != name or a.annotation is None:
+            continue
+        ann = a.annotation
+        if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+            return ann.value.rpartition(".")[2]
+        if isinstance(ann, ast.Name):
+            return ann.id
+        if isinstance(ann, ast.Attribute):
+            return ann.attr
+    return ""
+
+
 def _keyed_item(value: Any, key: str) -> Any:
     """*value*'s item at *key*, the map's ``KeptPrint.key`` (``['maxCpuConsumptionTime']``), each step a literal
     index; UNKNOWN where a step is no literal or not in the value."""
@@ -3304,13 +3339,18 @@ def _entries_possible(entries: list[str], atoms: list, fixed: dict[str, str], ro
     return False
 
 
-def _object_way_said(w: Any) -> str:
+def _object_way_said(w: Any, read: Callable[[str, int, list[str], str], tuple[bool | None, list[str]]] | None = None
+                     ) -> str:
     """P58 (walk w31; the map's P58 part 1, 5481a50: a stored value carries its own changes by where and how): a way
     ending at an object the read takes an attribute off (*w.steps*), said by the object's last change of that
     attribute it carries (*w.held*, in order): a store -- where, the call it was made in, and what the store's own
     WriteFrom reads -- or the row its fill packed.  insertNewJob's user: the JediTaskSpec made at
     task_complex_module.py:2130, its .userName stored last at 2272 in the call at 3360, from the rows of
-    _check_task_with_unprocessed_inputs@2263.  "" where the way is no such one or carries no change of the attribute."""
+    _check_task_with_unprocessed_inputs@2263.  "" where the way is no such one or carries no change of the attribute.
+
+    P203 (tmaeno's OK; the investigator's walk-w59 2; the map's WC): *read* decides the store's arm's path tests
+    (:meth:`Rerun._arm_path_read`): all read true, the arm ran and the row's own value is no way; one read false, the
+    row's own value is the way, the store did not run."""
     steps = tuple(str(x) for x in getattr(w, "steps", None) or ())
     held = list(getattr(w, "held", None) or ())
     if w.end != SR.STOP or w.why != "object" or not steps or not steps[0].startswith(".") or not held:
@@ -3344,6 +3384,15 @@ def _object_way_said(w: Any) -> str:
                  if str(j.owner).partition("::")[0] == rel and str(j.subject).endswith(key)
                  for b in j.branches if str(b.line) == ln), [])
     fill = next((x for x in held if getattr(x, "kind", "") == "row" and str(getattr(x, "key", "")) == "*"), None)
+    verdict, why = read(rel, int(ln), path, via[0] if via else "") if read is not None and path and ln.isdigit() else (
+        None, [])
+    if verdict is True:
+        return (f"{made}, its {key[1:]} stored last at {short(at)}" + (f" in the call at {short(via[0])}" if via else "")
+                + f", where its arm ran: {'; '.join(why)} (P203)"
+                + (f", which reads {', '.join(dict.fromkeys(reads))}" if reads else ""))
+    if verdict is False and fill is not None:
+        return (f"{made}, its {key[1:]} as its row filled it at {short(str(getattr(fill, 'at', '')))}, the store at "
+                f"{short(at)} not run: {'; '.join(why)} (P203)")
     return (f"{made}, its {key[1:]} stored last at {short(at)}" + (f" in the call at {short(via[0])}" if via else "")
             + (f" where its arm ran ({'; '.join(path)})" if path else "")
             + (f", which reads {', '.join(dict.fromkeys(reads))}" if reads else "")
@@ -8869,7 +8918,8 @@ class Rerun:
                 # P58: an attribute's value, what the arm made it of and where that came from
                 if attribute:
                     sites: list[str] = []
-                    for words in self._value_inputs(chosen.candidate.owner, chosen.line, entered, sites=sites):
+                    for words in self._value_inputs(chosen.candidate.owner, chosen.line, entered, sites=sites,
+                                                    subject=q.subject):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
                     # P160: those rows, at their writer's run by its mark
                     upto = str(w.row["time"])[:19] if w.row else hi
@@ -12225,13 +12275,17 @@ class Rerun:
         return (f"and its runs are marked by the object's key: {', '.join(sorted(runs))}, in the records from {lo} to {hi} "
                 f"and searched whole there, hold no run of {func}")
 
-    @staticmethod
-    def _ends_said(ways: list) -> str:
+    def _ends_said(self, ways: list, subject: str = "") -> str:
         """P58: a parameter's ways (:func:`sources.param_ways`) by where they end, each end once with how many ways and
-        the outermost call of one: the rows of a read site, a constant, an API's caller, a clock, or a stop."""
+        the outermost call of one: the rows of a read site, a constant, an API's caller, a clock, or a stop.  P203: an
+        object's store read by its arm's path tests (:meth:`_arm_path_read`, on the question's *subject*'s rows)."""
         by: dict[str, list] = {}
+
+        def read(rel: str, line: int, path: list[str], via: str) -> tuple[bool | None, list[str]]:
+            return self._arm_path_read(rel, line, path, via, subject)
+
         for w in ways:
-            end = _object_way_said(w) or (
+            end = _object_way_said(w, read if subject else None) or (
                    f"the rows of {str(w.site).rpartition('::')[2]}" if w.end == SR.DATABASE and w.site else
                    f"the constant {w.value}" if w.end == SR.CONSTANT and w.value else
                    "an API caller" if w.end == SR.API else
@@ -12240,7 +12294,8 @@ class Rerun:
         return "; ".join(f"{end} ({len(ws)} way(s), from {ws[0].route[0] if ws[0].route else 'here'})"
                          for end, ws in by.items())
 
-    def _value_inputs(self, owner: str, line: int, entered: str | None = None, sites: list[str] | None = None) -> list[str]:
+    def _value_inputs(self, owner: str, line: int, entered: str | None = None, sites: list[str] | None = None,
+                      subject: str = "") -> list[str]:
         """P58 (the investigator's u4 NR-J-7424719827-prodUserName 2; the map's P58, codemap 751cbfc): what the arm's
         value is made of -- each input its expression reads (the map's WriteFrom of role ``input``, or the value read
         whole, role ``value``), the calls it goes through, and where it came from: a store of the attribute in the
@@ -12263,9 +12318,9 @@ class Rerun:
             if sites is not None:
                 sites.extend(str(w.site) for w in kept or ways if w.end == SR.DATABASE and w.site)
             if not kept or len(kept) == len(ways):
-                return self._ends_said(ways)
+                return self._ends_said(ways, subject)
             call = f"{Path(str(entered).rpartition(':')[0]).name}:{str(entered).rpartition(':')[2]}"
-            return (f"{self._ends_said(kept)} ({len(ways) - len(kept)} way(s) on routes the run did not come by left out: "
+            return (f"{self._ends_said(kept, subject)} ({len(ways) - len(kept)} way(s) on routes the run did not come by left out: "
                     f"it came in by {call}) (P87s)")
 
         for wf in getattr(fragment, "write_froms", None) or []:
@@ -29485,6 +29540,149 @@ class Rerun:
         if not isinstance(ran.value, bool):
             return None
         return (not ran.value) if negated else ran.value, method, cls, sorted(fields), str(key)
+
+    def _arm_path_read(self, rel: str, line: int, path: list[str], via: str, subject: str
+                       ) -> tuple[bool | None, list[str]]:
+        """P203 (tmaeno's OK; the investigator's walk-w59 2; the map's WC): the path tests of the arm at *rel*:*line*,
+        each read where it can be -- a test whose GuardFrom reads its name back to one literal (2257's ``not to_skip``:
+        2237's False alone reaches it, 2251's True leaving by 2253); a spec object's attribute on its class's row
+        (:meth:`_guard_by_spec_attr`); a test the call *via*'s caller decides by dropping the object
+        (:meth:`_drop_read`).  ``(True, why)`` where all hold, ``(False, why)`` where one fails, ``(None, [])`` else."""
+        cdef = R.def_holding(rel, line)
+        if cdef is None or not path:
+            return None, []
+        try:
+            fn = R.function(rel, cdef.name, within=[line])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None, []
+        lo, hi = fn.node.lineno, fn.node.end_lineno or fn.node.lineno
+        known: dict[str, bool] = {}
+        why: dict[str, str] = {}
+        for g in guard_froms(f"{rel}::{cdef.name}"):
+            reading = _held_reading(g, rel, lo, hi)
+            if reading is None or reading[0] != "constant":
+                continue
+            for c in path:
+                if _norm_test(c) not in {_norm_test(str(g.test)), _norm_test(f"not ({g.test})")} or _norm_test(c) in known:
+                    continue
+                env = E.shared.Env()
+                env.put(str(g.name), reading[1], f"the constant at {reading[2]}")
+                got = E.shared.evaluate(E.strip_annotation(c), env)
+                if got is True or got is False:
+                    known[_norm_test(c)] = got
+                    why[_norm_test(c)] = f"'{c}' at {g.test_line}: {g.name} holds {reading[1]!r} alone there (at {reading[2]})"
+        for c in path:
+            if _norm_test(c) not in known and (spec := self._guard_by_spec_attr(fn, c, subject)) is not None:
+                known[_norm_test(c)], why[_norm_test(c)] = spec[0], f"'{c}' {spec[1]}"
+        if via:
+            for a, (value, reason) in self._drop_read(via, known).items():
+                known.setdefault(a, value)
+                why.setdefault(a, reason)
+        out: list[str] = []
+        verdict: bool | None = True
+        for c in path:
+            # the test as read, or its negation read: ``not (tmp_res is None)`` by ``tmp_res is None``
+            n = _norm_test(c)
+            other = next((x for x in (_norm_operand(c), _norm_test(f"not ({c})")) if x is not None and x in known), None)
+            if n in known:
+                got, reason = known[n], why[n]
+            elif other is not None:
+                got, reason = not known[other], why[other]
+            else:
+                return None, []
+            if got is False:
+                return False, [reason]
+            out.append(reason)
+        return verdict, out
+
+    def _guard_by_spec_attr(self, fn: R.Function, cond: str, subject: str) -> tuple[bool, str] | None:
+        """P203 (a), P43 for an attribute: *cond* reads attributes of one parameter the function annotates with a spec
+        class -- ``original_task_spec.prodSourceLabel in ['user']``, a JediTaskSpec -- and literals alone: read on
+        that class's row the question's row references (the task of a job: JobSpec.jediTaskID), as ``rows_by_key``
+        holds it, the object taken as the row's, as P43 takes it.  ``(truth, why)``; None where it is not so; a row the
+        rows file does not hold is asked (place ``row``) and None."""
+        try:
+            expr = ast.parse(E.strip_annotation(cond), mode="eval").body
+        except SyntaxError:
+            return None
+        roots = {n.value.id for n in ast.walk(expr) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+        names = {n.id for n in ast.walk(expr) if isinstance(n, ast.Name)}
+        if len(roots) != 1 or names != roots:
+            return None
+        root = next(iter(roots))
+        cls = _param_class(fn.node, root)
+        ident = _identity_attrs(cls) if cls else []
+        if not cls or not ident or not subject:
+            return None
+        attr = ident[0].partition(".")[2]
+        key = self._held_once(subject.partition(".")[0], attr)
+        if key is None:
+            return None
+        entry = ((self.data.get("rows_by_key") or {}).get(cls) or {}).get(str(key)) or {}
+        if not entry.get("row"):
+            self.ask_rows({"kind": "row", "row": {"entity": cls, "key": {attr: int(key) if str(key).isdigit() else key}}},
+                          f"the {cls} whose attributes the test {cond!r} reads (P203): its row", "row")
+            told = self.__dict__.setdefault("_spx_asked", set())
+            if (cls, str(key), cond) not in told:
+                told.add((cls, str(key), cond))
+                self.say(f"  {cond!r}: {cls} {key}'s row is not in the rows file: asked, to read it (P203)")
+            return None
+        row = {str(k).lower(): v for k, v in entry["row"].items()}
+        env = E.shared.Env()
+        for n in ast.walk(expr):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                if n.attr.lower() not in row:
+                    return None
+                env.put(f"{root}.{n.attr}", row[n.attr.lower()], f"{cls} {key}'s row")
+        got = E.shared.evaluate(E.strip_annotation(cond), env)
+        if got is not True and got is not False:
+            return None
+        return got, f"read on {cls} {key}'s row (P43's way)"
+
+    def _drop_read(self, via: str, known: dict[str, bool]) -> dict[str, tuple[bool, str]]:
+        """P203 (b) (the map's WC: GuardFrom.at_conditions / at_exits): the call *via*'s caller tests a name its call
+        hands back and, true, drops the object (``if to_skip_task: continue`` at getTasksToBeProcessed_JEDI's 3363 on
+        3360's return).  The object went on past the drop, so a place binding the name true whose every exit hands it
+        back or raises did not run (2268's ``to_skip = True``, out by 2290 or 2289): its tests are not all true, and
+        where all but one are *known* true, that one is false (2266's ``tmp_res is None``).  ``{the test's normal text:
+        (False, why)}``."""
+        vrel, _, vl = via.rpartition(":")
+        vdef = R.def_holding(vrel, int(vl)) if vl.isdigit() else None
+        if vdef is None:
+            return {}
+        try:
+            cfn = R.function(vrel, vdef.name, within=[int(vl)])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return {}
+        out: dict[str, tuple[bool, str]] = {}
+        for g in guard_froms(f"{vrel}::{vdef.name}"):
+            srcs = list(getattr(g, "sources", None) or [])
+            stmt = R.statement_at(cfn.node, int(g.test_line))
+            if (int(g.test_line) <= int(vl) or not srcs or E.strip_annotation(str(g.test)).strip() != str(g.name)
+                    or any([str(r) for r in getattr(s, "route", None) or []] != [via] for s in srcs)
+                    or not isinstance(stmt, ast.If) or not stmt.body
+                    or not isinstance(stmt.body[0], (ast.Continue, ast.Return, ast.Break))):
+                continue
+            exits = dict(getattr(g, "at_exits", None) or {})
+            conds = dict(getattr(g, "at_conditions", None) or {})
+            places: set[str] = set()
+            for s in srcs:
+                if getattr(s, "kind", "") == "constant" and str(getattr(s, "name", "")) == "True":
+                    places |= {str(x) for x in [*(getattr(s, "at", None) or []), *(getattr(s, "chosen", None) or [])]}
+            for place in sorted(places & set(exits)):
+                ways = list(exits[place])
+                if not ways or any(not (str(e.kind) == "raise" or (str(e.kind) == "return" and e.hands)) for e in ways):
+                    continue
+                tests = [str(x) for x in conds.get(place) or []]
+                unknown = [x for x in tests if _norm_test(x) not in known]
+                if len(unknown) != 1 or any(known[_norm_test(x)] is not True for x in tests if x not in unknown):
+                    continue
+                at = place.rpartition(":")[2]
+                left = ", ".join(f"{e.kind} at {str(e.at).rpartition(':')[2]}" for e in ways)
+                out[_norm_test(unknown[0])] = (False, (
+                    f"'{unknown[0]}' false: {at}'s {g.name} = True under it would leave by {left} to {g.test_line}, "
+                    f"which drops the object, and the object went on past it"))
+        return out
 
     def _guard_by_handed(self, owner: str, guard: str) -> tuple[bool, str, str] | None:
         """P65: *guard* read with the value every way of a parameter of *owner*'s hands (:meth:`_handed_literal`), where
