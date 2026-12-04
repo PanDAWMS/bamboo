@@ -2506,16 +2506,6 @@ def _module_bindings(tree: ast.Module, name: str) -> list[ast.expr]:
     return found
 
 
-def _is_main_test(test: ast.expr) -> bool:
-    """Whether *test* is ``__name__ == "__main__"``, either way round."""
-    return (
-        isinstance(test, ast.Compare)
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and {ast.unparse(test.left), ast.unparse(test.comparators[0])} == {"__name__", "'__main__'"}
-    )
-
-
 def _caught_as(func: ast.AST, name: str) -> list[ast.ExceptHandler]:
     """Handlers that bind *name* as the exception they caught."""
     return [
@@ -5133,9 +5123,7 @@ class _Walk:
         into it -- as for a binding at module scope.  A value it can classify
         says so, as that binding's does.
         """
-        script = any(
-            isinstance(one, ast.If) and _is_main_test(one.test) for one in pathcond.ancestors(statement)
-        )
+        script = pathcond.under_main(statement)
         step.unseen.append(
             f"{MODULE_SCOPE} at {step.line}: "
             + ("run when the file is run as a script" if script else "run when the file is imported")

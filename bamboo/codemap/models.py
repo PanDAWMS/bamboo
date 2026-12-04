@@ -4491,6 +4491,25 @@ class ProcessStart(BaseModel):
     )
 
 
+class ModuleCall(BaseModel):
+    """One call of a function importing the module its parameter names, naming a module of the corpus
+    (:attr:`ModuleDispatch.named`): ``self.launcher("pandajedi.jediorder.PostProcessor", child_conn, ...)`` handed
+    to the start at ``JediMaster.py:130`` runs ``PostProcessor.py``'s ``launcher(child_conn, ...)``."""
+
+    at: str = Field(
+        description="``file:line`` of the call; for a start's (*started*), the construction's, as "
+        ":attr:`ProcessStart.line` names it."
+    )
+    caller: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    module: str = Field(
+        description="The module's dotted name, as its file names it: ``pandajedi.jediorder.PostProcessor``."
+    )
+    target: str = Field(description="``<file>::<id>`` of the function it runs there.")
+    started: bool = Field(
+        default=False, description="The call is a start's: the function runs in the process or on the thread it starts."
+    )
+
+
 class ModuleDispatch(BaseModel):
     """Calls of a function of a module the code imports by a name it does not spell.
 
@@ -4501,6 +4520,12 @@ class ModuleDispatch(BaseModel):
     rule: each module-level function of the corpus with the called name whose parameters take the calls' arguments.
     There, each daemon script's ``main``: add_main's ``main`` runs in daemon_loop's run of the daemon whose
     module it is.
+
+    A function importing the module its parameter names and calling a function of it with its own arguments --
+    ``JediMaster.launcher``'s ``mod = __import__(moduleName)``, ``mod = getattr(mod, sub)`` for each dotted part after
+    the first, ``mod.launcher(*args, **kwargs)`` (:meth:`~bamboo.codemap.calls.Calls.by_module`) -- has its record too,
+    and each of its calls naming a module of the corpus says the one function it runs (*named*): the knight
+    ``JediMaster.start`` starts at 130 runs ``PostProcessor``'s ``launcher``.
     """
 
     owner: str = Field(description="``<file>::<id>`` of the function making the calls, as the reach graph names it.")
@@ -4512,6 +4537,19 @@ class ModuleDispatch(BaseModel):
     package: str = Field(default="", description="The package handed to it, as written: ``mod_package``; empty where none.")
     candidates: list[str] = Field(
         description="``<file>::<id>`` of each module-level function of the corpus with that name taking the calls' arguments."
+    )
+    named: list[ModuleCall] = Field(
+        default_factory=list,
+        description=(
+            "For a function importing the module its parameter names: each call of it handing that parameter a string "
+            "constant naming a module of the corpus that defines the function at its top level, and the function it "
+            "runs there.  Empty for daemon_loop's, whose names come from the config."
+        ),
+    )
+    whole: bool = Field(
+        default=False,
+        description="Every call of the function is one of *named*: no other module runs.  False where a call hands a "
+        "name the map cannot read, or where the names come from outside the calls.",
     )
 
 
@@ -10868,9 +10906,18 @@ class FieldState(BaseModel):
 class SignalHandler(BaseModel):
     """A function set to run when the process gets a signal: ``signal.signal(sig, handler)``.  ``daemon_loop`` sets
     ``got_end_sig`` for ``END_SIGNALS`` (SIGINT, SIGHUP, SIGTERM): a worker the master sends SIGKILL -- which no
-    handler can catch -- ends with no line of its own."""
+    handler can catch -- ends with no line of its own.
 
-    owner: str = Field(description="``<file>::<id>`` of the function setting it, as the reach graph names it.")
+    A set in a module's own body is one too: ``JediMaster.py``'s ``__main__`` block sets ``catch_sig`` for SIGINT,
+    SIGHUP and SIGTERM before ``master.start()``.  And a process started by fork keeps its parent's handlers
+    (multiprocessing's fork start sets none), so the knights ``JediMaster.start`` starts after the set keep
+    ``catch_sig``: a SIGTERM sent to one runs it there, and its ``kill_whole`` sends SIGKILL to the whole group
+    (*kept_by*, under *kept_premise*)."""
+
+    owner: str = Field(
+        description="``<file>::<id>`` of the function setting it, as the reach graph names it; ``<file>::<module>`` "
+        "for a set in the module's own body."
+    )
     file: str
     line: int
     signals: list[str] = Field(
@@ -10883,6 +10930,33 @@ class SignalHandler(BaseModel):
         default_factory=list, description="``<file>::<id>`` of each definition the handler expression names."
     )
     handler_text: str = Field(description="The handler expression as written: ``got_end_sig``, ``signal.SIG_IGN``.")
+    script: bool = Field(
+        default=False,
+        description="Set in the module's ``if __name__ == \"__main__\":`` block: only where the file runs as a "
+        "script.  A set elsewhere in a module's body runs at import, in each process importing it.",
+    )
+    kept_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<owner>:<line>`` of each start of a process (:class:`ProcessStart`, kind process) a run reaches after "
+            "the set -- through the statements after it in its body and the blocks around it, their calls, the "
+            "targets started and the functions a module dispatch runs (:attr:`ModuleDispatch.named`, else its "
+            "candidates), the setting function's own dispatch included -- whose process sets no handler of its own "
+            "for these signals: it keeps this one.  The starts such a process reaches are read the same way, and so "
+            "on down.  A start reached only after the setting function returns is not followed."
+        ),
+    )
+    replaced_in: list[str] = Field(
+        default_factory=list,
+        description="``<owner>:<line>`` of each start reached as for *kept_by* whose process sets a handler for one "
+        "of these signals itself (a signal not read as written counts as one of them).  The starts its process "
+        "reaches are not followed: they take its handler, or the one before its set, and the order is not read.",
+    )
+    kept_premise: str = Field(
+        default="",
+        description="What *kept_by* rests on -- the start method -- or why it is empty where starts are reached: the "
+        "corpus sets a start method, or the setting process sets these signals again after this.",
+    )
 
 
 class StreamRedirect(BaseModel):

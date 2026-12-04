@@ -12,10 +12,18 @@ script is imported by a name the deploy config gives.  These records say both, a
 from __future__ import annotations
 
 import ast
-from typing import Optional
+from typing import Optional, Sequence
 
 from bamboo.codemap import callfacts, pathcond, reach, reaching
-from bamboo.codemap.calls import Calls, CallSite, Target, def_ids, own_nodes
+from bamboo.codemap.calls import (
+    LAUNCHED_BY,
+    MODULE_TARGET,
+    Calls,
+    CallSite,
+    Target,
+    def_ids,
+    own_nodes,
+)
 from bamboo.codemap.models import (
     EXIT_BREAK,
     EXIT_END,
@@ -26,6 +34,7 @@ from bamboo.codemap.models import (
     EnteredFrom,
     EnteredSite,
     KillWay,
+    ModuleCall,
     ModuleDispatch,
     ProcessEnd,
     ProcessExit,
@@ -262,7 +271,12 @@ def module_dispatches(calls: Calls, modules: list[SourceModule]) -> list[ModuleD
     it, an import by a name (:func:`_module_imports`) -- daemon_loop's ``the_module = module_map[dem_name]``,
     ``module_map[dem_name] = the_module`` after ``the_module = importlib.import_module(f".{mod_name}",
     mod_package)``.  The candidates: each module-level function of the build's modules with the called name taking
-    every such call's arguments (:func:`_takes`)."""
+    every such call's arguments (:func:`_takes`).
+
+    And each function :meth:`Calls.by_module` reads -- importing the module its parameter names, ``__import__`` walked
+    down by ``getattr`` or ``importlib.import_module``, and calling a function of it with its own arguments
+    (``JediMaster.launcher``) --, with each of its calls naming a module of the corpus and the function that runs
+    there (:meth:`Calls.module_calls`; *named*), and whether every call is one (*whole*)."""
     ids = _Ids(calls)
     tops: dict[str, list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]] = {}
     for module in modules:
@@ -313,7 +327,75 @@ def module_dispatches(calls: Calls, modules: list[SourceModule]) -> list[ModuleD
                 candidates=candidates,
             )
         )
-    return out
+    held_owners = {(one.owner, one.function) for one in out}
+    for module in modules:
+        imports = _imports(module.tree)
+        for defined in ast.walk(module.tree):
+            if not isinstance(defined, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            launch = calls.by_module(module.rel_path, defined)
+            owner = ids.of(module.rel_path, defined) if launch is not None else None
+            if launch is None or owner is None:
+                continue
+            parameter, inner = launch
+            function = inner.func.attr  # type: ignore[attr-defined]
+            if (owner, function) in held_owners:
+                continue
+            made = [
+                node.value
+                for node in own_nodes(defined)
+                if isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Call)
+                and _imports_by_name(node.value, imports)
+                and isinstance(node.value.args[0], ast.Name)
+                and node.value.args[0].id == parameter
+            ]
+            if not made:
+                continue
+            package = made[0].args[1] if len(made[0].args) > 1 else None
+            named = []
+            for site in calls.module_calls(module.rel_path, defined):
+                target = getattr(site.call, MODULE_TARGET)
+                spelled = ids.of(target.file, target.func)
+                caller = ids.of(site.file, site.func)
+                if spelled is None or caller is None:
+                    continue
+                named.append(
+                    ModuleCall(
+                        at=f"{site.file}:{site.call.lineno}",
+                        caller=caller,
+                        module=_dotted(target.file),
+                        target=spelled,
+                        started=getattr(site.call, LAUNCHED_BY, None) is not None,
+                    )
+                )
+            out.append(
+                ModuleDispatch(
+                    owner=owner,
+                    file=module.rel_path,
+                    lines=[inner.lineno],
+                    function=function,
+                    imported_at=sorted({one.lineno for one in made}),
+                    name=ast.unparse(made[0].args[0]),
+                    package="" if package is None else ast.unparse(package),
+                    candidates=sorted(
+                        spelled
+                        for file, node in tops.get(function, [])
+                        if _takes(node, inner) and (spelled := ids.of(file, node))
+                    ),
+                    named=sorted(named, key=lambda one: (one.at, one.target)),
+                    whole=calls.module_calls_whole(module.rel_path, defined),
+                )
+            )
+    return sorted(out, key=lambda one: (one.owner, one.function, one.imported_at))
+
+
+def _dotted(file: str) -> str:
+    """The dotted name of the module *file* is: ``pandajedi/jediorder/PostProcessor.py`` ->
+    ``pandajedi.jediorder.PostProcessor``."""
+    path = file[: -len(".py")] if file.endswith(".py") else file
+    parts = path.split("/")
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
 # -- a process sent a signal ----------------------------------------------------------------------------------------
@@ -720,34 +802,198 @@ def _started(calls: Calls, starts: list[ProcessStart], fields: set[str]) -> list
     return sorted(found)
 
 
-def signal_handlers(calls: Calls, modules: list[SourceModule]) -> list[SignalHandler]:
-    """Every ``signal.signal(sig, handler)`` in a function of the build's modules (:class:`SignalHandler`).  A call in
-    a module's own body is left out, as :func:`process_starts` leaves it: a handler a script's ``__main__`` block sets
-    has no record."""
+#: :attr:`SignalHandler.kept_premise` where the starts reached after a set keep its handler.
+KEPT_FORK = (
+    "the start method is fork: the corpus sets none, and Linux's default is fork before Python 3.14; a child started "
+    "by fork keeps its parent's handlers, and multiprocessing's fork start sets none"
+)
+#: The calls choosing a start method other than the default.
+_START_METHODS = frozenset({"set_start_method", "get_context"})
+
+
+def signal_handlers(
+    calls: Calls,
+    modules: list[SourceModule],
+    record: Optional[reach.ReachGraph] = None,
+    starts: Sequence[ProcessStart] = (),
+    dispatches: Sequence[ModuleDispatch] = (),
+) -> list[SignalHandler]:
+    """Every ``signal.signal(sig, handler)`` of the build's modules (:class:`SignalHandler`): in a function, or in a
+    module's own body (owner ``<file>::<module>``; *script* where its ``__main__`` block sets it).
+
+    With the reach *record*, the *starts* and the *dispatches*: the process starts a run reaches after each set
+    (:func:`_after`) that keep its handler, those whose process sets one of its signals itself, and the premise."""
     files = {module.rel_path for module in modules}
     ids = _Ids(calls)
-    found = []
+    sites = []
     for site in calls.every_call().get(callfacts.SIGNAL_SETTER[1], []):
-        if site.file not in files or site.in_module or len(site.call.args) < 2:
+        if site.file not in files or len(site.call.args) < 2:
             continue
         if _library(calls, site.file, site.call.func) != callfacts.SIGNAL_SETTER:
             continue
-        owner = ids.of(site.file, site.func)
-        if owner is None:
-            continue
-        sig, handler = site.call.args[:2]
+        owner = f"{site.file}::<module>" if site.in_module else ids.of(site.file, site.func)
+        if owner is not None:
+            sites.append((site, owner, _signals(calls, site, site.call.args[0])))
+    chosen = sorted(
+        f"{site.file}:{site.call.lineno}"
+        for name in _START_METHODS
+        for site in calls.every_call().get(name, [])
+        if site.file in files
+    )
+    found = []
+    for site, owner, signals in sites:
+        handler = site.call.args[1]
         targets = calls.named_callables(site.file, site.func, handler)
+        kept: list[str] = []
+        replaced: list[str] = []
+        premise = ""
+        if record is not None:
+            kept, replaced, premise = _kept(calls, ids, record, starts, dispatches, sites, site, owner, signals, chosen)
         found.append(
             SignalHandler(
                 owner=owner,
                 file=site.file,
                 line=site.call.lineno,
-                signals=_signals(calls, site, sig),
+                signals=signals,
                 handler=sorted({spelled for one in targets if (spelled := ids.of(one.file, one.func))}),
                 handler_text=ast.unparse(handler),
+                script=site.in_module and pathcond.under_main(site.call),
+                kept_by=kept,
+                replaced_in=replaced,
+                kept_premise=premise,
             )
         )
     return sorted(found, key=lambda one: (one.file, one.line))
+
+
+def _after(site: CallSite) -> list[ast.Call]:
+    """The calls a run of *site*'s function -- or module body -- makes after *site*: those of the statements after
+    its own in its block and in each block around it, a loop's whole body where it is in one (its next turns run
+    the statements before it again); not into a nested function, lambda or class."""
+    found: list[ast.Call] = []
+    node: ast.AST = site.call
+    while node is not site.func:
+        parent = getattr(node, "parent", None)
+        if parent is None:
+            break
+        for name in ("body", "orelse", "finalbody"):
+            block = getattr(parent, name, None)
+            if not isinstance(block, list) or not any(one is node for one in block):
+                continue
+            index = next(at for at, one in enumerate(block) if one is node)
+            loop = isinstance(parent, (ast.For, ast.AsyncFor, ast.While)) and name == "body"
+            for statement in block if loop else block[index + 1 :]:
+                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                found += [one for one in (statement, *own_nodes(statement)) if isinstance(one, ast.Call)]
+            break
+        node = parent
+    return found
+
+
+def _reached(
+    record: reach.ReachGraph, owners: list[str], runs: dict[str, list[str]], cut: frozenset[tuple[str, int]]
+) -> set[str]:
+    """Every function reached from *owners* through the reach record's calls and the functions a module dispatch
+    runs (*runs*); not through a call at a place of *cut* (``(owner, line)``)."""
+    seen: set[str] = set()
+    queue = list(owners)
+    while queue:
+        owner = queue.pop()
+        if owner in seen:
+            continue
+        seen.add(owner)
+        row = record.rows.get(owner)
+        for call in row.calls if row is not None else []:
+            if not any((owner, line) in cut for line in {call.line, *call.lines}):
+                queue.append(call.to)
+        queue.extend(runs.get(owner, []))
+    return seen
+
+
+def _overlaps(one: list[str], other: list[str]) -> bool:
+    """Whether two sets' signals share one; a signal not read as written (a name) may be any."""
+    unread = any(not sig.startswith("signal.") for sig in [*one, *other])
+    return unread or bool(set(one) & set(other))
+
+
+def _kept(
+    calls: Calls,
+    ids: _Ids,
+    record: reach.ReachGraph,
+    starts: Sequence[ProcessStart],
+    dispatches: Sequence[ModuleDispatch],
+    sites: list[tuple[CallSite, str, list[str]]],
+    site: CallSite,
+    owner: str,
+    signals: list[str],
+    chosen: list[str],
+) -> tuple[list[str], list[str], str]:
+    """``(kept_by, replaced_in, kept_premise)`` of the set at *site* in *owner* (:class:`SignalHandler`): from the
+    calls after it (:func:`_after`) and the functions *owner*'s own dispatch runs where its call is one of them."""
+    after = _after(site)
+    forks = [one for one in starts if one.kind == START_PROCESS]
+    cut = frozenset((one.owner, one.line) for one in forks)
+    places = {f"{one.file}:{one.line}" for one in forks}
+    # Where a dispatch's owner runs, other than as a start's target: every candidate where a call is not named, else
+    # the targets of the named calls that are not a process start's (those run only in the start's process).
+    runs = {
+        one.owner: [call.target for call in one.named if call.at not in places] if one.whole else list(one.candidates)
+        for one in dispatches
+    }
+    lines = {call.lineno for call in after}
+    owners = sorted(
+        {
+            spelled
+            for call in after
+            for target in calls.callees(site.file, site.func, call).targets
+            if (spelled := ids.of(target.file, target.func))
+        }
+        | {
+            target
+            for one in dispatches
+            if one.owner == owner and lines & set(one.lines)
+            for target in runs[one.owner]
+        }
+    )
+    here = _reached(record, owners, runs, cut)
+    found = [one for one in forks if one.owner in here or (one.owner == owner and one.line in lines)]
+    if not found:
+        return [], [], ""
+    if chosen:
+        methods = ", ".join(chosen)
+        return [], [], f"the corpus sets a start method ({methods}): which processes keep the handler is not read"
+    ids_after = {id(call) for call in after}
+    again = sorted(
+        f"{other.file}:{other.call.lineno}"
+        for other, its_owner, its in sites
+        if other is not site
+        and _overlaps(signals, its)
+        and ((other.file == site.file and id(other.call) in ids_after) or its_owner in here)
+    )
+    if again:
+        return [], [], f"the setting process sets these signals again ({', '.join(again)}): not read"
+    # Process by process: a start's process that sets none of these signals keeps the handler, and so do the
+    # processes it starts; one that sets one is not followed further (its children take its handler, or the one
+    # before its own set: the order is not read).
+    kept: list[str] = []
+    replaced: list[str] = []
+    seen: set[tuple[str, int]] = set()
+    queue = list(found)
+    while queue:
+        start = queue.pop()
+        if (start.owner, start.line) in seen:
+            continue
+        seen.add((start.owner, start.line))
+        place = f"{start.file}:{start.line}"
+        first = [*start.targets, *(call.target for one in dispatches for call in one.named if call.at == place)]
+        inside = _reached(record, first, runs, cut)
+        if any(its_owner in inside and _overlaps(signals, its) for other, its_owner, its in sites if other is not site):
+            replaced.append(f"{start.owner}:{start.line}")
+            continue
+        kept.append(f"{start.owner}:{start.line}")
+        queue += [one for one in forks if one.owner in inside]
+    return sorted(kept), sorted(replaced), KEPT_FORK if kept else ""
 
 
 def _module_value(calls: Calls, file: str, name: str, depth: int = 0) -> Optional[ast.expr]:

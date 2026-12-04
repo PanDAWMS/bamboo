@@ -87,6 +87,22 @@ def enclosing_function(node: ast.AST) -> Optional[ast.FunctionDef | ast.AsyncFun
     return None
 
 
+def is_main_test(test: ast.expr) -> bool:
+    """Whether *test* is ``__name__ == "__main__"``, either way round."""
+    return (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and {ast.unparse(test.left), ast.unparse(test.comparators[0])} == {"__name__", "'__main__'"}
+    )
+
+
+def under_main(node: ast.AST) -> bool:
+    """Whether *node* is inside an ``if __name__ == "__main__":`` block: it runs only where its file runs as a
+    script."""
+    return any(isinstance(one, ast.If) and is_main_test(one.test) for one in ancestors(node))
+
+
 #: The attribute :func:`attach_end_positions` marks a negative index with: the position it names from the start.
 END_POSITION = "end_position"
 

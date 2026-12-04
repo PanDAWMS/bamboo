@@ -872,7 +872,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.process_kills = processes.process_kills(
                 self._calls, self._modules, record, fragment.process_starts
             )
-            fragment.signal_handlers = processes.signal_handlers(self._calls, self._modules)
+            fragment.signal_handlers = processes.signal_handlers(
+                self._calls, self._modules, record, fragment.process_starts, fragment.module_dispatches
+            )
             # And what the classes on those ways test of their own fields, and every change of those: what a kill
             # changes, and what reads it after.
             fragment.field_states = fieldstate.field_states(
