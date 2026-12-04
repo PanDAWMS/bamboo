@@ -7668,6 +7668,17 @@ class MapFragment(BaseModel):
             ".log_files_from`)."
         ),
     )
+    service_processes: list["ServiceProcess"] = Field(
+        default_factory=list,
+        description="The processes the systemd units start running corpus files (:class:`ServiceProcess`).",
+    )
+    log_rotations: list["LogRotation"] = Field(
+        default_factory=list,
+        description=(
+            "The logrotate stanzas the instance record's host runs, and the processes their ``postrotate`` stops "
+            "(:class:`LogRotation`)."
+        ),
+    )
     handler_marks: list[HandlerMark] = Field(
         default_factory=list,
         description=(
@@ -10977,6 +10988,103 @@ class StreamRedirect(BaseModel):
     )
 
 
+#: :attr:`ServiceProcess.source` and :attr:`LogRotation.source`: the text read is a host's, as the instance record
+#: holds it (its ``deployment``'s ``files``), or the corpus template installed under the same name.
+SOURCE_TAKEN = "taken"
+SOURCE_TEMPLATE = "template"
+
+
+class ServiceProcess(BaseModel):
+    """A process a systemd unit starts running a corpus file: the line starting it and the file it runs.
+
+    ``panda_httpd.service``'s ``httpd $OPTIONS -k start -D FOREGROUND`` runs, in the WSGI daemon processes of the
+    conf its ``OPTIONS`` name, ``pandaserver/server/panda.py`` (``WSGIDaemonProcess pandasrv_daemon``, the conf's
+    ``WSGIScriptAliasMatch``); ``panda_daemon.service``'s ``python -u .../master_systemd.py`` runs that script.  The
+    unit is the host's where the instance record holds it, else the corpus template installed under its name."""
+
+    unit: str = Field(description="The unit's name: ``panda_httpd.service``.")
+    line: int = Field(description="The unit's ``ExecStart`` line, in the text read (*source*).")
+    source: str = Field(description=f"{SOURCE_TAKEN!r} or {SOURCE_TEMPLATE!r}: whose text the unit is read from.")
+    template: str = Field(default="", description="The corpus template the unit is read from, where it is one.")
+    entry: str = Field(description="The corpus file the process runs.")
+    name: str = Field(description="The process's name, its program's: ``python``, ``httpd``.")
+    kill_mode: str = Field(
+        default="control-group", description="The unit's ``KillMode``, as written; systemd's default where none."
+    )
+    kill_signal: str = Field(default="SIGTERM", description="The unit's ``KillSignal``; systemd's default where none.")
+    through: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each line the entry is read through, past the unit's: the environment file setting "
+            "``OPTIONS``, the conf's ``WSGIDaemonProcess`` and ``WSGIScriptAlias*`` lines."
+        ),
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What reading the entry rests on, each a short sentence a reader prints as it is: a host file read as the "
+            "corpus template whose name begins with its name, httpd's stop ending its WSGI daemon processes."
+        ),
+    )
+
+
+class StopReach(BaseModel):
+    """A :class:`ServiceProcess` one stop of a rotation reaches, and how."""
+
+    process: str = Field(description="``<unit>:<line>`` of the :class:`ServiceProcess`.")
+    signal: str = Field(description="What its unit's stop sends it first: its *kill_signal*.")
+    via: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each line the stop reaches the unit by: ``PartOf=panda.service`` where it stops "
+            "with the unit stopped."
+        ),
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What the tie rests on, each a short sentence a reader prints as it is: the host's files as taken, the "
+            "units and files read as the corpus templates write them, how systemd stops the unit."
+        ),
+    )
+
+
+class RotationStop(BaseModel):
+    """One line of a rotation's ``postrotate`` that stops processes: ``systemctl stop panda.service``."""
+
+    line: int = Field(description="The line, in the stanza's text.")
+    command: str = Field(description="The line as written.")
+    units: list[str] = Field(
+        default_factory=list, description="The units it stops: the one named, and those ``PartOf`` it."
+    )
+    reaches: list[StopReach] = Field(default_factory=list)
+
+
+class LogRotation(BaseModel):
+    """A logrotate stanza a host runs, and the processes its ``postrotate`` stops (:attr:`MapFragment.log_rotations`).
+
+    Production's server machines rotate ``/var/log/panda/*log`` daily by a stanza Puppet writes, not the corpus's
+    template: its ``postrotate`` runs ``systemctl stop panda.service``, which stops ``panda_httpd.service`` (``PartOf``
+    it) and so httpd's WSGI daemon processes running ``panda.py``.  Read from the instance record's ``deployment``:
+    the corpus does not say which stanza a host runs."""
+
+    file: str = Field(description="The stanza's file on the host, as the instance record names it.")
+    line: int = Field(description="The stanza's first line.")
+    source: str = Field(description=f"{SOURCE_TAKEN!r}: the record's ``taken`` says by whom and when.")
+    taken: str = Field(default="", description="The instance record's ``taken`` for the host's files.")
+    logs: list[str] = Field(default_factory=list, description="The globs it rotates, as written.")
+    period: str = Field(default="", description="``daily``, ``weekly``, ``monthly`` or ``hourly``; empty where none.")
+    options: list[str] = Field(
+        default_factory=list,
+        description="Every other directive, as written: ``compress``, ``rotate 120``, ``sharedscripts``.",
+    )
+    stops: list[RotationStop] = Field(default_factory=list)
+    open: list[str] = Field(
+        default_factory=list,
+        description="``<line> <command>`` of each ``postrotate`` line not read as a stop or as none.",
+    )
+
+
 class AskedCall(BaseModel):
     """One call in a path condition a :class:`Runnable` is asked of at, with the class the build places each of its
     arguments in: ``ppEventServiceJob``'s ``not EventServiceUtils.isEventServiceJob(jobSpec)`` hands a ``JobSpec``
@@ -11366,6 +11474,22 @@ class RunStart(BaseModel):
             "Each route of calls into :attr:`at`, where *path_condition* reads one of its parameters; empty "
             "otherwise."
         ),
+    )
+    over: list[RunRef] = Field(
+        default_factory=list,
+        description=(
+            "The runs of the logger the builder wraps (its logger argument), found back on every path as "
+            ":attr:`PrintStatement.handed_runs` are: a line of this run carries that run's mark first, then this "
+            "one's.  ``SetupperAtlasPlugin.run``'s ``LogWrapper(self.logger, \"<run>\")`` at 99 (pin s) wraps the "
+            "``tmp_log`` ``Setupper.run`` binds at 79 and hands the plugin, so its lines carry 79's time stamp.  One "
+            "level: a run of *over* says its own.  Empty for a wrapped module logger, and for a builder wrapping "
+            "none (``create_tagged_logger``)."
+        ),
+    )
+    over_open: bool = Field(
+        default=False,
+        description="A path back from the wrapped logger stops short of where it is made: a run it wraps may be "
+        "missing from *over*.",
     )
 
 

@@ -9754,3 +9754,67 @@ def test_a_marks_list_a_loop_hands_each_element_of_as_a_rows_key_is_a_list_of_th
     (other,) = keys[_line(_REASSIGN, "CN_OTHERS")]
     assert (other.columns, other.listed) == ([], False)
     assert [stop.kind for stop in other.stops] == ["no_caller", "no_use"]
+
+
+# As pin s's setupper.py and setupper_atlas_plugin.py: the setupper binds a run stamped with the time and hands its
+# logger to the plugin, whose methods build their own runs over it.
+SETUPPER = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = None
+
+
+class PluginBase:
+    def __init__(self, logger):
+        self.logger = logger
+
+
+class AtlasPlugin(PluginBase):
+    def __init__(self, logger, **params):
+        PluginBase.__init__(self, logger)
+
+    def run(self):
+        tmp_logger = LogWrapper(self.logger, "<run>")  # P0
+        tmp_logger.debug("start")
+
+
+class Setupper:
+    def run(self):
+        tmp_log = LogWrapper(_logger, None)  # S0
+        tmp_log.debug("start")
+        plugin = AtlasPlugin(tmp_log, resubmit=False)
+        plugin.run()
+
+
+def wrap(log):
+    tmp_log = LogWrapper(log, "<wrap>")  # W0
+    tmp_log.debug("wrap")
+
+
+class Proxy:
+    def create_tagged_logger(self, comment, tag=None):
+        return LogWrapper(_logger, f"{comment} < {tag} >")
+
+    def archive(self):
+        tmp_log = self.create_tagged_logger("archive")  # C0
+        tmp_log.debug("archive")
+"""
+
+
+def test_a_run_built_over_a_handed_run_s_logger_says_that_run(tmp_path: Path) -> None:
+    """``SetupperAtlasPlugin.run``'s ``LogWrapper(self.logger, "<run>")`` wraps the ``tmp_log`` ``Setupper.run`` binds
+    and hands the plugin: its lines carry that run's stamp first.  A run over the module's logger is over none; one
+    over a parameter no call hands is open; one ``create_tagged_logger`` makes wraps the logger its body names."""
+    fragment = _build(tmp_path, [], spec=SPEC, setupper=SETUPPER)
+    runs_by = {(run.at, run.line): run for node in fragment.function_prints for run in node.runs}
+    plugin = runs_by[("pkg/setupper.py::AtlasPlugin.run", _line(SETUPPER, "P0"))]
+    assert (plugin.over, plugin.over_open) == (
+        [RunRef(owner="pkg/setupper.py::Setupper.run", line=_line(SETUPPER, "S0"))],
+        False,
+    )
+    setupper = runs_by[("pkg/setupper.py::Setupper.run", _line(SETUPPER, "S0"))]
+    assert (setupper.over, setupper.over_open) == ([], False)
+    wrapped = runs_by[("pkg/setupper.py::wrap", _line(SETUPPER, "W0"))]
+    assert (wrapped.over, wrapped.over_open) == ([], True)
+    tagged = runs_by[("pkg/setupper.py::Proxy.archive", _line(SETUPPER, "C0"))]
+    assert (tagged.builder, tagged.over, tagged.over_open) == ("create_tagged_logger", [], False)

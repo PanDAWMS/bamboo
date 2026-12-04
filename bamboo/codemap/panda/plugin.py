@@ -52,6 +52,7 @@ from bamboo.codemap.objects import across_records
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
+    deploy,
     endpoints,
     entered,
     exitkeeps,
@@ -282,6 +283,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
+        self._deployment: Optional[deploy.Deployment] = None
 
     @property
     def map_id(self) -> str:
@@ -305,6 +307,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
+            self._deployment = deploy.read_deployment(Path(instance_record))
         self._roots = self._resolve_roots(source_root)
         self._source_root = source_root
         if not self._roots:
@@ -1143,6 +1146,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     placed_streams,
                 )
         lap("process ends")
+        # The processes the systemd units start, and what the host's logrotate stanzas stop at a rotation: production's
+        # ``systemctl stop panda.service`` stops panda_httpd.service, PartOf it, and so panda.py's WSGI daemons.
+        fragment.service_processes = deploy.service_processes(self._source_root, self._modules, self._deployment)
+        fragment.log_rotations = deploy.log_rotations(self._source_root, self._deployment, fragment.service_processes)
+        logger.info(
+            "PandaCodeMapPlugin: %d unit process(es), %d rotation(s)",
+            len(fragment.service_processes),
+            len(fragment.log_rotations),
+        )
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
         # The random draws deciding the order of each container a function builds.

@@ -723,6 +723,14 @@ class _Reader:
             statement.handed_runs = self._handed_through(
                 file, func, site, statement.level, node.runs, named
             )
+        # The runs each run's logger is built over, once a run, on every node holding it.
+        over: dict[tuple[str, int], tuple[list[RunRef], bool]] = {}
+        for node in self.fragment.function_prints:
+            for run in node.runs:
+                key = (run.at, run.line)
+                if key not in over:
+                    over[key] = self._over(run, named)
+                run.over, run.over_open = [one.model_copy() for one in over[key][0]], over[key][1]
         return found
 
     def runs_of(self, owner: str) -> list[RunStart]:
@@ -1088,10 +1096,20 @@ class _Reader:
         call = _logging_call(site, level)
         if call is None:
             return []
+        makers, _stopped = self._logger_files().makers_of(file, func, call)
+        return self._run_refs(makers, named, {(run.at, run.line) for run in runs})
+
+    def _logger_files(self) -> logfile.LoggerFiles:
         if self._loggers is None:
             self._loggers = logfile.LoggerFiles(self.calls, {}, {})
-        makers, _stopped = self._loggers.makers_of(file, func, call)
-        own = {(run.at, run.line) for run in runs}
+        return self._loggers
+
+    def _run_refs(
+        self, makers: list[logfile.Maker], named: dict[tuple[str, int], str], own: set[tuple[str, int]]
+    ) -> list[RunRef]:
+        """The runs *makers* bind, *own* left out: a maker is a run where it binds a logger a node holds (*named*),
+        in the function it is in, or, reached through a call it returns from (``create_tagged_logger``'s
+        ``LogWrapper``), where the caller binds what the call returns."""
         found: set[tuple[str, int]] = set()
         for maker in makers:
             if maker.call is None or maker.func is None:
@@ -1106,6 +1124,22 @@ class _Reader:
             if key in named and key not in own:
                 found.add((named[key], key[1]))
         return [RunRef(owner=owner, line=line) for owner, line in sorted(found)]
+
+    def _over(self, run: RunStart, named: dict[tuple[str, int], str]) -> tuple[list[RunRef], bool]:
+        """``(over, over_open)`` of *run* (:attr:`RunStart.over`): the runs the walk of
+        :meth:`_handed_through` finds back from the logger its builder wraps, read where the builder is called."""
+        position = callfacts.LOGGER_MAKERS[run.builder].logger
+        if position is None:
+            return [], False
+        held = self.funcs.get(run.at)
+        bound = next((one for one in self.built(held[1]) if one.statement.lineno == run.line), None) if held else None
+        if held is None or bound is None or len(bound.call.args) <= position:
+            return [], True
+        file, func = held
+        makers, stopped = self._logger_files().makers_of_value(
+            file, func, bound.call.args[position], pathcond.site_of(bound.call)
+        )
+        return self._run_refs(makers, named, set()), stopped
 
     def _holding(
         self, func: ast.AST, site: ast.AST, name: Optional[str] = None
