@@ -378,7 +378,11 @@ TEMPLATES: dict[str, str] = {
     "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside "
                                       "PanDA{holding}, entered at {routes:join=, }{keyed}, which no PanDA code sends: "
                                       "no request it served took the row in the stay, and what the requests asked is "
-                                      "the outside's (P192)"),
+                                      "the outside's (P192){capped}"),
+    # P206: a request whose terms the row met could still take other rows ahead of it, where the select caps its rows
+    "outside-capped": (", taken that no request whose terms the row met took other rows ahead of it: {reads:join=; } "
+                       "(the map's limits and order_by) (P206)"),
+    "a-capped-read": "{at} returns the first rows ({limits:join=, }) by {orders:join= or }",
     # P192 (b): a mover taking the row by its key, entered only from outside -- its request already holds the key
     "outside-holding-the-key": " already holding the row's key",
     "outside-keyed": "; {movers:join=, } only on such a request already holding the row's key, entered at {routes:join=, }",

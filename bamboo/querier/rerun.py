@@ -1599,9 +1599,30 @@ def _outside_only(entries: list, writers: list) -> list[tuple[str, list[str], bo
     return out
 
 
-def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]]) -> T.Said:
+def _capped_reads(outside: list[tuple[str, list[str], bool]], subject: str, asked: str) -> list[T.Said]:
+    """P206 (the investigator's u65, WJ-activated-stuck 4): of the movers :func:`_outside_only` gives that select the
+    row (not by its key), the map's read sites of each that read a table of the row's, refuse no row at *asked*
+    (:func:`_selects_other` false) and cap the rows they return (``limits``): a request whose terms the row met could
+    still take other rows ahead of it, by the site's ``order_by``, a reading inside PanDA that no record or code rules
+    out -- so P192's END is said taken that none did.  get_jobs_db's 2405 (jobsActive4 at activated, ``<= :njobs``);
+    its 2516 / 2542 / 2636 cap nothing.  [] where none is."""
+    fragment = mapdump.fragment()
+    cls = subject.partition(".")[0]
+    row_tables = {str(t.name).lower() for t in getattr(fragment, "tables", None) or [] if t.rows_of == cls}
+    owners = {LK.norm(o) for o, _, keyed in outside if not keyed}
+    return [T.Said("a-capped-read", {"at": _site_short(r.name), "limits": [str(x) for x in r.limits],
+                                     "orders": [repr(str(o)) for o in getattr(r, "order_by", None) or []] or ["no order"]})
+            for r in getattr(fragment, "read_sites", None) or []
+            if LK.norm(str(r.owner)) in owners and getattr(r, "limits", None)
+            and {str(t).lower() for t in getattr(r, "tables", None) or []} & row_tables
+            and not _selects_other(r, subject, asked)]
+
+
+def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]],
+                  capped: list[T.Said] | None = None) -> T.Said:
     """P192's END: Q4's *ruled*, then the movers :func:`_outside_only` gives -- those selecting the row first; those
-    taking it by its key after, on a request already holding it (alone, the first ones are they, so qualified)."""
+    taking it by its key after, on a request already holding it (alone, the first ones are they, so qualified).  P206:
+    *capped* (:func:`_capped_reads`), the premise that no request the row met took other rows ahead of it."""
     first = [o for o in outside if not o[2]] or outside
     after = [o for o in outside if o not in first]
 
@@ -1614,7 +1635,8 @@ def _outside_said(ruled: T.Said | str, outside: list[tuple[str, list[str], bool]
     return T.Said("every-mover-ruled-out-outside", {
         "ruled": ruled, "movers": names(first), "routes": routes(first),
         "holding": T.Said("outside-holding-the-key") if all(o[2] for o in first) else "",
-        "keyed": T.Said("outside-keyed", {"movers": names(after), "routes": routes(after)}) if after else ""})
+        "keyed": T.Said("outside-keyed", {"movers": names(after), "routes": routes(after)}) if after else "",
+        "capped": T.Said("outside-capped", {"reads": capped}) if capped else ""})
 
 
 def _client_callers(endpoint: str) -> list[str]:
@@ -13871,16 +13893,18 @@ class Rerun:
             if commands:
                 ruled = T.Said("ruled-and-commands", {"ruled": ruled, "commands": commands})
             # Q4: none ran, and every mover is ruled out by what is read above
-            if (outside := _outside_only(entries, writers)) and open_inside:
+            # P206 (the investigator's u65): a capped select of a mover selecting the row -- the premise said
+            capped = _capped_reads(outside, q.subject, asked) if (outside := _outside_only(entries, writers)) else []
+            if outside and open_inside:
                 # P196 (c): an exit inside PanDA not read -- not the outside's alone
-                self.end(_outside_said(ruled, outside))
+                self.end(_outside_said(ruled, outside, capped))
                 return None
             if outside:
                 # P192 (the investigator's walk-w52, WJ-activated-stuck 3-4): a mover that moves it on only on a request
                 # from outside PanDA did not run in the stay -- no request it served took the row: the stay ends at
                 # the outside, an END of its own kind (tmaeno, 11-29), Q4's reading its context.  P192 (b) (walk-w53):
                 # one taking the row by its key is said after the others, its request already holding the key
-                raise Stop(_outside_said(ruled, outside), OUTSIDE)
+                raise Stop(_outside_said(ruled, outside, capped), OUTSIDE)
             self.end(ruled)
             return None
         # every mover that ran and left the value is part of the answer: each goes on alone (tmaeno, 2026-10-13)

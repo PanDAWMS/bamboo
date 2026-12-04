@@ -5507,6 +5507,18 @@ the same way, the map keeping no print for them either; so is NR-J prodUserName'
 The KB line (`command-unkeyed`) says a route's key "not read back to rows, its ways ending before them", as the map's
 Waker.keyed_stops gives it: "read to no rows" read as rows read and none found (NT-exhausted-stuck's cancel_target).
 
+*Changed (P206, 2026-12-04, the investigator's u65 question 5, WJ-activated-stuck 4; tmaeno's OK):* P192's END said
+"what the requests asked is the outside's", but a request whose terms the row met could still have taken other rows
+ahead of it: get_jobs_db's select at 2405 returns the first rows (`<= :njobs`) of jobsActive4 at activated, by its
+order -- a reading inside PanDA that no record or code rules out.  The END now says that branch as its premise
+(`outside-capped`, `a-capped-read`): "taken that no request whose terms the row met took other rows ahead of it:
+get_jobs_db@2405 returns the first rows (<= :njobs) by '...' or 'pandaid asc' (the map's limits and order_by)".
+`_capped_reads` takes, of the movers P192 gives that select the row (not by its key), the map's read sites of each
+that read a table of the row's, cap their rows (`limits`) and do not refuse the row's value (`_selects_other`);
+get_jobs_db's 2516 / 2542 / 2636 cap nothing.  Of u65's cases only WJ-activated-stuck's END moves; NT-exhausted-stuck
+(reactivateTask, taking the row by its key) is unchanged.  Not read: which rows the requests in the stay took, or
+their terms against the row's values (the outside's request, not in the records).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

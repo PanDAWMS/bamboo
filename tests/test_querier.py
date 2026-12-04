@@ -33891,6 +33891,58 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
                            "2026-11-30 16:37:19,781: none is a pass of the stay (P191)"), got
 
 
+def test_p206_a_capped_select_of_a_mover_entered_only_from_outside_said_as_a_premise(tmp_path):
+    """P206 (the investigator's u65, WJ-activated-stuck 4): P192's END says what the requests asked is the outside's,
+    but a request whose terms the row met could still take other rows ahead of it where the mover's select caps its
+    rows: get_jobs_db's 2405 returns the first ``<= :njobs`` rows of jobsActive4 at activated, by its order.  The END
+    says that branch as its premise, from the map's ``limits`` and ``order_by``.  A site that caps nothing (2516), reads
+    another table (filesTable4), refuses the row's value (at sent), or belongs to a mover taking the row by its key
+    (updateJobStatus) or to none of the outside's gives none."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        f = "panda:pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::"
+        site = lambda fn, line, tables, selects=(), limits=(), order_by=(): N(
+            name=f"{f}{fn}@{line}", owner=f"{f}{fn}", tables=list(tables), selects=list(selects), limits=list(limits),
+            order_by=list(order_by))
+        orders = ["(CASE {} ELSE {} END), currentpriority desc, pandaid asc", "pandaid asc"]
+        sites = [site("get_jobs_db", 2405, ["jobsActive4"], ["JobSpec.jobStatus=activated"], ["<= :njobs"], orders),
+                 site("get_jobs_db", 2516, ["jobsActive4"]),
+                 site("get_jobs_db", 2686, ["filesTable4"], [], ["<= 10"], ["row_ID"]),
+                 site("get_jobs_db", 2542, ["jobsActive4"], ["JobSpec.jobStatus=sent"], ["<= 1"]),
+                 site("updateJobStatus", 262, ["jobsActive4"], ["JobSpec.jobStatus=activated"], ["<= 1"]),
+                 site("killJob", 9, ["jobsActive4"], [], ["<= 1"], ["pandaid asc"])]
+        tables = [N(name="jobsActive4", rows_of="JobSpec"), N(name="filesTable4", rows_of="FileSpec")]
+        RR.mapdump.fragment = lambda: N(read_sites=sites, tables=tables)
+        outside = [("pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::updateJobStatus",
+                    ["pilot/update_job (update_job)"], True),
+                   ("pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::get_jobs_db",
+                    ["pilot/acquire_jobs (acquire_jobs)"], False)]
+        capped = RR._capped_reads(outside, "JobSpec.jobStatus", "JobSpec.jobStatus=activated")
+        got = {"capped": [RR.T.text(c) for c in capped],
+               "keyed alone": RR._capped_reads(outside[:1], "JobSpec.jobStatus", "JobSpec.jobStatus=activated"),
+               "said": RR.T.text(RR._outside_said("none of the 2 mover(s) moved it", outside, capped)),
+               "none": RR.T.text(RR._outside_said("none of the 2 mover(s) moved it", outside, []))}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["capped"] == ["get_jobs_db@2405 returns the first rows (<= :njobs) by "
+                             "'(CASE {} ELSE {} END), currentpriority desc, pandaid asc' or 'pandaid asc'"], got
+    # a mover taking the row by its key loses it on no order
+    assert got["keyed alone"] == [], got
+    assert got["said"] == ("none of the 2 mover(s) moved it; get_jobs_db move(s) it on only on a request from outside "
+                           "PanDA, entered at pilot/acquire_jobs (acquire_jobs); updateJobStatus only on such a request "
+                           "already holding the row's key, entered at pilot/update_job (update_job), which no PanDA code "
+                           "sends: no request it served took the row in the stay, and what the requests asked is the "
+                           "outside's (P192), taken that no request whose terms the row met took other rows ahead of "
+                           "it: get_jobs_db@2405 returns the first rows (<= :njobs) by '(CASE {} ELSE {} END), "
+                           "currentpriority desc, pandaid asc' or 'pandaid asc' (the map's limits and order_by) "
+                           "(P206)"), got
+    assert got["none"].endswith("what the requests asked is the outside's (P192)"), got
+
+
 def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path):
     """P193 (the investigator's walk-w51, NJ-holding-late 3): a pass that stopped in its call is read by how the process
     it ran in ended.  The map's kills of a process running the mover, in itself or a descendant -- the reach cut at a
