@@ -70,6 +70,12 @@ SOURCES = {
                 for token in self.splitRule.split(","):  # LOOP
                     n += 1
                 return n
+
+            def countWhile(self):  # DEF_WHILE
+                n = 0
+                while n < len(self.splitRule):  # WHILE
+                    n += 1
+                return n
         """,
 }
 
@@ -132,11 +138,13 @@ def test_a_number_read_out_of_the_rule_is_computed(corpus: rundef.Corpus) -> Non
 
 
 def test_what_is_not_run_is_unknown_and_says_why(corpus: rundef.Corpus) -> None:
-    """A loop is not run; a key the module's dict does not hold raises, as it would in the run; a record the map
-    does not say runnable is not run at all."""
-    looped = rundef.run_definition(corpus, _record("countRules", "DEF_COUNT"), {"splitRule": "CV=1"})
-    assert looped.value is UNKNOWN
-    assert looped.why == (f"not run: For at {SPEC}:{_line('LOOP')}",)
+    """A ``for`` over a known value is run (LR1), a ``while`` is not; a key the module's dict does not hold raises, as
+    it would in the run; a record the map does not say runnable is not run at all."""
+    looped = rundef.run_definition(corpus, _record("countRules", "DEF_COUNT"), {"splitRule": "CV=1,NG=2"})
+    assert (looped.value, looped.why) == (2, ())
+    whiled = rundef.run_definition(corpus, _record("countWhile", "DEF_WHILE"), {"splitRule": "CV=1"})
+    assert whiled.value is UNKNOWN
+    assert whiled.why == (f"not run: While at {SPEC}:{_line('WHILE')}",)
     raised = rundef.run_definition(corpus, _record("check_split_rule", "DEF_CHECK"), {"splitRule": "CV=1"}, ("nope",))
     assert raised.value is UNKNOWN
     assert raised.why[0].startswith("raises KeyError at ")

@@ -5448,6 +5448,54 @@ it has none; a place with a raise that has some is left undecided.  The open poi
 own function catches read as leaving the call) is closed by WR.  NR-J prodUserName's step 2 is word for word as
 before on wrs (2289's raise has no handler in _check_task_with_unprocessed_inputs).
 
+*Changed (P204, 2026-12-03, tmaeno's OK; the investigator's walk-w59 3; the map's LR):* a value way the map gives as
+a call's result (P83 (b2)'s ways) is run on rows the rows file lays.  `laidrun` takes the laid answers (the rows
+file's `answers` and its hops', by the function asking: NR-J gshare's get_shares, 40 rows of GLOBAL_SHARES from a hand
+round), finds the map's records whose return is the way's value (asked "returned" on its route, their def choosing
+it: EntityModule.get_share_for_task at TaskBuffer 2101), and hands each the object the way hands it, read back through
+the map's ParameterFroms to the object the outer function built (extractCommon's taskSpec): its fields the store
+changes whose arms run on the task params (heldcol), a store of anything but a key of the params or a literal not read
+(the map's F1: 234's site), a field no store runs for taken as None (the constructor's value, which the map does not
+read).  `_computed_ways` keeps a way whose run gives the value and says it, and drops one whose run gives another; the
+END says the run, the params' and the rows' fetch times, and the map's premises (a fresh proxy, reload_shares' store,
+the laid rows' order).  NR-J gshare's stage 3: extractCommon:501 wrote 'User Analysis' as get_share_for_task gives it
+on the laid rows.  Open: a record's reads miss a callee's that stops (task.processingType; the run still says a field
+it reaches unhanded); an object made by its constructor's run would replace the None taken.
+
+*Changed (P202, 2026-12-03, tmaeno's OK; the investigator's walk-w59 1; the map's LR):* a guard testing the arm's
+parameter's own field against literals (`_accepted_literals`: `in`, `==`, `is` and their negations), where the
+subject's other arms copy another class's column onto that object (P83 (a)'s `_copied_off`, kept in `_copies`), is
+read in H3 after P43 by what that column's writers can write on the rows the rows file lays for its hop
+(`_guard_by_copied_column`): each literal asked of the writers as H1 asks a value (the empty string as None: Oracle
+stores it as NULL), less P40(a)'s calls handing another value, arms not reached, P83 (b)'s ways off (P204's run on
+the laid rows among them), and a write that runs only under a condition the map asks as a "condition" run false with
+the value (`_shut_by_condition`: reassignShare's 444 `not self.is_valid_share(gshare)` run on the laid GLOBAL_SHARES
+rows).  None left for every literal: the guard reads as the copy never holding one, the writers and why each went
+said.  A literal the map gives no writer for decides nothing.  NR-J gshare's stage 1: insertNewJob 3135's
+`job.gshare in ("NULL", None, "")` read False (extractCommon:501 off by its ways, reassignShare:477 by the condition),
+3136 excluded, two arms left (doGenerate:1301, doGenerateBuild:1999).  Premises said: the empty string read as NULL, no
+other writer storing an emptied value, the object taken as carrying its copy (another way into insertNewJob, not
+through a copy arm, is not read).
+
+*Changed (P202 / P204's said premises, 2026-12-04, made correct within their OK):* a way P204's run drops (P83 (b))
+now says the run's inputs as a kept way's END does (`laid-run-inputs`: the object's fields from the params as fetched,
+those taken as None, the laid answers' fetch times, the map's premises); P202's condition run says its laid rows taken
+as they were whenever the write ran, with the map's premises; and P202's asks, held quiet while they may read nothing,
+are said in their steps' own words before the guard's reading they make (one ask for None and the empty string,
+which is asked with it).  The guard's line had named each dropped writer by its step alone, leaving out the laid
+GLOBAL_SHARES rows the drops rest on.
+
+*Changed (P204 / P202: a run's unreached selects, 2026-12-04, made correct within their OK):* a run on laid rows
+now says the selects the map gives its record (`Runnable.laid`) that it did not reach (`laid-unreached`), in P204's
+inputs and P202's condition run alike: on laid rows the map's run asks the reader at each select it reaches and
+refuses one unasked or unanswered (its value then unknown), so a run with a known value that never asked a select
+did not reach it.  The reader's Laid is one across the runs for each class the record is bound to
+(get_share_for_task: two DBProxy classes), so a select is said unreached only where no class's run asked it.
+NR-J gshare's get_share_for_task run gives 'User Analysis' without reaching get_rtype_site
+(entity_module 712): the reader may ask whether that read ran, the task's params holding a site, and the END did not
+say.  The laid-order premise ("no ORDER BY fixes it") stays as the map gives it: a run cannot tell where the order
+does not decide its value, and no stage needs it (the map's LO, need 0).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

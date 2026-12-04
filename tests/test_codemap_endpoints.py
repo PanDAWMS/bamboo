@@ -713,3 +713,71 @@ def test_a_call_a_constant_flag_rules_out_on_every_way_in_is_left_out(
         assert by_route[route].shut == [f"{proxy}:{_line(PROXY, 'G')}"], route
     assert files in [read.site for read in by_route["job/get_peek_files"].reads]
     assert by_route["job/get_peek_files"].shut == []
+
+
+LEGACY_SERVER = """\
+from pandaserver.api.v1 import job_api as job_api_v1
+from pandaserver.srvcore.allowed_methods import allowed_methods, job_methods
+from pandaserver.userinterface.UserIF import dropped, put_checkpoint, put_file_recovery_request
+
+
+def isAlive(req):
+    return "alive"
+
+
+def module_mapping(version, api_module):
+    mapping = {
+        "v0": {"panda": {"module": None, "allowed_methods": allowed_methods}},
+        "v1": {"job": {"module": job_api_v1, "allowed_methods": job_methods}},
+    }
+    return mapping[version][api_module]
+"""
+LEGACY_ALLOWED = """\
+allowed_methods = ["dropped"]
+
+allowed_methods = []
+
+allowed_methods += [
+    "put_file_recovery_request",
+    "isAlive",
+    "not_bound",
+]
+
+job_methods = ["isAlive"]
+"""
+LEGACY_USERIF = """\
+def put_file_recovery_request(req, jediTaskID):
+    return jediTaskID
+
+
+def put_checkpoint(req, files):
+    return files
+
+
+def dropped(req):
+    return None
+"""
+LEGACY_JOB_API = """\
+def get_status(req, job_id):
+    return job_id
+"""
+
+
+def test_the_legacy_entry_routes_the_names_it_lists_through_the_servers_globals() -> None:
+    """``"v0"``'s ``"panda"``, whose ``"module"`` is ``None``: each name its ``allowed_methods`` list holds (read from
+    the module the server imports it from, a list bound again starting over, then ``+= [...]``), bound by the
+    server's import (UserIF's) or
+    its own ``def``; a listed name the server binds to nothing is no endpoint, nor an imported function not listed.
+    An entry with a module routes that module's functions, whatever names its own list holds."""
+    trees = {
+        endpoints.SERVER: ast.parse(LEGACY_SERVER),
+        f"{PACKAGE}/srvcore/allowed_methods.py": ast.parse(LEGACY_ALLOWED),
+        f"{PACKAGE}/userinterface/UserIF.py": ast.parse(LEGACY_USERIF),
+        f"{PACKAGE}/api/v1/job_api.py": ast.parse(LEGACY_JOB_API),
+    }
+
+    assert endpoints.routes_in(trees) == [
+        ("v1", "job/get_status", f"{PACKAGE}/api/v1/job_api.py::get_status"),
+        ("v0", "panda/put_file_recovery_request", f"{PACKAGE}/userinterface/UserIF.py::put_file_recovery_request"),
+        ("v0", "panda/isAlive", f"{endpoints.SERVER}::isAlive"),
+    ]

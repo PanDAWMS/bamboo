@@ -992,8 +992,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             len(fragment.message_receivers),
             len(message_boundaries),
         )
-        # Which definitions a reader may run with a run's values: the ones the arms' path conditions call, and the
-        # hooks and decoders the guards' ways go through.
+        # Which definitions a reader may run with a run's values: the ones the arms' path conditions call, the hooks
+        # and decoders the guards' ways go through, and those whose returns a write's value way goes through.
         fragment.runnables = runnable.runnables(
             fragment.junctions,
             {module.rel_path: module.tree for module in self._modules},
@@ -1004,6 +1004,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             entered=fragment.entered_froms,
             # The class each argument of a condition's call is placed in, as the arms' objects are.
             attributor=audited,
+            # The definitions a write's value way goes through the value of, and the selects a run on laid rows asks.
+            write_froms=fragment.write_froms,
+            read_sites=fragment.read_sites,
         )
         lap("runnables")
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all

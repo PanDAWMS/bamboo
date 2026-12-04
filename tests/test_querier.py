@@ -36074,3 +36074,276 @@ def test_p203_a_store_s_arm_path_read_by_the_caller_s_drop(tmp_path):
                               "at tc.py:10 not run: x (P203)"), got
     assert got["open"].endswith("where its arm ran (not to_skip; original_task_spec.prodSourceLabel in ['user']; not "
                                 "(tmp_res is None)); else as its row filled it at tc.py:2130"), got
+
+
+def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
+    """P204 (tmaeno's OK; the investigator's walk-w59 3; the map's LR).  ``laidrun``: the rows file's laid answers,
+    its hops' too, by the function asking; the object a way hands a record, read back through the ParameterFroms on
+    its route to the object built, its fields the stores whose arms run on the task params (a key's value, a literal;
+    a store of anything else unread, a field no store runs for unset); the records whose def chooses the way; one run.
+    ``_computed_ways`` keeps a way whose run gives the value and says it, drops one giving another; the END says the
+    run with its premises, and the selects the map gives the record that its run did not reach."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        from bamboo.codemap import pathcond
+        import bamboo.querier.laidrun as L
+        import bamboo.querier.rerun as RR
+
+        got = {}
+        data = {"answers": {"own": {"rows": [1]}},
+                "hops": [{"rows": {"answers": {"get_shares": {"rows": [{"NAME": "a"}], "as_of": "T1"}}}}],
+                "task_params": {"value": json.dumps({"label": "user", "site": None}), "as_of": "T0"}}
+        got["answers"] = sorted(L.answers(data))
+        got["fn"] = L.asked_function("panda:p/e.py::EntityModule.get_shares@182")
+
+        common = ast.parse(textwrap.dedent('''
+        def common(self, m):
+            spec = Spec()
+            spec.label = m['label']
+            if 'group' in m:
+                spec.group = m['group']
+            if 'site' in m:
+                spec.site = self.siteName
+            spec.kind = 'x'
+        ''')).body[0]
+        pathcond.attach_parents(common)
+        P = lambda k: N(kind="parameter", name="m", site_owner="p/r.py::common", steps=[f"['{k}']"])
+        obj = N(kind="object", name="Spec", site_owner="p/S.py::Spec", route=["p/r.py:501"], changes=[
+            N(kind="store", key=".label", at="p/r.py:4", value=[P("label")]),
+            N(kind="store", key=".group", at="p/r.py:6", value=[P("group")]),
+            N(kind="store", key=".site", at="p/r.py:8", value=[N(kind="parameter", name="m", site_owner="p/r.py::common",
+                                                                   steps=[]), N(kind="self_field", name="self.siteName")]),
+            N(kind="store", key=".kind", at="p/r.py:9", value=[N(kind="constant", name="'x'", steps=[])])])
+        pfs = [N(owner="p/e.py::get", parameter="task",
+                 sources=[N(kind="parameter", name="task_spec", site_owner="p/u.py::initial", route=["p/b.py:2101"])]),
+               N(owner="p/u.py::initial", parameter="task_spec",
+                 sources=[N(kind="constant", name="None", route=["p/c.py:344"]), obj]),
+               N(owner="p/r.py::common", parameter="m",
+                 sources=[N(kind="rows", name="x", column="jedi_taskparams.taskparams", steps=[], route=["p/t.py:211"])])]
+        records = [N(owner="p/pool.py::fetch", line=50, asked=["returned"], asked_at=["p/pool.py:94"]),
+                   N(owner="p/e.py::get", line=10, asked=["returned"], asked_at=["p/b.py:2101"],
+                     laid=[N(statement="panda:p/e.py::get_shares@182", at="p/e.py:182"),
+                           N(statement="panda:p/e.py::get_rtype_site@712", at="p/e.py:712")])]
+        RR.mapdump.fragment = lambda: N(parameter_froms=pfs, runnables=records)
+        defs = {"p/e.py": N(lineno=10), "p/pool.py": N(lineno=50), "p/r.py": common}
+        L.R.def_holding = lambda rel, line: defs.get(rel)
+        L.R.owner_of = lambda rel, node: "p/r.py::common"
+        L.R.function = lambda rel, name, within=(): N(node=ast.parse(f"def {name}(self, task): pass").body[0])
+        way = N(kind="call", name="self.pool.get", route=["p/pool.py:94", "p/b.py:2101", "p/r.py:501"],
+                chosen=["p/u.py:144", "p/e.py:12"])
+        got["records"] = [(i, r.owner) for i, r in L.way_records(way)]
+        got["object"] = L.object_on("p/e.py::get", "task", way.route, 1).name
+        tests = {"'group' in m": False, "'site' in m": True}
+        read = lambda owner, guard, line: tests.get(guard)
+        f = L.fields_of(obj, L.params_of(data), read)
+        got["fields"] = [f.given, f.unread, f.unset]
+        L.corpus = lambda: N(object=lambda cls, fields: N(cls=cls, fields=fields))
+        def run(rec, args, laid):
+            rows = laid("panda:p/e.py::get_shares@182", "SELECT NAME FROM T", {})
+            value = "User Analysis" if args[0].fields.get("label") == "user" and rows else "Other"
+            return N(value=value, reads=("label", "group"), why=(), premises=("laid: p/e.py::get_shares@182 answered 1 time(s)",))
+        L.run = run
+        ran = L.run_way(way, data, read)
+        got["ran"] = [ran.record.owner, ran.value, sorted(ran.used), ran.unset, ran.unread, ran.cls]
+        got["unreached"] = ran.unreached
+        # an unknown value says nothing of what was reached; a select asked unanswered was reached all the same
+        from bamboo.codemap.evaluate import UNKNOWN
+        asked_all = L.Laid({})
+        asked_all("panda:p/e.py::get_rtype_site@712", "SELECT", {})
+        got["unreached other"] = [L.unreached(records[1], L.Laid({}), UNKNOWN),
+                                  L.unreached(records[1], asked_all, "v"), L.unreached(records[0], L.Laid({}), "v")]
+
+        # _computed_ways: the run keeps the way giving the value, drops one giving another; the END says it
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.data, r.mode, r.lines = data, "", []
+        r.say = lambda s: r.lines.append(s)
+        r._way_run = lambda s: ran if s is way else None
+        wf = N(owner="p/r.py::common", line=501, subject="Spec.share", role="value",
+               sources=[N(kind="constant", name="'Undefined'", steps=[], chosen=["p/e.py:11"], route=[]), way])
+        RR.mapdump.fragment = lambda: N(write_froms=[wf], parameter_froms=pfs, runnables=records)
+        RR.SR.holds_its_end = lambda s: True
+        RR.HC.not_reached = lambda *a, **k: None
+        reading = N(owner="p/r.py::common", lines=[501])
+        kept = r._computed_ways("Spec.share", "User Analysis", [reading])
+        got["kept"] = [list(k.lines) for k in kept]
+        got["said"] = list(r.lines)
+        got["end"] = RR.T.text(r._laid_runs[(RR._bare("p/r.py::common"), 501, "Spec.share")])
+        r.lines.clear()
+        ran.value = "Other"
+        r.__dict__.pop("_laid_runs")
+        got["off"] = [list(k.lines) for k in r._computed_ways("Spec.share", "User Analysis", [reading])]
+        got["off said"] = list(r.lines)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["answers"] == ["get_shares", "own"] and got["fn"] == "get_shares", got
+    # the pool's fetch holds no line choosing the way: only the record whose def chooses it
+    assert got["records"] == [[1, "p/e.py::get"]] and got["object"] == "Spec", got
+    # label read in the params, kind a literal; site's store is no key of them (unread); group's store does not run
+    assert got["fields"] == [{"label": "user", "kind": "x"}, ["site"], ["group"]], got
+    assert got["ran"] == ["p/e.py::get", "User Analysis", ["get_shares"], ["group"], ["site"], "p/S.py::Spec"], got
+    # the map gives the record two selects; the run asked get_shares' only
+    assert got["unreached"] == [["get_rtype_site", "e.py:712"]], got
+    assert got["unreached other"] == [[], [["get_shares", "e.py:182"]], []], got
+    assert got["kept"] == [[501]], got
+    assert got["said"] == [
+        "  common:501, a value made with 2 way(s): the constant 'Undefined' at e.py:11 (not 'User Analysis') off the "
+        "rows; left: self.pool.get() at e.py:12, run on the laid rows: get gives 'User Analysis' (P204) (P83 "
+        "(b))"], got
+    assert got["end"] == (
+        "; its value is get's on the laid rows, 'User Analysis': on the Spec the way hands it, its fields as the stores "
+        "before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its key not "
+        "in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid row(s) as "
+        "fetched T1, taken as they were at the write; the run did not reach get_rtype_site's select (e.py:712), which "
+        "the map gives among the selects it may reach; laid: e.py::get_shares@182 answered 1 time(s) (P204)"), got
+    # a run giving another value drops the way: no way left, the line is no candidate
+    assert got["off"] == [], got
+    assert got["off said"][0].endswith(
+        "run on the laid rows, get gives 'Other', not 'User Analysis': on the Spec the way hands it, its fields as the "
+        "stores before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its "
+        "key not in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid "
+        "row(s) as fetched T1, taken as they were at the write; the run did not reach get_rtype_site's select "
+        "(e.py:712), which the map gives among the selects it may reach; laid: e.py::get_shares@182 answered 1 time(s) "
+        "(P204)); no candidate (P83 (b))"), got
+
+
+def test_p202_a_guard_read_by_the_copied_column(tmp_path):
+    """P202 (tmaeno's OK; the investigator's walk-w59 1; the map's LR).  ``_accepted_literals`` reads a guard testing a
+    name's field against literals; ``_shut_by_condition`` runs the method a parameter's write waits on, with the value,
+    on the laid rows; ``_guard_by_copied_column`` asks each literal of the copied column's writers on the hop's rows
+    and reads the guard where none is left -- not where one is, nor where the map gives no writer of a literal, nor on
+    a copy arm's own line, nor on a name no parameter of the arm's function, nor without the hop's rows."""
+    out = _ok(_run(tmp_path, """
+        import ast, json, textwrap
+        from types import SimpleNamespace as N
+        from bamboo.codemap import pathcond
+        import bamboo.querier.rerun as RR
+
+        got = {}
+        got["literals"] = [RR._accepted_literals(g, "gshare") for g in (
+            'job.gshare in ("NULL", None, "")', 'not (job.gshare in ("NULL",))', "job.gshare != 'x'",
+            "job.gshare is not None", "job.other in (1,)", "job.gshare > 1", "job.gshare in names")]
+
+        branches = {"p/m.py::M.reassign": [N(handed=N(name="gshare"), outcome="runtime(gshare)")],
+                    "p/x.py::X.two": [N(handed=N(name="a"), outcome="runtime(a)"), N(handed=N(name="b"), outcome="runtime(b)")],
+                    "p/x.py::X.const": [N(handed=None, outcome="'x'")]}
+        RR._branches_at = lambda subject, owner, line: branches.get(owner, [])
+        got["param"] = [RR._written_param("T.gshare", o, 4) for o in (*branches, "p/x.py::X.none")]
+
+        rows = {"answers": {"get_shares": {"rows": [{"NAME": "A"}, {"NAME": "B"}], "as_of": "T1"}},
+                "task_params": {"value": "{}", "as_of": "T0"}}
+        data = {"hops": [{"question": {"subject": "T.gshare", "key": 7}, "rows": rows}]}
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.data, r.mode, r.lines = data, "", []
+        r.say = r.lines.append
+        got["hop"] = [r._hop_data("T.gshare", "7") is rows, r._hop_data("T.other", "7"), r._hop_data("T.gshare", "8")]
+
+        # reassign writes its parameter only past 'if not self.is_valid_share(gshare): return'
+        fns = {}
+        for src in ('''
+        def reassign(self, task_id, gshare):
+            if not self.is_valid_share(gshare):
+                return None
+            var_map = {":gshare": gshare}
+            return var_map
+        ''', '''
+        def insert(self, job, extra):
+            if job.gshare in ("NULL", None, ""):
+                job.gshare = "x"
+            return job
+        '''):
+            node = ast.parse(textwrap.dedent(src).strip()).body[0]
+            pathcond.attach_parents(node)
+            fns[node.name] = node
+        RR.R.function = lambda rel, name, arms=(), within=(): N(node=fns[name])
+        RR.mapdump.fragment = lambda: N(runnables=[
+            N(owner="p/e.py::E.is_valid_share", asked=["condition"], asked_at=["p/m.py:2"],
+              laid=[N(statement="panda:p/e.py::E.get_shares@1", at="p/e.py:1"),
+                    N(statement="panda:p/e.py::E.get_site@3", at="p/e.py:3")])])
+        def run(record, args, laid):
+            names = [x[0] for x in laid("panda:p/e.py::E.get_shares@1", "SELECT NAME FROM T", {})]
+            return N(value=args[0] in names, premises=("laid: p/e.py::E.get_shares@1 answered 1 time(s)",))
+        RR.LR.run = run
+        r.data = rows
+        got["shut"] = [RR.T.text(s) if (s := r._shut_by_condition("p/m.py::M.reassign", 4, "T.gshare", v)) else s
+                       for v in ("NULL", "A")]
+        kept = r._condition_shut("T.gshare", "NULL", [N(owner="p/m.py::M.reassign", lines=[4]),
+                                                      N(owner="p/x.py::X.two", lines=[9])])
+        got["condition shut"] = [[k.owner, list(k.lines)] for k in kept]
+        got["condition said"] = list(r.lines)
+        r.lines.clear()
+
+        # each literal's writers on the hop's rows, every one out: the guard read; its said
+        r.data = data
+        r._copies = {"J.gshare": [{"copied": "T.gshare", "key": 7, "arms": ["gen:13"], "owners": [("p/g.py::G.gen", 13)]}]}
+        common, reassign = N(owner="p/r.py::R.common", lines=[501]), N(owner="p/m.py::M.reassign", lines=[477])
+        writers = {"NULL": [common, reassign], "None": [common, reassign]}
+        asked = []
+        def by_value(subject, value, key):
+            asked.append([subject, value, key, r.data is rows])
+            return writers.get(value, [])
+        r._writers = by_value
+        r._handed_other = lambda subject, value, readings: readings
+        r._arms_not_reached = lambda readings: readings
+        def ways(subject, value, readings):
+            r.say(f"  common:501: every way off at {value} (P83 (b))")
+            return [x for x in readings if x is not common]
+        def shut(subject, value, readings):
+            r.say(f"  reassign:477: shut at {value!r} (P202)")
+            return [x for x in readings if x is not reassign]
+        r._computed_ways, r._condition_shut = ways, shut
+        guard = 'job.gshare in ("NULL", None, "")'
+        read = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
+        got["read"] = [read[0], RR.T.text(read[1]), list(asked), r.data is data, list(r.lines)]
+        got["negated"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard.replace(" in ", " not in "), "J.gshare")[0]
+        # a writer left for a literal; a literal the map gives no writer for; a copy arm's own line; no parameter;
+        # no hop rows: none read
+        r.lines.clear()
+        writers["None"] = [common, reassign, N(owner="p/z.py::Z.keep", lines=[5])]
+        got["left"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
+        writers["None"] = []
+        got["no writer"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
+        writers["None"] = [common, reassign]
+        got["own line"] = r._guard_by_copied_column("p/g.py::G.gen", 13, guard, "J.gshare")
+        got["no parameter"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard.replace("job.", "spec."), "J.gshare")
+        r.data = {"hops": []}
+        got["no hop"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
+        got["none said"] = list(r.lines)
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["literals"] == [["job", ["NULL", None, ""], False], ["job", ["NULL"], True], ["job", ["x"], True],
+                               ["job", [None], True], None, None, None], got
+    assert got["param"] == ["gshare", "", "", ""], got
+    assert got["hop"] == [True, None, None], got
+    assert got["shut"] == [
+        "its write runs only where 'not (not self.is_valid_share(gshare))' holds, and is_valid_share('NULL') run on "
+        "the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were whenever it ran; the run did not "
+        "reach get_site's select (e.py:3), which the map gives among the selects it may reach; laid: "
+        "e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2)", None], got
+    assert got["condition shut"] == [["p/x.py::X.two", [9]]], got
+    assert got["condition said"] == [
+        "  M.reassign:4: its write runs only where 'not (not self.is_valid_share(gshare))' holds, and "
+        "is_valid_share('NULL') run on the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were "
+        "whenever it ran; the run did not reach get_site's select (e.py:3), which the map gives among the selects it "
+        "may reach; laid: e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2); no candidate "
+        "(P202)"], got
+    # the empty string asked with None (Oracle's NULL): one ask each; the writers asked on the hop's rows, the data put
+    # back; each ask said in its steps' own words before the reading
+    assert got["read"] == [
+        False,
+        "'job.gshare in (\"NULL\", None, \"\")' read False: job.gshare came in as gen:13 copied it from T.gshare of 7, "
+        "and no writer of T.gshare can write 'NULL', None, '' on its hop's rows (the params as fetched T0): "
+        "reassign:477 (P202); common:501 (P83 (b)) -- the empty string read as NULL, no other writer storing an "
+        "emptied value, the object taken as carrying its copy (P202)",
+        [["T.gshare", "NULL", "7", True], ["T.gshare", "None", "7", True]],
+        True, ["T.gshare's writers asked at 'NULL' on its hop's rows (P202): 2 reading(s) from the map",
+               "  common:501: every way off at NULL (P83 (b))", "  reassign:477: shut at 'NULL' (P202)",
+               "T.gshare's writers asked at None ('' with it: Oracle stores it as NULL, read back as None) on its hop's "
+               "rows (P202): 2 reading(s) from the map",
+               "  common:501: every way off at None (P83 (b))", "  reassign:477: shut at None (P202)"]], got
+    assert got["negated"] is True, got
+    assert [got[k] for k in ("left", "no writer", "own line", "no parameter", "no hop")] == [None] * 5, got
+    # an ask that reads nothing says nothing
+    assert got["none said"] == [], got

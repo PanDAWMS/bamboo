@@ -9,7 +9,9 @@ names the module for each ``<module>`` -- ``module_mapping`` in :data:`SERVER`, 
 ``"module"`` a name the server imports (``from pandaserver.api.v1 import credential_management_api as cred_api_v1``
 under ``"creds"``) -- and every public function defined in that module is a method, but ``init_task_buffer``
 (``extract_allowed_methods``): undecorated ones too, ``workflow/submit_workflow_raw_request``.  The legacy
-``/server/panda/<method>``, run from the server's own globals, is not read.
+``/server/panda/<method>`` (``"v0"``'s ``"panda"``, whose ``"module"`` is ``None``) runs a method from the server's
+own globals: each name its ``"allowed_methods"`` lists, bound by the server's imports --
+``panda/put_file_recovery_request`` is ``UserIF.put_file_recovery_request`` (:func:`_globals_routes`).
 
 From each, the reach record's closure (:meth:`~bamboo.codemap.reach.ReachGraph.closure`, as a mover's reach walks
 it), and each read site whose statement a function of it holds -- placed by its anchor, so a method's owner spelled
@@ -122,6 +124,7 @@ def routes_in(trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
                 and node.name not in NOT_ROUTED
             ):
                 found.append((version, f"{name}/{node.name}", f"{rel}::{C.def_name(node)}"))
+    found += _globals_routes(server, trees)
     return list(dict.fromkeys(found))
 
 
@@ -194,8 +197,17 @@ def _imported(tree: ast.Module) -> dict[str, str]:
 
 
 def _table(tree: ast.Module) -> Iterator[tuple[str, str, str]]:
-    """``(version, module name, the name its module is held by)`` per entry of :data:`ROUTING`'s mapping: the dict
-    literal of versions, each a dict literal of module names, each a dict literal whose ``"module"`` is a name."""
+    """``(version, module name, the name its module is held by)`` per entry of :data:`ROUTING`'s mapping whose
+    ``"module"`` is a name (:func:`_entries`)."""
+    for version, name, entry in _entries(tree):
+        module = _value(entry, "module")
+        if isinstance(module, ast.Name):
+            yield version, name, module.id
+
+
+def _entries(tree: ast.Module) -> Iterator[tuple[str, str, ast.expr]]:
+    """``(version, module name, entry)`` per entry of :data:`ROUTING`'s mapping: the dict literal of versions, each
+    a dict literal of module names, each a dict literal."""
     for node in tree.body:
         if not (isinstance(node, ast.FunctionDef) and node.name == ROUTING):
             continue
@@ -206,9 +218,76 @@ def _table(tree: ast.Module) -> Iterator[tuple[str, str, str]]:
                 if not (_text(version) and isinstance(entries, ast.Dict)):
                     continue
                 for name, entry in zip(entries.keys, entries.values, strict=True):
-                    module = _value(entry, "module") if _text(name) else None
-                    if isinstance(module, ast.Name):
-                        yield version.value, name.value, module.id  # type: ignore[union-attr]
+                    if _text(name) and isinstance(entry, ast.Dict):
+                        yield version.value, name.value, entry  # type: ignore[union-attr]
+
+
+def _globals_routes(server: ast.Module, trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
+    """``(version, route, owner)`` per method of an entry whose ``"module"`` is ``None`` -- the server runs it from
+    its own globals --: each string its ``"allowed_methods"`` name lists (a module-level list the server imports,
+    read from its ``= [...]`` and ``+= [...]`` statements, :func:`_listed`), resolved to the function the server's
+    module-level imports or definitions bind that name to (:func:`_bound`).  A name bound to no function is none."""
+    bound = _bound(server, SERVER)
+    found = []
+    for version, name, entry in _entries(server):
+        module = _value(entry, "module")
+        listed = _value(entry, "allowed_methods")
+        if not (isinstance(module, ast.Constant) and module.value is None and isinstance(listed, ast.Name)):
+            continue
+        where = bound.get(listed.id)
+        holder = trees.get(where[0]) if where is not None else None
+        if where is None or not isinstance(holder, ast.Module):
+            continue
+        for method in _listed(holder, where[1]):
+            held = bound.get(method)
+            tree = trees.get(held[0]) if held is not None else None
+            if held is None or not isinstance(tree, ast.Module):
+                continue
+            node = next(
+                (
+                    one
+                    for one in tree.body
+                    if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) and one.name == held[1]
+                ),
+                None,
+            )
+            if node is not None:
+                found.append((version, f"{name}/{method}", f"{held[0]}::{C.def_name(node)}"))
+    return found
+
+
+def _bound(tree: ast.Module, file: str) -> dict[str, tuple[str, str]]:
+    """``{name: (file, name there)}`` for each name the module *file* binds at its top by ``from a.b import c as d``
+    (``d: (a/b.py, c)``) or by a definition of its own."""
+    found: dict[str, tuple[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                found[alias.asname or alias.name] = (node.module.replace(".", "/") + ".py", alias.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[node.name] = (file, node.name)
+    return found
+
+
+def _listed(tree: ast.Module, name: str) -> list[str]:
+    """The strings a module-level list *name* holds, in order: its ``name = [...]`` and ``name += [...]``."""
+    found: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(one, ast.Name) and one.id == name for one in node.targets):
+            values = node.value
+            found = []
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.op, ast.Add)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+        ):
+            values = node.value
+        else:
+            continue
+        if isinstance(values, ast.List):
+            found += [one.value for one in values.elts if isinstance(one, ast.Constant) and isinstance(one.value, str)]
+    return found
 
 
 def _text(node: Optional[ast.expr]) -> bool:

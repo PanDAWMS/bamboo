@@ -216,3 +216,73 @@ def test_a_routes_key_is_read_back_through_the_callers_or_said_why_not(tmp_path:
         "send's self.host: a field of self",
         "send's stamp: made here",
     ]
+
+
+def test_a_key_through_a_field_of_a_row_filled_object_names_the_field(tmp_path: Path) -> None:
+    """KF: the handler's route reaches STEP_ROWS through ``step.target_id`` (relay's ``int(step.target_id)``) -- TASK is
+    the step's ``target_id``, OWNER (``task_id.owner``) its ``target_id.owner``; PAST_ROWS's rows are handed as they
+    are, so no field is said for them."""
+    fragment = MapFragment(
+        map_id="m",
+        derived_from="v",
+        read_sites=[QUEUE.model_copy(deep=True)],
+        reach_graph=[SEND.model_copy(deep=True)],
+        parameter_froms=_parameters(),
+    )
+    wakers.attach(fragment, _calls(tmp_path))
+    (waker,) = fragment.read_sites[0].wakers
+    assert waker.keyed_fields == {STEP_ROWS: ["Step.target_id", "Step.target_id.owner"]}
+
+
+WHOLE_ROWS = "m:pkg/proxy.py::get_whole@80"
+
+
+def test_a_field_path_starts_at_the_objects_own_steps_and_a_whole_object_names_none(tmp_path: Path) -> None:
+    """The handler's step handed as a field of the object a row filled (``.inner``) puts it before the hops' steps; an
+    object handed whole at KILL names no field for TASK, only OWNER's ``.owner`` of it."""
+    parameters = _parameters()
+    (handler,) = [one for one in parameters if one.owner.endswith("::handler")]
+    handler.sources[0].steps = [".inner"]
+    (relay,) = [one for one in parameters if one.owner.endswith("::relay")]
+    relay.sources.append(
+        HeldSource(
+            kind=KEY_OBJECT,
+            name="Whole",
+            route=[_at("KILL")],
+            changes=[
+                HeldChange(at=f"{REL}:81", kind=CHANGE_ROW, key="*", value=[HeldSource(kind=KEY_ROWS, name=WHOLE_ROWS)])
+            ],
+        )
+    )
+    fragment = MapFragment(
+        map_id="m",
+        derived_from="v",
+        read_sites=[QUEUE.model_copy(deep=True)],
+        reach_graph=[SEND.model_copy(deep=True)],
+        parameter_froms=parameters,
+    )
+    wakers.attach(fragment, _calls(tmp_path))
+    (waker,) = fragment.read_sites[0].wakers
+    assert waker.keyed_fields == {
+        STEP_ROWS: ["Step.inner.target_id", "Step.inner.target_id.owner"],
+        WHOLE_ROWS: ["Whole.owner"],
+    }
+
+
+def test_a_key_taken_of_a_handed_value_by_a_subscript_names_no_field(tmp_path: Path) -> None:
+    """relay hands ``bag["target_id"]`` where the handler's step stood: the ParameterFrom holds a container's values, not
+    which key each is at, so the way still names STEP_ROWS but no field of it."""
+    parameters = _parameters()
+    (relay,) = [one for one in parameters if one.owner.endswith("::relay")]
+    relay.sources[0].steps = ["['target_id']"]
+    fragment = MapFragment(
+        map_id="m",
+        derived_from="v",
+        read_sites=[QUEUE.model_copy(deep=True)],
+        reach_graph=[SEND.model_copy(deep=True)],
+        parameter_froms=parameters,
+    )
+    wakers.attach(fragment, _calls(tmp_path))
+    (waker,) = fragment.read_sites[0].wakers
+    assert STEP_ROWS in waker.keyed_by
+    assert waker.keyed_fields == {}

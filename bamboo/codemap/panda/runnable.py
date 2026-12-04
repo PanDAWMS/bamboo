@@ -62,6 +62,7 @@ from bamboo.codemap.models import (
     CALL_TIME,
     CALL_UNPLACED,
     CHANGE_DELETE,
+    CHANGE_ESCAPED,
     CHANGE_INNER,
     CHANGE_METHOD,
     CHANGE_STORE,
@@ -77,12 +78,15 @@ from bamboo.codemap.models import (
     RUN_HOOK,
     RUN_LIBRARY,
     RUN_OUTSIDE,
+    RUN_RETURNED,
     RUN_UNPLACED,
     AskedCall,
+    BuiltField,
     EnteredFrom,
     GuardFrom,
     HeldSource,
     JunctionNode,
+    LaidSelect,
     ParameterFrom,
     Runnable,
     RunStop,
@@ -258,6 +262,9 @@ class _Judge:
         self.types = calls.types
         self.reading = changes_mod._reading(calls)
         self._own: dict[tuple, _Own] = {}
+        #: ``(call place, callee key)`` of each callee a call is placed at by its method's name alone -- a receiver of
+        #: no known class (:func:`read_call`): a run on laid rows runs none of them (:meth:`laid`).
+        self._by_name: set[tuple[str, tuple]] = set()
         self._clean: dict[tuple, bool] = {}
         self._constants: dict[tuple, bool] = {}
         #: Each definition's reads with its runnable callees' carried in (:meth:`reads`), cut where a definition is
@@ -326,6 +333,115 @@ class _Judge:
             if value is not None:
                 found += _spelled_read(value, rest, handed)
         return found
+
+    # -- a run on laid rows ----------------------------------------------------
+
+    def built(self, target: Target, verdict: Verdict) -> list[BuiltField]:
+        """Each field of ``self`` *target* reads (*verdict*'s reads) that a definition it calls on ``self`` stores at
+        its body's top level, with nothing after the store changing what it must not (:meth:`_untouched_after`)."""
+        fields = list(dict.fromkeys(one.split(".")[1] for one in verdict.reads if one.startswith("self.")))
+        found: list[BuiltField] = []
+        if not fields:
+            return found
+        for call, targets in self.own(target).calls:
+            if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)):
+                continue
+            if call.func.value.id != "self":
+                continue
+            for callee in targets:
+                body = getattr(callee.func, "body", [])
+                for field in fields:
+                    store = _top_store(body, field)
+                    if store is None or not self._untouched_after(callee, body, store, field):
+                        continue
+                    after = [
+                        RunStop(kind=one.kind, at=one.at, what=one.what)
+                        for one in self.of(callee).stops
+                        if one.at.rpartition(":")[0] == callee.file
+                        and int(one.at.rpartition(":")[2]) > store.lineno
+                    ]
+                    found.append(
+                        BuiltField(
+                            field=f"self.{field}",
+                            call=f"{target.file}:{call.lineno}",
+                            by=_owner(callee),
+                            store=f"{callee.file}:{store.lineno}",
+                            after=after,
+                        )
+                    )
+        return found
+
+    def _untouched_after(self, callee: Target, body: list[ast.stmt], store: ast.stmt, field: str) -> bool:
+        """Whether no statement of *callee* after *store* changes ``self``'s *field*, an object a field of ``self``
+        holds, or anything a parameter or a name bound before the store holds (:meth:`changes._Reading.own_changes`):
+        then what the store stores is what a caller reading the field later reads.  Another field stored over is
+        none of those; nor is what other code does later with an object one of those statements stores in another
+        field of ``self`` -- ``reload_shares``' ``self.tree = tree``, which ``getGShareStatus`` sorts --: the changes
+        that reading follows through the field start at that store, and a run that goes on runs that code itself."""
+        index = next(number for number, one in enumerate(body) if one is store)
+        kept_in_fields = {
+            f"{callee.file}:{one.lineno}"
+            for one in body[index + 1 :]
+            if any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+                and target.attr != field
+                for target in (one.targets if isinstance(one, ast.Assign) else [])
+            )
+        }
+        names = _parameters(callee.func)
+        for earlier in body[: index + 1]:
+            names |= {
+                one.id for one in ast.walk(earlier) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)
+            }
+        for name in sorted(names):
+            for statement, change in self.reading.own_changes(
+                callee.file, callee.func, frozenset({name}), None, callee.bound
+            ):
+                line = getattr(statement, "lineno", None)
+                if line is None:
+                    return False
+                if line <= store.lineno:
+                    continue
+                if change.kind not in (*_CHANGING, CHANGE_ESCAPED, CHANGE_UNREAD):
+                    continue
+                if name != "self" and change.via and change.via[0] in kept_in_fields:
+                    continue
+                if name == "self" and change.kind == CHANGE_STORE and change.key != f".{field}":
+                    continue
+                return False
+        return True
+
+    def laid(self, target: Target, built: list[BuiltField], sites: dict[tuple[str, int], str]) -> list[LaidSelect]:
+        """Each select of *sites* a run of *target* reaches, its own and its callees', to their ends -- but a
+        *built* field's callee, only to its store: what runs after it no run on laid rows reaches; and not through a
+        call placed by its method's name alone, which no run places (``WrappedCursor.execute``'s ``self.cur.execute``
+        on the driver's cursor would reach every corpus method named ``execute``)."""
+        cut = {(one.by, one.call): int(one.store.rpartition(":")[2]) for one in built}
+        found: dict[str, LaidSelect] = {}
+        seen: set[tuple] = set()
+        pending: list[tuple[Target, Optional[int]]] = [(target, None)]
+        while pending:
+            one, until = pending.pop()
+            key = (_key(one), until)
+            if key in seen:
+                continue
+            seen.add(key)
+            for line, fetches in _selects(one):
+                if until is not None and line >= until:
+                    continue
+                name = sites.get((one.file, line))
+                if name is not None and name not in found:
+                    found[name] = LaidSelect(
+                        statement=name, at=f"{one.file}:{line}", fetches=[f"{one.file}:{at}" for at in fetches]
+                    )
+            for at, callee in self.own(one).callees:
+                line = int(at.rpartition(":")[2])
+                if until is not None and line >= until or (at, _key(callee)) in self._by_name:
+                    continue
+                pending.append((callee, cut.get((_owner(callee), at)) if one is target else None))
+        return sorted(found.values(), key=lambda one: (one.at, one.statement))
 
     def clean(self, target: Target) -> bool:
         """Whether no definition *target* reaches through its calls, itself included, has a stop of its own."""
@@ -424,6 +540,8 @@ class _Judge:
         if read.thread:
             stops.append(Stop(RUN_OUTSIDE, at, "a thread"))
         callees.extend((at, one) for one in read.targets)
+        if read.made == CALL_CORPUS and read.what:
+            self._by_name.update((at, _key(one)) for one in read.targets)
         if read.targets:
             calls.append((call, tuple(read.targets)))
         stop = _STOP_OF.get(read.made)
@@ -634,6 +752,60 @@ class _Judge:
             spelled = callfacts.spelled(self.types, file, called)
             return spelled is not None and callfacts.listed(spelled, callfacts.RUNS_ALIKE)
         return False
+
+
+def _top_store(body: list[ast.stmt], field: str) -> Optional[ast.stmt]:
+    """The last statement of *body* (a definition's top level) storing ``self.<field>``."""
+    found: Optional[ast.stmt] = None
+    for statement in body:
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else [statement.target] if isinstance(statement, ast.AnnAssign) and statement.value is not None else []
+        )
+        if any(
+            isinstance(one, ast.Attribute) and one.attr == field and isinstance(one.value, ast.Name)
+            and one.value.id == "self"
+            for one in targets
+        ):
+            found = statement
+    return found
+
+
+#: Each definition's selects, by its node's id, while the node lives (:func:`_selects`).
+_SELECTS: "weakref.WeakKeyDictionary[ast.AST, tuple[tuple[int, tuple[int, ...]], ...]]" = weakref.WeakKeyDictionary()
+
+
+def _selects(target: Target) -> tuple[tuple[int, tuple[int, ...]], ...]:
+    """``(line, fetch lines)`` for each statement *target* runs (:func:`sql.executions`), the ``fetch*`` calls in
+    its stretch (:func:`sql.regions`) reading its rows."""
+    from bamboo.codemap.panda import sql
+
+    func = target.func
+    held = _SELECTS.get(func)
+    if held is not None:
+        return held
+    found: list[tuple[int, tuple[int, ...]]] = []
+    if isinstance(func, _FUNCTIONS):
+        try:
+            runs = sql.executions(func)
+            stretches = sql.regions(func, runs)
+        except Exception:  # noqa: BLE001 -- a function whose statements are not read lays nothing
+            runs, stretches = [], {}
+        fetch_lines = sorted(
+            {
+                node.lineno
+                for node in own_nodes(func)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in callfacts.FETCHES
+            }
+        )
+        for line in sorted({run.call.lineno for run in runs}):
+            first, last = stretches.get(line, (line, line))
+            found.append((line, tuple(one for one in fetch_lines if first <= one <= last and one >= line)))
+    held = _SELECTS[func] = tuple(found)
+    return held
 
 
 def _exception(name: str) -> bool:
@@ -855,11 +1027,16 @@ def runnables(
     parameter_froms: Iterable[ParameterFrom] = (),
     entered: Iterable[EnteredFrom] = (),
     attributor: Optional["SpecAttributor"] = None,
+    write_froms: Iterable = (),
+    read_sites: Iterable = (),
 ) -> list[Runnable]:
     """A :class:`Runnable` for each definition a call in an arm's path condition can land at, each a JSON maker on a
-    guard's way is handed as a hook, and each returning a JSON maker's value on a way.  Nothing without *calls* or
-    *record*: the reading places calls, and the record says where the database is reached.  With *attributor*, each
-    call in a path condition says the class it places each argument in (:attr:`Runnable.asked_with`)."""
+    guard's way is handed as a hook, each returning a JSON maker's value on a way, and each a write's value way
+    (*write_froms*) goes through the value of, at the call on the way's route.  Nothing without *calls* or *record*:
+    the reading places calls, and the record says where the database is reached.  With *attributor*, each call in a
+    path condition says the class it places each argument in (:attr:`Runnable.asked_with`).  Each record not runnable
+    says the fields of ``self`` a callee builds (:attr:`Runnable.built`) and the selects of *read_sites* a run reaches
+    (:attr:`Runnable.laid`): what a run on laid rows needs."""
     if calls is None or record is None:
         return []
     wanted: dict[tuple, tuple[Target, list[str], list[str]]] = {}
@@ -895,10 +1072,15 @@ def runnables(
                 owner = record.function_at(file, int(line))
                 for target in _defined(trees, owner) if owner is not None else ():
                     add(target, RUN_DECODER, call.at)
+    for place, target in _returned(trees, calls, write_froms):
+        add(target, RUN_RETURNED, place)
     judge = _Judge(calls, record, trees)
+    sites = {(site.anchor.file, site.anchor.line_start): site.name for site in read_sites if site.anchor is not None}
     found: list[Runnable] = []
     for target, why, places in wanted.values():
         verdict = judge.of(target)
+        built = [] if verdict.runnable else judge.built(target, verdict)
+        laid = [] if verdict.runnable else judge.laid(target, built, sites)
         found.append(
             Runnable(
                 owner=verdict.owner,
@@ -914,9 +1096,54 @@ def runnables(
                 runnable=verdict.runnable,
                 reads=list(verdict.reads),
                 stops=[RunStop(kind=one.kind, at=one.at, what=one.what) for one in verdict.stops],
+                laid=laid,
+                built=built,
             )
         )
     return sorted(found, key=lambda one: (one.owner, one.line, one.bound))
+
+
+def _returned(trees: dict[str, ast.AST], calls: Calls, write_froms: Iterable) -> list[tuple[str, Target]]:
+    """``(file:line, definition)`` for each call on the route of a write's value way (a :class:`WriteFrom` of role
+    ``value``, the ways of its changes' values too) and each definition of the corpus it lands at: the way goes through
+    the value it returns -- ``TaskBuffer.get_share_for_task`` 2101's ``proxy.get_share_for_task(task)`` on the gshare
+    write's way to the proxy's ``leave_shares``."""
+    found: dict[tuple[str, int], tuple[str, Target]] = {}
+    places: set[str] = set()
+    for write in write_froms:
+        if getattr(write, "role", "") != "value":
+            continue
+        for source in _ways([write]):
+            places.update(source.route)
+    for place in sorted(places):
+        file, _, number = place.rpartition(":")
+        tree = trees.get(file)
+        if tree is None or not number.isdigit():
+            continue
+        line = int(number)
+        func = _innermost(tree, line)
+        if func is None:
+            continue
+        for node in own_nodes(func):
+            if not isinstance(node, ast.Call) or node.lineno != line:
+                continue
+            try:
+                targets = calls.callees(file, func, node).targets
+            except Exception:  # noqa: BLE001 -- a call not placed asks nothing
+                continue
+            for target in targets:
+                found.setdefault((place, id(target.func)), (place, target))
+    return list(found.values())
+
+
+def _innermost(tree: ast.AST, line: int) -> Optional[ast.AST]:
+    """The innermost function of *tree* holding *line*."""
+    held: Optional[ast.AST] = None
+    for node in ast.walk(tree):
+        if isinstance(node, _FUNCTIONS) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            if held is None or node.lineno >= held.lineno:  # type: ignore[attr-defined]
+                held = node
+    return held
 
 
 def _asked_with(
