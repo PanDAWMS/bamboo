@@ -384,6 +384,14 @@ def _value_way_said(source, arm: str = "") -> str:
     return f"{what} at {at}{by}" if at else f"{what}{by}"
 
 
+def _laid_unreached(selects: list[tuple[str, str]]) -> T.Said | str:
+    """P204 / P202: the selects the map gives a run on laid rows that it did not reach (:func:`laidrun.unreached`),
+    said -- get_share_for_task's get_rtype_site at entity_module 712 --; "" for none."""
+    if not selects:
+        return ""
+    return T.Said("laid-unreached", {"selects": [T.Said("laid-select", {"fn": fn, "at": at}) for fn, at in selects]})
+
+
 def _accepted_literals(guard: str, attr: str) -> tuple[str, list[Any], bool] | None:
     """P202: *guard* testing ``<name>.<attr>`` against literals -- ``in (...)``, ``==``, ``is``, or their negations
     (``not in``, ``!=``, ``is not``, ``not (...)``) -- as ``(name, the literals, negated)``; None for any other test.
@@ -12076,6 +12084,7 @@ class Rerun:
             "answers": [T.Said("laid-answer", {"fn": name, "count": len(entry.get("rows") or []),
                                                "as_of": str(entry.get("as_of") or "(not given)")})
                         for name, entry in sorted(ran.used.items())],
+            "unreached": _laid_unreached(ran.unreached),
             "premises": [re.sub(r"[\w./-]*/([\w]+\.py)", r"\1", str(p)) for p in getattr(ran.ran, "premises", None) or []],
         })
 
@@ -12142,6 +12151,7 @@ class Rerun:
                     "answers": [T.Said("laid-answer", {"fn": n, "count": len(e.get("rows") or []),
                                                        "as_of": str(e.get("as_of") or "(not given)")})
                                 for n, e in sorted(laid.used.items())],
+                    "unreached": _laid_unreached(LR.unreached(record, laid, ran.value)),
                     "premises": T.Said("laid-premises", {"premises": premises}) if premises else ""})
         return None
 

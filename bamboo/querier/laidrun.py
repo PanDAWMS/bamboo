@@ -53,12 +53,14 @@ def asked_function(statement: str) -> str:
 @dataclass
 class Laid:
     """The reader's answer to a run's select: the laid answer of the function asking it, through ``from_table``;
-    those it gave are kept (``used``)."""
+    those it gave are kept (``used``), and every read site asked, answered or not (``asked``)."""
 
     held: dict[str, dict]
     used: dict[str, dict] = field(default_factory=dict)
+    asked: set[str] = field(default_factory=set)
 
     def __call__(self, statement: str, sql: str, binds: Any) -> Any:
+        self.asked.add(statement)
         name = asked_function(statement)
         entry = self.held.get(name)
         if entry is None:
@@ -254,10 +256,26 @@ def fields_of(source: Any, params: dict | None, read_test: Callable[[str, str, i
     return Fields(given, sorted(unread), sorted(unset))
 
 
+def unreached(record: Any, laid: Laid, value: Any) -> list[tuple[str, str]]:
+    """The selects the map gives *record*'s run as reachable (``Runnable.laid``) that a run with *value* did not ask
+    through *laid*, as ``(function, file:line)``: the run reached none of them -- on laid rows a select it reaches
+    asks the reader, and one unasked or unanswered is refused, which leaves the value unknown.  Nothing for an
+    unknown value."""
+    if unknown(value):
+        return []
+    out = []
+    for one in getattr(record, "laid", None) or []:
+        statement = str(getattr(one, "statement", ""))
+        if statement and statement not in laid.asked:
+            out.append((asked_function(statement), str(getattr(one, "at", "")).rpartition("/")[2]))
+    return out
+
+
 @dataclass
 class WayRun:
     """A value way run on the laid rows: the record run, its value (or UNKNOWN), the map's ``Ran``, the laid answers
-    it was given, and the object handed: its class, the fields it took None for (no store ran) and those not read."""
+    it was given, and the object handed: its class, the fields it took None for (no store ran) and those not read;
+    and the selects the map gives it that it did not reach (:func:`unreached`)."""
 
     record: Any
     value: Any
@@ -266,6 +284,7 @@ class WayRun:
     cls: str = ""
     unset: list[str] = field(default_factory=list)
     unread: list[str] = field(default_factory=list)
+    unreached: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def known(self) -> bool:
@@ -301,7 +320,7 @@ def run_way(source: Any, data: dict, read_test: Callable[[str, str, int], Any]) 
             unread += got.unread
         laid = Laid(held)
         ran = run(rec, tuple(args), laid)
-        last = WayRun(rec, ran.value, ran, dict(laid.used), cls, unset, unread)
+        last = WayRun(rec, ran.value, ran, dict(laid.used), cls, unset, unread, unreached(rec, laid, ran.value))
         if last.known:
             return last
     return last

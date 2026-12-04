@@ -5485,6 +5485,17 @@ are said in their steps' own words before the guard's reading they make (one ask
 which is asked with it).  The guard's line had named each dropped writer by its step alone, leaving out the laid
 GLOBAL_SHARES rows the drops rest on.
 
+*Changed (P204 / P202: a run's unreached selects, 2026-12-04, made correct within their OK):* a run on laid rows
+now says the selects the map gives its record (`Runnable.laid`) that it did not reach (`laid-unreached`), in P204's
+inputs and P202's condition run alike: on laid rows the map's run asks the reader at each select it reaches and
+refuses one unasked or unanswered (its value then unknown), so a run with a known value that never asked a select
+did not reach it.  The reader's Laid is one across the runs for each class the record is bound to
+(get_share_for_task: two DBProxy classes), so a select is said unreached only where no class's run asked it.
+NR-J gshare's get_share_for_task run gives 'User Analysis' without reaching get_rtype_site
+(entity_module 712): the reader may ask whether that read ran, the task's params holding a site, and the END did not
+say.  The laid-order premise ("no ORDER BY fixes it") stays as the map gives it: a run cannot tell where the order
+does not decide its value, and no stage needs it (the map's LO, need 0).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

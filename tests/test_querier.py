@@ -36082,7 +36082,7 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
     its route to the object built, its fields the stores whose arms run on the task params (a key's value, a literal;
     a store of anything else unread, a field no store runs for unset); the records whose def chooses the way; one run.
     ``_computed_ways`` keeps a way whose run gives the value and says it, drops one giving another; the END says the
-    run with its premises."""
+    run with its premises, and the selects the map gives the record that its run did not reach."""
     out = _ok(_run(tmp_path, """
         import ast, json, textwrap
         from types import SimpleNamespace as N
@@ -36122,7 +36122,9 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
                N(owner="p/r.py::common", parameter="m",
                  sources=[N(kind="rows", name="x", column="jedi_taskparams.taskparams", steps=[], route=["p/t.py:211"])])]
         records = [N(owner="p/pool.py::fetch", line=50, asked=["returned"], asked_at=["p/pool.py:94"]),
-                   N(owner="p/e.py::get", line=10, asked=["returned"], asked_at=["p/b.py:2101"])]
+                   N(owner="p/e.py::get", line=10, asked=["returned"], asked_at=["p/b.py:2101"],
+                     laid=[N(statement="panda:p/e.py::get_shares@182", at="p/e.py:182"),
+                           N(statement="panda:p/e.py::get_rtype_site@712", at="p/e.py:712")])]
         RR.mapdump.fragment = lambda: N(parameter_froms=pfs, runnables=records)
         defs = {"p/e.py": N(lineno=10), "p/pool.py": N(lineno=50), "p/r.py": common}
         L.R.def_holding = lambda rel, line: defs.get(rel)
@@ -36144,6 +36146,13 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
         L.run = run
         ran = L.run_way(way, data, read)
         got["ran"] = [ran.record.owner, ran.value, sorted(ran.used), ran.unset, ran.unread, ran.cls]
+        got["unreached"] = ran.unreached
+        # an unknown value says nothing of what was reached; a select asked unanswered was reached all the same
+        from bamboo.codemap.evaluate import UNKNOWN
+        asked_all = L.Laid({})
+        asked_all("panda:p/e.py::get_rtype_site@712", "SELECT", {})
+        got["unreached other"] = [L.unreached(records[1], L.Laid({}), UNKNOWN),
+                                  L.unreached(records[1], asked_all, "v"), L.unreached(records[0], L.Laid({}), "v")]
 
         # _computed_ways: the run keeps the way giving the value, drops one giving another; the END says it
         r = RR.Rerun.__new__(RR.Rerun)
@@ -36174,6 +36183,9 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
     # label read in the params, kind a literal; site's store is no key of them (unread); group's store does not run
     assert got["fields"] == [{"label": "user", "kind": "x"}, ["site"], ["group"]], got
     assert got["ran"] == ["p/e.py::get", "User Analysis", ["get_shares"], ["group"], ["site"], "p/S.py::Spec"], got
+    # the map gives the record two selects; the run asked get_shares' only
+    assert got["unreached"] == [["get_rtype_site", "e.py:712"]], got
+    assert got["unreached other"] == [[], [["get_shares", "e.py:182"]], []], got
     assert got["kept"] == [[501]], got
     assert got["said"] == [
         "  common:501, a value made with 2 way(s): the constant 'Undefined' at e.py:11 (not 'User Analysis') off the "
@@ -36183,15 +36195,17 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
         "; its value is get's on the laid rows, 'User Analysis': on the Spec the way hands it, its fields as the stores "
         "before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its key not "
         "in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid row(s) as "
-        "fetched T1, taken as they were at the write; laid: e.py::get_shares@182 answered 1 time(s) (P204)"), got
+        "fetched T1, taken as they were at the write; the run did not reach get_rtype_site's select (e.py:712), which "
+        "the map gives among the selects it may reach; laid: e.py::get_shares@182 answered 1 time(s) (P204)"), got
     # a run giving another value drops the way: no way left, the line is no candidate
     assert got["off"] == [], got
     assert got["off said"][0].endswith(
         "run on the laid rows, get gives 'Other', not 'User Analysis': on the Spec the way hands it, its fields as the "
         "stores before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its "
         "key not in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid "
-        "row(s) as fetched T1, taken as they were at the write; laid: e.py::get_shares@182 answered 1 time(s) (P204)); "
-        "no candidate (P83 (b))"), got
+        "row(s) as fetched T1, taken as they were at the write; the run did not reach get_rtype_site's select "
+        "(e.py:712), which the map gives among the selects it may reach; laid: e.py::get_shares@182 answered 1 time(s) "
+        "(P204)); no candidate (P83 (b))"), got
 
 
 def test_p202_a_guard_read_by_the_copied_column(tmp_path):
@@ -36244,7 +36258,9 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
             fns[node.name] = node
         RR.R.function = lambda rel, name, arms=(), within=(): N(node=fns[name])
         RR.mapdump.fragment = lambda: N(runnables=[
-            N(owner="p/e.py::E.is_valid_share", asked=["condition"], asked_at=["p/m.py:2"])])
+            N(owner="p/e.py::E.is_valid_share", asked=["condition"], asked_at=["p/m.py:2"],
+              laid=[N(statement="panda:p/e.py::E.get_shares@1", at="p/e.py:1"),
+                    N(statement="panda:p/e.py::E.get_site@3", at="p/e.py:3")])])
         def run(record, args, laid):
             names = [x[0] for x in laid("panda:p/e.py::E.get_shares@1", "SELECT NAME FROM T", {})]
             return N(value=args[0] in names, premises=("laid: p/e.py::E.get_shares@1 answered 1 time(s)",))
@@ -36303,13 +36319,15 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
     assert got["hop"] == [True, None, None], got
     assert got["shut"] == [
         "its write runs only where 'not (not self.is_valid_share(gshare))' holds, and is_valid_share('NULL') run on "
-        "the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were whenever it ran; laid: "
+        "the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were whenever it ran; the run did not "
+        "reach get_site's select (e.py:3), which the map gives among the selects it may reach; laid: "
         "e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2)", None], got
     assert got["condition shut"] == [["p/x.py::X.two", [9]]], got
     assert got["condition said"] == [
         "  M.reassign:4: its write runs only where 'not (not self.is_valid_share(gshare))' holds, and "
         "is_valid_share('NULL') run on the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were "
-        "whenever it ran; laid: e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2); no candidate "
+        "whenever it ran; the run did not reach get_site's select (e.py:3), which the map gives among the selects it "
+        "may reach; laid: e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2); no candidate "
         "(P202)"], got
     # the empty string asked with None (Oracle's NULL): one ask each; the writers asked on the hop's rows, the data put
     # back; each ask said in its steps' own words before the reading

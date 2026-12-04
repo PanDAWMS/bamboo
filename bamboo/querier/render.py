@@ -328,11 +328,14 @@ TEMPLATES: dict[str, str] = {
     "a-way-run-off": "run on the laid rows, {fn} gives {value!r}, not {observed!r}: {inputs} (P204)",
     "a-value-run-on-laid-rows": "; its value is {fn}'s on the laid rows, {value!r}: {inputs} (P204)",
     "laid-run-inputs": ("on the {cls} the way hands it, its fields as the stores before the call set them from the params "
-                        "as fetched {params_as_of}{unset}, and {answers:join=, }, taken as they were at the write; "
-                        "{premises:join=; }"),
+                        "as fetched {params_as_of}{unset}, and {answers:join=, }, taken as they were at the write"
+                        "{unreached}; {premises:join=; }"),
     "laid-answer": "{fn}'s {count} laid row(s) as fetched {as_of}",
+    "laid-unreached": "; the run did not reach {selects:join=, }, which the map gives among the selects it may reach",
+    "laid-select": "{fn}'s select ({at})",
     "a-condition-run-false": ("its write runs only where '{cond}' holds, and {method}({value!r}) run on the laid rows "
-                              "({answers:join=, }, taken as they were whenever it ran{premises}) gives {got!r} (asked at "
+                              "({answers:join=, }, taken as they were whenever it ran{unreached}{premises}) gives {got!r} "
+                              "(asked at "
                               "{at})"),
     "laid-premises": "; {premises:join=; }",
     "copied-writers-asked": ("{copied}'s writers asked at {value!r}{also} on its hop's rows (P202): {count} reading(s) "
