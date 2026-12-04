@@ -331,6 +331,14 @@ TEMPLATES: dict[str, str] = {
                                  "{unset}, and {answers:join=, }, taken as they were at the write; {premises:join=; } "
                                  "(P204)"),
     "laid-answer": "{fn}'s {count} laid row(s) as fetched {as_of}",
+    "a-condition-run-false": ("its write runs only where '{cond}' holds, and {method}({value!r}) run on the laid rows "
+                              "({answers:join=, }) gives {got!r} (asked at {at})"),
+    "copied-writer-out": "{writer} ({tags:join=, })",
+    "guard-read-by-the-copied-column": (
+        "{guard!r} read {got}: {field} came in as {arms:join=, } copied it from {copied} of {key}, and no writer of "
+        "{copied} can write {values:join=, } on its hop's rows (the params as fetched {as_of}): {writers:join=; } -- "
+        "the empty string read as NULL, no other writer storing an emptied value, the object taken as carrying its "
+        "copy (P202)"),
     "laid-unset": (" ({fields:join=, } taken as None: no store of it runs, its key not in the params; {cls}'s "
                    "constructor's value, which the map does not read)"),
     "a-callee-guard-held": ("'{test}' at {line} held on {name} = {value!r} ({where}: {kept}, stored at {store}{premise}), "

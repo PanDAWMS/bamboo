@@ -5462,6 +5462,21 @@ the laid rows' order).  NR-J gshare's stage 3: extractCommon:501 wrote 'User Ana
 on the laid rows.  Open: a record's reads miss a callee's that stops (task.processingType; the run still says a field
 it reaches unhanded); an object made by its constructor's run would replace the None taken.
 
+*Changed (P202, 2026-12-03, tmaeno's OK; the investigator's walk-w59 1; the map's LR):* a guard testing the arm's
+parameter's own field against literals (`_accepted_literals`: `in`, `==`, `is` and their negations), where the
+subject's other arms copy another class's column onto that object (P83 (a)'s `_copied_off`, kept in `_copies`), is
+read in H3 after P43 by what that column's writers can write on the rows the rows file lays for its hop
+(`_guard_by_copied_column`): each literal asked of the writers as H1 asks a value (the empty string as None: Oracle
+stores it as NULL), less P40(a)'s calls handing another value, arms not reached, P83 (b)'s ways off (P204's run on
+the laid rows among them), and a write that runs only under a condition the map asks as a "condition" run false with
+the value (`_shut_by_condition`: reassignShare's 444 `not self.is_valid_share(gshare)` run on the laid GLOBAL_SHARES
+rows).  None left for every literal: the guard reads as the copy never holding one, the writers and why each went
+said.  A literal the map gives no writer for decides nothing.  NR-J gshare's stage 1: insertNewJob 3135's
+`job.gshare in ("NULL", None, "")` read False (extractCommon:501 off by its ways, reassignShare:477 by the condition),
+3136 excluded, two arms left (doGenerate:1301, doGenerateBuild:1999).  Premises said: the empty string read as NULL, no
+other writer storing an emptied value, the object taken as carrying its copy (another way into insertNewJob, not
+through a copy arm, is not read).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is
