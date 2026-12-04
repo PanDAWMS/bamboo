@@ -318,7 +318,8 @@ TEMPLATES: dict[str, str] = {
     "command-open": "from PanDA's {at:join=, } (not read)",
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
-    "command-unkeyed": "{at}'s key read to no rows: {stops:join=; } (KB)",
+    # the map's Waker.keyed_stops: each way the key's parameter is read back through the callers that ends before rows
+    "command-unkeyed": "{at}'s key not read back to rows, its ways ending before them: {stops:join=; } (KB)",
     "command-client-channel": "{caller} is run by {readers:join=, } on the {prefix:join=, }* files {writers:join=; } (FC)",
     "a-channel-writer-endpoint": "{fn} writes from outside ({route})",
     "a-channel-writer-unread": "{fn} writes, no endpoint the map reads and no caller placed: not read",
@@ -353,7 +354,12 @@ TEMPLATES: dict[str, str] = {
                             "so the binding at {at:join=, } was taken"),
     "a-callee-guard-failed": ("'{test}' at {line} did not hold on {name} = {value!r} ({where}: {kept}, stored at "
                               "{store}{premise}), so the binding at {at:join=, } was not taken"),
-    "callee-guards-not-read": "{guards:join=, } not read: no print of the callee holds {names:join=, }",
+    # P197: the map's GuardFrom.kept_printed gives no print keeping the value the names had at the test (a print
+    # holding a name after a later store does not keep it: 1140's str(returnMap) after 955 / 958)
+    "callee-guards-not-read": ("{guards:join=, } not read: the map gives no print of the callee keeping the value "
+                               "{names:join=, } had at the test"),
+    # P197: a print the map keeps for the names, whose records in the pass gave no value the test reads
+    "callee-guards-print-not-read": "{guards:join=, } not read on the pass's records of {kept:join=, }",
     "a-callee-guard-at": "'{test}' at {line} (before {at:join=, })",
     "a-callee-print-premise": "; {premise}",
     # P200: the writer's own gate on the way to its insert, run on the value and the row's

@@ -35826,8 +35826,8 @@ def test_p199_b2_a_route_s_key_read_by_the_map_s_kb(tmp_path):
     assert got["stops none"] == [], got
     assert got["commands"] == [
         "comm_cmd=finish from PanDA's Dog.doAction:3 (keyed by doAction@3303, whose rows are not at exhausted)",
-        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key read to no rows: "
-        "cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
+        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key not read back to "
+        "rows, its ways ending before them: cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
         "is not declared (step_handler 1); cancel_target's step_spec: no_caller (KB)",
         "comm_cmd=retry from PanDA's main:5 (not read)"], got
     assert got["open"] == ["Handler.cancel_target:7", "main:5"], got
@@ -35897,7 +35897,8 @@ def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
     """P197 (tmaeno's OK; the investigator's walk-w57 1; the map's SA, GB and PC).  ``_through_call``: the written
     column's SetFrom sources through the writer's own call, at inputs a callee's guard decides (GuardFrom.calls), the
     guard read on the value its kept print holds in the pass (``_callee_print_of_call``, stubbed): held -> the binding
-    taken; a guard over the read guard's store (941 over 943) not said; the others said not read.
+    taken; a guard over the read guard's store (941 over 943) not said; the others said not read, by why: no kept print
+    (the map keeps none of the value at the test), or a kept print's records giving no value the test reads.
     ``_callee_print_of_call``: two calls, two records -> the call's own by order; counts that differ -> not read.
     ``_keyed_item`` takes a KeptPrint key."""
     out = _ok(_run(tmp_path, """
@@ -35952,16 +35953,18 @@ def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
     assert got["held"] == (
         "; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' at 948 held on maxWallTime "
         "= 38 (getScout's print at 1140: extraInfo['maxCpu'], stored at 943; the pass's 2 records are its 2 calls'), so "
-        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: no print of the callee holds "
-        "preWalltime (P197)"), got
+        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: the map gives no print of the "
+        "callee keeping the value preWalltime had at the test (P197)"), got
     assert got["failed"].startswith("; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' "
                                     "at 948 did not hold on maxWallTime = 7200 "), got
     assert "so the binding at 949 was not taken" in got["failed"], got
-    # the key not in the printed value: 948 not read, and 941 is not implied then
+    # the key not in the printed value: 948 not read on its kept print's records, and 941 is not implied then; 941
+    # and 954, with no kept print, are not said to be in no print (1140 may print a name after a later store)
     assert got["unread"] == (
         "; its value came back through getScout (the call at 1207): 'walltimeList != []' at 941 (before 949, 955), "
-        "'maxWallTime < 60 * 60' at 948 (before 949), 'preWalltime > 0' at 954 (before 955) not read: no print of the "
-        "callee holds maxWallTime, preWalltime, walltimeList (P197)"), got
+        "'preWalltime > 0' at 954 (before 955) not read: the map gives no print of the callee keeping the value "
+        "preWalltime, walltimeList had at the test; 'maxWallTime < 60 * 60' at 948 (before 949) not read on the pass's "
+        "records of extraInfo['maxCpu'] at 1140 (P197)"), got
     assert got["no column"] == "", got
     assert got["keyed"] == [2, True, True], got
     # the second record in time is the second call's

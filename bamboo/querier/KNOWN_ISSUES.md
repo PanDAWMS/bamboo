@@ -5496,6 +5496,17 @@ NR-J gshare's get_share_for_task run gives 'User Analysis' without reaching get_
 say.  The laid-order premise ("no ORDER BY fixes it") stays as the map gives it: a run cannot tell where the order
 does not decide its value, and no stage needs it (the map's LO, need 0).
 
+*Changed (P197 / the KB line's words, 2026-12-04, the investigator's u65 W38, made correct within their OK):* a
+callee's guard P197 leaves unread now says why, by the map's GuardFrom.kept_printed: where the map keeps no print of
+the value its names had at the test, "the map gives no print of the callee keeping the value ... had at the test"
+(`callee-guards-not-read`); where it keeps one whose records in the pass gave no value the test reads, "not read on
+the pass's records of" that print's item (`callee-guards-print-not-read`).  Both had said "no print of the callee
+holds" the names, which was false: getScoutJobData_JEDI's 1140 prints `str(returnMap)`, but after 955 / 958 may change
+it, so it does not keep the value 954's test read (NR-T mergeWalltime; mergeRamCount's 286, 1004 and 1011 are said
+the same way, the map keeping no print for them either; so is NR-J prodUserName's clean_user_id at 81).
+The KB line (`command-unkeyed`) says a route's key "not read back to rows, its ways ending before them", as the map's
+Waker.keyed_stops gives it: "read to no rows" read as rows read and none found (NT-exhausted-stuck's cancel_target).
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

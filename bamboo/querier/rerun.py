@@ -20344,8 +20344,8 @@ class Rerun:
                                        f"whose rows are not at {observed})", short)
                     else:
                         put("open", short, short)
-                        # the map's KB: why the route's key is read to no rows, where its outermost function's way
-                        # stops (cancel_target's step_spec: its call through a plugin not placed)
+                        # the map's KB: why the route's key is not read back to rows, where its outermost function's
+                        # way stops (cancel_target's step_spec: its call through a plugin not placed)
                         if (stops := _route_key_stops(w, fn)) and not blocked:
                             said["unkeyed"].append(T.Said("command-unkeyed", {"at": short, "stops": stops}))
                         if not blocked:
@@ -23880,8 +23880,10 @@ class Rerun:
         its name (``GuardFrom.kept_printed``: the container's key the name was stored under, printed whole).
         setScoutJobData_JEDI's mergeWalltime comes back through getScoutJobData_JEDI at 1207: 948's ``maxWallTime < 60
         * 60`` held on 38 (1140's extra, maxCpuConsumptionTime stored at 943), so 949's 0 was taken.  A guard over the
-        store a read guard's print shows ran held (941's ``walltimeList != []`` over 943): not said again; the others
-        no print holds are said not read (954's preset).  "" where no input is under a guard."""
+        store a read guard's print shows ran held (941's ``walltimeList != []`` over 943): not said again; the others are
+        said not read, by why: the map keeps no print of the value the names had at the test (954's preset: 1140 prints
+        returnMap after 955 / 958 may change it), or the pass's records of a print it keeps gave no value the test
+        reads.  "" where no input is under a guard."""
         attr = subject.rpartition(".")[2].lower()
         sfs = [sf for sf in getattr(mapdump.fragment(), "set_froms", None) or []
                if str(getattr(sf, "column", "")).rpartition(".")[2] == attr]
@@ -23925,11 +23927,19 @@ class Rerun:
             # a guard over a store the read prints show ran held
             unread = [u for u in unread if not any(s in (getattr(g, "calls", None) or []) for g in u[4] for s in stores)]
             parts: list[T.Said] = list(read)
-            if unread:
-                parts.append(T.Said("callee-guards-not-read", {
+            # not read for want of a kept print (the map keeps none of the value the names had at the test), or on the
+            # pass's records of the prints it keeps: each said as such, never that no print holds the name
+            kept_of = {id(u): [k for g in u[4] for k in getattr(g, "kept_printed", None) or []] for u in unread}
+            for template, group in (("callee-guards-not-read", [u for u in unread if not kept_of[id(u)]]),
+                                    ("callee-guards-print-not-read", [u for u in unread if kept_of[id(u)]])):
+                if not group:
+                    continue
+                kept = sorted({f"{k.container}{k.key} at {str(k.statement).rpartition(':')[2]}"
+                               for u in group for k in kept_of[id(u)]})
+                parts.append(T.Said(template, {
                     "guards": [T.Said("a-callee-guard-at", {"test": test, "line": line, "at": sorted(ats)})
-                               for line, test, ats, _, _ in unread],
-                    "names": sorted({n for u in unread for n in u[3]})}))
+                               for line, test, ats, _, _ in group],
+                    "names": sorted({n for u in group for n in u[3]}), "kept": kept}))
             said.append(T.Said("value-through-a-call", {"callee": callee, "call": call.rpartition(":")[2],
                                                         "reads": parts}))
         return T.Said("values-through-calls", {"calls": said}) if said else ""
