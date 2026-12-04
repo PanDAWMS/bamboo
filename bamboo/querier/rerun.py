@@ -12014,7 +12014,8 @@ class Rerun:
                     if why is None and (ran := self._way_run(s)) is not None and ran.known:
                         fn = str(ran.record.owner).rpartition("::")[2].rpartition(".")[2]
                         if str(ran.value) != str(value):
-                            why = T.text(T.Said("a-way-run-off", {"fn": fn, "value": ran.value, "observed": value}))
+                            why = T.text(T.Said("a-way-run-off", {"fn": fn, "value": ran.value, "observed": value,
+                                                                  "inputs": self._laid_run_inputs(ran)}))
                         else:
                             said += T.text(T.Said("a-way-run-left", {"fn": fn, "value": ran.value}))
                             self.__dict__.setdefault("_laid_runs", {})[(_bare(r.owner), line, subject)] = \
@@ -12056,15 +12057,21 @@ class Rerun:
         return cast("LR.WayRun | None", kept[key])
 
     def _laid_run_said(self, ran: LR.WayRun) -> T.Said:
-        """P204: a value run on the laid rows, said: the record, its value, the object handed (its fields' params as
-        fetched, those it took None for that the run read), the laid answers it was given, and the map's premises."""
+        """P204: a value run on the laid rows, said: the record, its value and its inputs (:meth:`_laid_run_inputs`)."""
+        return T.Said("a-value-run-on-laid-rows", {
+            "fn": str(ran.record.owner).rpartition("::")[2].rpartition(".")[2], "value": ran.value,
+            "inputs": self._laid_run_inputs(ran)})
+
+    def _laid_run_inputs(self, ran: LR.WayRun) -> T.Said:
+        """P204: what a run on the laid rows took, said -- the object handed (its fields' params as fetched, those it
+        took None for that the run read), the laid answers it was given, and the map's premises -- for a way kept or
+        dropped by it alike."""
         reads = {str(x) for x in getattr(ran.ran, "reads", None) or []}
         unset = [f for f in ran.unset if f in reads]
         held = (self.data.get("task_params") or {}) if isinstance(self.data.get("task_params"), dict) else {}
         cls = ran.cls.rpartition("::")[2]
-        return T.Said("a-value-run-on-laid-rows", {
-            "fn": str(ran.record.owner).rpartition("::")[2].rpartition(".")[2], "value": ran.value, "cls": cls,
-            "params_as_of": str(held.get("as_of") or "(not given)"),
+        return T.Said("laid-run-inputs", {
+            "cls": cls, "params_as_of": str(held.get("as_of") or "(not given)"),
             "unset": T.Said("laid-unset", {"fields": unset, "cls": cls}) if unset else "",
             "answers": [T.Said("laid-answer", {"fn": name, "count": len(entry.get("rows") or []),
                                                "as_of": str(entry.get("as_of") or "(not given)")})
@@ -12129,11 +12136,13 @@ class Rerun:
             if not isinstance(ran.value, bool):
                 continue
             if (ran.value if nots % 2 == 0 else not ran.value) is False:
+                premises = [re.sub(r"[\w./-]*/([\w]+\.py)", r"\1", str(p)) for p in getattr(ran, "premises", None) or []]
                 return T.Said("a-condition-run-false", {
                     "method": method, "value": value, "got": ran.value, "at": at.rpartition("/")[2], "cond": cond,
                     "answers": [T.Said("laid-answer", {"fn": n, "count": len(e.get("rows") or []),
                                                        "as_of": str(e.get("as_of") or "(not given)")})
-                                for n, e in sorted(laid.used.items())]})
+                                for n, e in sorted(laid.used.items())],
+                    "premises": T.Said("laid-premises", {"premises": premises}) if premises else ""})
         return None
 
     def _condition_shut(self, subject: str, value: Any, readings: list) -> list:
@@ -12162,8 +12171,8 @@ class Rerun:
         (the empty string with None's: Oracle stores it as NULL), less those whose calls hand another literal (P40(a)),
         whose arms are not reached, whose every value way is off (P83 (b), P204's run on the laid rows) or whose write
         runs only under a condition run false with it (:meth:`_condition_shut`).  None left for any literal: the guard
-        reads as the copy can never hold one.  A literal the map gives no writer for decides nothing.  ``(the guard's
-        truth, said)``; None where not so read."""
+        reads as the copy can never hold one, each ask said first in its steps' own words.  A literal the map gives no
+        writer for decides nothing.  ``(the guard's truth, said)``; None where not so read."""
         attr = subject.partition(".")[2]
         copies = self.__dict__.get("_copies", {}).get(subject) or []
         shape = _accepted_literals(guard, attr)
@@ -12183,22 +12192,28 @@ class Rerun:
         hop = self._hop_data(copied, key)
         if hop is None:
             return None
-        quiet: list[str] = []
+        # the empty string is asked with None: the object read back from its row holds None for it (Oracle's NULL)
+        groups: dict[str, list[Any]] = {}
+        for v in accepted:
+            groups.setdefault("None" if v is None or v == "" else str(v), []).append(v)
         data, say = self.data, self.say
         dropped: dict[tuple[str, int], set[str]] = {}
+        heard: list[tuple[T.Said, list[str]]] = []
         try:
-            self.data, self.say = hop, quiet.append  # type: ignore[method-assign, assignment]
-            for v in accepted:
-                asked = "None" if v is None or v == "" else str(v)
-                said = "" if v == "" else asked
+            for asked, literals in groups.items():
+                quiet: list[str] = []
+                self.data, self.say = hop, quiet.append  # type: ignore[method-assign, assignment]
+                v = None if asked == "None" else literals[0]
                 readings = self._writers(copied, asked, str(key))
                 if not readings:
                     # the map gives no writer of the literal: "none can write it" would rest on no reading
                     return None
+                head = T.Said("copied-writers-asked", {"copied": copied, "value": v, "count": len(readings),
+                                                       "also": T.Said("empty-as-none", {}) if "" in literals else ""})
                 steps: list[tuple[str, Callable[[list], list]]] = [
-                    ("P40(a)", functools.partial(self._handed_other, copied, said)),
+                    ("P40(a)", functools.partial(self._handed_other, copied, asked)),
                     ("not reached", self._arms_not_reached),
-                    ("P83 (b)", functools.partial(self._computed_ways, copied, said)),
+                    ("P83 (b)", functools.partial(self._computed_ways, copied, asked)),
                     ("P202", functools.partial(self._condition_shut, copied, v))]
                 for tag, step in steps:
                     before = {(_bare(r.owner), int(n)) for r in readings for n in r.lines}
@@ -12208,8 +12223,14 @@ class Rerun:
                         dropped.setdefault(one, set()).add(tag)
                 if readings:
                     return None
+                heard.append((head, quiet))
         finally:
             self.data, self.say = data, say  # type: ignore[method-assign]
+        # the asks in their own words, as H1 says its readings, before the reading they make
+        for head, lines in heard:
+            self.say(T.text(head))
+            for one_said in lines:
+                self.say(one_said)
         writers = [T.Said("copied-writer-out", {"writer": f"{o.rpartition('::')[2].rpartition('.')[2]}:{n}",
                                                  "tags": sorted(tags)}) for (o, n), tags in sorted(dropped.items())]
         truth = negated

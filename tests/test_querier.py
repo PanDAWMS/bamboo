@@ -36186,8 +36186,12 @@ def test_p204_a_value_way_run_on_the_laid_rows(tmp_path):
         "fetched T1, taken as they were at the write; laid: e.py::get_shares@182 answered 1 time(s) (P204)"), got
     # a run giving another value drops the way: no way left, the line is no candidate
     assert got["off"] == [], got
-    assert got["off said"][0].endswith("run on the laid rows, get gives 'Other', not 'User Analysis' (P204)); no "
-                                       "candidate (P83 (b))"), got
+    assert got["off said"][0].endswith(
+        "run on the laid rows, get gives 'Other', not 'User Analysis': on the Spec the way hands it, its fields as the "
+        "stores before the call set them from the params as fetched T0 (group taken as None: no store of it runs, its "
+        "key not in the params; Spec's constructor's value, which the map does not read), and get_shares's 1 laid "
+        "row(s) as fetched T1, taken as they were at the write; laid: e.py::get_shares@182 answered 1 time(s) (P204)); "
+        "no candidate (P83 (b))"), got
 
 
 def test_p202_a_guard_read_by_the_copied_column(tmp_path):
@@ -36243,7 +36247,7 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
             N(owner="p/e.py::E.is_valid_share", asked=["condition"], asked_at=["p/m.py:2"])])
         def run(record, args, laid):
             names = [x[0] for x in laid("panda:p/e.py::E.get_shares@1", "SELECT NAME FROM T", {})]
-            return N(value=args[0] in names)
+            return N(value=args[0] in names, premises=("laid: p/e.py::E.get_shares@1 answered 1 time(s)",))
         RR.LR.run = run
         r.data = rows
         got["shut"] = [RR.T.text(s) if (s := r._shut_by_condition("p/m.py::M.reassign", 4, "T.gshare", v)) else s
@@ -36266,14 +36270,20 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
         r._writers = by_value
         r._handed_other = lambda subject, value, readings: readings
         r._arms_not_reached = lambda readings: readings
-        r._computed_ways = lambda subject, value, readings: [x for x in readings if x is not common]
-        r._condition_shut = lambda subject, value, readings: [x for x in readings if x is not reassign]
+        def ways(subject, value, readings):
+            r.say(f"  common:501: every way off at {value} (P83 (b))")
+            return [x for x in readings if x is not common]
+        def shut(subject, value, readings):
+            r.say(f"  reassign:477: shut at {value!r} (P202)")
+            return [x for x in readings if x is not reassign]
+        r._computed_ways, r._condition_shut = ways, shut
         guard = 'job.gshare in ("NULL", None, "")'
         read = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
         got["read"] = [read[0], RR.T.text(read[1]), list(asked), r.data is data, list(r.lines)]
         got["negated"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard.replace(" in ", " not in "), "J.gshare")[0]
         # a writer left for a literal; a literal the map gives no writer for; a copy arm's own line; no parameter;
         # no hop rows: none read
+        r.lines.clear()
         writers["None"] = [common, reassign, N(owner="p/z.py::Z.keep", lines=[5])]
         got["left"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
         writers["None"] = []
@@ -36283,6 +36293,7 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
         got["no parameter"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard.replace("job.", "spec."), "J.gshare")
         r.data = {"hops": []}
         got["no hop"] = r._guard_by_copied_column("p/j.py::J.insert", 2, guard, "J.gshare")
+        got["none said"] = list(r.lines)
         print(json.dumps(got))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -36292,20 +36303,29 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
     assert got["hop"] == [True, None, None], got
     assert got["shut"] == [
         "its write runs only where 'not (not self.is_valid_share(gshare))' holds, and is_valid_share('NULL') run on "
-        "the laid rows (get_shares's 2 laid row(s) as fetched T1) gives False (asked at m.py:2)", None], got
+        "the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were whenever it ran; laid: "
+        "e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2)", None], got
     assert got["condition shut"] == [["p/x.py::X.two", [9]]], got
     assert got["condition said"] == [
         "  M.reassign:4: its write runs only where 'not (not self.is_valid_share(gshare))' holds, and "
-        "is_valid_share('NULL') run on the laid rows (get_shares's 2 laid row(s) as fetched T1) gives False (asked at "
-        "m.py:2); no candidate (P202)"], got
-    # the empty string asked as None (Oracle's NULL); the writers asked on the hop's rows, the data put back
+        "is_valid_share('NULL') run on the laid rows (get_shares's 2 laid row(s) as fetched T1, taken as they were "
+        "whenever it ran; laid: e.py::E.get_shares@1 answered 1 time(s)) gives False (asked at m.py:2); no candidate "
+        "(P202)"], got
+    # the empty string asked with None (Oracle's NULL): one ask each; the writers asked on the hop's rows, the data put
+    # back; each ask said in its steps' own words before the reading
     assert got["read"] == [
         False,
         "'job.gshare in (\"NULL\", None, \"\")' read False: job.gshare came in as gen:13 copied it from T.gshare of 7, "
         "and no writer of T.gshare can write 'NULL', None, '' on its hop's rows (the params as fetched T0): "
         "reassign:477 (P202); common:501 (P83 (b)) -- the empty string read as NULL, no other writer storing an "
         "emptied value, the object taken as carrying its copy (P202)",
-        [["T.gshare", "NULL", "7", True], ["T.gshare", "None", "7", True], ["T.gshare", "None", "7", True]],
-        True, []], got
+        [["T.gshare", "NULL", "7", True], ["T.gshare", "None", "7", True]],
+        True, ["T.gshare's writers asked at 'NULL' on its hop's rows (P202): 2 reading(s) from the map",
+               "  common:501: every way off at NULL (P83 (b))", "  reassign:477: shut at 'NULL' (P202)",
+               "T.gshare's writers asked at None ('' with it: Oracle stores it as NULL, read back as None) on its hop's "
+               "rows (P202): 2 reading(s) from the map",
+               "  common:501: every way off at None (P83 (b))", "  reassign:477: shut at None (P202)"]], got
     assert got["negated"] is True, got
     assert [got[k] for k in ("left", "no writer", "own line", "no parameter", "no hop")] == [None] * 5, got
+    # an ask that reads nothing says nothing
+    assert got["none said"] == [], got

@@ -5477,6 +5477,14 @@ said.  A literal the map gives no writer for decides nothing.  NR-J gshare's sta
 other writer storing an emptied value, the object taken as carrying its copy (another way into insertNewJob, not
 through a copy arm, is not read).
 
+*Changed (P202 / P204's said premises, 2026-12-04, made correct within their OK):* a way P204's run drops (P83 (b))
+now says the run's inputs as a kept way's END does (`laid-run-inputs`: the object's fields from the params as fetched,
+those taken as None, the laid answers' fetch times, the map's premises); P202's condition run says its laid rows taken
+as they were whenever the write ran, with the map's premises; and P202's asks, held quiet while they may read nothing,
+are said in their steps' own words before the guard's reading they make (one ask for None and the empty string,
+which is asked with it).  The guard's line had named each dropped writer by its step alone, leaving out the laid
+GLOBAL_SHARES rows the drops rest on.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

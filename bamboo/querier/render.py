@@ -325,14 +325,19 @@ TEMPLATES: dict[str, str] = {
     "values-through-calls": "{calls:join=}",
     "value-through-a-call": "; its value came back through {callee} (the call at {call}): {reads:join=; } (P197)",
     "a-way-run-left": ", run on the laid rows: {fn} gives {value!r} (P204)",
-    "a-way-run-off": "run on the laid rows, {fn} gives {value!r}, not {observed!r} (P204)",
-    "a-value-run-on-laid-rows": ("; its value is {fn}'s on the laid rows, {value!r}: on the {cls} the way hands it, its "
-                                 "fields as the stores before the call set them from the params as fetched {params_as_of}"
-                                 "{unset}, and {answers:join=, }, taken as they were at the write; {premises:join=; } "
-                                 "(P204)"),
+    "a-way-run-off": "run on the laid rows, {fn} gives {value!r}, not {observed!r}: {inputs} (P204)",
+    "a-value-run-on-laid-rows": "; its value is {fn}'s on the laid rows, {value!r}: {inputs} (P204)",
+    "laid-run-inputs": ("on the {cls} the way hands it, its fields as the stores before the call set them from the params "
+                        "as fetched {params_as_of}{unset}, and {answers:join=, }, taken as they were at the write; "
+                        "{premises:join=; }"),
     "laid-answer": "{fn}'s {count} laid row(s) as fetched {as_of}",
     "a-condition-run-false": ("its write runs only where '{cond}' holds, and {method}({value!r}) run on the laid rows "
-                              "({answers:join=, }) gives {got!r} (asked at {at})"),
+                              "({answers:join=, }, taken as they were whenever it ran{premises}) gives {got!r} (asked at "
+                              "{at})"),
+    "laid-premises": "; {premises:join=; }",
+    "copied-writers-asked": ("{copied}'s writers asked at {value!r}{also} on its hop's rows (P202): {count} reading(s) "
+                             "from the map"),
+    "empty-as-none": " ('' with it: Oracle stores it as NULL, read back as None)",
     "copied-writer-out": "{writer} ({tags:join=, })",
     "guard-read-by-the-copied-column": (
         "{guard!r} read {got}: {field} came in as {arms:join=, } copied it from {copied} of {key}, and no writer of "
