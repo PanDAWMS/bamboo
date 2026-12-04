@@ -5519,6 +5519,22 @@ get_jobs_db's 2516 / 2542 / 2636 cap nothing.  Of u65's cases only WJ-activated-
 (reactivateTask, taking the row by its key) is unchanged.  Not read: which rows the requests in the stay took, or
 their terms against the row's values (the outside's request, not in the records).
 
+*Changed (P209a, 2026-12-04, walk w62's W40, XT-staging-late; made correct within P14a / P124's OK):* the END on a
+row a waker's command made dropped ways in it never read.  P14a's loop over the ways that are no request stopped at the
+first whose runs were not read, and the words then named only the requests and the open ways
+(`through-requests-or-open`); with no request way and two or more ways, they were empty (`through-no-one-entry`).  On
+XT-staging-late the resume command's END named v1/task/resume and TaskBuffer.py:90 alone, though DataCarousel.py:3329
+(resume_tasks_from_staging) and TaskRefiner.py:436 were not ruled out.  Every such way is now read, and each not ruled
+out is named with its state (ran for the key around the write, or its runs not read): with requests,
+`through-requests-or-others`; without, `through-ways-left` or `through-one-way-left` (the ruled-out ones said);
+where every way read ran for no such key, `through-every-way-ruled`.  "A request made the row" stays only where every
+other way is ruled out.  Not read: which named way made the row (P209b reads the writing run's own lines, after
+tmaeno's OK).
+Measured on x118a (tree-QX118A, the map's qm4, 67 runs): no line moves by P209a.  The five that move against x115e
+are QX116A's W38 words (NR-J prodUserName, NR-T mergeRamCount, NR-T mergeWalltime), its KB line (NT-exhausted-stuck)
+and P206 (WJ-activated-stuck).  XT-staging-late, not in that set, was read by the single x117a-x6: its END now names
+the request, TaskRefiner.py:436, DataCarousel.py:3329 and the open way TaskBuffer.py:90, none of their runs read.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

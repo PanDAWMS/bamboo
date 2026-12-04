@@ -15464,36 +15464,55 @@ class Rerun:
         requests = _entry_requests(entries, endpoints)
         # P14a (walk w23's A, NJ-merging-late 6): a way in that is no request -- the Finisher's update_job_output_report
         # into insertJobOutputReport beside the pilot's update_jobs_bulk -- is ruled out where the first function on it
-        # that prints ran for no such key around the write (its runs all read): every other way in is a request's
-        ruled: list[str] = []
+        # that prints ran for no such key around the write (its runs all read): every other way in is a request's.
+        # P209a (walk w62's W40, XT-staging-late): every such way is read, not only those before the first one not
+        # read, and each not ruled out is named -- an END naming the requests and the open ways alone closed the ways
+        # it never read (DataCarousel.py:3329, TaskRefiner.py:436 into send_command_task_panda_db)
+        def short(a: str) -> str:
+            return f"{Path(a.rpartition(':')[0]).name}:{a.rpartition(':')[2]}"
+
+        def as_ruled(a: str) -> str:
+            return f"{short(a)} ({', '.join(ran_of[a][1])}{'; a way in the map leaves open' if a in opens else ''})"
+
+        others = [e for e in entries if not _entry_requests([e], endpoints)]
         ran_of: dict[str, tuple[bool | None, list[str]]] = {}
-        if entries and requests and len(requests) < len(entries):
-            for entry in (e for e in entries if not _entry_requests([e], endpoints)):
-                ran, readers_of = ran_of[entry] = self._entry_ran(entry, key, at)
-                if ran is not False:
-                    ruled = []
-                    break
-                ruled.append(f"{Path(entry.rpartition(':')[0]).name}:{entry.rpartition(':')[2]} "
-                             f"({', '.join(readers_of)}{'; a way in the map leaves open' if entry in opens else ''})")
-        by_request = bool(entries) and (len(requests) == len(entries) or bool(ruled))
-        # P124: a request's way beside an open one not ruled out (its runs ran, or are not read) -- which made the row
-        # is not read, and said; an open way ruled out is no way left
-        left_open = [T.Said("an-open-way", {
-            "at": f"{Path(a.rpartition(':')[0]).name}:{a.rpartition(':')[2]}",
-            "what": T.Said(f"open-kind-{o.kind}" if o.kind in _OPEN_KINDS else "open-kind-other", {"kind": o.kind}),
-            "text": getattr(o, "text", "") or "",
-            "state": (T.Said("open-way-ran", {"readers": ran_of[a][1]}) if ran_of.get(a, (None, []))[0]
-                      else T.Said("open-way-unread"))})
-            for a, o in sorted(opens.items()) if requests and not by_request and not _entry_requests([a], endpoints)
-            and ran_of.get(a, (None, []))[0] is not False]
+        if len(entries) > 1:
+            for entry in others:
+                ran_of[entry] = self._entry_ran(entry, key, at)
+        every_ruled = bool(ran_of) and all(ran is False for ran, _ in ran_of.values())
+        ruled = [as_ruled(e) for e in others] if every_ruled else []
+        by_request = bool(entries) and (len(requests) == len(entries) or (bool(requests) and every_ruled))
+        # P124: a way not ruled out (its runs ran, or are not read) beside a request's or another such way -- which
+        # made the row is not read, and said with every way left; a way ruled out is no way left
+        kept = [a for a in others if a in ran_of and ran_of[a][0] is not False] if not by_request else []
+
+        def state(a: str) -> T.Said:
+            return (T.Said("open-way-ran", {"readers": ran_of[a][1]}) if a in opens and ran_of[a][0]
+                    else T.Said("way-ran") if ran_of[a][0] else T.Said("open-way-unread"))
+
+        def open_said(a: str, kind: str) -> T.Said:
+            o = opens[a]
+            return T.Said(kind, {
+                "at": short(a), "text": getattr(o, "text", "") or "", "state": state(a),
+                "what": T.Said(f"open-kind-{o.kind}" if o.kind in _OPEN_KINDS else "open-kind-other", {"kind": o.kind})})
+
+        left = [open_said(a, "an-open-way-left") if a in opens
+                else T.Said("a-way-left" if ran_of[a][1] else "a-way-left-bare",
+                            {"at": short(a), "readers": ran_of[a][1], "state": state(a)}) for a in kept]
+        left_open = [open_said(a, "an-open-way") for a in kept] if kept and all(a in opens for a in kept) else []
         # P14a: where an outside request made the row, the stay's length is the sum of the times up to it and the step
         # after it -- the closeness of the stay to any round number is theirs, not a rule's
         sum_said = (self._stay_sum(stay_from or since, (self.__dict__.get("_mark_born") or {}).get(caller) if caller else None,
                                    caller[0] if caller else "", at, moved) if by_request else "")
-        through = (T.Said("through-requests-left", {"routes": requests, "ruled": ruled, "stay": sum_said}) if ruled
+        through = (T.Said("through-requests-left", {"routes": requests, "ruled": ruled, "stay": sum_said}) if ruled and requests
+                   else T.Said("through-every-way-ruled", {"ruled": ruled}) if ruled
                    else T.Said("through-requests-stay", {"routes": requests, "stay": sum_said}) if by_request and sum_said
                    else T.Said("through-requests", {"routes": requests}) if by_request
-                   else T.Said("through-requests-or-open", {"routes": requests, "opens": left_open}) if left_open
+                   else T.Said("through-requests-or-open", {"routes": requests, "opens": left_open}) if requests and left_open
+                   else T.Said("through-requests-or-others", {"routes": requests, "ways": left}) if requests and left
+                   else T.Said("through-ways-left", {"ways": left}) if len(left) > 1
+                   else T.Said("through-one-way-left", {"way": left[0], "ruled": [as_ruled(e) for e in others if e not in kept]})
+                   if left
                    else T.Said("through-the-entry", {"entries": entries}) if len(entries) == 1 else T.Said("through-no-one-entry"))
         what = (T.Said("a-row-holding", {"subject": next(w.subject for w in wakers if w.value == printed[0]), "value": printed[0]})
                 if len(printed) == 1 else T.Said("a-row-for-it"))

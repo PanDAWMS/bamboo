@@ -956,6 +956,18 @@ TEMPLATES: dict[str, str] = {
     "through-requests-or-open": (", entered by a request to {routes:join= or } or by a way in the map leaves open, "
                                  "{opens:join=; }: which of them made the row is not read (P124)"),
     "an-open-way": "{at} ({what}: {text}), {state}",
+    # P209a (walk w62's W40): every way in not ruled out named, a request's or not, open or placed
+    "through-requests-or-others": (", entered by a request to {routes:join= or } or by another way in, {ways:join=; }: "
+                                   "which of them made the row is not read (P124)"),
+    "through-ways-left": ", entered by one of its ways in, {ways:join=; }: which of them made the row is not read (P124)",
+    "through-one-way-left": (", entered from {way}: the other way(s) in, {ruled:join=, }, ran for no such key around the "
+                             "write (their runs read whole: P14a)"),
+    "through-every-way-ruled": (", entered by none of its ways in as read: {ruled:join=, } ran for no such key around the "
+                                "write (their runs read whole: P14a), so which made the row is not read"),
+    "a-way-left": "{at} ({readers:join=, }), {state}",
+    "a-way-left-bare": "{at}, {state}",
+    "an-open-way-left": "{at} (a way in the map leaves open, {what}: {text}), {state}",
+    "way-ran": "ran for the key around the write",
     "open-kind-hole": "a call no reading placed",
     "open-kind-open_call": "a call placed elsewhere that may land here too",
     "open-kind-taken": "its value taken where nothing calls it",

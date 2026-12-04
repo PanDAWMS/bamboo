@@ -20792,7 +20792,8 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
     function on it that prints -- update_job_output_report prints nothing, its caller Finisher.run at 198 does -- as a
     waker at that line around the write; no run of it for the key: the way is ruled out, an outside request made the
     row, and the stay is said as the sum of its times to the request's write and the step after it.  A way whose runs
-    are not read keeps the END as it was; one that ran, too; its asks are kept for a round."""
+    are not read, or one that ran, is named beside the request's (P209a; before, the END named neither); its asks are
+    kept for a round."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -20881,7 +20882,11 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
         "of 23:59:59.903 from 2026-11-14 05:05:13 is 22.4 h to the JobSpec's birth at 2026-11-15 03:28:25 + 97 min to "
         "the request's write at 2026-11-15 05:04:57 + 16 s to the move: its end is the request's time and the step "
         "after it, no time a rule reads (P14a)")], got
-    assert got["not read"] == got["it ran"] == [plain.format("")], got
+    # P209a (walk w62's W40): a way not ruled out is named beside the request's (the END said neither)
+    way = (", entered by a request to v1/pilot/update_jobs_bulk or by another way in, finisher.py:118 (Finisher.run), {}: "
+           "which of them made the row is not read (P124)")
+    assert got["not read"] == [plain.format(way.format("its runs around the write not read"))], got
+    assert got["it ran"] == [plain.format(way.format("ran for the key around the write"))], got
 
 
 def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is_said_while_it_stands(tmp_path):
@@ -20891,7 +20896,10 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
     placed).  That way is read as the Refiner's is: ruled out where its runs show no such key around the write (and
     then an outside request made the row); else neither the request nor the outside is said, and the END names the
     open way and whether its runs ran or were not read.  An open way of another function, or of a waker whose routes
-    are empty (a branch), changes nothing."""
+    are empty (a branch), changes nothing.  P209a (walk w62's W40, XT-staging-late): every way that is no request is
+    read, and each not ruled out is named beside the request's -- the END named the request and the open way alone,
+    dropping a way it never read; with no request's way among two or more, each is named, one left alone is the way
+    in, and none left is said."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -20947,8 +20955,17 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
         frag["entered"] = frag["entered"][1:]
         ran["p/TaskRefiner.py:430"] = (False, ["TaskRefinerThread.runImpl"])
         got["no open"] = end()
-        ins.routes = []
+        # P209a: no request's way, the Refiner's and the open one
+        ins.routes = [["p/task_complex_module.py:2313", "p/TaskRefiner.py:430"]]
         frag["entered"] = [N(owner=ins.owner, line=4008, arms=[4077], sites=[], open=[hole])]
+        ran["p/TaskRefiner.py:430"] = (None, ["TaskRefinerThread.runImpl"])
+        ran["p/DataCarousel.py:2886"] = (None, ["DataCarousel._resume_task"])
+        got["no request, both unread"] = end()
+        ran["p/DataCarousel.py:2886"] = (False, ["DataCarousel._resume_task"])
+        got["no request, one left"] = end()
+        ran["p/TaskRefiner.py:430"] = (False, ["TaskRefinerThread.runImpl"])
+        got["no request, both ruled"] = end()
+        ins.routes = []
         got["no routes"] = end()
         print(json.dumps(got))
         """))
@@ -20965,15 +20982,39 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
     # its runs not read, or ran for the key: no outside request is said, and the open way is named
     opened = (", entered by a request to v1/task/resume or by a way in the map leaves open, DataCarousel.py:2886 (a call "
               "no reading placed: self.taskBufferIF.sendCommandTaskPanda), {}: which of them made the row is not read (P124)")
-    assert got["unread"] == [[dc], [opened.format("its runs around the write not read")]], got
-    assert got["ran"] == got["refiner unread"] == [[dc], [opened.format(
-        "DataCarousel._resume_task ran for the key around the write")]], got
-    # the open way ruled out, the Refiner's not read: no way is said (P14a's own "not read"), the open way not named
-    assert got["open ruled, refiner unread"] == [[dc, tr], [""]], got
-    # another function's open way changes nothing; nor one where the routes are empty
+    # P209a (walk w62's W40): every way that is no request is read, not only those before the first not read
+    assert got["unread"] == [[dc, tr], [opened.format("its runs around the write not read")]], got
+    assert got["ran"] == [[dc, tr], [opened.format("DataCarousel._resume_task ran for the key around the write")]], got
+    # P209a: the Refiner's way not read is a way left, named beside the open one -- it was dropped, so the END read
+    # as the request or the open way alone
+    open_left = ("DataCarousel.py:2886 (a way in the map leaves open, a call no reading placed: "
+                 "self.taskBufferIF.sendCommandTaskPanda), {}")
+    refiner_left = "TaskRefiner.py:430 (TaskRefinerThread.runImpl), its runs around the write not read"
+    assert got["refiner unread"] == [[dc, tr], [
+        ", entered by a request to v1/task/resume or by another way in, "
+        + open_left.format("DataCarousel._resume_task ran for the key around the write") + "; " + refiner_left
+        + ": which of them made the row is not read (P124)"]], got
+    # the open way ruled out, the Refiner's not read: the Refiner's way is named (it was not, P14a's "not read")
+    assert got["open ruled, refiner unread"] == [[dc, tr], [
+        ", entered by a request to v1/task/resume or by another way in, " + refiner_left
+        + ": which of them made the row is not read (P124)"]], got
+    # another function's open way changes nothing
     assert got["no open"] == [[tr], [
         ", entered by a request to v1/task/resume: the other way(s) in, TaskRefiner.py:430 (TaskRefinerThread.runImpl), "
         "ran for no such key around the write (their runs read whole: P14a), so an outside request made the row" + stay]], got
+    # P209a: no request's way among two -- each read and named (the words were empty); one left by the other's runs;
+    # none left
+    assert got["no request, both unread"] == [[dc, tr], [
+        ", entered by one of its ways in, " + open_left.format("its runs around the write not read") + "; "
+        + refiner_left + ": which of them made the row is not read (P124)"]], got
+    assert got["no request, one left"] == [[dc, tr], [
+        ", entered from " + refiner_left + ": the other way(s) in, DataCarousel.py:2886 (DataCarousel._resume_task; a way "
+        "in the map leaves open), ran for no such key around the write (their runs read whole: P14a)"]], got
+    assert got["no request, both ruled"] == [[dc, tr], [
+        ", entered by none of its ways in as read: DataCarousel.py:2886 (DataCarousel._resume_task; a way in the map "
+        "leaves open), TaskRefiner.py:430 (TaskRefinerThread.runImpl) ran for no such key around the write (their runs "
+        "read whole: P14a), so which made the row is not read"]], got
+    # nor one where the routes are empty
     assert got["no routes"] == [[], [""]], got
 
 
