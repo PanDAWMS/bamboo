@@ -163,7 +163,7 @@ TEMPLATES: dict[str, str] = {
     "a-run-that-shows-ran": "a run that shows {fn_name}:{chosen_line} ran ({why})",
     "left-by-elimination-no-pass": "left by elimination, no pass of it at the window",
     "no-pass-at-the-window": "no pass of it at the window; {left}",
-    "no-run-shows-the-line-ran": "{said} ({by_elimination}no run shows the line ran; {how}), {at}{holes}{store}{counted}{clock}",
+    "no-run-shows-the-line-ran": "{said} ({by_elimination}no run shows the line ran; {how}), {at}{holes}{store}{laid}{counted}{clock}",
     "clock-writers": "; chosen over the other positive arms, each writing the clock: {others:join=; }",
     "clock-writer-in": "{name} was last only where its write fell within {second} (its run {first} .. {last})",
     "clock-writer-off": "{name}'s run ({first} .. {last}) holds no write at {second}",
@@ -324,6 +324,31 @@ TEMPLATES: dict[str, str] = {
     "a-channel-writer-unread": "{fn} writes, no endpoint the map reads and no caller placed: not read",
     "values-through-calls": "{calls:join=}",
     "value-through-a-call": "; its value came back through {callee} (the call at {call}): {reads:join=; } (P197)",
+    "a-way-run-left": ", run on the laid rows: {fn} gives {value!r} (P204)",
+    "a-way-run-off": "run on the laid rows, {fn} gives {value!r}, not {observed!r}: {inputs} (P204)",
+    "a-value-run-on-laid-rows": "; its value is {fn}'s on the laid rows, {value!r}: {inputs} (P204)",
+    "laid-run-inputs": ("on the {cls} the way hands it, its fields as the stores before the call set them from the params "
+                        "as fetched {params_as_of}{unset}, and {answers:join=, }, taken as they were at the write"
+                        "{unreached}; {premises:join=; }"),
+    "laid-answer": "{fn}'s {count} laid row(s) as fetched {as_of}",
+    "laid-unreached": "; the run did not reach {selects:join=, }, which the map gives among the selects it may reach",
+    "laid-select": "{fn}'s select ({at})",
+    "a-condition-run-false": ("its write runs only where '{cond}' holds, and {method}({value!r}) run on the laid rows "
+                              "({answers:join=, }, taken as they were whenever it ran{unreached}{premises}) gives {got!r} "
+                              "(asked at "
+                              "{at})"),
+    "laid-premises": "; {premises:join=; }",
+    "copied-writers-asked": ("{copied}'s writers asked at {value!r}{also} on its hop's rows (P202): {count} reading(s) "
+                             "from the map"),
+    "empty-as-none": " ('' with it: Oracle stores it as NULL, read back as None)",
+    "copied-writer-out": "{writer} ({tags:join=, })",
+    "guard-read-by-the-copied-column": (
+        "{guard!r} read {got}: {field} came in as {arms:join=, } copied it from {copied} of {key}, and no writer of "
+        "{copied} can write {values:join=, } on its hop's rows (the params as fetched {as_of}): {writers:join=; } -- "
+        "the empty string read as NULL, no other writer storing an emptied value, the object taken as carrying its "
+        "copy (P202)"),
+    "laid-unset": (" ({fields:join=, } taken as None: no store of it runs, its key not in the params; {cls}'s "
+                   "constructor's value, which the map does not read)"),
     "a-callee-guard-held": ("'{test}' at {line} held on {name} = {value!r} ({where}: {kept}, stored at {store}{premise}), "
                             "so the binding at {at:join=, } was taken"),
     "a-callee-guard-failed": ("'{test}' at {line} did not hold on {name} = {value!r} ({where}: {kept}, stored at "
@@ -1222,7 +1247,7 @@ TEMPLATES: dict[str, str] = {
     "reading-to-give-every-count-the-passes": "reading 2 to give every count the passes printed",
     "s-print-at-among-its-rows": "{func}'s print at {printed_line} among its rows",
     "said": "{what} = {found}",
-    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{through}{counted}{clock}",
+    "shown-in-its-run": "{said} (shown in its run; {how}), {at}: {question_describe}{store}{through}{laid}{counted}{clock}",
     # what an attribute's END leaves unread of its value reaching the row (KNOWN_ISSUES.md K41)
     "row-written-later-not-read": "; its row is written by a later statement or call, which is not read (KNOWN_ISSUES.md K41)",
     "row-written-later-not-followed": ("; its row is written by a later statement or call, which is not read: the map names no "

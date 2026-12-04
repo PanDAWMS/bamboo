@@ -140,6 +140,7 @@ from bamboo.querier import held as HD
 from bamboo.querier import heldcol as HC
 from bamboo.querier import hop as HOP
 from bamboo.querier import key_holes as KH
+from bamboo.querier import laidrun as LR
 from bamboo.querier import locks as LK
 from bamboo.querier import map_reach as MR
 from bamboo.querier import mapdump
@@ -381,6 +382,55 @@ def _value_way_said(source, arm: str = "") -> str:
         what = f"the {kind} {name}{steps}"
     by = f" by the call at {route[-1].rsplit('/', 1)[-1]}" if route and route[-1] != arm else ""
     return f"{what} at {at}{by}" if at else f"{what}{by}"
+
+
+def _laid_unreached(selects: list[tuple[str, str]]) -> T.Said | str:
+    """P204 / P202: the selects the map gives a run on laid rows that it did not reach (:func:`laidrun.unreached`),
+    said -- get_share_for_task's get_rtype_site at entity_module 712 --; "" for none."""
+    if not selects:
+        return ""
+    return T.Said("laid-unreached", {"selects": [T.Said("laid-select", {"fn": fn, "at": at}) for fn, at in selects]})
+
+
+def _accepted_literals(guard: str, attr: str) -> tuple[str, list[Any], bool] | None:
+    """P202: *guard* testing ``<name>.<attr>`` against literals -- ``in (...)``, ``==``, ``is``, or their negations
+    (``not in``, ``!=``, ``is not``, ``not (...)``) -- as ``(name, the literals, negated)``; None for any other test.
+    insertNewJob's 3135 ``job.gshare in ("NULL", None, "")``."""
+    try:
+        node = ast.parse(E.strip_annotation(guard).strip(), mode="eval").body
+    except SyntaxError:
+        return None
+    negated = False
+    while isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        negated, node = not negated, node.operand
+    if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.left, ast.Attribute)
+            and node.left.attr == attr and isinstance(node.left.value, ast.Name)):
+        return None
+    op = node.ops[0]
+    try:
+        value = ast.literal_eval(node.comparators[0])
+    except (ValueError, SyntaxError):
+        return None
+    if isinstance(op, (ast.In, ast.NotIn)) and isinstance(value, (tuple, list, set, frozenset)):
+        values = list(value)
+    elif isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
+        values = [value]
+    else:
+        return None
+    if isinstance(op, (ast.NotIn, ast.NotEq, ast.IsNot)):
+        negated = not negated
+    return node.left.value.id, values, negated
+
+
+def _written_param(subject: str, owner: str, line: int) -> str:
+    """P202: the one parameter every branch of *owner*'s *line* writes into *subject* (``runtime(<name>)``,
+    ``Branch.handed``, as P40(a) reads it: reassignShare's gshare), or ""."""
+    branches = _branches_at(subject, owner, line)
+    names = {str(getattr(b.handed, "name", "")).rpartition(".")[2] for b in branches if getattr(b, "handed", None)}
+    if (not branches or len(names) != 1
+            or not all(str(b.outcome or "").startswith("runtime(") and b.handed for b in branches)):
+        return ""
+    return names.pop()
 
 
 def _callee_at(at: str) -> str:
@@ -8841,6 +8891,13 @@ class Rerun:
                     read[g] = spx[0]
                     self.say(T.text(T.Said("guard-read-by-running-the-method", {
                         "guard": g, "method": spx[1], "cls": spx[2], "key": spx[4], "fields": spx[3], "got": spx[0]})))
+            # P202: a guard on the column the arm writes, as its object came in a copy of another class's column, read by
+            # what that column's writers can write: insertNewJob's 3135 on the generators' copy of the task's gshare
+            for g, got in list(read.items()):
+                if got is not True and got is not False and (cp := self._guard_by_copied_column(
+                        chosen.candidate.owner, chosen.line, g, q.subject)) is not None:
+                    read[g] = cp[0]
+                    self.say(T.text(cp[1]))
             # P43's second step: an arm no run shows ran, every way into whose function the map names (EnteredFrom, none
             # open) runs under a guard read false the same way -- doGenerate calls doGeneratePrePro only under
             # taskSpec.usePrePro() -- was not reached on the row
@@ -8925,12 +8982,15 @@ class Rerun:
                     upto = str(w.row["time"])[:19] if w.row else hi
                     for words in self._rows_writer_marks(sites, q.subject, str(q.observed), upto):
                         self.say(f"  {site_fn.shown}:{chosen.line}: {words}")
+                # P204: its value run on the laid rows, where H1 ran its way (_computed_ways)
+                runs = self.__dict__.get("_laid_runs") if attribute else None
+                laid = runs.get((_bare(chosen.candidate.owner), chosen.line, q.subject), "") if runs else ""
                 if shown:
                     # P197: the value that came back through a call, its inputs the callee's guards decide
                     through = self._through_call(chosen.candidate.owner, q.subject, question) if attribute else ""
                     self.end(T.Said("shown-in-its-run", {"said": said, "how": how, "at": at, "question_describe": cast(Run, question).said(),
-                                                         "store": store, "through": through, "counted": counted,
-                                                         "clock": clock}))
+                                                         "store": store, "through": through, "laid": laid,
+                                                         "counted": counted, "clock": clock}))
                     return None
                 holes = [T.Said("log-on", {"log": log, "machines": list(dict.fromkeys(h.partition(": ")[0] for h in hs))})
                          for log, hs in w.unsearched.items()]
@@ -8947,7 +9007,7 @@ class Rerun:
                     "said": said, "how": how, "at": at,
                     "by_elimination": (T.Said("the-only-writer-left") if a.only_way else T.Said("by-elimination") if not branch else ""),
                     "holes": T.Said("not-searched-there", {"holes": holes}) if holes else "", "store": store,
-                    "counted": counted, "clock": clock,
+                    "laid": laid, "counted": counted, "clock": clock,
                 }))
                 return None
             unread = [T.Said("guard-read-false" if got is False else "guard-not-read-held" if g in held else "guard-not-read",
@@ -11958,6 +12018,16 @@ class Rerun:
                         why = next((T.text(got) for at in s.chosen
                                     if (got := HC.not_reached(at, self.data, None, self.mode, None, through))
                                     is not None), None)
+                    # P204: a way left whose value a record of the map's LR gives, run on the rows file's laid rows
+                    if why is None and (ran := self._way_run(s)) is not None and ran.known:
+                        fn = str(ran.record.owner).rpartition("::")[2].rpartition(".")[2]
+                        if str(ran.value) != str(value):
+                            why = T.text(T.Said("a-way-run-off", {"fn": fn, "value": ran.value, "observed": value,
+                                                                  "inputs": self._laid_run_inputs(ran)}))
+                        else:
+                            said += T.text(T.Said("a-way-run-left", {"fn": fn, "value": ran.value}))
+                            self.__dict__.setdefault("_laid_runs", {})[(_bare(r.owner), line, subject)] = \
+                                self._laid_run_said(ran)
                     (out if why else left).append(f"{said} ({why})" if why else said)
                 where = f"  {r.owner.split('::')[-1]}:{line}, a value made with {len(sources)} way(s)"
                 if not out:
@@ -11972,6 +12042,213 @@ class Rerun:
             elif lines:
                 kept.append(r.model_copy(update={"lines": lines}))
         return kept
+
+    def _way_run(self, source: Any) -> LR.WayRun | None:
+        """P204 (the investigator's walk-w59 3; the map's LR): *source*, a value way, run on the rows file's laid rows
+        (:func:`laidrun.run_way`) -- get_share_for_task on the taskSpec extractCommon built from its params, its
+        GLOBAL_SHARES laid -- the stores' conditions read on the task params (:mod:`heldcol`).  Kept per way."""
+        key = (id(getattr(self, "data", None)), str(getattr(source, "name", "")),
+               tuple(str(x) for x in getattr(source, "route", None) or []),
+               tuple(str(x) for x in getattr(source, "chosen", None) or []))
+        kept = self.__dict__.setdefault("_way_runs", {})
+        if not isinstance(getattr(self, "data", None), dict):
+            return None
+        if key not in kept:
+            def read_test(owner: str, guard: str, line: int) -> bool | None:
+                got = HC.read(owner, guard, line, self.data, None, self.mode, None)
+                v = None if got is None else got.value
+                return v if v is True or v is False else None
+            try:
+                kept[key] = LR.run_way(source, self.data, read_test)
+            except (ImportError, LookupError, ValueError, SyntaxError, OSError):
+                kept[key] = None
+        return cast("LR.WayRun | None", kept[key])
+
+    def _laid_run_said(self, ran: LR.WayRun) -> T.Said:
+        """P204: a value run on the laid rows, said: the record, its value and its inputs (:meth:`_laid_run_inputs`)."""
+        return T.Said("a-value-run-on-laid-rows", {
+            "fn": str(ran.record.owner).rpartition("::")[2].rpartition(".")[2], "value": ran.value,
+            "inputs": self._laid_run_inputs(ran)})
+
+    def _laid_run_inputs(self, ran: LR.WayRun) -> T.Said:
+        """P204: what a run on the laid rows took, said -- the object handed (its fields' params as fetched, those it
+        took None for that the run read), the laid answers it was given, and the map's premises -- for a way kept or
+        dropped by it alike."""
+        reads = {str(x) for x in getattr(ran.ran, "reads", None) or []}
+        unset = [f for f in ran.unset if f in reads]
+        held = (self.data.get("task_params") or {}) if isinstance(self.data.get("task_params"), dict) else {}
+        cls = ran.cls.rpartition("::")[2]
+        return T.Said("laid-run-inputs", {
+            "cls": cls, "params_as_of": str(held.get("as_of") or "(not given)"),
+            "unset": T.Said("laid-unset", {"fields": unset, "cls": cls}) if unset else "",
+            "answers": [T.Said("laid-answer", {"fn": name, "count": len(entry.get("rows") or []),
+                                               "as_of": str(entry.get("as_of") or "(not given)")})
+                        for name, entry in sorted(ran.used.items())],
+            "unreached": _laid_unreached(ran.unreached),
+            "premises": [re.sub(r"[\w./-]*/([\w]+\.py)", r"\1", str(p)) for p in getattr(ran.ran, "premises", None) or []],
+        })
+
+    def _hop_data(self, subject: str, key: str) -> dict | None:
+        """P202: the rows the rows file lays for its hop asking *subject* of *key* (``hops``), or None."""
+        for h in (self.data or {}).get("hops") or [] if isinstance(self.data, dict) else []:
+            q = (h or {}).get("question") or {} if isinstance(h, dict) else {}
+            if q.get("subject") == subject and str(q.get("key")) == str(key) and isinstance(h.get("rows"), dict):
+                return cast(dict, h["rows"])
+        return None
+
+    def _shut_by_condition(self, owner: str, line: int, subject: str, value: Any) -> T.Said | None:
+        """P202 (the map's LR): *owner*'s *line* writes the parameter it is handed into *subject*
+        (:func:`_written_param`) only under a test calling a method on it that the map asks as a "condition" in the
+        function (reassignShare's 444 ``not self.is_valid_share(gshare)`` returns before 477): that record run on the
+        laid rows with *value*, the test read false -- the line cannot write it.  None where not so read."""
+        name = _written_param(subject, owner, line)
+        held = LR.answers(self.data) if isinstance(self.data, dict) else {}
+        if not name or not held:
+            return None
+        rel, _, qual = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], within=[line])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        stmt = R.statement_at(fn.node, line)
+        if stmt is None:
+            return None
+        lo, hi = fn.node.lineno, fn.node.end_lineno or fn.node.lineno
+        for cond in pathcond.arm_condition(cast(ast.stmt, stmt)):
+            try:
+                node = ast.parse(E.strip_annotation(cond), mode="eval").body
+            except SyntaxError:
+                continue
+            nots = 0
+            while isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+                nots, node = nots + 1, node.operand
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "self" and not node.keywords
+                    and len(node.args) == 1 and isinstance(node.args[0], ast.Name) and node.args[0].id == name):
+                continue
+            method = node.func.attr
+            records = [
+                (r, str(at)) for r in getattr(mapdump.fragment(), "runnables", None) or []
+                if "condition" in (getattr(r, "asked", None) or [])
+                and str(r.owner).rpartition("::")[2].rpartition(".")[2] == method
+                for at in getattr(r, "asked_at", None) or []
+                if str(at).rpartition(":")[0] == rel and str(at).rpartition(":")[2].isdigit()
+                and lo <= int(str(at).rpartition(":")[2]) <= hi]
+            if len({id(r) for r, _ in records}) != 1:
+                continue
+            record, at = records[0]
+            laid = LR.Laid(held)
+            try:
+                ran = LR.run(record, (value,), laid)
+            except (ImportError, LookupError, ValueError, SyntaxError, OSError):
+                continue
+            if not isinstance(ran.value, bool):
+                continue
+            if (ran.value if nots % 2 == 0 else not ran.value) is False:
+                premises = [re.sub(r"[\w./-]*/([\w]+\.py)", r"\1", str(p)) for p in getattr(ran, "premises", None) or []]
+                return T.Said("a-condition-run-false", {
+                    "method": method, "value": value, "got": ran.value, "at": at.rpartition("/")[2], "cond": cond,
+                    "answers": [T.Said("laid-answer", {"fn": n, "count": len(e.get("rows") or []),
+                                                       "as_of": str(e.get("as_of") or "(not given)")})
+                                for n, e in sorted(laid.used.items())],
+                    "unreached": _laid_unreached(LR.unreached(record, laid, ran.value)),
+                    "premises": T.Said("laid-premises", {"premises": premises}) if premises else ""})
+        return None
+
+    def _condition_shut(self, subject: str, value: Any, readings: list) -> list:
+        """P202: *readings* less each line :meth:`_shut_by_condition` reads unable to write *value*, said."""
+        kept = []
+        for r in readings:
+            lines = []
+            for line in r.lines:
+                shut = self._shut_by_condition(r.owner, line, subject, value)
+                if shut is None:
+                    lines.append(line)
+                else:
+                    self.say(f"  {r.owner.split('::')[-1]}:{line}: {T.text(shut)}; no candidate (P202)")
+            if lines == list(r.lines):
+                kept.append(r)
+            elif lines:
+                kept.append(r.model_copy(update={"lines": lines}))
+        return kept
+
+    def _guard_by_copied_column(self, owner: str, line: int, guard: str, subject: str) -> tuple[bool, T.Said] | None:
+        """P202 (tmaeno's OK; the investigator's walk-w59 1; the map's LR): *guard* tests the subject's own field on the
+        arm's object as it came in -- a parameter of the arm's function -- against literals (``job.gshare in ("NULL",
+        None, "")`` at insertNewJob's 3135), and the subject's other arms copy another class's column there
+        (:meth:`_copied_off`: the generators' ``jobSpec.gshare = taskSpec.gshare``).  On the rows the rows file lays
+        for that column's hop, each literal is asked of that column's writers as H1 asks a value -- the map's readings
+        (the empty string with None's: Oracle stores it as NULL), less those whose calls hand another literal (P40(a)),
+        whose arms are not reached, whose every value way is off (P83 (b), P204's run on the laid rows) or whose write
+        runs only under a condition run false with it (:meth:`_condition_shut`).  None left for any literal: the guard
+        reads as the copy can never hold one, each ask said first in its steps' own words.  A literal the map gives no
+        writer for decides nothing.  ``(the guard's truth, said)``; None where not so read."""
+        attr = subject.partition(".")[2]
+        copies = self.__dict__.get("_copies", {}).get(subject) or []
+        shape = _accepted_literals(guard, attr)
+        if not copies or shape is None or len({(c["copied"], c["key"]) for c in copies}) != 1:
+            return None
+        name, accepted, negated = shape
+        if any(_bare(o) == _bare(owner) and int(n) == int(line) for c in copies for o, n in c["owners"]):
+            return None
+        rel, _, qual = _bare(owner).partition("::")
+        try:
+            fn = R.function(rel, qual.rpartition(".")[2], within=[line])
+        except (LookupError, ValueError, SyntaxError, OSError):
+            return None
+        if name not in {a.arg for a in [*fn.node.args.posonlyargs, *fn.node.args.args]}:
+            return None
+        copied, key = copies[0]["copied"], copies[0]["key"]
+        hop = self._hop_data(copied, key)
+        if hop is None:
+            return None
+        # the empty string is asked with None: the object read back from its row holds None for it (Oracle's NULL)
+        groups: dict[str, list[Any]] = {}
+        for v in accepted:
+            groups.setdefault("None" if v is None or v == "" else str(v), []).append(v)
+        data, say = self.data, self.say
+        dropped: dict[tuple[str, int], set[str]] = {}
+        heard: list[tuple[T.Said, list[str]]] = []
+        try:
+            for asked, literals in groups.items():
+                quiet: list[str] = []
+                self.data, self.say = hop, quiet.append  # type: ignore[method-assign, assignment]
+                v = None if asked == "None" else literals[0]
+                readings = self._writers(copied, asked, str(key))
+                if not readings:
+                    # the map gives no writer of the literal: "none can write it" would rest on no reading
+                    return None
+                head = T.Said("copied-writers-asked", {"copied": copied, "value": v, "count": len(readings),
+                                                       "also": T.Said("empty-as-none", {}) if "" in literals else ""})
+                steps: list[tuple[str, Callable[[list], list]]] = [
+                    ("P40(a)", functools.partial(self._handed_other, copied, asked)),
+                    ("not reached", self._arms_not_reached),
+                    ("P83 (b)", functools.partial(self._computed_ways, copied, asked)),
+                    ("P202", functools.partial(self._condition_shut, copied, v))]
+                for tag, step in steps:
+                    before = {(_bare(r.owner), int(n)) for r in readings for n in r.lines}
+                    readings = step(readings)
+                    after = {(_bare(r.owner), int(n)) for r in readings for n in r.lines}
+                    for one in before - after:
+                        dropped.setdefault(one, set()).add(tag)
+                if readings:
+                    return None
+                heard.append((head, quiet))
+        finally:
+            self.data, self.say = data, say  # type: ignore[method-assign]
+        # the asks in their own words, as H1 says its readings, before the reading they make
+        for head, lines in heard:
+            self.say(T.text(head))
+            for one_said in lines:
+                self.say(one_said)
+        writers = [T.Said("copied-writer-out", {"writer": f"{o.rpartition('::')[2].rpartition('.')[2]}:{n}",
+                                                 "tags": sorted(tags)}) for (o, n), tags in sorted(dropped.items())]
+        truth = negated
+        return truth, T.Said("guard-read-by-the-copied-column", {
+            "guard": guard, "got": truth, "field": f"{name}.{attr}", "arms": copies[0]["arms"], "copied": copied,
+            "key": key, "values": [repr(v) for v in accepted], "writers": writers,
+            "as_of": str(((hop.get("task_params") or {}) if isinstance(hop.get("task_params"), dict) else {}).get("as_of")
+                         or "(not given)")})
 
     def _copied_off(self, subject: str, value: str, readings: list) -> None:
         """P83 (walk W4-d; the investigator's u4 NR-J-7424203630-gshare 3; out/gm/qk-design.md, P83 (a), delegated
@@ -12039,6 +12316,9 @@ class Rerun:
             # birth -- the read-on's question is what wrote it there by then, not what the object holds when fetched
             births = all(birth_arm(o, _ArmLine(n), subject) for o, n in found["owners"])
             entry = {"question": question, **({"read_at": made} if births and made else {})}
+            # P202: kept for a guard on the column as its object came in (H3's _guard_by_copied_column)
+            self.__dict__.setdefault("_copies", {}).setdefault(subject, []).append(
+                {"copied": copied, "key": key, "arms": list(found["arms"]), "owners": list(found["owners"])})
             self.say(T.text(self._go_on(question, entry, said)))
 
     def _calls_handing(self, subject: str, value: str, owner: str, line: int) -> dict[str, tuple[list[str], list[str]]] | None:
