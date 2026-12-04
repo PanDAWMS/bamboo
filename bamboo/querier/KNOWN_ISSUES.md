@@ -5535,6 +5535,29 @@ are QX116A's W38 words (NR-J prodUserName, NR-T mergeRamCount, NR-T mergeWalltim
 and P206 (WJ-activated-stuck).  XT-staging-late, not in that set, was read by the single x117a-x6: its END now names
 the request, TaskRefiner.py:436, DataCarousel.py:3329 and the open way TaskBuffer.py:90, none of their runs read.
 
+*Changed (P208, 2026-12-04, walk-w60 section 2, NT-prepared-late 5; tmaeno's OK; the map's MD / SH / SI, b18692a6):*
+S1 said the take's process was replaced (`the-take-s-process-replaced`), not what ended it.  It now says the ways the
+map gives for that process to end (`_what_ended`, `what-ended-the-process`).  The process is the start whose own
+process runs the selecting function, a module dispatch narrowed to the module the map names for that start
+(`ModuleDispatch.named`, `_dispatched`: JediMaster.start's 130 to PostProcessor; every candidate where the start is
+not known).  Its ways: the kills that name its start (P193); kills of their own group made in it or in the process
+that started it (JediMaster.start:173, the knight in the master's group a premise); kills a signal handler it keeps
+runs (catch_sig's kill_whole:187 on SIGINT / SIGHUP / SIGTERM, by `SignalHandler.kept_by`, with its premise); its own
+ends (`process_ends`: launcher's end at 38; a raise uncaught at 32-38, its traceback to the stderr redirect of the
+starter's script); and a kill from outside PanDA.  Each kill comes with the prints the map gives before it, or "the
+map giving no print before it" where it keeps none (start:173: `KillWay.prints` holds only a caller's).  The clause
+begins "what ended it is not read": the master's stdout / stderr (rr36's record) are not read, since the map gives no
+print row in them.  Bare print() calls, a kill's own prints and an uncaught raise's traceback are asked of the map;
+the second step reads rr36 when they come.
+
+P193's process tree (`_process_tree`) entered a thread start's target on its own, as every class: TaskRefiner.start's
+`thr.start()` into WorkerThread.run reached every agent's runImpl, so every knight's process ran PostProcessorThread's
+(x119a-s1 named all seven).  A thread start is no longer cut: the map's closure follows it as the class it runs
+(`runs_as`), and only a thread target the closure does not reach is entered as before.
+Measured on x119a (tree-QX119A = the map's b18692a6 with these files; lis / lid, and qm4j for the j case, no lij being
+built; 67 runs) against x118a: only NT-prepared-late's END moves, by the P208 clause naming start 130 alone (= single
+x119a-s2).  No P193 line moves with the thread change.  Not read: which way ended the process, and who sent a signal.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

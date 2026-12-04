@@ -36443,3 +36443,77 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
     assert [got[k] for k in ("left", "no writer", "own line", "no parameter", "no hop")] == [None] * 5, got
     # an ask that reads nothing says nothing
     assert got["none said"] == [], got
+
+
+def test_p208_what_ended_a_replaced_process_by_the_map_s_ways_to_end(tmp_path):
+    """P208 (the investigator's walk-w60, NT-prepared-late 5): where S1 says the take's process was replaced, the ways
+    the map gives for that process to end are said.  The process is the start whose own process runs the selecting
+    function, a module dispatch narrowed to the module the map names for that start (JediMaster.start's 130 hands
+    launcher PostProcessor; 117 another knight, which does not run it).  Its ways: a kill of its own group made in
+    the process that started it (start:173, the knight in that group a premise; the map gives no print before it), a
+    kill a signal handler it keeps runs (catch_sig's kill_whole:187 on SIGINT / SIGTERM, kept by fork, no print on the
+    way), its own ends (launcher's end at 38; a raise uncaught, its traceback to the starter's stderr redirect), and a
+    kill from outside PanDA.  The redirected files no map print lands in are said not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        starts = [N(owner="m::M.start", line=130, file="d/m.py", kind="process", targets=["m::M.launcher"]),
+                  N(owner="m::M.start", line=117, file="d/m.py", kind="process", targets=["m::M.launcher"]),
+                  N(owner="b::B.start", line=92, file="b.py", kind="thread", targets=["t::W.run"]),
+                  N(owner="b::B.start", line=95, file="b.py", kind="thread", targets=["u::U.run"])]
+        dispatch = N(owner="m::M.launcher", candidates=["a::launcher", "b::launcher"],
+                     named=[N(at="d/m.py:130", target="b::launcher", started=True),
+                            N(at="d/m.py:117", target="a::launcher", started=True)])
+        kills = [N(owner="m::M.start", line=173, by="os.killpg", signal="signal.SIGKILL", own=True, ways=[], started=[]),
+                 N(owner="m::kill_whole", line=187, by="os.killpg", signal="signal.SIGKILL", own=True, started=[],
+                   ways=[N(caller="m::catch_sig", line=228, to="m::kill_whole", prints=[], conditions=[])]),
+                 N(owner="x::other", line=9, by="os.kill", signal="signal.SIGTERM", own=False, ways=[], started=["x::X.make:3"])]
+        handler = lambda line, sig: N(owner="m::<module>", file="d/m.py", line=line, signals=[sig], handler=["m::catch_sig"],
+                                      kept_by=["m::M.start:117", "m::M.start:130"], kept_premise="fork keeps them")
+        fragment = N(process_starts=starts, module_dispatches=[dispatch], process_kills=kills,
+                     signal_handlers=[handler(230, "signal.SIGINT"), handler(232, "signal.SIGTERM")],
+                     process_ends=[N(start="m::M.start:130", target="m::M.launcher",
+                                     exits=[N(kind="end", line=38, prints=[])], uncaught=[32, 38])],
+                     stream_redirects=[N(entry="d/m.py", stream="stderr", file="err.log"),
+                                       N(entry="d/m.py", stream="stdout", file="out.log")],
+                     function_prints=[N(log_files=["out.log"])])
+        RR.mapdump.fragment = lambda: fragment
+
+        # the closure follows b's thread start at 92 as the class it runs (W.run into BT.runImpl alone); W.run entered
+        # on its own runs as every class; the thread at 95 is not in the record as a call
+        def reached(begin, depth=None, cut=None):
+            (s,) = begin
+            return {"a::launcher": {"a::launcher": 0, "a::A.start": 1},
+                    "b::launcher": {"b::launcher": 0, "b::B.start": 1, "t::W.run": 2, "b::BT.runImpl": 3},
+                    "t::W.run": {"t::W.run": 0, "a::AT.runImpl": 1, "b::BT.runImpl": 1}}.get(s, {s: 0})
+        RR.MR.reached = reached
+        got = {"130": RR._process_tree("m::M.launcher", "d/m.py:130"),
+               "unknown": sorted(RR._process_tree("m::M.launcher"))}
+        said = RR._what_ended("b::BT.runImpl")
+        got["a thread"] = RR._what_ended("a::AT.runImpl")
+        got["said"] = RR.T.text(said) if said else None
+        got["none"] = RR._what_ended("z::elsewhere")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the dispatch narrowed to the module the start names; every candidate where the start is not known.  A thread
+    # the closure followed is not entered again as every class (no a::AT.runImpl); one it did not reach is (u::U.run)
+    to_b = "M.launcher's dispatch to b::launcher"
+    assert got["130"] == {"m::M.launcher": [], "b::launcher": [to_b], "b::B.start": [to_b], "t::W.run": [to_b],
+                          "b::BT.runImpl": [to_b], "u::U.run": [to_b, "b.py:95 (thread)"]}, got
+    assert got["unknown"] == ["a::A.start", "a::launcher", "b::B.start", "b::BT.runImpl", "b::launcher",
+                              "m::M.launcher", "t::W.run", "u::U.run"], got
+    assert got["a thread"] is None, got
+    assert got["said"] == (
+        "what ended it is not read: the process M.start starts at m.py:130 on M.launcher (dispatching to "
+        "b::launcher) ends by M.start:173 (os.killpg SIGKILL, of the group of the process that started it, which holds "
+        "it unless it left (a premise)), the map giving no print before it; by kill_whole:187 (os.killpg SIGKILL, of its "
+        "own group), from catch_sig on SIGINT, SIGTERM (m.py:230, 232; kept in it: fork keeps them), no print before "
+        "it; by its own ends, launcher's end at 38, no print before it; a raise uncaught at 32, 38, whose traceback "
+        "goes to the process's stderr (err.log), of which the map gives no row; or by a kill from outside PanDA, which "
+        "prints nothing; the map gives no print in err.log, so they are not read (P208)"), got
+    assert got["none"] is None, got

@@ -1703,44 +1703,62 @@ def _mover_of(fn: Any) -> str:
 #: P193: how :func:`_process_tree` says a module dispatch on the way (daemon_loop's ``the_module.main``)
 DISPATCH_TO = "'s dispatch to "
 
-#: P193: ``{(id(fragment), target): tree}``, :func:`_process_tree` read once per dump
-_TREES: dict[tuple[int, str], dict[str, list[str]]] = {}
+#: P193: ``{(id(fragment), target, at): tree}``, :func:`_process_tree` read once per dump
+_TREES: dict[tuple[int, str, str], dict[str, list[str]]] = {}
 
 
-def _process_tree(target: str) -> dict[str, list[str]]:
+def _dispatched(dispatch: Any, at: str) -> list[str]:
+    """P208: the candidates a module dispatch runs in a process started at *at* (``<file>:<line>``): those the map's
+    ``named`` gives for that start (JediMaster.start's 130 hands launcher ``pandajedi.jediorder.PostProcessor``), every
+    candidate where it names none for it, or the start is not known."""
+    named = [str(n.target) for n in getattr(dispatch, "named", None) or []
+             if at and str(n.at) == at and getattr(n, "started", True) and n.target]
+    return named or [str(c) for c in dispatch.candidates or []]
+
+
+def _process_tree(target: str, at: str = "") -> dict[str, list[str]]:
     """P193 (the investigator's walk-w51, NJ-holding-late 3): the functions a process started on *target* runs, and
     its descendants' -- the map's reach within one process (:func:`map_reach.reached`), the module mains a dispatch
     there imports and calls (``module_dispatches``' candidates: daemon_loop's ``the_module.main``), and each process or
     thread a function there starts (``process_starts``' targets: AdderThread.proc_launch's AdderThread.run) -- each
-    with the start sites from *target*'s process to its own, ``[]`` for *target*'s."""
+    with the start sites from *target*'s process to its own, ``[]`` for *target*'s.  P208: with *at*, the start site
+    (``<file>:<line>``) of *target*'s process, a dispatch takes the candidates the map names for that start
+    (:func:`_dispatched`); a process started inside, those named for its own start.  A thread started inside runs in
+    the same process: the closure follows its start as the map's record holds it, as the class the start runs it as
+    (TaskRefiner.start's ``thr.start()`` into WorkerThread.run as TaskRefinerThread, so ``self.runImpl()`` into its
+    runImpl alone), and only a thread target the closure did not reach is entered on its own, as every class."""
     fragment = mapdump.fragment()
-    key = (id(fragment), target)
+    key = (id(fragment), target, at)
     if key in _TREES:
         return _TREES[key]
     starts = getattr(fragment, "process_starts", None) or []
     dispatches = getattr(fragment, "module_dispatches", None) or []
     # the reach record follows a start's handed target (proc_launch's Process(target=self.run) at 161) as a call: cut
-    # there, the target is entered as the process it starts
-    edges = {(str(s.owner), int(s.line), str(t)) for s in starts for t in s.targets or []}
+    # there, the target is entered as the process it starts.  P208: a thread's start is not cut -- entered on its own,
+    # its target would run as every class (WorkerThread.run's self.runImpl() into every agent's runImpl)
+    edges = {(str(s.owner), int(s.line), str(t)) for s in starts if s.kind != "thread" for t in s.targets or []}
 
     def cut(node: tuple[str, str], call: Any) -> bool:
         return (node[0], int(getattr(call, "line", 0) or 0), str(getattr(call, "to", ""))) in edges
 
     out: dict[str, list[str]] = {}
-    todo: list[tuple[str, list[str]]] = [(target, [])]
+    todo: list[tuple[str, list[str], str]] = [(target, [], at)]
     while todo:
-        begin, chain = todo.pop(0)
-        for fn in MR.reached([begin], cut=cut):
+        begin, chain, site = todo.pop(0)
+        got = MR.reached([begin], cut=cut)
+        for fn in got:
             if fn in out:
                 continue
             out[fn] = chain
             bare = _bare(fn)
             for d in dispatches:
                 if _bare(str(d.owner)) == bare:
-                    todo += [(str(c), [*chain, f"{fn.rpartition('::')[2]}{DISPATCH_TO}{c}"]) for c in d.candidates or []]
+                    todo += [(c, [*chain, f"{fn.rpartition('::')[2]}{DISPATCH_TO}{c}"], site) for c in _dispatched(d, site)]
             for s in starts:
                 if _bare(str(s.owner)) == bare:
-                    todo += [(str(c), [*chain, f"{s.file}:{s.line} ({s.kind})"]) for c in s.targets or []]
+                    todo += [(str(c), [*chain, f"{s.file}:{s.line} ({s.kind})"],
+                              f"{s.file}:{s.line}" if s.kind == "process" else site) for c in s.targets or []
+                             if s.kind != "thread" or str(c) not in got]
     _TREES[key] = out
     return out
 
@@ -1759,11 +1777,107 @@ def _kills_running(mover: str) -> list[tuple[Any, str, list[str]]]:
                 if _bare(str(s.owner)) != _bare(owner) or str(s.line) != line:
                     continue
                 for target in s.targets or []:
-                    tree = _process_tree(str(target))
+                    tree = _process_tree(str(target), f"{s.file}:{s.line}")
                     hit = next((c for fn, c in tree.items() if _bare(fn) == _bare(mover)), None)
                     if hit is not None:
                         out.append((kill, str(target), hit))
     return out
+
+
+def _in_process(tree: dict[str, list[str]]) -> set[str]:
+    """P208: of a :func:`_process_tree`, the functions its own process runs: none past a process started inside."""
+    return {_bare(fn) for fn, chain in tree.items() if not any(step.endswith("(process)") for step in chain)}
+
+
+def _kill_said(kill: Any, whom: T.Said, ways: list[tuple[Any, int]], handler: T.Said | str = "") -> T.Said:
+    """P208: one way a kill ends a process, with the prints the map gives before it -- on its ways up
+    (:func:`_kill_prints`), or in its own block where the map keeps them (``ProcessKill.prints``)."""
+    own = getattr(kill, "prints", None)
+    lines = [f"{str(w.caller).rpartition('::')[2]}:{p}" for w, p in ways]
+    lines += [f"{str(kill.owner).rpartition('::')[2]}:{p}" for p in own or []]
+    known = bool(kill.ways) or own is not None
+    prints = (T.Said("printing-before-it", {"at": lines}) if lines else T.Said("no-print-before-it", {}) if known
+              else T.Said("no-print-given-before-it", {}))
+    return T.Said("a-kill-of-it", {"kill": f"{str(kill.owner).rpartition('::')[2]}:{kill.line}", "by": str(kill.by),
+                                   "signal": str(kill.signal).rpartition(".")[2], "whom": whom, "handler": handler,
+                                   "prints": prints})
+
+
+def _what_ended(selecting: str) -> T.Said | None:
+    """P208 (the investigator's walk-w60, NT-prepared-late 5): the ways the map gives for the process running
+    *selecting* to end, for S1's take whose process was replaced -- each process start whose own process (not one it
+    starts) runs *selecting* (:func:`_process_tree`, the dispatch narrowed to the start's module: JediMaster.start's
+    130 to PostProcessor), and for it: the kills that name its start (P193); the kills of their own group made in it
+    or in the process that started it (JediMaster.start's 173, of the master's group, the knight in it a premise); the
+    kills a signal handler it keeps runs (catch_sig's kill_whole:187 on SIGINT / SIGHUP / SIGTERM, kept by the start
+    as ``SignalHandler.kept_by`` says, with its premise); its own ends (``process_ends``: launcher's end at 38, a raise
+    uncaught at 32-38, its traceback to the stderr the starter's script is redirected to); and a kill from outside
+    PanDA.  Each kill with the prints the map gives before it, or that it gives none.  The redirected stdout / stderr
+    files no map print lands in are said not read.  None where no start's process runs *selecting*."""
+    fragment = mapdump.fragment()
+    kills = list(getattr(fragment, "process_kills", None) or [])
+    handlers = list(getattr(fragment, "signal_handlers", None) or [])
+    ends = list(getattr(fragment, "process_ends", None) or [])
+    redirects = list(getattr(fragment, "stream_redirects", None) or [])
+    printed = {f for fp in getattr(fragment, "function_prints", None) or [] for f in fp.log_files or []}
+    processes: list[T.Said] = []
+    unread: set[str] = set()
+    for s in getattr(fragment, "process_starts", None) or []:
+        if str(getattr(s, "kind", "")) != "process":
+            continue
+        site, start = f"{s.file}:{s.line}", f"{s.owner}:{s.line}"
+        for target in s.targets or []:
+            tree = _process_tree(str(target), site)
+            chain = next((c for fn, c in tree.items() if _bare(fn) == _bare(selecting)), None)
+            if chain is None or any(step.endswith("(process)") for step in chain):
+                continue
+            mine, parent = _in_process(tree), _in_process(_process_tree(str(s.owner)))
+            said: list[T.Said] = []
+            for k in kills:
+                if start in (k.started or []):
+                    said.append(_kill_said(k, T.Said("kill-of-its-start", {}), _kill_prints(k)))
+                elif getattr(k, "own", False) and _bare(str(k.owner)) in mine:
+                    said.append(_kill_said(k, T.Said("kill-of-its-group", {}), _kill_prints(k)))
+                elif getattr(k, "own", False) and _bare(str(k.owner)) in parent:
+                    said.append(_kill_said(k, T.Said("kill-of-its-starter-s-group", {}), _kill_prints(k)))
+            by_fn: dict[str, list[Any]] = {}
+            for h in handlers:
+                if start in (getattr(h, "kept_by", None) or []):
+                    for fn in h.handler or []:
+                        by_fn.setdefault(str(fn), []).append(h)
+            for fn, hs in sorted(by_fn.items()):
+                for k in kills:
+                    ways = [w for w in k.ways or [] if _bare(str(w.caller)) == _bare(fn)]
+                    if not ways or not getattr(k, "own", False) or _bare(str(k.owner)) in mine | parent:
+                        continue
+                    handler = T.Said("from-a-handler-it-keeps", {
+                        "handler": fn.rpartition("::")[2], "signals": [str(x).rpartition(".")[2] for h in hs for x in h.signals or []],
+                        "at": f"{Path(str(hs[0].file)).name}:{', '.join(str(h.line) for h in hs)}",
+                        "premise": str(getattr(hs[0], "kept_premise", "") or "")})
+                    said.append(_kill_said(k, T.Said("kill-of-its-group", {}), [x for x in _kill_prints(k) if x[0] in ways],
+                                           handler))
+            err = sorted({str(r.file) for r in redirects if str(r.entry) == str(s.file) and str(r.stream) == "stderr"})
+            own_ends: list[T.Said] = []
+            for e in ends:
+                if str(e.start) != start or _bare(str(e.target)) != _bare(str(target)):
+                    continue
+                own_ends += [T.Said("an-own-end", {
+                    "target": str(target).rpartition("::")[2].rpartition(".")[2], "kind": str(x.kind), "line": x.line,
+                    "prints": T.Said("printing-before-it", {"at": [f"{str(target).rpartition('::')[2]}:{p}" for p in x.prints]})
+                    if x.prints else T.Said("no-print-before-it", {})}) for x in e.exits or []]
+                if e.uncaught:
+                    own_ends.append(T.Said("an-uncaught-raise", {
+                        "lines": list(e.uncaught), "files": T.Said("in-files", {"files": err}) if err else ""}))
+            unread |= {str(r.file) for r in redirects if str(r.entry) == str(s.file) and str(r.file) not in printed}
+            via = [step.partition(DISPATCH_TO)[2].rpartition("/")[2] for step in chain if DISPATCH_TO in step]
+            processes.append(T.Said("a-process-s-ends", {
+                "starter": str(s.owner).rpartition("::")[2], "site": f"{Path(str(s.file)).name}:{s.line}",
+                "target": str(target).rpartition("::")[2],
+                "via": T.Said("dispatching-to", {"to": via}) if via else "", "kills": said, "ends": own_ends}))
+    if not processes:
+        return None
+    return T.Said("what-ended-the-process", {
+        "processes": processes, "unread": T.Said("streams-not-read", {"files": sorted(unread)}) if unread else ""})
 
 
 def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
@@ -21754,6 +21868,9 @@ class Rerun:
                                       min(after) if after else (up.before or ""))
             if isinstance(gone, T.Said):
                 premises.append(gone)
+            # P208: what ended the replaced process, as far as the map gives its ways to end
+            if isinstance(gone, T.Said) and gone.kind == "the-take-s-process-replaced" and (ended := _what_ended(c.owner)):
+                premises.append(ended)
             if not isinstance(gone, T.Said) or gone.kind != "the-take-s-process-replaced":
                 not_known.append(T.Said("why-a-cycle-left-it", {"machine": w.machine, "files": files, "at": pick.at[:19]}))
         # P47: a way in by a message is read in the map's message receivers: whether any send could hand it the parts
