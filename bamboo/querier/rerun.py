@@ -99,6 +99,8 @@ from bamboo.codemap import pathcond, trace
 from bamboo.codemap import strategy as strategy_mod
 from bamboo.codemap.calls import Types, call_statements
 from bamboo.codemap.models import (
+    HANDED_DEFAULT,
+    HANDED_LITERAL,
     HISTORY_AFTER,
     HISTORY_ROW_SAME,
     KEY_BOUND,
@@ -3788,6 +3790,35 @@ def _entry_requests(entries: list[str], endpoints: list) -> list[str]:
         if node is not None and (route := by_function.get(_plain(R.owner_of(rel, node)))) is not None:
             out.append(route)
     return out
+
+
+def _entry_services(entry: str, endpoints: list) -> tuple[set[str], list[Any]] | None:
+    """P209b (out/gm/p209-design.md, tmaeno's OK 2026-12-04; the map's ES and its ServiceProcess.service): the services
+    (``server`` / ``jedi``) whose processes run a way in's *entry* (``file:line``, a route's outer end), with the map's
+    runs of it: an endpoint's whose function holds the entry (``Endpoint.services``: the API's task_api.resume in
+    panda_httpd.service), and each start's whose own process runs that function (``ProcessStart.services``, the
+    start's :func:`_process_tree` short of a process started inside: resume_tasks_from_staging in JediMaster.start's
+    knight, panda_jedi.service).  None where no function holds the entry, no run of it is given, or a run's process
+    is of no service the map names."""
+    rel, _, line = entry.rpartition(":")
+    node = R.def_holding(rel, int(line)) if line.isdigit() else None
+    if node is None:
+        return None
+    owner = R.owner_of(rel, node)
+    fragment = mapdump.fragment()
+    runs = [sv for e in endpoints if _plain(str(e.function)) == _plain(owner) for sv in getattr(e, "services", None) or []]
+    for s in getattr(fragment, "process_starts", None) or []:
+        for target in s.targets or []:
+            chain = next((c for fn, c in _process_tree(str(target), f"{s.file}:{s.line}").items()
+                          if _bare(fn) == _bare(owner)), None)
+            if chain is not None and not any(step.endswith("(process)") for step in chain):
+                runs += list(getattr(s, "services", None) or [])
+                break
+    of = {f"{p.unit}:{p.line}": str(getattr(p, "service", "") or "") for p in getattr(fragment, "service_processes", None) or []}
+    services = {of.get(str(sv.process), "") for sv in runs}
+    if not runs or "" in services:
+        return None
+    return services, list({str(sv.process): sv for sv in runs}.values())
 
 
 #: P80: the dump's reach_graph read for :func:`_request_routes_of` -- ``(its rows, the ReachGraph, callers by owner)``
@@ -15770,6 +15801,9 @@ class Rerun:
         # P45's endpoint part: every way in enters from an endpoint the server runs for a request (the map's
         # endpoints): an outside request made the row -- updateWorkers' harvester and pilot ways
         endpoints = getattr(fragment, "endpoints", None) or []
+        # P209b: the ways in the writing run's own lines rule out -- a value its line prints that a route hands
+        # otherwise, a service its entry runs in that writes not the log the line is in -- are no ways left
+        entries, own = self._own_lines_ways(owner, p, entries, routes, endpoints) if len(entries) > 1 else (entries, "")
         requests = _entry_requests(entries, endpoints)
         # P14a (walk w23's A, NJ-merging-late 6): a way in that is no request -- the Finisher's update_job_output_report
         # into insertJobOutputReport beside the pilot's update_jobs_bulk -- is ruled out where the first function on it
@@ -15802,7 +15836,7 @@ class Rerun:
         def open_said(a: str, kind: str) -> T.Said:
             o = opens[a]
             return T.Said(kind, {
-                "at": short(a), "text": getattr(o, "text", "") or "", "state": state(a),
+                "at": short(a), "text": getattr(o, "text", "") or "", "state": state(a) if a in ran_of else "",
                 "what": T.Said(f"open-kind-{o.kind}" if o.kind in _OPEN_KINDS else "open-kind-other", {"kind": o.kind})})
 
         left = [open_said(a, "an-open-way-left") if a in opens
@@ -15811,18 +15845,26 @@ class Rerun:
         left_open = [open_said(a, "an-open-way") for a in kept] if kept and all(a in opens for a in kept) else []
         # P14a: where an outside request made the row, the stay's length is the sum of the times up to it and the step
         # after it -- the closeness of the stay to any round number is theirs, not a rule's
+        # P209b: where the own lines ruled ways out, the requests' ways are every way left, not every way in; and the
+        # one way left, where the map leaves it open, is said as such (NT-staging-late's DataCarousel.py:2886)
+        ways = "left" if own else "in"
         sum_said = (self._stay_sum(stay_from or since, (self.__dict__.get("_mark_born") or {}).get(caller) if caller else None,
                                    caller[0] if caller else "", at, moved) if by_request else "")
         through = (T.Said("through-requests-left", {"routes": requests, "ruled": ruled, "stay": sum_said}) if ruled and requests
                    else T.Said("through-every-way-ruled", {"ruled": ruled}) if ruled
-                   else T.Said("through-requests-stay", {"routes": requests, "stay": sum_said}) if by_request and sum_said
-                   else T.Said("through-requests", {"routes": requests}) if by_request
+                   else T.Said("through-requests-stay", {"routes": requests, "stay": sum_said, "ways": ways})
+                   if by_request and sum_said
+                   else T.Said("through-requests", {"routes": requests, "ways": ways}) if by_request
                    else T.Said("through-requests-or-open", {"routes": requests, "opens": left_open}) if requests and left_open
                    else T.Said("through-requests-or-others", {"routes": requests, "ways": left}) if requests and left
                    else T.Said("through-ways-left", {"ways": left}) if len(left) > 1
                    else T.Said("through-one-way-left", {"way": left[0], "ruled": [as_ruled(e) for e in others if e not in kept]})
                    if left
-                   else T.Said("through-the-entry", {"entries": entries}) if len(entries) == 1 else T.Said("through-no-one-entry"))
+                   else T.Said("through-the-entry", {"entries": [open_said(e, "an-open-way-alone") if e in opens else e
+                                                                 for e in entries]})
+                   if len(entries) == 1 else T.Said("through-no-one-entry"))
+        if own:
+            through = T.Said("p209b-through", {"through": through, "own": own})
         what = (T.Said("a-row-holding", {"subject": next(w.subject for w in wakers if w.value == printed[0]), "value": printed[0]})
                 if len(printed) == 1 else T.Said("a-row-for-it"))
         earlier = (T.Said("earlier-writes-in-the-stay", {"n": len(stay) - 1, "at": [f"{w[0]:%Y-%m-%d %H:%M:%S}" for w in stay[:-1]]})
@@ -16209,6 +16251,133 @@ class Rerun:
                     found[key] = (lines[key][0], lines[key][1], attr, int(b.line or 0), m.group(2),
                                   [g[:40] for g in got.groups()][:3])
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def _own_lines_ways(self, owner: str, p: Run, entries: list[str], routes: set[tuple[str, ...]],
+                        endpoints: list) -> tuple[list[str], T.Said | str]:
+        """P209b (out/gm/p209-design.md, tmaeno's OK 2026-12-04; walk w62, XT-staging-late): the ways in of *entries*
+        (``file:line``, a route's outer end) the writing pass *p* of *owner* rules out by its own lines.
+
+        (a) A value.  A statement of *owner* the map gives each route's handed values for (``PrintStatement.handed``,
+        LA), printed once in *p* -- send_command_task_panda_db's 3946 'start' --, prints in a hole the map ties to one
+        of *owner*'s parameters (the hole's ``sources`` of kind parameter: compact_dn, the dn handed past
+        CoreUtils.clean_user_id at 3943) a value other than the literal or default a route hands it (TaskRefiner.py:436's
+        dn): the route is out, and a way is out where each of the waker's *routes* ending at it is.  Said with the
+        premises that the hole printed the parameter as handed, not a value of its other sources, and that a literal
+        prints as its ``str()``.
+        (b) A service.  Every process the way's entry runs in (:func:`_entry_services`) is of a service that writes not
+        the log *p* is in (``LogFileServices``): the API's task_api.py:207 runs in panda_httpd.service, the server's,
+        and panda-JediDBProxy.log is jedi's alone.  Said with the map's premises of each.
+
+        ``(the ways left, what is said)``: *entries* and nothing where none is ruled out; *entries* and the rulings
+        where every way would be (a premise fails, none is ruled out by them).  An open way (no route) is ruled out by
+        neither where its entry is held by no function."""
+        fragment = mapdump.fragment()
+        rel, wfunc = _bare(owner).split("::", 1)
+
+        def short(a: str) -> str:
+            return f"{Path(a.rpartition(':')[0]).name}:{a.rpartition(':')[2]}"
+
+        def by_line(a: str) -> tuple[str, int]:
+            rel_, _, n = a.rpartition(":")
+            return rel_, int(n) if n.isdigit() else 0
+
+        node = next((n for n in getattr(fragment, "function_prints", None) or [] if _bare(str(n.owner)) == _bare(owner)), None)
+        statements = [s for s in (node.statements if node is not None else []) if getattr(s, "handed", None)]
+        # per route: the holes it differs on, and those it equals, over every statement printed once in the pass
+        differ: dict[tuple[str, ...], list[T.Said]] = {}
+        same: dict[tuple[str, ...], list[str]] = {}
+        tied_used: dict[str, T.Said] = {}
+        if statements and routes:
+            fn = R.function(rel, wfunc, sorted({int(s.line) for s in statements}))
+            sn = R.claim([R.seen(fn, p, self.mode)])[0]
+            for st in statements:
+                row = next((r for r in fn.rows if r.line == int(st.line)), None)
+                if row is None or not sn.proven(row):
+                    continue
+                caps = [row.capture(p.records[i]) for i in sorted({i for i, _, _ in sn.hits.get(row.line, ())})]
+                if not caps or not caps[0] or any(c != caps[0] for c in caps[1:]):
+                    continue
+                printed, said_at = caps[0], f"{wfunc.rpartition('.')[2]}:{st.line}"
+                tied: dict[str, tuple[str, T.Said | None]] = {}
+                for r in st.rows or []:
+                    for h in r.holes or []:
+                        e = str(h.expression)
+                        params = {str(s.name) for s in h.sources or [] if s.kind == KEY_PARAMETER
+                                  and _bare(str(getattr(s, "site_owner", "") or "")) == _bare(owner)}
+                        if e not in printed or e in tied or len(params) != 1:
+                            continue
+                        via = sorted({short(x) for s in h.sources or [] if s.kind == KEY_PARAMETER for x in s.route or []},
+                                     key=by_line)
+                        others = sorted({short(x) for s in h.sources or [] if s.kind != KEY_PARAMETER for x in s.at or []},
+                                        key=by_line)
+                        param = params.pop()
+                        # a premise only where the value may change on the way: the map's tie itself is a record
+                        tied[e] = (param, T.Said("p209b-hole-as-handed", {
+                            "statement": said_at, "hole": e, "parameter": param,
+                            "via": T.Said("p209b-hole-via", {"calls": via}) if via else "",
+                            "others": T.Said("p209b-hole-others", {"at": others}) if others else ""})
+                            if via or others else None)
+                for rc in st.handed or []:
+                    chain = tuple(str(c) for c in rc.chain or [])
+                    if chain not in routes:
+                        continue
+                    handed = {str(h.parameter): h for h in rc.handed or []}
+                    for e, (param, premise) in sorted(tied.items()):
+                        h = handed.get(param)
+                        if h is None or h.how not in (HANDED_LITERAL, HANDED_DEFAULT):
+                            continue
+                        try:
+                            value = ast.literal_eval(str(h.value))
+                        except (ValueError, SyntaxError):
+                            continue
+                        if not isinstance(value, (str, int, type(None))):
+                            continue
+                        if premise is not None:
+                            tied_used.setdefault(e, premise)
+                        if str(value).strip() == printed[e].strip():
+                            same.setdefault(chain, []).append(e)
+                        else:
+                            differ.setdefault(chain, []).append(T.Said("p209b-by-value", {
+                                "way": short(chain[-1]), "parameter": param, "handed": str(value), "statement": said_at,
+                                "hole": e, "printed": printed[e]}))
+        log = p.log.name
+        writers = next((set(row.services or []) for row in getattr(fragment, "log_file_services", None) or []
+                        if row.file == log), None)
+        lfs = next((row for row in getattr(fragment, "log_file_services", None) or [] if row.file == log), None)
+        ruled: dict[str, T.Said] = {}
+        premises: list[T.Said] = []
+        for entry in entries:
+            mine = [r for r in routes if r and r[-1] == entry]
+            if mine and all(r in differ for r in mine):
+                ruled[entry] = differ[mine[0]][0]
+                continue
+            got = _entry_services(entry, endpoints) if writers else None
+            if got is not None and writers is not None and not got[0] & writers:
+                services, runs = got
+                ruled[entry] = T.Said("p209b-by-service", {
+                    "way": short(entry), "processes": [str(sv.process) for sv in runs], "services": sorted(services),
+                    "log": log, "writers": sorted(writers)})
+                of = {f"{x.unit}:{x.line}": x for x in getattr(fragment, "service_processes", None) or []}
+                for sv in runs:
+                    texts = list(dict.fromkeys([*map(str, sv.premises or []),
+                                                *map(str, getattr(of.get(str(sv.process)), "service_premises", None) or [])]))
+                    premises.append(T.Said("p209b-service-run", {"process": str(sv.process), "way": short(entry),
+                                                                 "rule": str(sv.rule), "premises": texts}))
+                premises.append(T.Said("p209b-log-services", {"log": log, "services": sorted(writers),
+                                                              "declared": str(getattr(lfs, "declared_in", "") or "")}))
+        if not ruled:
+            return entries, ""
+        if any(isinstance(s, T.Said) and s.kind == "p209b-by-value" for s in ruled.values()):
+            premises = [*tied_used.values(), T.Said("p209b-values-as-str", {}), *premises]
+        premises = list({T.text(s): s for s in premises}.values())
+        left = [e for e in entries if e not in ruled]
+        if not left:
+            return entries, T.Said("p209b-every-way-ruled", {"ruled": list(ruled.values()), "premises": premises})
+        equal = [T.Said("p209b-equal-way", {"way": short(r[-1]), "holes": sorted(set(same[r]))})
+                 for r in sorted(same) if r[-1] in left and r not in differ]
+        return left, T.Said("p209b-own-lines", {
+            "ruled": list(ruled.values()), "equal": T.Said("p209b-equal", {"ways": equal}) if equal else "",
+            "premises": premises})
 
     def _entry_ran(self, entry: str, key: str, at: datetime.datetime) -> tuple[bool | None, list[str]]:
         """P14a: whether a waker's way in at *entry* (its route's outer end, ``file:line``) ran for *key* around the

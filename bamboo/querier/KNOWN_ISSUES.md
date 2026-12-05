@@ -5530,7 +5530,7 @@ out is named with its state (ran for the key around the write, or its runs not r
 `through-requests-or-others`; without, `through-ways-left` or `through-one-way-left` (the ruled-out ones said);
 where every way read ran for no such key, `through-every-way-ruled`.  "A request made the row" stays only where every
 other way is ruled out.  Not read: which named way made the row (P209b reads the writing run's own lines, after
-tmaeno's OK).
+tmaeno's OK).  P209b (an entry below): the ways the writing run's own lines rule out are no ways left.
 Measured on x118a (tree-QX118A, the map's qm4, 67 runs): no line moves by P209a.  The five that move against x115e
 are QX116A's W38 words (NR-J prodUserName, NR-T mergeRamCount, NR-T mergeWalltime), its KB line (NT-exhausted-stuck)
 and P206 (WJ-activated-stuck).  XT-staging-late, not in that set, was read by the single x117a-x6: its END now names
@@ -5674,6 +5674,43 @@ against x124m: only NT-prepared-late moves (= single x125a-s1, its wording since
 uncaught rows and their premises, stderr read (no traceback line) and stdout asked (one ask of 10 literals); the
 END stays, asks 0 -> 1.  The map's batch 2 alone (x124m against x123m) moved the same clause only: start:172 and
 launcher:37 as prints before the kill and the end, and panda_jedi_stdout.log out of the files said not read.
+
+*Changed (P209b, 2026-12-05, walk w62, XT-staging-late; out/gm/p209-design.md, tmaeno's OK; the map's LA / ES and
+ServiceProcess.service, codemap-li 0d91d94f):*
+P209a named every way into a waker's command not ruled out, and said which of them made the row was not read.  The
+writing run's own lines are now read first (`Rerun._own_lines_ways`), and a way they rule out is no way left: it is
+neither read for its runs (no ask) nor named among those left, and is said with the rule.
+(a) A value.  A statement of the writer the map gives each route's handed values for (`PrintStatement.handed`),
+printed in the writing pass with one set of values, prints in a hole the map ties to one of the writer's parameters
+(the hole's `sources` of kind parameter) a value other than the literal or default a route hands: that route is out,
+and a way is out where every waker route ending at it is.  A hole tied to two parameters, a value handed as an
+expression, or a route the map gives no handed values for is compared with nothing.  Premises said: the hole printed
+the parameter as handed, past the calls on the way and not by its other sources (compact_dn: dn past clean_user_id at
+3943, not CoreUtils.py:84 / 113 / 114), and a literal prints as its str().
+(b) A service.  Every process the way's entry runs in (`_entry_services`: an endpoint's `services`, and each start's
+whose own process runs the entry's function) is of a service (`ServiceProcess.service`) that writes not the log the
+line is in (`log_file_services`).  Said with the map's premises of each run and of the log.
+Where every way would be ruled out, a premise fails: said, and none is ruled out.  Where one way is left and the map
+leaves it open, it is said with the open way's words (`an-open-way-alone`); where the ways left are all endpoints',
+P14a says every way left, not every way in, is an endpoint's.
+XT-staging-late (single x127a-s1 on lpj): TaskRefiner.py:436 is out by its dn, task_api.py:207 by its service
+(panda_httpd.service:11, the server's; panda-JediDBProxy.log is jedi's alone); DataCarousel.py:3329 hands all six
+printed values.  Left: DataCarousel.py:3329 and the open way TaskBuffer.py:90 (__getattr__'s forward), which neither
+rule reaches; asks 2 -> 1 (TaskRefiner.log's gone).  So the END still says which of the two made the row is not read.
+Asked of the map (to-map-p209b-forward.md): the calls that can hand the forward an owner's name (393 owners carry that
+open way on lpj).
+Not claimed: that DataCarousel.py:3329 made the row (the open way stands), nor anything of a value a route hands as
+an expression (the API's dn).
+Measured on x127m (tree-QX127A = codemap-li 0d91d94f with these files less the two wordings above; the map's lp dumps;
+67 runs) against x126m (the same with the files as committed before): 2 of 67 move, asks 0 -> 0, the rest unchanged.
+NT-staging-late: TaskRefiner.py:430 is out by its dn and task_api.py:192 by its service (panda-JediDBProxy.log is
+jedi's alone), so the END says the command came by the one way left, DataCarousel.py:2886, a way the map leaves open
+(before: by a request to v1/task/resume or by that way, which of them not read: P124); TaskRefiner's runs are no
+longer read around the write.  NT-exhausted-late: DataCarousel.py:2886 is out by its service (panda-DBProxy.log is
+the server's alone), so the request to v1/task/retry is the one way left (before: the same request, DataCarousel's
+runs read for no such key around the write: P14a).  Reading these two found the two wordings above; singles on
+tree-QX127B give them (x127b-s2 / s3), and XT-staging-late as x127a-s2 (x127b-s1).
+NT-staging-late's END rests on the map's ways in being every way in, the open one included.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

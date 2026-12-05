@@ -944,9 +944,10 @@ TEMPLATES: dict[str, str] = {
     "a-row-holding": "a row for it holding {subject}={value}",
     "a-row-for-it": "a row for it",
     "through-the-entry": ", entered from {entries:join=, }",
-    "through-requests": ", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside request made the row)",
+    "through-requests": (", entered by a request to {routes:join= or } (every way {ways} is an endpoint's: an outside request "
+                         "made the row)"),
     # P14a: the stay said as a sum where an outside request made the row; the ways in that are no request ruled out
-    "through-requests-stay": (", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside "
+    "through-requests-stay": (", entered by a request to {routes:join= or } (every way {ways} is an endpoint's: an outside "
                               "request made the row){stay}"),
     "through-requests-left": (", entered by a request to {routes:join= or }: the other way(s) in, {ruled:join=, }, ran for "
                               "no such key around the write (their runs read whole: P14a), so an outside request made "
@@ -964,9 +965,26 @@ TEMPLATES: dict[str, str] = {
                              "write (their runs read whole: P14a)"),
     "through-every-way-ruled": (", entered by none of its ways in as read: {ruled:join=, } ran for no such key around the "
                                 "write (their runs read whole: P14a), so which made the row is not read"),
+    # P209b (out/gm/p209-design.md): the ways in the writing run's own lines rule out, a value or a service
+    "p209b-through": "{through}{own}",
+    "p209b-own-lines": "; by the writing run's own lines, not entered from {ruled:join=, nor }{equal} ({premises:join=; }) (P209b)",
+    "p209b-every-way-ruled": ("; the writing run's own lines would rule out every way in, {ruled:join=, and }: a premise "
+                              "fails ({premises:join=; }), so they rule out none (P209b)"),
+    "p209b-by-value": "{way}, whose route hands {parameter}={handed!r} where {statement} printed {hole}={printed!r}",
+    "p209b-by-service": ("{way}, which runs in {processes:join=, } ({services:join= / }), while {log} is written by "
+                         "{writers:join= / }'s processes alone"),
+    "p209b-equal": "; {ways:join=; }",
+    "p209b-equal-way": "{way} hands the values printed in {holes:join=, }",
+    "p209b-hole-as-handed": "{statement}'s {hole} prints the {parameter} a route hands{via}{others}",
+    "p209b-hole-via": ", past {calls:join=, }",
+    "p209b-hole-others": ", not a value of its other sources ({at:join=, })",
+    "p209b-values-as-str": "a literal or default a route hands prints as its str()",
+    "p209b-service-run": "{process} runs {way} ({rule}: {premises:join=, })",
+    "p209b-log-services": "{log} is written by {services:join= / }'s processes alone (the logger declared in {declared})",
     "a-way-left": "{at} ({readers:join=, }), {state}",
     "a-way-left-bare": "{at}, {state}",
     "an-open-way-left": "{at} (a way in the map leaves open, {what}: {text}), {state}",
+    "an-open-way-alone": "{at} (a way in the map leaves open, {what}: {text})",
     "way-ran": "ran for the key around the write",
     "open-kind-hole": "a call no reading placed",
     "open-kind-open_call": "a call placed elsewhere that may land here too",

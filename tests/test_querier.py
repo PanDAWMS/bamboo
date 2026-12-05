@@ -20808,7 +20808,7 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
                    tables=["Job_Output_Report"], keys=[], wakers=[ins])
         rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[])
         rerun._entry_requests = lambda entries, endpoints: ["v1/pilot/update_jobs_bulk" for e in entries if "pilot_api" in e]
-        p = N(machine="aipanda090.cern.ch")
+        p = N(machine="aipanda090.cern.ch", log=N(name="panda-Finisher.log"))
         at = datetime.datetime(2026, 11, 15, 5, 4, 57, 184000)
         r = object.__new__(rerun.Rerun)
         r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
@@ -20918,7 +20918,7 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
                             N(owner="p/other.py::f", line=1, arms=[3], sites=[], open=[N(kind="hole", at="p/z.py:9", text="z")])]}
         rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[], entered_froms=frag["entered"])
         rerun._entry_requests = lambda entries, endpoints: ["v1/task/resume" for e in entries if "task_api" in e]
-        p = N(machine="aipanda087.cern.ch")
+        p = N(machine="aipanda087.cern.ch", log=N(name="panda-JediDBProxy.log"))
         at = datetime.datetime(2026, 11, 14, 1, 36, 58, 100000)
         r = object.__new__(rerun.Rerun)
         r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
@@ -21016,6 +21016,178 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
         "read whole: P14a), so which made the row is not read"]], got
     # nor one where the routes are empty
     assert got["no routes"] == [[], [""]], got
+
+
+def test_p209b_the_writing_run_s_own_lines_rule_ways_in_out_by_a_printed_value_and_by_a_service(tmp_path):
+    """P209b (out/gm/p209-design.md, tmaeno's OK 2026-12-04; walk w62, XT-staging-late): the resume command came by
+    DataCarousel.py:3329, TaskRefiner.py:436, the API's task_api.py:207 or the open TaskBuffer.py:90.  The writing pass's
+    own 'start' line (send_command_task_panda_db:3946) prints compact_dn, which the map ties to the parameter dn (the
+    hole's sources: dn past clean_user_id at 3943, and dn itself): TaskRefiner's route hands another dn, so it is out;
+    the API's hands dn as an expression, not compared, but its entry runs in panda_httpd.service, the server's, and the
+    line's panda-JediDBProxy.log is jedi's alone, so it is out too.  DataCarousel's route hands every value printed, and
+    the open way is ruled out by neither: both left, and only theirs asked.  A way with a route the map gives no handed
+    values for is not out by a value; a hole tied to two parameters is compared with none; no log services, no service
+    rule; where every way would be out, a premise fails and none is."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        owner = "p/task_event_module.py::TaskEventModule.send_command_task_panda_db"
+        dc, tr, api, tb = "p/DataCarousel.py:3329", "p/TaskRefiner.py:436", "p/task_api.py:207", "p/TaskBuffer.py:90"
+        r_dc = ("p/TaskBuffer.py:1230", "p/DataCarousel.py:3277", dc)
+        r_tr, r_api = ("p/TaskBuffer.py:1230", tr), ("p/TaskBuffer.py:1230", api)
+
+        def handed(dn, how="literal"):
+            return [N(parameter="dn", value=dn, how=how), N(parameter="comStr", value="'resume'", how="literal"),
+                    N(parameter="comComment", value="None", how="default")]
+
+        def src(name, route=()):
+            return N(kind="parameter", name=name, site_owner="p/task_event_module.py::send_command_task_panda_db",
+                     route=list(route), at=[])
+
+        dn_sources = [src("dn", ["p/task_event_module.py:3943"]), src("dn"),
+                      N(kind="call", name="username.replace", route=[], at=["p/CoreUtils.py:113"]),
+                      N(kind="constant", name="None", route=[], at=["p/CoreUtils.py:84"])]
+        holes = [N(expression="comStr", sources=[src("comStr")]), N(expression="compact_dn", sources=dn_sources),
+                 N(expression="comComment", sources=[src("comComment")])]
+        st = N(line=3946, rows=[N(holes=holes)], handed=[
+            N(chain=list(r_dc), handed=handed("'Data Carousel. Resumed'")),
+            N(chain=list(r_tr), handed=handed("'TaskRefiner. Resumed'")),
+            N(chain=list(r_api), handed=handed("dn", "expression"))])
+        frag = N(function_prints=[N(owner=owner, statements=[st])], boundaries=[],
+                 log_file_services=[N(file="panda-JediDBProxy.log", services=["jedi"], declared_in="p/JediDBProxy.py")],
+                 service_processes=[N(unit="panda_httpd.service", line=11, service="server", service_premises=["httpd's"]),
+                                    N(unit="panda_jedi.service", line=15, service="jedi", service_premises=[])],
+                 endpoints=[N(function="p/task_api.py::resume", version="v1", route="task/resume",
+                              services=[N(process="panda_httpd.service:11", rule="routed", premises=["taken"])])],
+                 process_starts=[N(owner="p/JediMaster.py::start", file="p/JediMaster.py", line=154, kind="process",
+                                   targets=["p/JediMaster.py::knight"],
+                                   services=[N(process="panda_jedi.service:15", rule="started in", premises=[])])],
+                 entered_froms=[N(owner=owner, open=[N(kind="named_at_run_time", at=tb, text="getattr(proxy, name)")])])
+        rerun.mapdump.fragment = lambda: frag
+        functions = {"p/task_api.py": "p/task_api.py::resume", "p/DataCarousel.py": "p/DataCarousel.py::resume_tasks_from_staging",
+                     "p/TaskRefiner.py": "p/TaskRefiner.py::runImpl"}
+        rerun.R.def_holding = lambda rel, line: rel if rel in functions else None
+        rerun.R.owner_of = lambda rel, node: functions[rel]
+        rerun._process_tree = lambda target, at="": ({"p/JediMaster.py::knight": [], functions["p/DataCarousel.py"]: [],
+                                                      functions["p/TaskRefiner.py"]: []} if target.endswith("knight") else {})
+        printed = {"comStr": "resume", "compact_dn": "Data Carousel. Resumed", "comComment": "None"}
+        rerun.R.function = lambda rel, name, lines: N(rows=[N(line=3946, capture=lambda rec: dict(printed))])
+        rerun.R.seen = lambda fn, p, mode: None
+        rerun.R.claim = lambda seen: [N(proven=lambda row: True, hits={3946: [(0, 0, 0)]})]
+        p = N(machine="aipanda087.cern.ch", log=N(name="panda-JediDBProxy.log"), records=[N()])
+        r = object.__new__(rerun.Rerun)
+        r.mode = "outside"
+
+        def ways(entries=(dc, tb, tr, api), routes=(r_dc, r_tr, r_api)):
+            left, said = r._own_lines_ways(owner, p, list(entries), set(routes), frag.endpoints)
+            return [left, T.text(said)]
+
+        got = {"xt": ways()}
+        got["another route into the refiner"] = ways(routes=(r_dc, r_tr, r_api, ("p/y.py:5", tr)))
+        printed["compact_dn"] = "Another. Resumed"
+        got["every way out"] = ways(entries=(dc, tr, api))
+        printed["compact_dn"] = "Data Carousel. Resumed"
+        dn_sources.append(src("prodRole"))
+        got["two parameters"] = ways()
+        dn_sources.pop()
+        frag.log_file_services = []
+        got["no log services"] = ways()
+        frag.log_file_services = [N(file="panda-JediDBProxy.log", services=["jedi"], declared_in="p/JediDBProxy.py")]
+
+        # the END: the ways the own lines rule out are neither asked nor named among those left
+        ins = N(kind="insert", owner=owner, line=3996, value="resume", subject="PRODSYS_COMM.comm_cmd",
+                routes=[list(r_dc), list(r_tr), list(r_api)])
+        report = N(name="panda:p/task_complex_module.py::getTasksToExecCommand_JEDI@4382",
+                   owner="p/task_complex_module.py::getTasksToExecCommand_JEDI", anchor=N(line_start=4382),
+                   tables=["PRODSYS_COMM"], keys=[], wakers=[ins])
+        at = datetime.datetime(2026, 12, 3, 17, 5, 51, 100000)
+        r.lines, r.hop, r.unanswered = [], "U2", []
+        r.logs = N(needs_window=True)
+        r._stop_unanswered = lambda missed: None
+        r.data = {"statuslog": {"states": [{"status": "staging", "time": "2026-12-02 18:29:50"},
+                                           {"status": "staged", "time": "2026-12-03 17:06:12"}]}}
+        r.args, r.rests, r.ends = N(observed="staging"), [], []
+        r.__dict__["_mark_born"] = {}
+        r.__dict__["_waker_unshown"] = []
+        r._waker_writes = lambda *a, **k: ([(at, p, owner, 3996, [])], [], None)
+        asked = []
+        def entry_ran(entry, key, when):
+            asked.append(entry)
+            return (None, ["X.f"] if entry == dc else [])
+        r._entry_ran = entry_ran
+        r._waker_reading("getTasksToExecCommand_JEDI", "9", "2026-12-02 18:29:50", "2026-12-03 17:06:12",
+                         "2026-12-03 17:06:12", [(report, "")], [ins], [], caller=("JediTaskSpec", "9"),
+                         handed=("jediTaskID", []), stay_from="2026-12-02 18:29:50")
+        got["end"] = [list(asked), [T.text(w).partition(" on aipanda087")[2].partition(", for the JediTaskSpec")[0]
+                              for _, w in r.ends]]
+
+        def end_of(routes):
+            r.lines, r.ends = [], []
+            asked.clear()
+            ins.routes = [list(x) for x in routes]
+            r._waker_reading("getTasksToExecCommand_JEDI", "9", "2026-12-02 18:29:50", "2026-12-03 17:06:12",
+                             "2026-12-03 17:06:12", [(report, "")], [ins], [], caller=("JediTaskSpec", "9"),
+                             handed=("jediTaskID", []), stay_from="2026-12-02 18:29:50")
+            return [list(asked), [T.text(w).partition(" on aipanda087")[2].partition(", for the JediTaskSpec")[0]
+                                  for _, w in r.ends]]
+
+        # NT-staging-late: the one way left is the open one -- said as a way the map leaves open
+        got["one open way left"] = end_of((r_tr, r_api))
+        # NT-exhausted-late: the request's way is every way left, not every way in
+        p.log = N(name="panda-DBProxy.log")
+        frag.log_file_services.append(N(file="panda-DBProxy.log", services=["server"], declared_in="p/OraDBProxy.py"))
+        frag.entered_froms = []
+        got["requests left"] = end_of((r_dc, r_tr, r_api))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    dc, tr, api, tb = "p/DataCarousel.py:3329", "p/TaskRefiner.py:436", "p/task_api.py:207", "p/TaskBuffer.py:90"
+    value = ("TaskRefiner.py:436, whose route hands dn='TaskRefiner. Resumed' where send_command_task_panda_db:3946 "
+             "printed compact_dn='Data Carousel. Resumed'")
+    service = ("task_api.py:207, which runs in panda_httpd.service:11 (server), while panda-JediDBProxy.log is written by "
+               "jedi's processes alone")
+    hole = ("send_command_task_panda_db:3946's compact_dn prints the dn a route hands, past task_event_module.py:3943, not "
+            "a value of its other sources (CoreUtils.py:84, CoreUtils.py:113)")
+    premises = (hole + "; a literal or default a route hands prints as its str(); panda_httpd.service:11 runs "
+                "task_api.py:207 (routed: taken, httpd's); panda-JediDBProxy.log is written by jedi's processes alone "
+                "(the logger declared in p/JediDBProxy.py)")
+    # TaskRefiner's dn is not the printed one, the API runs in the server: both out; DataCarousel equal, the open way left
+    xt = ("; by the writing run's own lines, not entered from " + value + ", nor " + service
+          + "; DataCarousel.py:3329 hands the values printed in comComment, comStr, compact_dn (" + premises + ") (P209b)")
+    assert got["xt"] == [[dc, tb], xt], got
+    # a route into the Refiner the map gives no handed values for: the Refiner is not out by a value
+    assert got["another route into the refiner"][0] == [dc, tb, tr], got
+    assert value not in got["another route into the refiner"][1] and service in got["another route into the refiner"][1], got
+    # every way out: a premise fails, none is ruled out
+    assert got["every way out"][0] == [dc, tr, api], got
+    assert got["every way out"][1].startswith("; the writing run's own lines would rule out every way in, "), got
+    assert got["every way out"][1].endswith("so they rule out none (P209b)"), got
+    # a hole tied to two parameters is compared with neither: only the service rules
+    assert got["two parameters"][0] == [dc, tb, tr], got
+    # no log services for the line's log: no service rule
+    assert got["no log services"][0] == [dc, tb, api], got
+    assert service not in got["no log services"][1], got
+    # the END: only the ways left are asked and named, the ruled-out ones said with the own lines
+    assert got["end"] == [[dc, tb], [
+        ", entered by one of its ways in, DataCarousel.py:3329 (X.f), its runs around the write not read; TaskBuffer.py:90 "
+        "(a way in the map leaves open, a call of a name read at run time: getattr(proxy, name)), its runs around the "
+        "write not read: which of them made the row is not read (P124)" + xt]], got
+    # the one way left is open: said as one, nothing asked
+    asked, ends = got["one open way left"]
+    assert asked == [] and len(ends) == 1, got
+    assert ends[0].startswith(", entered from TaskBuffer.py:90 (a way in the map leaves open, a call of a name read at "
+                              "run time: getattr(proxy, name)); by the writing run's own lines, not entered from "
+                              + value + ", nor " + service), got
+    # the request's way is the one left: every way left, not every way in, is an endpoint's
+    asked, ends = got["requests left"]
+    assert asked == [] and len(ends) == 1, got
+    assert ", entered by a request to v1/task/resume (every way left is an endpoint's: an outside request made the row)" in ends[0], got
+    assert "every way in" not in ends[0], got
+    assert ("by the writing run's own lines, not entered from DataCarousel.py:3329, which runs in panda_jedi.service:15 "
+            "(jedi), while panda-DBProxy.log is written by server's processes alone") in ends[0], got
 
 
 def test_a_print_of_a_time_column_closes_its_clock_arms_and_a_key_print_tells_a_pass_reached_the_selection(tmp_path):
