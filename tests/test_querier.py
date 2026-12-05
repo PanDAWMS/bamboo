@@ -20792,7 +20792,8 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
     function on it that prints -- update_job_output_report prints nothing, its caller Finisher.run at 198 does -- as a
     waker at that line around the write; no run of it for the key: the way is ruled out, an outside request made the
     row, and the stay is said as the sum of its times to the request's write and the step after it.  A way whose runs
-    are not read keeps the END as it was; one that ran, too; its asks are kept for a round."""
+    are not read, or one that ran, is named beside the request's (P209a; before, the END named neither); its asks are
+    kept for a round."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -20807,7 +20808,7 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
                    tables=["Job_Output_Report"], keys=[], wakers=[ins])
         rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[])
         rerun._entry_requests = lambda entries, endpoints: ["v1/pilot/update_jobs_bulk" for e in entries if "pilot_api" in e]
-        p = N(machine="aipanda090.cern.ch")
+        p = N(machine="aipanda090.cern.ch", log=N(name="panda-Finisher.log"))
         at = datetime.datetime(2026, 11, 15, 5, 4, 57, 184000)
         r = object.__new__(rerun.Rerun)
         r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
@@ -20881,7 +20882,11 @@ def test_p14a_a_way_in_that_is_no_request_is_ruled_out_by_its_runs_and_the_stay_
         "of 23:59:59.903 from 2026-11-14 05:05:13 is 22.4 h to the JobSpec's birth at 2026-11-15 03:28:25 + 97 min to "
         "the request's write at 2026-11-15 05:04:57 + 16 s to the move: its end is the request's time and the step "
         "after it, no time a rule reads (P14a)")], got
-    assert got["not read"] == got["it ran"] == [plain.format("")], got
+    # P209a (walk w62's W40): a way not ruled out is named beside the request's (the END said neither)
+    way = (", entered by a request to v1/pilot/update_jobs_bulk or by another way in, finisher.py:118 (Finisher.run), {}: "
+           "which of them made the row is not read (P124)")
+    assert got["not read"] == [plain.format(way.format("its runs around the write not read"))], got
+    assert got["it ran"] == [plain.format(way.format("ran for the key around the write"))], got
 
 
 def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is_said_while_it_stands(tmp_path):
@@ -20891,7 +20896,10 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
     placed).  That way is read as the Refiner's is: ruled out where its runs show no such key around the write (and
     then an outside request made the row); else neither the request nor the outside is said, and the END names the
     open way and whether its runs ran or were not read.  An open way of another function, or of a waker whose routes
-    are empty (a branch), changes nothing."""
+    are empty (a branch), changes nothing.  P209a (walk w62's W40, XT-staging-late): every way that is no request is
+    read, and each not ruled out is named beside the request's -- the END named the request and the open way alone,
+    dropping a way it never read; with no request's way among two or more, each is named, one left alone is the way
+    in, and none left is said."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -20910,7 +20918,7 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
                             N(owner="p/other.py::f", line=1, arms=[3], sites=[], open=[N(kind="hole", at="p/z.py:9", text="z")])]}
         rerun.mapdump.fragment = lambda: N(boundaries=[], endpoints=[], entered_froms=frag["entered"])
         rerun._entry_requests = lambda entries, endpoints: ["v1/task/resume" for e in entries if "task_api" in e]
-        p = N(machine="aipanda087.cern.ch")
+        p = N(machine="aipanda087.cern.ch", log=N(name="panda-JediDBProxy.log"))
         at = datetime.datetime(2026, 11, 14, 1, 36, 58, 100000)
         r = object.__new__(rerun.Rerun)
         r.lines, r.hop, r.unanswered, r.mode = [], "U2", [], "outside"
@@ -20947,8 +20955,17 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
         frag["entered"] = frag["entered"][1:]
         ran["p/TaskRefiner.py:430"] = (False, ["TaskRefinerThread.runImpl"])
         got["no open"] = end()
-        ins.routes = []
+        # P209a: no request's way, the Refiner's and the open one
+        ins.routes = [["p/task_complex_module.py:2313", "p/TaskRefiner.py:430"]]
         frag["entered"] = [N(owner=ins.owner, line=4008, arms=[4077], sites=[], open=[hole])]
+        ran["p/TaskRefiner.py:430"] = (None, ["TaskRefinerThread.runImpl"])
+        ran["p/DataCarousel.py:2886"] = (None, ["DataCarousel._resume_task"])
+        got["no request, both unread"] = end()
+        ran["p/DataCarousel.py:2886"] = (False, ["DataCarousel._resume_task"])
+        got["no request, one left"] = end()
+        ran["p/TaskRefiner.py:430"] = (False, ["TaskRefinerThread.runImpl"])
+        got["no request, both ruled"] = end()
+        ins.routes = []
         got["no routes"] = end()
         print(json.dumps(got))
         """))
@@ -20965,16 +20982,212 @@ def test_p124_a_way_in_the_map_leaves_open_is_a_way_in_and_no_outside_request_is
     # its runs not read, or ran for the key: no outside request is said, and the open way is named
     opened = (", entered by a request to v1/task/resume or by a way in the map leaves open, DataCarousel.py:2886 (a call "
               "no reading placed: self.taskBufferIF.sendCommandTaskPanda), {}: which of them made the row is not read (P124)")
-    assert got["unread"] == [[dc], [opened.format("its runs around the write not read")]], got
-    assert got["ran"] == got["refiner unread"] == [[dc], [opened.format(
-        "DataCarousel._resume_task ran for the key around the write")]], got
-    # the open way ruled out, the Refiner's not read: no way is said (P14a's own "not read"), the open way not named
-    assert got["open ruled, refiner unread"] == [[dc, tr], [""]], got
-    # another function's open way changes nothing; nor one where the routes are empty
+    # P209a (walk w62's W40): every way that is no request is read, not only those before the first not read
+    assert got["unread"] == [[dc, tr], [opened.format("its runs around the write not read")]], got
+    assert got["ran"] == [[dc, tr], [opened.format("DataCarousel._resume_task ran for the key around the write")]], got
+    # P209a: the Refiner's way not read is a way left, named beside the open one -- it was dropped, so the END read
+    # as the request or the open way alone
+    open_left = ("DataCarousel.py:2886 (a way in the map leaves open, a call no reading placed: "
+                 "self.taskBufferIF.sendCommandTaskPanda), {}")
+    refiner_left = "TaskRefiner.py:430 (TaskRefinerThread.runImpl), its runs around the write not read"
+    assert got["refiner unread"] == [[dc, tr], [
+        ", entered by a request to v1/task/resume or by another way in, "
+        + open_left.format("DataCarousel._resume_task ran for the key around the write") + "; " + refiner_left
+        + ": which of them made the row is not read (P124)"]], got
+    # the open way ruled out, the Refiner's not read: the Refiner's way is named (it was not, P14a's "not read")
+    assert got["open ruled, refiner unread"] == [[dc, tr], [
+        ", entered by a request to v1/task/resume or by another way in, " + refiner_left
+        + ": which of them made the row is not read (P124)"]], got
+    # another function's open way changes nothing
     assert got["no open"] == [[tr], [
         ", entered by a request to v1/task/resume: the other way(s) in, TaskRefiner.py:430 (TaskRefinerThread.runImpl), "
         "ran for no such key around the write (their runs read whole: P14a), so an outside request made the row" + stay]], got
+    # P209a: no request's way among two -- each read and named (the words were empty); one left by the other's runs;
+    # none left
+    assert got["no request, both unread"] == [[dc, tr], [
+        ", entered by one of its ways in, " + open_left.format("its runs around the write not read") + "; "
+        + refiner_left + ": which of them made the row is not read (P124)"]], got
+    assert got["no request, one left"] == [[dc, tr], [
+        ", entered from " + refiner_left + ": the other way(s) in, DataCarousel.py:2886 (DataCarousel._resume_task; a way "
+        "in the map leaves open), ran for no such key around the write (their runs read whole: P14a)"]], got
+    assert got["no request, both ruled"] == [[dc, tr], [
+        ", entered by none of its ways in as read: DataCarousel.py:2886 (DataCarousel._resume_task; a way in the map "
+        "leaves open), TaskRefiner.py:430 (TaskRefinerThread.runImpl) ran for no such key around the write (their runs "
+        "read whole: P14a), so which made the row is not read"]], got
+    # nor one where the routes are empty
     assert got["no routes"] == [[], [""]], got
+
+
+def test_p209b_the_writing_run_s_own_lines_rule_ways_in_out_by_a_printed_value_and_by_a_service(tmp_path):
+    """P209b (out/gm/p209-design.md, tmaeno's OK 2026-12-04; walk w62, XT-staging-late): the resume command came by
+    DataCarousel.py:3329, TaskRefiner.py:436, the API's task_api.py:207 or the open TaskBuffer.py:90.  The writing pass's
+    own 'start' line (send_command_task_panda_db:3946) prints compact_dn, which the map ties to the parameter dn (the
+    hole's sources: dn past clean_user_id at 3943, and dn itself): TaskRefiner's route hands another dn, so it is out;
+    the API's hands dn as an expression, not compared, but its entry runs in panda_httpd.service, the server's, and the
+    line's panda-JediDBProxy.log is jedi's alone, so it is out too.  DataCarousel's route hands every value printed, and
+    the open way is ruled out by neither: both left, and only theirs asked.  A way with a route the map gives no handed
+    values for is not out by a value; a hole tied to two parameters is compared with none; no log services, no service
+    rule; where every way would be out, a premise fails and none is."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        from bamboo.querier import rerun
+        from bamboo.querier import render as T
+
+        owner = "p/task_event_module.py::TaskEventModule.send_command_task_panda_db"
+        dc, tr, api, tb = "p/DataCarousel.py:3329", "p/TaskRefiner.py:436", "p/task_api.py:207", "p/TaskBuffer.py:90"
+        r_dc = ("p/TaskBuffer.py:1230", "p/DataCarousel.py:3277", dc)
+        r_tr, r_api = ("p/TaskBuffer.py:1230", tr), ("p/TaskBuffer.py:1230", api)
+
+        def handed(dn, how="literal"):
+            return [N(parameter="dn", value=dn, how=how), N(parameter="comStr", value="'resume'", how="literal"),
+                    N(parameter="comComment", value="None", how="default")]
+
+        def src(name, route=()):
+            return N(kind="parameter", name=name, site_owner="p/task_event_module.py::send_command_task_panda_db",
+                     route=list(route), at=[])
+
+        dn_sources = [src("dn", ["p/task_event_module.py:3943"]), src("dn"),
+                      N(kind="call", name="username.replace", route=[], at=["p/CoreUtils.py:113"]),
+                      N(kind="constant", name="None", route=[], at=["p/CoreUtils.py:84"])]
+        holes = [N(expression="comStr", sources=[src("comStr")]), N(expression="compact_dn", sources=dn_sources),
+                 N(expression="comComment", sources=[src("comComment")])]
+        st = N(line=3946, rows=[N(holes=holes)], handed=[
+            N(chain=list(r_dc), handed=handed("'Data Carousel. Resumed'")),
+            N(chain=list(r_tr), handed=handed("'TaskRefiner. Resumed'")),
+            N(chain=list(r_api), handed=handed("dn", "expression"))])
+        frag = N(function_prints=[N(owner=owner, statements=[st])], boundaries=[],
+                 log_file_services=[N(file="panda-JediDBProxy.log", services=["jedi"], declared_in="p/JediDBProxy.py")],
+                 service_processes=[N(unit="panda_httpd.service", line=11, service="server", service_premises=["httpd's"]),
+                                    N(unit="panda_jedi.service", line=15, service="jedi", service_premises=[])],
+                 endpoints=[N(function="p/task_api.py::resume", version="v1", route="task/resume",
+                              services=[N(process="panda_httpd.service:11", rule="routed", premises=["taken"])])],
+                 process_starts=[N(owner="p/JediMaster.py::start", file="p/JediMaster.py", line=154, kind="process",
+                                   targets=["p/JediMaster.py::knight"],
+                                   services=[N(process="panda_jedi.service:15", rule="started in", premises=[])])],
+                 entered_froms=[N(owner=owner, open=[N(kind="named_at_run_time", at=tb, text="getattr(proxy, name)")])])
+        rerun.mapdump.fragment = lambda: frag
+        functions = {"p/task_api.py": "p/task_api.py::resume", "p/DataCarousel.py": "p/DataCarousel.py::resume_tasks_from_staging",
+                     "p/TaskRefiner.py": "p/TaskRefiner.py::runImpl"}
+        rerun.R.def_holding = lambda rel, line: rel if rel in functions else None
+        rerun.R.owner_of = lambda rel, node: functions[rel]
+        rerun._process_tree = lambda target, at="": ({"p/JediMaster.py::knight": [], functions["p/DataCarousel.py"]: [],
+                                                      functions["p/TaskRefiner.py"]: []} if target.endswith("knight") else {})
+        printed = {"comStr": "resume", "compact_dn": "Data Carousel. Resumed", "comComment": "None"}
+        rerun.R.function = lambda rel, name, lines: N(rows=[N(line=3946, capture=lambda rec: dict(printed))])
+        rerun.R.seen = lambda fn, p, mode: None
+        rerun.R.claim = lambda seen: [N(proven=lambda row: True, hits={3946: [(0, 0, 0)]})]
+        p = N(machine="aipanda087.cern.ch", log=N(name="panda-JediDBProxy.log"), records=[N()])
+        r = object.__new__(rerun.Rerun)
+        r.mode = "outside"
+
+        def ways(entries=(dc, tb, tr, api), routes=(r_dc, r_tr, r_api)):
+            left, said = r._own_lines_ways(owner, p, list(entries), set(routes), frag.endpoints)
+            return [left, T.text(said)]
+
+        got = {"xt": ways()}
+        got["another route into the refiner"] = ways(routes=(r_dc, r_tr, r_api, ("p/y.py:5", tr)))
+        printed["compact_dn"] = "Another. Resumed"
+        got["every way out"] = ways(entries=(dc, tr, api))
+        printed["compact_dn"] = "Data Carousel. Resumed"
+        dn_sources.append(src("prodRole"))
+        got["two parameters"] = ways()
+        dn_sources.pop()
+        frag.log_file_services = []
+        got["no log services"] = ways()
+        frag.log_file_services = [N(file="panda-JediDBProxy.log", services=["jedi"], declared_in="p/JediDBProxy.py")]
+
+        # the END: the ways the own lines rule out are neither asked nor named among those left
+        ins = N(kind="insert", owner=owner, line=3996, value="resume", subject="PRODSYS_COMM.comm_cmd",
+                routes=[list(r_dc), list(r_tr), list(r_api)])
+        report = N(name="panda:p/task_complex_module.py::getTasksToExecCommand_JEDI@4382",
+                   owner="p/task_complex_module.py::getTasksToExecCommand_JEDI", anchor=N(line_start=4382),
+                   tables=["PRODSYS_COMM"], keys=[], wakers=[ins])
+        at = datetime.datetime(2026, 12, 3, 17, 5, 51, 100000)
+        r.lines, r.hop, r.unanswered = [], "U2", []
+        r.logs = N(needs_window=True)
+        r._stop_unanswered = lambda missed: None
+        r.data = {"statuslog": {"states": [{"status": "staging", "time": "2026-12-02 18:29:50"},
+                                           {"status": "staged", "time": "2026-12-03 17:06:12"}]}}
+        r.args, r.rests, r.ends = N(observed="staging"), [], []
+        r.__dict__["_mark_born"] = {}
+        r.__dict__["_waker_unshown"] = []
+        r._waker_writes = lambda *a, **k: ([(at, p, owner, 3996, [])], [], None)
+        asked = []
+        def entry_ran(entry, key, when):
+            asked.append(entry)
+            return (None, ["X.f"] if entry == dc else [])
+        r._entry_ran = entry_ran
+        r._waker_reading("getTasksToExecCommand_JEDI", "9", "2026-12-02 18:29:50", "2026-12-03 17:06:12",
+                         "2026-12-03 17:06:12", [(report, "")], [ins], [], caller=("JediTaskSpec", "9"),
+                         handed=("jediTaskID", []), stay_from="2026-12-02 18:29:50")
+        got["end"] = [list(asked), [T.text(w).partition(" on aipanda087")[2].partition(", for the JediTaskSpec")[0]
+                              for _, w in r.ends]]
+
+        def end_of(routes):
+            r.lines, r.ends = [], []
+            asked.clear()
+            ins.routes = [list(x) for x in routes]
+            r._waker_reading("getTasksToExecCommand_JEDI", "9", "2026-12-02 18:29:50", "2026-12-03 17:06:12",
+                             "2026-12-03 17:06:12", [(report, "")], [ins], [], caller=("JediTaskSpec", "9"),
+                             handed=("jediTaskID", []), stay_from="2026-12-02 18:29:50")
+            return [list(asked), [T.text(w).partition(" on aipanda087")[2].partition(", for the JediTaskSpec")[0]
+                                  for _, w in r.ends]]
+
+        # NT-staging-late: the one way left is the open one -- said as a way the map leaves open
+        got["one open way left"] = end_of((r_tr, r_api))
+        # NT-exhausted-late: the request's way is every way left, not every way in
+        p.log = N(name="panda-DBProxy.log")
+        frag.log_file_services.append(N(file="panda-DBProxy.log", services=["server"], declared_in="p/OraDBProxy.py"))
+        frag.entered_froms = []
+        got["requests left"] = end_of((r_dc, r_tr, r_api))
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    dc, tr, api, tb = "p/DataCarousel.py:3329", "p/TaskRefiner.py:436", "p/task_api.py:207", "p/TaskBuffer.py:90"
+    value = ("TaskRefiner.py:436, whose route hands dn='TaskRefiner. Resumed' where send_command_task_panda_db:3946 "
+             "printed compact_dn='Data Carousel. Resumed'")
+    service = ("task_api.py:207, which runs in panda_httpd.service:11 (server), while panda-JediDBProxy.log is written by "
+               "jedi's processes alone")
+    hole = ("send_command_task_panda_db:3946's compact_dn prints the dn a route hands, past task_event_module.py:3943, not "
+            "a value of its other sources (CoreUtils.py:84, CoreUtils.py:113)")
+    premises = (hole + "; a literal or default a route hands prints as its str(); panda_httpd.service:11 runs "
+                "task_api.py:207 (routed: taken, httpd's); panda-JediDBProxy.log is written by jedi's processes alone "
+                "(the logger declared in p/JediDBProxy.py)")
+    # TaskRefiner's dn is not the printed one, the API runs in the server: both out; DataCarousel equal, the open way left
+    xt = ("; by the writing run's own lines, not entered from " + value + ", nor " + service
+          + "; DataCarousel.py:3329 hands the values printed in comComment, comStr, compact_dn (" + premises + ") (P209b)")
+    assert got["xt"] == [[dc, tb], xt], got
+    # a route into the Refiner the map gives no handed values for: the Refiner is not out by a value
+    assert got["another route into the refiner"][0] == [dc, tb, tr], got
+    assert value not in got["another route into the refiner"][1] and service in got["another route into the refiner"][1], got
+    # every way out: a premise fails, none is ruled out
+    assert got["every way out"][0] == [dc, tr, api], got
+    assert got["every way out"][1].startswith("; the writing run's own lines would rule out every way in, "), got
+    assert got["every way out"][1].endswith("so they rule out none (P209b)"), got
+    # a hole tied to two parameters is compared with neither: only the service rules
+    assert got["two parameters"][0] == [dc, tb, tr], got
+    # no log services for the line's log: no service rule
+    assert got["no log services"][0] == [dc, tb, api], got
+    assert service not in got["no log services"][1], got
+    # the END: only the ways left are asked and named, the ruled-out ones said with the own lines
+    assert got["end"] == [[dc, tb], [
+        ", entered by one of its ways in, DataCarousel.py:3329 (X.f), its runs around the write not read; TaskBuffer.py:90 "
+        "(a way in the map leaves open, a call of a name read at run time: getattr(proxy, name)), its runs around the "
+        "write not read: which of them made the row is not read (P124)" + xt]], got
+    # the one way left is open: said as one, nothing asked
+    asked, ends = got["one open way left"]
+    assert asked == [] and len(ends) == 1, got
+    assert ends[0].startswith(", entered from TaskBuffer.py:90 (a way in the map leaves open, a call of a name read at "
+                              "run time: getattr(proxy, name)); by the writing run's own lines, not entered from "
+                              + value + ", nor " + service), got
+    # the request's way is the one left: every way left, not every way in, is an endpoint's
+    asked, ends = got["requests left"]
+    assert asked == [] and len(ends) == 1, got
+    assert ", entered by a request to v1/task/resume (every way left is an endpoint's: an outside request made the row)" in ends[0], got
+    assert "every way in" not in ends[0], got
+    assert ("by the writing run's own lines, not entered from DataCarousel.py:3329, which runs in panda_jedi.service:15 "
+            "(jedi), while panda-DBProxy.log is written by server's processes alone") in ends[0], got
 
 
 def test_a_print_of_a_time_column_closes_its_clock_arms_and_a_key_print_tells_a_pass_reached_the_selection(tmp_path):
@@ -32128,9 +32341,11 @@ def test_p82_rest_a_turns_list_time_is_asked_by_the_candidates_mark_over_the_lat
 def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_reference_comes_from_goes_on_to_it(tmp_path):
     """P83 (a) (walk W4-d; u4 NR-J-7424203630-gshare 3): doGenerate's 1301 writes ``taskSpec.gshare`` onto the job it
     gives ``taskSpec.jediTaskID`` at 1233, and JobSpec.jediTaskID references the task: the value is a copy of the
-    gshare of the task the job's jediTaskID names, said once with its arms and gone on to as an asked question, the
-    task's row asked (P123).  An arm writing another parameter's attribute, and the referencing column itself, are no
-    copy."""
+    gshare of the task the job's jediTaskID names, said once with its arms, and gone on to as an asked question once
+    H2 has left the copying arm (W41, :meth:`Rerun._copied_next`), the task's row asked (P123).  An arm writing
+    another parameter's attribute, and the referencing column itself, are no copy.  W41 (the investigator's
+    findings-hops, NR-J VO): H2 choosing another arm (insertNewJob:3088), or leaving none of the copy's, goes on to
+    no question; H2 leaving it among others, or stopping before it chose, goes on."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -32158,8 +32373,25 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
         r._hop_entry = lambda q: None
         r._ask_next_rows = lambda q: asked.append(q) or True
         readings = [N(owner="p/JobGenerator.py::JobGeneratorThread.doGenerate", lines=[1301, 1310])]
+        cand = lambda rel, func, line: N(candidate=N(rel=rel, func=func), line=line)
+        chose = lambda rel, func, line: RR.Wrote(readings=[], question=None, cands=[], env=None, chosen=cand(rel, func, line))
         r._copied_off("JobSpec.gshare", "User Analysis", readings)
-        got = {"said": list(said), "asked": list(asked), "next": [e["question"] for e in r.result["next"]]}
+        got = {"pending": list(said), "next_before": list((getattr(r, "result", None) or {}).get("next", []))}
+        said.clear()
+        r._copied_next(chose("p/JobGenerator.py", "JobGeneratorThread.doGenerate", 1301))
+        got.update({"said": list(said), "asked": list(asked), "next": [e["question"] for e in r.result["next"]]})
+        w41 = {}
+        for name, w in (("other", chose("p/job_complex_module.py", "insertNewJob", 3088)),
+                        ("left with", RR.OneOf([N(arm="JobGenerator.py::doGenerate:1301"), N(arm="job_complex_module.py::insertNewJob:3088")], 2)),
+                        ("left without", RR.OneOf([N(arm="job_complex_module.py::insertNewJob:3088")], 1)),
+                        ("stopped", None)):
+            said.clear()
+            r.result = {}
+            r.__dict__["_copy_nexts"] = []
+            r._copied_off("JobSpec.gshare", "User Analysis", readings)
+            r._copied_next(w)
+            w41[name] = [list(said)[1:], [e["question"]["subject"] for e in r.result.get("next", [])]]
+        got["w41"] = w41
         said.clear()
         r.result = {}
         r._copied_off("JobSpec.jediTaskID", "53", readings)
@@ -32172,11 +32404,21 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
     got = json.loads(out.splitlines()[-1])
     question = {"kind": "asked", "subject": "JediTaskSpec.gshare", "observed": "User Analysis", "key": "53"}
     assert got["asked"] == [question] and got["next"] == [question], got
-    assert len(got["said"]) == 1, got
-    assert got["said"][0].startswith("  if doGenerate:1301 wrote it, the value is a copy of JediTaskSpec.gshare of 53, "
-                                     "the object the row's JobSpec.jediTaskID names (doGenerate:1233 write(s) it off "
-                                     "the same taskSpec)"), got
-    assert got["said"][0].endswith("its row and history asked, to read on (P123)"), got
+    assert got["next_before"] == [], got
+    assert got["pending"] == ["  if doGenerate:1301 wrote it, the value is a copy of JediTaskSpec.gshare of 53, "
+                              "the object the row's JobSpec.jediTaskID names (doGenerate:1233 write(s) it off "
+                              "the same taskSpec): what wrote it there (P83)"], got
+    assert got["said"] == ["  H2 chose JobGeneratorThread.doGenerate:1301: what wrote JediTaskSpec.gshare of 53 there (P83); "
+                           "its row and history asked, to read on (P123)"], got
+    w41 = got["w41"]
+    assert w41["other"] == [["  H2 chose insertNewJob:3088, not doGenerate:1301: the copy of JediTaskSpec.gshare of 53 is "
+                             "not gone on to (W41)"], []], got
+    assert w41["left with"][1] == ["JediTaskSpec.gshare"], got
+    assert w41["left with"][0][0].startswith("  H2 left doGenerate:1301, insertNewJob:3088: what wrote"), got
+    assert w41["left without"] == [["  H2 left insertNewJob:3088, not doGenerate:1301: the copy of JediTaskSpec.gshare "
+                                    "of 53 is not gone on to (W41)"], []], got
+    assert w41["stopped"][1] == ["JediTaskSpec.gshare"], got
+    assert w41["stopped"][0][0].startswith("  H2 stopped before choosing: what wrote"), got
     assert got["self"] == [] and got["deep"] == [], got
 
 
@@ -32218,6 +32460,7 @@ def test_p83b_a_copy_made_at_the_rows_birth_is_read_on_as_the_value_read_then(tm
             RR.birth_arm = lambda o, b, s, births=births: births
             r.result, r.__dict__["_hops_read"] = {}, {}
             r._copied_off("JobSpec.gshare", "User Analysis", readings)
+            r._copied_next(None)
             got[str(births)] = [[e.get("read_at") for e in r.result["next"]], list(handed)]
             handed.clear()
         q = object.__new__(RR.Rerun)
@@ -33889,6 +34132,58 @@ def test_p191_p192_runs_before_the_stay_and_a_mover_entered_only_from_outside(tm
                                   "stay, and what the requests asked is the outside's (P192)"), got
     assert got["p191"] == ("its 1 run(s) found in the window ended by 2026-11-30 16:37:09,145, before the stay began at "
                            "2026-11-30 16:37:19,781: none is a pass of the stay (P191)"), got
+
+
+def test_p206_a_capped_select_of_a_mover_entered_only_from_outside_said_as_a_premise(tmp_path):
+    """P206 (the investigator's u65, WJ-activated-stuck 4): P192's END says what the requests asked is the outside's,
+    but a request whose terms the row met could still take other rows ahead of it where the mover's select caps its
+    rows: get_jobs_db's 2405 returns the first ``<= :njobs`` rows of jobsActive4 at activated, by its order.  The END
+    says that branch as its premise, from the map's ``limits`` and ``order_by``.  A site that caps nothing (2516), reads
+    another table (filesTable4), refuses the row's value (at sent), or belongs to a mover taking the row by its key
+    (updateJobStatus) or to none of the outside's gives none."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        f = "panda:pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::"
+        site = lambda fn, line, tables, selects=(), limits=(), order_by=(): N(
+            name=f"{f}{fn}@{line}", owner=f"{f}{fn}", tables=list(tables), selects=list(selects), limits=list(limits),
+            order_by=list(order_by))
+        orders = ["(CASE {} ELSE {} END), currentpriority desc, pandaid asc", "pandaid asc"]
+        sites = [site("get_jobs_db", 2405, ["jobsActive4"], ["JobSpec.jobStatus=activated"], ["<= :njobs"], orders),
+                 site("get_jobs_db", 2516, ["jobsActive4"]),
+                 site("get_jobs_db", 2686, ["filesTable4"], [], ["<= 10"], ["row_ID"]),
+                 site("get_jobs_db", 2542, ["jobsActive4"], ["JobSpec.jobStatus=sent"], ["<= 1"]),
+                 site("updateJobStatus", 262, ["jobsActive4"], ["JobSpec.jobStatus=activated"], ["<= 1"]),
+                 site("killJob", 9, ["jobsActive4"], [], ["<= 1"], ["pandaid asc"])]
+        tables = [N(name="jobsActive4", rows_of="JobSpec"), N(name="filesTable4", rows_of="FileSpec")]
+        RR.mapdump.fragment = lambda: N(read_sites=sites, tables=tables)
+        outside = [("pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::updateJobStatus",
+                    ["pilot/update_job (update_job)"], True),
+                   ("pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py::get_jobs_db",
+                    ["pilot/acquire_jobs (acquire_jobs)"], False)]
+        capped = RR._capped_reads(outside, "JobSpec.jobStatus", "JobSpec.jobStatus=activated")
+        got = {"capped": [RR.T.text(c) for c in capped],
+               "keyed alone": RR._capped_reads(outside[:1], "JobSpec.jobStatus", "JobSpec.jobStatus=activated"),
+               "said": RR.T.text(RR._outside_said("none of the 2 mover(s) moved it", outside, capped)),
+               "none": RR.T.text(RR._outside_said("none of the 2 mover(s) moved it", outside, []))}
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["capped"] == ["get_jobs_db@2405 returns the first rows (<= :njobs) by "
+                             "'(CASE {} ELSE {} END), currentpriority desc, pandaid asc' or 'pandaid asc'"], got
+    # a mover taking the row by its key loses it on no order
+    assert got["keyed alone"] == [], got
+    assert got["said"] == ("none of the 2 mover(s) moved it; get_jobs_db move(s) it on only on a request from outside "
+                           "PanDA, entered at pilot/acquire_jobs (acquire_jobs); updateJobStatus only on such a request "
+                           "already holding the row's key, entered at pilot/update_job (update_job), which no PanDA code "
+                           "sends: no request it served took the row in the stay, and what the requests asked is the "
+                           "outside's (P192), taken that no request whose terms the row met took other rows ahead of "
+                           "it: get_jobs_db@2405 returns the first rows (<= :njobs) by '(CASE {} ELSE {} END), "
+                           "currentpriority desc, pandaid asc' or 'pandaid asc' (the map's limits and order_by) "
+                           "(P206)"), got
+    assert got["none"].endswith("what the requests asked is the outside's (P192)"), got
 
 
 def test_p193_a_pass_stopped_in_its_call_read_by_how_its_process_ended(tmp_path):
@@ -35826,8 +36121,8 @@ def test_p199_b2_a_route_s_key_read_by_the_map_s_kb(tmp_path):
     assert got["stops none"] == [], got
     assert got["commands"] == [
         "comm_cmd=finish from PanDA's Dog.doAction:3 (keyed by doAction@3303, whose rows are not at exhausted)",
-        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key read to no rows: "
-        "cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
+        "comm_cmd=kill from PanDA's Handler.cancel_target:7 (not read), Handler.cancel_target:7's key not read back to "
+        "rows, its ways ending before them: cancel_target's step_spec: missed -- cancel_target: 1 call(s) by its name not placed -- the receiver's class "
         "is not declared (step_handler 1); cancel_target's step_spec: no_caller (KB)",
         "comm_cmd=retry from PanDA's main:5 (not read)"], got
     assert got["open"] == ["Handler.cancel_target:7", "main:5"], got
@@ -35897,7 +36192,8 @@ def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
     """P197 (tmaeno's OK; the investigator's walk-w57 1; the map's SA, GB and PC).  ``_through_call``: the written
     column's SetFrom sources through the writer's own call, at inputs a callee's guard decides (GuardFrom.calls), the
     guard read on the value its kept print holds in the pass (``_callee_print_of_call``, stubbed): held -> the binding
-    taken; a guard over the read guard's store (941 over 943) not said; the others said not read.
+    taken; a guard over the read guard's store (941 over 943) not said; the others said not read, by why: no kept print
+    (the map keeps none of the value at the test), or a kept print's records giving no value the test reads.
     ``_callee_print_of_call``: two calls, two records -> the call's own by order; counts that differ -> not read.
     ``_keyed_item`` takes a KeptPrint key."""
     out = _ok(_run(tmp_path, """
@@ -35952,16 +36248,18 @@ def test_p197_a_value_through_a_call_read_at_the_callee_s_guard(tmp_path):
     assert got["held"] == (
         "; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' at 948 held on maxWallTime "
         "= 38 (getScout's print at 1140: extraInfo['maxCpu'], stored at 943; the pass's 2 records are its 2 calls'), so "
-        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: no print of the callee holds "
-        "preWalltime (P197)"), got
+        "the binding at 949 was taken; 'preWalltime > 0' at 954 (before 955) not read: the map gives no print of the "
+        "callee keeping the value preWalltime had at the test (P197)"), got
     assert got["failed"].startswith("; its value came back through getScout (the call at 1207): 'maxWallTime < 60 * 60' "
                                     "at 948 did not hold on maxWallTime = 7200 "), got
     assert "so the binding at 949 was not taken" in got["failed"], got
-    # the key not in the printed value: 948 not read, and 941 is not implied then
+    # the key not in the printed value: 948 not read on its kept print's records, and 941 is not implied then; 941
+    # and 954, with no kept print, are not said to be in no print (1140 may print a name after a later store)
     assert got["unread"] == (
         "; its value came back through getScout (the call at 1207): 'walltimeList != []' at 941 (before 949, 955), "
-        "'maxWallTime < 60 * 60' at 948 (before 949), 'preWalltime > 0' at 954 (before 955) not read: no print of the "
-        "callee holds maxWallTime, preWalltime, walltimeList (P197)"), got
+        "'preWalltime > 0' at 954 (before 955) not read: the map gives no print of the callee keeping the value "
+        "preWalltime, walltimeList had at the test; 'maxWallTime < 60 * 60' at 948 (before 949) not read on the pass's "
+        "records of extraInfo['maxCpu'] at 1140 (P197)"), got
     assert got["no column"] == "", got
     assert got["keyed"] == [2, True, True], got
     # the second record in time is the second call's
@@ -36347,3 +36645,328 @@ def test_p202_a_guard_read_by_the_copied_column(tmp_path):
     assert [got[k] for k in ("left", "no writer", "own line", "no parameter", "no hop")] == [None] * 5, got
     # an ask that reads nothing says nothing
     assert got["none said"] == [], got
+
+
+def test_p208_what_ended_a_replaced_process_by_the_map_s_ways_to_end(tmp_path):
+    """P208 (the investigator's walk-w60, NT-prepared-late 5): where S1 says the take's process was replaced, the ways
+    the map gives for that process to end are said.  The process is the start whose own process runs the selecting
+    function, a module dispatch narrowed to the module the map names for that start (JediMaster.start's 130 hands
+    launcher PostProcessor; 117 another knight, which does not run it).  Its ways: a kill of its own group made in
+    the process that started it (start:173, the knight in that group a premise; the map gives no print before it), a
+    kill a signal handler it keeps runs (catch_sig's kill_whole:187 on SIGINT / SIGTERM, kept by fork, no print on the
+    way), its own ends (launcher's end at 38; a raise uncaught, its traceback to the starter's stderr redirect), and a
+    kill from outside PanDA.  The redirected files no map print lands in are said not read."""
+    out = _ok(_run(tmp_path, """
+        import json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        starts = [N(owner="m::M.start", line=130, file="d/m.py", kind="process", targets=["m::M.launcher"]),
+                  N(owner="m::M.start", line=117, file="d/m.py", kind="process", targets=["m::M.launcher"]),
+                  N(owner="b::B.start", line=92, file="b.py", kind="thread", targets=["t::W.run"]),
+                  N(owner="b::B.start", line=95, file="b.py", kind="thread", targets=["u::U.run"])]
+        dispatch = N(owner="m::M.launcher", candidates=["a::launcher", "b::launcher"],
+                     named=[N(at="d/m.py:130", target="b::launcher", started=True),
+                            N(at="d/m.py:117", target="a::launcher", started=True)])
+        kills = [N(owner="m::M.start", line=173, by="os.killpg", signal="signal.SIGKILL", own=True, ways=[], started=[]),
+                 N(owner="m::kill_whole", line=187, by="os.killpg", signal="signal.SIGKILL", own=True, started=[],
+                   ways=[N(caller="m::catch_sig", line=228, to="m::kill_whole", prints=[], conditions=[])]),
+                 N(owner="x::other", line=9, by="os.kill", signal="signal.SIGTERM", own=False, ways=[], started=["x::X.make:3"])]
+        handler = lambda line, sig: N(owner="m::<module>", file="d/m.py", line=line, signals=[sig], handler=["m::catch_sig"],
+                                      kept_by=["m::M.start:117", "m::M.start:130"], kept_premise="fork keeps them")
+        fragment = N(process_starts=starts, module_dispatches=[dispatch], process_kills=kills,
+                     signal_handlers=[handler(230, "signal.SIGINT"), handler(232, "signal.SIGTERM")],
+                     process_ends=[N(start="m::M.start:130", target="m::M.launcher",
+                                     exits=[N(kind="end", line=38, prints=[])], uncaught=[32, 38])],
+                     stream_redirects=[N(entry="d/m.py", stream="stderr", file="err.log"),
+                                       N(entry="d/m.py", stream="stdout", file="out.log")],
+                     function_prints=[N(log_files=["out.log"])])
+        RR.mapdump.fragment = lambda: fragment
+
+        # the closure follows b's thread start at 92 as the class it runs (W.run into BT.runImpl alone); W.run entered
+        # on its own runs as every class; the thread at 95 is not in the record as a call
+        def reached(begin, depth=None, cut=None):
+            (s,) = begin
+            return {"a::launcher": {"a::launcher": 0, "a::A.start": 1},
+                    "b::launcher": {"b::launcher": 0, "b::B.start": 1, "t::W.run": 2, "b::BT.runImpl": 3},
+                    "t::W.run": {"t::W.run": 0, "a::AT.runImpl": 1, "b::BT.runImpl": 1}}.get(s, {s: 0})
+        RR.MR.reached = reached
+        got = {"130": RR._process_tree("m::M.launcher", "d/m.py:130"),
+               "unknown": sorted(RR._process_tree("m::M.launcher"))}
+        said = RR._what_ended("b::BT.runImpl")
+        got["a thread"] = RR._what_ended("a::AT.runImpl")
+        got["said"] = RR.T.text(said) if said else None
+        got["none"] = RR._what_ended("z::elsewhere")
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    # the dispatch narrowed to the module the start names; every candidate where the start is not known.  A thread
+    # the closure followed is not entered again as every class (no a::AT.runImpl); one it did not reach is (u::U.run)
+    to_b = "M.launcher's dispatch to b::launcher"
+    assert got["130"] == {"m::M.launcher": [], "b::launcher": [to_b], "b::B.start": [to_b], "t::W.run": [to_b],
+                          "b::BT.runImpl": [to_b], "u::U.run": [to_b, "b.py:95 (thread)"]}, got
+    assert got["unknown"] == ["a::A.start", "a::launcher", "b::B.start", "b::BT.runImpl", "b::launcher",
+                              "m::M.launcher", "t::W.run", "u::U.run"], got
+    assert got["a thread"] is None, got
+    assert got["said"] == (
+        "what ended it is not read: the process M.start starts at m.py:130 on M.launcher (dispatching to "
+        "b::launcher) ends by M.start:173 (os.killpg SIGKILL, of the group of the process that started it, which holds "
+        "it unless it left (a premise)), the map giving no print before it; by kill_whole:187 (os.killpg SIGKILL, of its "
+        "own group), from catch_sig on SIGINT, SIGTERM (m.py:230, 232; kept in it: fork keeps them), no print before "
+        "it; by its own ends, launcher's end at 38, no print before it; a raise uncaught at 32, 38, whose traceback "
+        "goes to the process's stderr, of which the map gives no row; or by a kill from outside PanDA, which prints "
+        "nothing; the map gives no print in err.log, so they are not read (P208)"), got
+    assert got["none"] is None, got
+
+
+def test_p208_step2_the_replaced_process_s_streams_read_for_the_map_s_prints_and_uncaught_rows(tmp_path):
+    """P208 step 2 (the map's batch 2: PR / KP / UT): a kill is said with the conditions the map gives its own path
+    (start:173 when ``not knight.is_alive()``) and the print in its block (172); a raise uncaught with the rows the map
+    gives it ('Process Process-{n}:' then the traceback, to the stderr files, with their premises), not the querier's
+    own reading of the redirects; and the entry's redirected streams are read where the map places a print in them or
+    an uncaught row prints to them.  A stream is read on the take's machine over the window, by each print's longest
+    literal and the uncaught rows' traceback line: a line is named by the print whose pattern its message holds, a
+    line out of the window or of another machine left out, an unstamped one counted in its file.  Unanswered asks are
+    kept and said.  A recorded head with no stamp is its message whole."""
+    out = _ok(_run(tmp_path, """
+        import json, re
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.querier.recorded as RD
+
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        starts = [N(owner="m::M.start", line=130, file="d/m.py", kind="process", targets=["m::M.launcher"])]
+        kills = [N(owner="m::M.start", line=173, by="os.killpg", signal="signal.SIGKILL", own=True, ways=[], started=[],
+                   conditions=["not knight.is_alive()"], prints=[172])]
+        row = lambda text: N(pattern=re.escape(text), refused="")
+        st = lambda line, text, files: N(line=line, rows=[row(text)], log_files=files)
+        prints = [N(owner="m::M.start", log_files=["out.log"], statements=[st(172, " M: ERROR    pid= died", ["out.log"])]),
+                  N(owner="w::W.main", log_files=["out.log"], statements=[st(26, ": INFO", ["out.log"])]),
+                  N(owner="m::<module>", log_files=["out.log"], statements=[st(204, " M: INFO    start", ["out.log"])]),
+                  N(owner="m::M.launcher", log_files=["out.log"], statements=[st(37, ": INFO    start launcher", ["out.log"])])]
+        uncaught = N(text="Process Process-{n}:", then="Traceback (most recent call last):", files=["err.log"],
+                     premises=["the default name", "the inherited stderr"])
+        fragment = N(process_starts=starts, module_dispatches=[], process_kills=kills, signal_handlers=[],
+                     process_ends=[N(start="m::M.start:130", target="m::M.launcher", exits=[], uncaught=[32],
+                                     uncaught_rows=[uncaught])],
+                     stream_redirects=[N(entry="d/m.py", stream="stderr", file="err.log"),
+                                       N(entry="d/m.py", stream="stdout", file="out.log")],
+                     function_prints=prints)
+        RR.mapdump.fragment = lambda: fragment
+        RR.MR.reached = lambda begin, depth=None, cut=None: {"m::M.launcher": {"m::M.launcher": 0, "p::P.run": 1}}.get(
+            begin[0], {begin[0]: 0})
+        asked = []
+
+        def read(f, placed, rows):
+            asked.append([f, [(o, s.line) for o, s in placed], [u.text for u in rows]])
+            return RR.T.Said("stream-no-text", {"file": f})
+
+        got = {"said": RR.T.text(RR._what_ended("p::P.run", read)), "asked": asked}
+
+        # the reader, on records the door makes of the answers' lines
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args = N(key="k")
+        kept = []
+        r._keep_unanswered = lambda u, role=None: kept.extend(u)
+        rec = lambda m, line: RD._record(m, "out.log", {"lines": [line], "offset": 0})
+        answers = {"out.log": [rec("h1.x", "2026-11-14 07:10:06.655442 M: INFO    start"),
+                               rec("h1.x", "2026-11-14 07:10:18.100000 p.P: INFO    start launcher with pid=1"),
+                               rec("h1.x", "2026-11-14 07:10:19.200000 p.Q: INFO    start launcher with pid=2"),
+                               rec("h1.x", "2026-11-14 07:30:00.000000 M: INFO    start"),
+                               rec("h2.x", "2026-11-14 07:10:07.000000 M: ERROR    pid= died")],
+                   "err.log": [], "tb.log": [rec("h1.x", "Traceback (most recent call last):")]}
+        r._logs_at = lambda key, names, asking, owners, lines=False: (
+            {n: N(records=answers[n]) for n in names if n in answers}, [] if names != ["ask.log"] else [("an ask", "why")])
+        placed = [(o.owner, s) for o in prints for s in o.statements]
+        read_ = lambda f, pl, rows: RR.T.text(r._stream_read(f, pl, rows, "h1.x", "2026-11-14 07:09:15", "2026-11-14 07:19:15"))
+        got["out"] = read_("out.log", placed, [])
+        got["err"] = read_("err.log", [], [uncaught])
+        got["tb"] = read_("tb.log", [], [uncaught])
+        got["ask"] = read_("ask.log", placed, [])
+        got["kept"] = kept
+        head = RD._record("h1.x", "tb.log", {"lines": ["Traceback (most recent call last):", "  File x"], "offset": 3})
+        got["head"] = [head.stamp, head.message, head.text]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (
+        "what ended it is not read: the process M.start starts at m.py:130 on M.launcher ends by M.start:173 "
+        "(os.killpg SIGKILL, of the group of the process that started it, which holds it unless it left (a premise)), "
+        "when not knight.is_alive(), printing M.start:172 before it; by its own ends, a raise uncaught at 32, whose "
+        "traceback goes to the process's stderr (err.log): 'Process Process-{n}:' then 'Traceback (most recent call "
+        "last):' (the default name; the inherited stderr); or by a kill from outside PanDA, which prints nothing; its "
+        "streams: err.log: the map's prints there hold no text to ask by, so it is not read; out.log: the map's prints "
+        "there hold no text to ask by, so it is not read (P208)"), got
+    # each stream with the prints the map places there and the uncaught rows printing to it
+    assert got["asked"] == [["err.log", [], ["Process Process-{n}:"]], ["out.log", [
+        ["m::M.start", 172], ["w::W.main", 26], ["m::<module>", 204], ["m::M.launcher", 37]], []]], got
+    assert got["out"] == (
+        "out.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, read for the 4 print(s) the map places there: "
+        "<module>:204 at 2026-11-14 07:10:06.655; M.launcher:37 at 2026-11-14 07:10:18.100 .. 2026-11-14 "
+        "07:10:19.200 (2 lines); no line of the other 2"), got
+    assert got["err"] == (
+        "err.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, read for the traceback line the map's uncaught "
+        "rows print ('Traceback (most recent call last):'): no line found"), got
+    assert got["tb"].endswith(": the traceback line: 1 unstamped line(s) in its file covering the window"), got
+    assert got["ask"] == ("ask.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, is asked for the 4 print(s) the "
+                          "map places there (1 ask(s), kept)"), got
+    assert got["kept"] == [["an ask", "why"]], got
+    assert got["head"] == ["", "Traceback (most recent call last):", "Traceback (most recent call last):\n  File x"], got
+
+
+def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_call_after_a_rotation(tmp_path):
+    """P207 (the investigator's walk-w61, NJ-defined-late 7): for a late mover read off the history alone, the write that
+    began the stay (resetDefinedJob:405 on the start row's host), its caller's thread start after its call into it
+    whose target's tree reaches the mover (reassignJobs' 1217; its 1100 is before the call at 1200), the key's lines of
+    that target's start-time-marked run, the first such run's own lines by its mark, and P55's read of it: ran and
+    stopped, with the writers the call reaches.  Where its last line is in a rotated file, stamped after that file's
+    mtime, and the next file, read whole for the mark, holds none: the rotation said, with R3 -- the map's stop of the
+    log's rotation reaching the process the start runs in (httpd), or why none is tied (a process it does not reach,
+    one of two, no service, no rotation of the log).  Asks no record answers, a start only before the call, a run not stopped in the mover, no start reaching
+    the mover: each said or left as the design says.  P212 (out/gm/p212-design.md): a run not stopped in the mover,
+    where the matcher places rows of the mover's own in it and a line of the run follows the last: ran, wrote no row,
+    and came back; its placed rows ending the run, or none placed: nothing said."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import _File
+
+        T = lambda s: datetime.datetime.fromisoformat(s)
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        run79 = N(line=79, at="s::S.run", key=[N(columns=["time"])], over=[])
+        run99 = N(line=99, at="p::P.run", key=[], over=[N(owner="s::S.run", line=79)])
+        httpd = N(process="panda_httpd.service:11", rule="started in", premises=["routed by name", "a thread stays"])
+        jedi = N(process="panda_jedi.service:15", rule="started in", premises=["jedi template"])
+        starts = [N(owner="c::C.reassignJobs", line=1217, file="c.py", kind="thread", targets=["s::S.run"], services=[httpd]),
+                  N(owner="c::C.reassignJobs", line=1100, file="c.py", kind="thread", targets=["s::S.run"], services=[httpd])]
+        stop = N(line=12, command="systemctl stop panda.service", reaches=[
+            N(process="panda_daemon.service:11", signal="SIGTERM", via=["panda*:12", "daemon.service:3"], premises=["daemon"]),
+            N(process="panda_httpd.service:11", signal="SIGTERM", via=["panda*:12", "httpd.service:4"],
+              premises=["stanza as taken", "a thread stays"])])
+        rotation = N(file="/etc/logrotate.d/panda*", line=4, logs=["/var/log/panda/*log"], stops=[stop])
+        fragment = N(process_starts=starts, module_dispatches=[], function_prints=[N(owner="s::S.run", runs=[run79])],
+                     log_rotations=[rotation])
+        RR.mapdump.fragment = lambda: fragment
+        RR.runs_into = lambda frag: {"panda-setupper.log": [run79, run99], "panda-other.log": []}
+        record = N(rows={"c::C.reassignJobs": N(calls=[N(to="w::W.resetDefinedJob", lines=[1200])]),
+                         "s::S.update_jobs": N(calls=[N(to="t::T.activateJobs", lines=[218])])})
+        RR.MR.graph = lambda: record
+        RR.MR.owners = lambda name, rec: {"w::resetDefinedJob": ["w::W.resetDefinedJob"],
+                                          "s::update_jobs": ["s::S.update_jobs"]}.get(name, [name])
+        RR.MR.callers = lambda o: {"c::C.reassignJobs"} if o == "w::W.resetDefinedJob" else set()
+        RR.MR.reached = lambda begin, depth=None, cut=None: {
+            "s::S.run": {"s::S.run": 0, "s::update_jobs": 1}, "t::T.activateJobs": {"t::T.activateJobs": 0, "w::activateJob": 1},
+        }.get(list(begin)[0], {})
+        RR.arms_of = lambda writers, o, subject, observed: {72: None} if o == "w::activateJob" else {}
+        RR.R.function = lambda rel, name, arms=(), within=(): N(rel=rel, name=name)
+        placing = {}
+        RR.R.seen = lambda fn, run, mode: N(unambiguous=dict(placing), hits={k: [(i, 9, "") for i in v] for k, v in placing.items()})
+        mark = "2026-11-14/08:13:59.971808"
+        rec = lambda stamp, file="panda-setupper.log-1114.gz", token=mark: N(machine="m1", token=token, stamp=stamp, file=file)
+        f14 = _File("m1", T("2026-11-13 07:53:41"), T("2026-11-14 08:23:50"), T("2026-11-14 08:23:50"), "panda-setupper.log-1114.gz",
+                    "", {mark: (T("2026-11-14 08:23:50"), None, "")}, T("2026-11-14 08:13:50"))
+        f15 = _File("m1", T("2026-11-14 08:13:50"), T("2026-11-15 08:08:02"), T("2026-11-15 08:08:02"), "panda-setupper.log-1115.gz",
+                    "", {mark: (T("2026-11-15 08:08:02"), None, "")}, T("2026-11-15 07:58:02"))
+
+        def go(mover="s::update_jobs", unanswered=False, after=True, stopped=True, last="2026-11-14 08:14:00,534", in15=False,
+               placed=None, services=None, rotations=True):
+            starts[0].line = 1217 if after else 1150
+            for s in starts:
+                s.services = [httpd] if services is None else services
+            fragment.log_rotations = [rotation] if rotations else []
+            placing.clear()
+            placing.update(placed or {})
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.mode = "m"
+            r.args = N(key="77", subject="JobSpec.jobStatus")
+            r.data = {"statuslog": {"states": [{"time": "2026-11-14 08:13:58", "time_extended": "2026-11-14 08:13:58.653060",
+                                                "host": "m1"}]}}
+            r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+            r._column_writes = lambda j, b, keys, window, writers, missed, subject, machine=None: (
+                [(T("2026-11-14 08:13:58.647"), machine, "resetDefinedJob:391", "ran", ())] if b.line == 405 else [], True)
+            kept = []
+            r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
+            runs = [rec("2026-11-14 08:13:59,972"), rec("2026-11-14 08:14:00,266"), rec(last, "panda-setupper.log-1115.gz" if in15 else
+                                                                                         "panda-setupper.log-1114.gz")]
+
+            def logs_at(key, names, asking, owners, lines=False):
+                if unanswered:
+                    return {}, [("an ask", "why")]
+                if not asking.strings:
+                    return {"panda-setupper.log": N(name="panda-setupper.log", records=[runs[1], rec("2026-11-14 07:00:00,000",
+                                                    token="2026-11-14/06:59:59.000001")], files=())}, []
+                return {"panda-setupper.log": N(name="panda-setupper.log", records=runs, files=(f14, f15))}, []
+
+            r._logs_at = logs_at
+            r._stopped_in_call = lambda fn, p: ("STOPPED (P55)", 218) if stopped and p.token == mark else None
+            q = N(subject="JobSpec.jobStatus", observed="defined", since=T("2026-11-14 08:13:58.653060"),
+                  moved=T("2026-11-15 05:16:36.190070"),
+                  writers=[N(owner="w::resetDefinedJob", branches=[N(line=405, outcome="'defined'"), N(line=300, outcome="'failed'")]),
+                           N(owner="w::activateJob", branches=[N(line=72, outcome="'activated'")])])
+            said, ran = r._handed_run(q, mover, [174])
+            return {"said": RR.T.text(said) if said is not None else None, "ran": ran, "kept": kept,
+                    "calls": [list(x[:2]) for x in r.__dict__.get("_p207_calls", [])]}
+
+        print(json.dumps({
+            "starts": [[c, n, s.line, t] for c, n, s, t in RR._handed_starts("w::resetDefinedJob", "s::update_jobs")],
+            "logs": RR._timed_run_logs("s::S.run"),
+            "stopped": go(), "before the rotation": go(last="2026-11-14 08:13:49,000"), "in the next file": go(in15=True),
+            "asked": go(unanswered=True), "no start after": go(after=False), "not stopped": go(stopped=False),
+            "not reached": go(mover="x::other"),
+            "came back": go(stopped=False, placed={101: [0], 205: [1]}),
+            "jedi only": go(services=[jedi]), "jedi and httpd": go(services=[jedi, httpd]), "no service": go(services=[]),
+            "no rotation": go(rotations=False),
+            "placed last": go(stopped=False, placed={101: [0], 206: [2]}),
+        }))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["starts"] == [["c::C.reassignJobs", 1200, 1217, "s::S.run"], ["c::C.reassignJobs", 1200, 1100, "s::S.run"]], got
+    assert got["logs"] == ["panda-setupper.log"], got
+    handed = ("the run of S.run that C.reassignJobs started after the write that began the stay (c.py:1217, a thread; "
+              "resetDefinedJob:405, printed at 391, at 2026-11-14 08:13:58,647 on m1)")
+    assert got["stopped"] == {"said": (
+        f"{handed} took the row (its line naming the key at 2026-11-14 08:14:00,266, its mark 2026-11-14/08:13:59.971808) "
+        "and reached update_jobs; STOPPED (P55); the call reaches activateJob:72; its lines end 10 s after "
+        "panda-setupper.log's rotation on m1, in the rotated file (panda-setupper.log-1114.gz, mtime 2026-11-14 08:13:50): "
+        "written after the rotation took it, and the next file (panda-setupper.log-1115.gz, searched for the run's mark "
+        "to 2026-11-15 07:58:02) holds none of them; the map's rotation of it (/etc/logrotate.d/panda*:4, "
+        "/var/log/panda/*log) stops at its line 12 (`systemctl stop panda.service`) panda_httpd.service:11, the process "
+        "C.reassignJobs ran in (started in), with SIGTERM first (via panda*:12, httpd.service:4); taken that m1 runs that "
+        "rotation and those units as the map reads them: routed by name; a thread stays; stanza as taken (P207)"),
+        "ran": "ran and stopped", "kept": [], "calls": [["s::update_jobs", 218]]}, got
+    # R3 not tied: a process the stop does not reach, no service named, no rotation of the log
+    tail = {k: got[k]["said"].rpartition("holds none of them; ")[2] for k in ("jedi only", "jedi and httpd", "no service",
+                                                                               "no rotation")}
+    assert tail == {
+        "jedi only": ("the map's rotation of it (/etc/logrotate.d/panda*:4) stops panda_daemon.service:11 / "
+                      "panda_httpd.service:11, not panda_jedi.service:15; C.reassignJobs ran in panda_jedi.service:15 (P207)"),
+        "jedi and httpd": ("the map's rotation of it (/etc/logrotate.d/panda*:4) stops panda_daemon.service:11 / "
+                           "panda_httpd.service:11, not panda_jedi.service:15; C.reassignJobs ran in "
+                           "panda_httpd.service:11 / panda_jedi.service:15 (P207)"),
+        "no service": ("the map names no service whose process runs the start(s) C.reassignJobs made, so no rotation's "
+                       "stop is tied to the process the run was in (P207)"),
+        "no rotation": "the map holds no rotation of panda-setupper.log, so no stop is tied to the process the run was in (P207)",
+    }, tail
+    # R1 false (the last line at or before the file's mtime) or R2 false (a line in the next file): no rotation said
+    for k in ("before the rotation", "in the next file"):
+        assert got[k]["ran"] and "rotation" not in got[k]["said"] and got[k]["said"].endswith("activateJob:72 (P207)"), got[k]
+    assert got["asked"] == {"said": f"{handed}: its lines naming the key in panda-setupper.log on m1 are asked (P207)",
+                            "ran": None, "kept": [1], "calls": []}, got
+    assert got["no start after"]["said"] == (
+        "the write that began the stay (resetDefinedJob:405, printed at 391, at 2026-11-14 08:13:58,647 on m1) is "
+        "resetDefinedJob's, and C.reassignJobs start(s) S.run only at or before its call into it (c.py:1100 / 1150) "
+        "(P207)") and not got["no start after"]["ran"], got
+    assert got["not stopped"] == {"said": None, "ran": None, "kept": [], "calls": []}, got
+    assert got["not reached"] == {"said": None, "ran": None, "kept": [], "calls": []}, got
+    # P212: rows of its own placed in the run, a line of the run after them -- it came back; none after them: nothing
+    assert got["came back"] == {"said": (
+        f"{handed} took the row (its line naming the key at 2026-11-14 08:14:00,266, its mark 2026-11-14/08:13:59.971808) "
+        "and ran update_jobs (rows 101, 205, from 2026-11-14 08:13:59,972 to 2026-11-14 08:14:00,266); the run went on "
+        "after them, to 2026-11-14 08:14:00,534, so it came back (P212)"), "ran": "ran, wrote no row", "kept": [],
+        "calls": []}, got
+    assert got["placed last"] == {"said": None, "ran": None, "kept": [], "calls": []}, got

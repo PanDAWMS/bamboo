@@ -1356,6 +1356,7 @@ references -- the reference's value as the rows file fetched it, the object the 
 premise, `Rerun._fetched_row`) -- once per column and object, with its arms (`Rerun._copied_off`, `copy-of`); and the
 question goes on to it as an asked one (asked JediTaskSpec.gshare of the task) through `_note_next`'s tail
 (`Rerun._go_on`): read on where the rows file lays its hop (P79b), else the object's row asked as P123's (place `hop`).
+W41 (an entry below): it goes on only after H2, where H2 chose the copying arm, left it among others or stopped.
 A records tie (one parameter's ways, one object, the schema's reference), not a spelling; not in a read-on, nor for the
 referencing column itself.  Not built: (b), what the read-on says of the birth arm's value (TaskRefinerBase.
 extractCommon 501's get_initial_global_share: the task params' 'gshare' or a share's name, the map's WriteFrom ends);
@@ -5495,6 +5496,221 @@ NR-J gshare's get_share_for_task run gives 'User Analysis' without reaching get_
 (entity_module 712): the reader may ask whether that read ran, the task's params holding a site, and the END did not
 say.  The laid-order premise ("no ORDER BY fixes it") stays as the map gives it: a run cannot tell where the order
 does not decide its value, and no stage needs it (the map's LO, need 0).
+
+*Changed (P197 / the KB line's words, 2026-12-04, the investigator's u65 W38, made correct within their OK):* a
+callee's guard P197 leaves unread now says why, by the map's GuardFrom.kept_printed: where the map keeps no print of
+the value its names had at the test, "the map gives no print of the callee keeping the value ... had at the test"
+(`callee-guards-not-read`); where it keeps one whose records in the pass gave no value the test reads, "not read on
+the pass's records of" that print's item (`callee-guards-print-not-read`).  Both had said "no print of the callee
+holds" the names, which was false: getScoutJobData_JEDI's 1140 prints `str(returnMap)`, but after 955 / 958 may change
+it, so it does not keep the value 954's test read (NR-T mergeWalltime; mergeRamCount's 286, 1004 and 1011 are said
+the same way, the map keeping no print for them either; so is NR-J prodUserName's clean_user_id at 81).
+The KB line (`command-unkeyed`) says a route's key "not read back to rows, its ways ending before them", as the map's
+Waker.keyed_stops gives it: "read to no rows" read as rows read and none found (NT-exhausted-stuck's cancel_target).
+
+*Changed (P206, 2026-12-04, the investigator's u65 question 5, WJ-activated-stuck 4; tmaeno's OK):* P192's END said
+"what the requests asked is the outside's", but a request whose terms the row met could still have taken other rows
+ahead of it: get_jobs_db's select at 2405 returns the first rows (`<= :njobs`) of jobsActive4 at activated, by its
+order -- a reading inside PanDA that no record or code rules out.  The END now says that branch as its premise
+(`outside-capped`, `a-capped-read`): "taken that no request whose terms the row met took other rows ahead of it:
+get_jobs_db@2405 returns the first rows (<= :njobs) by '...' or 'pandaid asc' (the map's limits and order_by)".
+`_capped_reads` takes, of the movers P192 gives that select the row (not by its key), the map's read sites of each
+that read a table of the row's, cap their rows (`limits`) and do not refuse the row's value (`_selects_other`);
+get_jobs_db's 2516 / 2542 / 2636 cap nothing.  Of u65's cases only WJ-activated-stuck's END moves; NT-exhausted-stuck
+(reactivateTask, taking the row by its key) is unchanged.  Not read: which rows the requests in the stay took, or
+their terms against the row's values (the outside's request, not in the records).
+
+*Changed (P209a, 2026-12-04, walk w62's W40, XT-staging-late; made correct within P14a / P124's OK):* the END on a
+row a waker's command made dropped ways in it never read.  P14a's loop over the ways that are no request stopped at the
+first whose runs were not read, and the words then named only the requests and the open ways
+(`through-requests-or-open`); with no request way and two or more ways, they were empty (`through-no-one-entry`).  On
+XT-staging-late the resume command's END named v1/task/resume and TaskBuffer.py:90 alone, though DataCarousel.py:3329
+(resume_tasks_from_staging) and TaskRefiner.py:436 were not ruled out.  Every such way is now read, and each not ruled
+out is named with its state (ran for the key around the write, or its runs not read): with requests,
+`through-requests-or-others`; without, `through-ways-left` or `through-one-way-left` (the ruled-out ones said);
+where every way read ran for no such key, `through-every-way-ruled`.  "A request made the row" stays only where every
+other way is ruled out.  Not read: which named way made the row (P209b reads the writing run's own lines, after
+tmaeno's OK).  P209b (an entry below): the ways the writing run's own lines rule out are no ways left.
+Measured on x118a (tree-QX118A, the map's qm4, 67 runs): no line moves by P209a.  The five that move against x115e
+are QX116A's W38 words (NR-J prodUserName, NR-T mergeRamCount, NR-T mergeWalltime), its KB line (NT-exhausted-stuck)
+and P206 (WJ-activated-stuck).  XT-staging-late, not in that set, was read by the single x117a-x6: its END now names
+the request, TaskRefiner.py:436, DataCarousel.py:3329 and the open way TaskBuffer.py:90, none of their runs read.
+
+*Changed (P208, 2026-12-04, walk-w60 section 2, NT-prepared-late 5; tmaeno's OK; the map's MD / SH / SI, b18692a6):*
+S1 said the take's process was replaced (`the-take-s-process-replaced`), not what ended it.  It now says the ways the
+map gives for that process to end (`_what_ended`, `what-ended-the-process`).  The process is the start whose own
+process runs the selecting function, a module dispatch narrowed to the module the map names for that start
+(`ModuleDispatch.named`, `_dispatched`: JediMaster.start's 130 to PostProcessor; every candidate where the start is
+not known).  Its ways: the kills that name its start (P193); kills of their own group made in it or in the process
+that started it (JediMaster.start:173, the knight in the master's group a premise); kills a signal handler it keeps
+runs (catch_sig's kill_whole:187 on SIGINT / SIGHUP / SIGTERM, by `SignalHandler.kept_by`, with its premise); its own
+ends (`process_ends`: launcher's end at 38; a raise uncaught at 32-38, its traceback to the stderr redirect of the
+starter's script); and a kill from outside PanDA.  Each kill comes with the prints the map gives before it, or "the
+map giving no print before it" where it keeps none (start:173: `KillWay.prints` holds only a caller's).  The clause
+begins "what ended it is not read": the master's stdout / stderr (rr36's record) are not read, since the map gives no
+print row in them.  Bare print() calls, a kill's own prints and an uncaught raise's traceback are asked of the map;
+the second step reads rr36 when they come.  Step 2 (an entry below): stderr read from rr36, stdout asked anew.
+
+P193's process tree (`_process_tree`) entered a thread start's target on its own, as every class: TaskRefiner.start's
+`thr.start()` into WorkerThread.run reached every agent's runImpl, so every knight's process ran PostProcessorThread's
+(x119a-s1 named all seven).  A thread start is no longer cut: the map's closure follows it as the class it runs
+(`runs_as`), and only a thread target the closure does not reach is entered as before.
+Measured on x119a (tree-QX119A = the map's b18692a6 with these files; lis / lid, and qm4j for the j case, no lij being
+built; 67 runs) against x118a: only NT-prepared-late's END moves, by the P208 clause naming start 130 alone (= single
+x119a-s2).  No P193 line moves with the thread change.  Not read: which way ended the process, and who sent a signal.
+
+*Changed (P207, 2026-12-05, walk-w61, NJ-defined-late 7; tmaeno's OK; the map's HL / RS, codemap-li 99cb8ea3):*
+L2 said `did not run` for a late mover read off the history alone, its logs not asked (K15), though the hand
+explanation has it run.  The stay's writer handed the row to a thread that reached the mover and stopped in a call.
+It now reads that run (`_handed_run`) in that branch of `_late_absence`, in five steps.
+(a) The write that began the stay: of the arms writing the stay's value, the one read within a second of the start
+row, on the row's host (`_stay_start_write`, as P132 reads it, asking nothing).  Then a start its writer's caller makes
+after its call into it, whose target's tree reaches the mover (`_handed_starts`): resetDefinedJob:405 <- reassignJobs'
+call at 1200, its thread starts at 1217 / 1221 into Setupper.run.
+(b) The key's lines in the logs that target's start-time-marked run prints into (`_timed_run_logs`: RunStart.key
+`time`, with the runs over it, HL), on that host, from the write to the move, as the asked lines alone (P107's form).
+(c) The first run whose mark is at or after the write, by its mark's own lines from its start to the move.
+(d) P55 (`_stopped_in_call`) on that run: its last line is the mover's 217, the next statement calls activateJobs
+(218), and 219 is not in the run.  The verdict becomes `ran and stopped`, with the writers the call reaches
+(`_call_reaches`: activateJob:72).  After the movers, a line gives their verdicts here; each did not run, so the call
+did not reach the row.  The mover is not fed to `_late_ran`: no S2 / S3 starts, and the END stays P9's.
+(g) R1 and R2: the run's last line is in a rotated file of its log on that host, stamped after that file's own mtime
+(`recorded._File.mtime`, the covers' end less `margin_s`; `Log.files`).  The next file, read whole for the run's mark,
+holds none of its lines.  NJ-defined-late: 10 s after panda-setupper.log's rotation (mtime 08:13:50), the next file
+searched to its rotation the next day.
+R3 (a rotation stop the map ties to the run's process) waited on the map's ES (which service runs an entry); P207 R3
+(an entry below) reads it.
+Where the hop stops it says why, once a start of the writer's caller reaches the mover: a start only at or before the
+call; the run not marked by its start time; its asks kept (ASK_CONTEXT); no run naming the key on the host.  Nothing
+is said where no such start reaches the mover.
+Not said as built: a mover of the same run that ran and returned keeps `did not run`, its history reading.  P55 does
+not read it stopped, and no rule here read `ran` off its lines in the run.  P212 (the next entry) reads it.
+Measured on x120m (tree-QX120A = the map's 99cb8ea3 with these files; lss / lsd, and qm4j for the j case;
+67 runs) against x119a: only NJ-defined-late moves -- update_jobs' line and the line after the movers; the END is
+P9's as before, and the asks are the same.  No other case says a P207 clause.
+
+*Changed (P212, 2026-12-05, after P207 on NJ-defined-late; out/gm/p212-design.md, tmaeno's OK):*
+After P207, four movers the handed run reached still said `did not run` on NJ-defined-late, though their own rows were
+in that run: the plugin's run, assign_dispatch_data_blocks, correct_lfn and setup_destination.  The history reading
+behind the label is right (no arm of theirs wrote the row in the stay); the label was not: they ran in the run that
+took the row, and came back.
+In P207's hop (`_handed_run`), where P55 reads the run stopped in the mover in no log, the matcher's placed rows of the
+mover in the run are read (`_placed_before_more`: `Seen.unambiguous`, a record one row of the mover reads and no other
+function prints whole, K42).  Where a line of the run follows the last of them, the verdict becomes `ran, wrote no
+row` (`ran, moved no row` where the history is P170's), and the line says the run, the rows with their first and last
+times, and the run's last line: so it came back.  The mover is not fed to `_late_ran`; the END stays P9's.
+`_handed_run` now returns its verdict (`ran and stopped`, `ran, wrote no row`, or None) in place of a bool; both new
+labels are in RULED_OUT and the movers' `left` list, and the movers' JSON spells them without the comma.
+Placed rows, not every hit: the plugin's run lists 101, 112, 121, 129, 206, not 205.  Its 205 (`{bunch_tag} took
+{n}sec`) is also read by its 112 (`debug(bunch_tag)`, a bare variable), so K42 places that record to neither row.
+Not claimed: that the mover worked on this row (the run held 459 jobs; the history says no arm of it wrote this one);
+that a mover with no row placed in the run did not run (setup_source has none there, though the plugin's 129 says
+it is being run).
+Measured on x121m (tree-QX121A = tree-QX120A with these files; lss / lsd, and qm4j for the j case; 67 runs)
+against x120m: only NJ-defined-late moves -- the four movers' lines; the END is P9's as before, and the asks are the
+same.  No other case says a P212 clause.
+
+*Changed (P207 R3, 2026-12-05, NJ-defined-late; P207's OK; the map's batch 1 ES / RS, codemap-li 3d32dc7b):*
+P207's rotation clause said the map ties no rotation's stop to the process the run was in: the map named no service
+for a start under an endpoint.  The map now gives each process start the services its process runs in
+(`ProcessStart.services`: `ServiceRun`, routed or started in), and each rotation stanza its stops' reach
+(`LogRotation.stops`: `RotationStop.reaches`, each a `StopReach` with its process, the signal sent first and the units
+via).  R3 (`_rotation_tie`) reads them for the run's log: the stanzas one of whose globs' basenames matches the log
+name, and the processes the run's starts run in.  Where one stop reaches every one of those processes, the clause says
+the stanza, the stop's line and command, the processes and how the starts run in them, the signal and the units via,
+then the premises of both (deduplicated, printed as the map writes them), taken of the host the run printed on.
+Otherwise it says which is missing: no rotation of the log, no service for the starts, or the processes the stops
+reach against those the run's starts ran in.
+NJ-defined-late: panda-setupper.log is under /etc/logrotate.d/panda*:4 (/var/log/panda/*log), whose line 12 stops
+panda.service; that stop reaches panda_httpd.service:11 (PartOf), SIGTERM first.  The starts at TaskBuffer.py:1217 /
+1221 run in panda_httpd.service:11, started in job_api.reassign's routed process.
+Not claimed: that the stop ran at that rotation (the stop's own log is not read; R1 / R2 read the time: the run's
+last line is 10 s after the rotated file's mtime, and the next file holds none of its lines); that the host ran these
+units then (the premises say what the map read, and when); that the stop is outside PanDA, so that the stay's
+explanation ends there (not read here; the END is P9's).
+Measured on x122m (tree-QX122A = the map's 3d32dc7b with these files; lbs / lbd, and lbj for the j case; 67 runs)
+against x121m: only NJ-defined-late moves -- update_jobs' rotation clause, now tied (= single x122a-t1); the END is
+P9's as before, and the asks are the same.  No other case moves with the map's batch 1.
+
+*Changed (W41, 2026-12-05, the investigator's findings-hops, the NR-J VO value case; a defect in P83):*
+P83 went on to a copy's question (what wrote the copied value there) in H1, before H2 read which arm wrote.  On the
+NR-J VO case H1 read doGenerate:1252 (and the build / prepro twins) as a copy of the task's vo, and H2 then chose
+insertNewJob:3088 (userVO), which wrote the value last.  The next (JediTaskSpec.vo) stayed, with its rows ask: a
+question about a value the row does not hold.
+`_which_wrote` now wraps H1 / H2 (`_which_wrote_h`): `_copied_off` says the copy in H1 as before and keeps its next
+pending; `_copied_next` goes on to it after H2 only where H2 chose the copying arm, left it among others, or stopped
+before choosing.  Otherwise it says H2's answer and that the copy is not gone on to.  Arms are matched by file name,
+function name less its class, and line (H2's arms are spelt both ways).  A nested reading's copies are its own.
+P202's record of the copies (`_copies`) is unchanged.
+Measured on x123m (tree-QX123A = the map's 3d32dc7b with these files; lbs / lbd, and lbj for the j case; 67 runs)
+against x122m: 3 of 67 move, END unchanged.  NR-J VO: H2 chose insertNewJob:3088, so the copy is not gone on to; its
+rows ask goes (1 -> 0; = single x123a-t1).  NR-J cloud (H2 left doGenerate:1248 among four) and NR-J gshare (H2 left
+doGenerate:1301 and its twins with insertNewJob:3136): the copy is gone on to after H2 instead of in H1, its read-on
+the same (cloud's 13 log asks, gshare's END at extractCommon:501).
+
+*Changed (P208 step 2, 2026-12-05, NT-prepared-late; P208's OK; the map's batch 2 PR / KP / UT, codemap-li ca48fb44):*
+P208 said the ways the map gave for the replaced process to end, and that its redirected streams were not read: the
+map placed no print in panda_jedi_stdout.log / panda_jedi_stderr.log, gave an uncaught raise's traceback no row, and a
+kill made in its own block no conditions.  The map's batch 2 gives print() calls as prints placed in a stream
+redirect's file (PR), a kill's own conditions and prints (KP: JediMaster.start:173 when `not knight.is_alive()`,
+printing 172 before it), and an uncaught raise's rows (UT: 'Process Process-{n}:' then the traceback, to the stderr
+files the start's entry is redirected to, with their premises).
+Now a kill is said with its conditions, and an uncaught raise with the map's rows and premises, which replace the
+querier's own reading of the stderr redirect.  Each redirected stream file of the start's entry where the map places a
+print, or an uncaught row prints, is read (`Rerun._stream_read`) on the take's machine from the take to the next
+selection under another mark, at most PROCESS_END_AFTER after it (P193's window), by each print's longest literal and
+the uncaught rows' traceback line (a wider search than their 'Process Process-{n}:' header).  A line found is named by
+the print whose pattern its message holds, the one with the most literal text where several do; an unstamped line
+counts where its file covers the window.  Asks the records do not answer are kept and said; the END stays.
+`recorded._record`: a recorded head with no stamp keeps its line whole as its message (stamp ""), where it took the
+first 23 characters as a stamp; no recorded head outside records-a had none (2026-12-05).
+NT-prepared-late: stderr is read from rr36's record (its 'Traceback' over the file covering the window): no line.
+stdout is asked: rr36 asked it by the minutes 07:08 to 07:11, which hold none of the prints' literals, and the window
+runs to 07:19:15.
+Not claimed: that a line found is the replaced process's (no pid is matched to the take's mark), nor which way ended
+it.
+Measured on x125m (tree-QX125A = the map's ca48fb44 with these files; lcs / lcd, and lcj for the j case; 67 runs)
+against x124m: only NT-prepared-late moves (= single x125a-s1, its wording since) -- start:173's condition, the
+uncaught rows and their premises, stderr read (no traceback line) and stdout asked (one ask of 10 literals); the
+END stays, asks 0 -> 1.  The map's batch 2 alone (x124m against x123m) moved the same clause only: start:172 and
+launcher:37 as prints before the kill and the end, and panda_jedi_stdout.log out of the files said not read.
+
+*Changed (P209b, 2026-12-05, walk w62, XT-staging-late; out/gm/p209-design.md, tmaeno's OK; the map's LA / ES and
+ServiceProcess.service, codemap-li 0d91d94f):*
+P209a named every way into a waker's command not ruled out, and said which of them made the row was not read.  The
+writing run's own lines are now read first (`Rerun._own_lines_ways`), and a way they rule out is no way left: it is
+neither read for its runs (no ask) nor named among those left, and is said with the rule.
+(a) A value.  A statement of the writer the map gives each route's handed values for (`PrintStatement.handed`),
+printed in the writing pass with one set of values, prints in a hole the map ties to one of the writer's parameters
+(the hole's `sources` of kind parameter) a value other than the literal or default a route hands: that route is out,
+and a way is out where every waker route ending at it is.  A hole tied to two parameters, a value handed as an
+expression, or a route the map gives no handed values for is compared with nothing.  Premises said: the hole printed
+the parameter as handed, past the calls on the way and not by its other sources (compact_dn: dn past clean_user_id at
+3943, not CoreUtils.py:84 / 113 / 114), and a literal prints as its str().
+(b) A service.  Every process the way's entry runs in (`_entry_services`: an endpoint's `services`, and each start's
+whose own process runs the entry's function) is of a service (`ServiceProcess.service`) that writes not the log the
+line is in (`log_file_services`).  Said with the map's premises of each run and of the log.
+Where every way would be ruled out, a premise fails: said, and none is ruled out.  Where one way is left and the map
+leaves it open, it is said with the open way's words (`an-open-way-alone`); where the ways left are all endpoints',
+P14a says every way left, not every way in, is an endpoint's.
+XT-staging-late (single x127a-s1 on lpj): TaskRefiner.py:436 is out by its dn, task_api.py:207 by its service
+(panda_httpd.service:11, the server's; panda-JediDBProxy.log is jedi's alone); DataCarousel.py:3329 hands all six
+printed values.  Left: DataCarousel.py:3329 and the open way TaskBuffer.py:90 (__getattr__'s forward), which neither
+rule reaches; asks 2 -> 1 (TaskRefiner.log's gone).  So the END still says which of the two made the row is not read.
+Asked of the map (to-map-p209b-forward.md): the calls that can hand the forward an owner's name (393 owners carry that
+open way on lpj).
+Not claimed: that DataCarousel.py:3329 made the row (the open way stands), nor anything of a value a route hands as
+an expression (the API's dn).
+Measured on x127m (tree-QX127A = codemap-li 0d91d94f with these files less the two wordings above; the map's lp dumps;
+67 runs) against x126m (the same with the files as committed before): 2 of 67 move, asks 0 -> 0, the rest unchanged.
+NT-staging-late: TaskRefiner.py:430 is out by its dn and task_api.py:192 by its service (panda-JediDBProxy.log is
+jedi's alone), so the END says the command came by the one way left, DataCarousel.py:2886, a way the map leaves open
+(before: by a request to v1/task/resume or by that way, which of them not read: P124); TaskRefiner's runs are no
+longer read around the write.  NT-exhausted-late: DataCarousel.py:2886 is out by its service (panda-DBProxy.log is
+the server's alone), so the request to v1/task/retry is the one way left (before: the same request, DataCarousel's
+runs read for no such key around the write: P14a).  Reading these two found the two wordings above; singles on
+tree-QX127B give them (x127b-s2 / s3), and XT-staging-late as x127a-s2 (x127b-s1).
+NT-staging-late's END rests on the map's ways in being every way in, the open one included.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

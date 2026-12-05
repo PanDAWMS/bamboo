@@ -32,6 +32,8 @@ from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.gitsource import describe as _git_describe
 from bamboo.codemap.models import (
     LOG_FILES_OF_MODULE,
+    LOG_FILES_STREAM,
+    MODULE_BODY,
     Anchor,
     AnnotationAudit,
     CallStop,
@@ -52,6 +54,7 @@ from bamboo.codemap.objects import across_records
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
+    deploy,
     endpoints,
     entered,
     exitkeeps,
@@ -86,6 +89,7 @@ from bamboo.codemap.panda import (
     transactions,
     turncarry,
     wakers,
+    wholewrites,
 )
 from bamboo.codemap.panda.attribution import (
     SpecAttributor,
@@ -119,18 +123,23 @@ def _print_calls(modules: list[SourceModule]) -> dict[str, list[int]]:
 
     The other reading of ``FunctionPrintsNode.statements``: no skeleton, no
     message, only the calls -- each the value of a statement of its own, so
-    the statement's line.  Spelled with the owner the node carries.
+    the statement's line.  Spelled with the owner the node carries.  A built-in
+    ``print()`` is one too (:func:`emit.print_calls`), and a module's body
+    makes its own (``file::<module>``).
     """
     lines: dict[str, list[int]] = {}
     for module in modules:
         attach_parents(module.tree)
-        for func, _cls in functions_with_owner(module.tree):
-            calls = emit.own_logging_arguments(func)
-            if calls:
-                lines[f"{module.rel_path}::{qualified_name(func)}"] = sorted(
-                    argument.parent.parent.lineno  # type: ignore[attr-defined]
-                    for argument in calls
-                )
+        for func, _cls in [*functions_with_owner(module.tree), (module.tree, None)]:
+            made = [
+                *(argument.parent.parent.lineno for argument in (  # type: ignore[attr-defined]
+                    emit.own_logging_arguments(func) if not isinstance(func, ast.Module) else []
+                )),
+                *(call.parent.lineno for call in emit.print_calls(func)),  # type: ignore[attr-defined]
+            ]
+            if made:
+                owner = MODULE_BODY if isinstance(func, ast.Module) else qualified_name(func)
+                lines[f"{module.rel_path}::{owner}"] = sorted(made)
     return lines
 
 
@@ -282,6 +291,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
+        self._deployment: Optional[deploy.Deployment] = None
 
     @property
     def map_id(self) -> str:
@@ -305,6 +315,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
+            self._deployment = deploy.read_deployment(Path(instance_record))
         self._roots = self._resolve_roots(source_root)
         self._source_root = source_root
         if not self._roots:
@@ -872,7 +883,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.process_kills = processes.process_kills(
                 self._calls, self._modules, record, fragment.process_starts
             )
-            fragment.signal_handlers = processes.signal_handlers(self._calls, self._modules)
+            fragment.signal_handlers = processes.signal_handlers(
+                self._calls, self._modules, record, fragment.process_starts, fragment.module_dispatches
+            )
             # And what the classes on those ways test of their own fields, and every change of those: what a kill
             # changes, and what reads it after.
             fragment.field_states = fieldstate.field_states(
@@ -925,6 +938,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             ),
         )
         logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
+        # What is set on the object a changed-attributes write writes, in its function and on each way in: which
+        # columns a run of it can write.
+        if self._calls is not None:
+            wholes = wholewrites.attach(fragment, self._calls)
+            logger.info("PandaCodeMapPlugin: %d changed-attribute write(s) read way by way", wholes)
         lap("guard sources")
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.
@@ -1135,12 +1153,27 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 placed_streams = streamfiles.attach(
                     fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
                 )
+                # A started process's traceback, where its target raises past its handlers, is in its stderr's file.
+                placed_rows = streamfiles.attach_uncaught(
+                    fragment.process_ends, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                )
                 logger.info(
-                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) placed in their files",
+                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) and %d traceback(s) placed in "
+                    "their files",
                     len(fragment.stream_redirects),
                     placed_streams,
+                    placed_rows,
                 )
         lap("process ends")
+        # The processes the systemd units start, and what the host's logrotate stanzas stop at a rotation: production's
+        # ``systemctl stop panda.service`` stops panda_httpd.service, PartOf it, and so panda.py's WSGI daemons.
+        fragment.service_processes = deploy.service_processes(self._source_root, self._modules, self._deployment)
+        fragment.log_rotations = deploy.log_rotations(self._source_root, self._deployment, fragment.service_processes)
+        logger.info(
+            "PandaCodeMapPlugin: %d unit process(es), %d rotation(s)",
+            len(fragment.service_processes),
+            len(fragment.log_rotations),
+        )
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
         kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
         # The random draws deciding the order of each container a function builds.
@@ -1220,6 +1253,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 "PandaCodeMapPlugin: holes read to their ways, their rows: %s",
                 ", ".join(f"{row} {count}" for row, count in holed.most_common()),
             )
+            # The routes handing a parameter a print's holes read a literal or a constant: the value a line says.
+            if run_reader is not None:
+                handed = runs.print_handed(run_reader)
+                logger.info("PandaCodeMapPlugin: %d print(s) with a route handing a literal or a constant", handed)
             # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
             # route's statement's.
             routed = heldfrom.route_runs(
@@ -1270,6 +1307,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info(
                 "PandaCodeMapPlugin: %d endpoint(s), %d statement(s) they read", len(fragment.endpoints), read
             )
+            # The services whose processes run each endpoint and each started target: which machines' logs hold a
+            # way's lines.
+            served = deploy.attach_services(fragment, self._calls, record, self._deployment)
+            logger.info("PandaCodeMapPlugin: %d endpoint(s) and start(s) with a service", served)
             # What each except handler prints when it is entered: the marks a reader of a run knows the handlers it
             # entered by, to hand the flow and the walker.
             marked = handlermarks.attach(fragment, self._modules, self._calls)
@@ -1319,10 +1360,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 )
             own = logfile.files_of(found.file, declared, inherited)
             for statement in found.statements:
+                if statement.level == emit.PRINT_LEVEL:
+                    # No logger: the stream's file is a template's, placed by streamfiles; its stream is trace's.
+                    statement.log_files = []
+                    statement.log_files_basis = LOG_FILES_STREAM
+                    continue
                 landing = landings.get((found.owner, statement.line))
                 statement.log_files = landing.files if landing else list(own)
                 statement.log_files_basis = landing.basis if landing else LOG_FILES_OF_MODULE
                 statement.log_streams = list(landing.streams) if landing else []
+            module = isinstance(found.func, ast.Module)
             nodes.append(
                 FunctionPrintsNode(
                     name=FunctionPrintsNode.make_name(self.map_id, found.owner),
@@ -1330,15 +1377,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     derived_from=self._version,
                     owner=found.owner,
                     cls=found.cls,
-                    function=found.func.name,
+                    function=MODULE_BODY if module else found.func.name,  # type: ignore[union-attr]
                     count=len(found.statements),
                     statements=found.statements,
                     log_files=sorted({file for statement in found.statements for file in statement.log_files}),
                     anchor=Anchor(
                         package=found.file.split("/", 1)[0],
                         file=found.file,
-                        line_start=found.func.lineno,
-                        line_end=found.func.end_lineno,
+                        line_start=1 if module else found.func.lineno,  # type: ignore[union-attr]
+                        line_end=(
+                            max((getattr(one, "end_lineno", 0) or 0 for one in found.func.body), default=1)
+                            if module
+                            else found.func.end_lineno  # type: ignore[union-attr]
+                        ),
                         blob_sha=found.blob_sha,
                     ),
                 )

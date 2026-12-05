@@ -318,7 +318,8 @@ TEMPLATES: dict[str, str] = {
     "command-open": "from PanDA's {at:join=, } (not read)",
     # P196 (b): an insert of a literal, the map giving no route into its function
     "command-unrouted": "from PanDA's {at:join=, } (its callers not given by the map: not read)",
-    "command-unkeyed": "{at}'s key read to no rows: {stops:join=; } (KB)",
+    # the map's Waker.keyed_stops: each way the key's parameter is read back through the callers that ends before rows
+    "command-unkeyed": "{at}'s key not read back to rows, its ways ending before them: {stops:join=; } (KB)",
     "command-client-channel": "{caller} is run by {readers:join=, } on the {prefix:join=, }* files {writers:join=; } (FC)",
     "a-channel-writer-endpoint": "{fn} writes from outside ({route})",
     "a-channel-writer-unread": "{fn} writes, no endpoint the map reads and no caller placed: not read",
@@ -353,7 +354,12 @@ TEMPLATES: dict[str, str] = {
                             "so the binding at {at:join=, } was taken"),
     "a-callee-guard-failed": ("'{test}' at {line} did not hold on {name} = {value!r} ({where}: {kept}, stored at "
                               "{store}{premise}), so the binding at {at:join=, } was not taken"),
-    "callee-guards-not-read": "{guards:join=, } not read: no print of the callee holds {names:join=, }",
+    # P197: the map's GuardFrom.kept_printed gives no print keeping the value the names had at the test (a print
+    # holding a name after a later store does not keep it: 1140's str(returnMap) after 955 / 958)
+    "callee-guards-not-read": ("{guards:join=, } not read: the map gives no print of the callee keeping the value "
+                               "{names:join=, } had at the test"),
+    # P197: a print the map keeps for the names, whose records in the pass gave no value the test reads
+    "callee-guards-print-not-read": "{guards:join=, } not read on the pass's records of {kept:join=, }",
     "a-callee-guard-at": "'{test}' at {line} (before {at:join=, })",
     "a-callee-print-premise": "; {premise}",
     # P200: the writer's own gate on the way to its insert, run on the value and the row's
@@ -372,7 +378,11 @@ TEMPLATES: dict[str, str] = {
     "every-mover-ruled-out-outside": ("{ruled}; {movers:join=, } move(s) it on only on a request from outside "
                                       "PanDA{holding}, entered at {routes:join=, }{keyed}, which no PanDA code sends: "
                                       "no request it served took the row in the stay, and what the requests asked is "
-                                      "the outside's (P192)"),
+                                      "the outside's (P192){capped}"),
+    # P206: a request whose terms the row met could still take other rows ahead of it, where the select caps its rows
+    "outside-capped": (", taken that no request whose terms the row met took other rows ahead of it: {reads:join=; } "
+                       "(the map's limits and order_by) (P206)"),
+    "a-capped-read": "{at} returns the first rows ({limits:join=, }) by {orders:join= or }",
     # P192 (b): a mover taking the row by its key, entered only from outside -- its request already holds the key
     "outside-holding-the-key": " already holding the row's key",
     "outside-keyed": "; {movers:join=, } only on such a request already holding the row's key, entered at {routes:join=, }",
@@ -934,9 +944,10 @@ TEMPLATES: dict[str, str] = {
     "a-row-holding": "a row for it holding {subject}={value}",
     "a-row-for-it": "a row for it",
     "through-the-entry": ", entered from {entries:join=, }",
-    "through-requests": ", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside request made the row)",
+    "through-requests": (", entered by a request to {routes:join= or } (every way {ways} is an endpoint's: an outside request "
+                         "made the row)"),
     # P14a: the stay said as a sum where an outside request made the row; the ways in that are no request ruled out
-    "through-requests-stay": (", entered by a request to {routes:join= or } (every way in is an endpoint's: an outside "
+    "through-requests-stay": (", entered by a request to {routes:join= or } (every way {ways} is an endpoint's: an outside "
                               "request made the row){stay}"),
     "through-requests-left": (", entered by a request to {routes:join= or }: the other way(s) in, {ruled:join=, }, ran for "
                               "no such key around the write (their runs read whole: P14a), so an outside request made "
@@ -946,6 +957,35 @@ TEMPLATES: dict[str, str] = {
     "through-requests-or-open": (", entered by a request to {routes:join= or } or by a way in the map leaves open, "
                                  "{opens:join=; }: which of them made the row is not read (P124)"),
     "an-open-way": "{at} ({what}: {text}), {state}",
+    # P209a (walk w62's W40): every way in not ruled out named, a request's or not, open or placed
+    "through-requests-or-others": (", entered by a request to {routes:join= or } or by another way in, {ways:join=; }: "
+                                   "which of them made the row is not read (P124)"),
+    "through-ways-left": ", entered by one of its ways in, {ways:join=; }: which of them made the row is not read (P124)",
+    "through-one-way-left": (", entered from {way}: the other way(s) in, {ruled:join=, }, ran for no such key around the "
+                             "write (their runs read whole: P14a)"),
+    "through-every-way-ruled": (", entered by none of its ways in as read: {ruled:join=, } ran for no such key around the "
+                                "write (their runs read whole: P14a), so which made the row is not read"),
+    # P209b (out/gm/p209-design.md): the ways in the writing run's own lines rule out, a value or a service
+    "p209b-through": "{through}{own}",
+    "p209b-own-lines": "; by the writing run's own lines, not entered from {ruled:join=, nor }{equal} ({premises:join=; }) (P209b)",
+    "p209b-every-way-ruled": ("; the writing run's own lines would rule out every way in, {ruled:join=, and }: a premise "
+                              "fails ({premises:join=; }), so they rule out none (P209b)"),
+    "p209b-by-value": "{way}, whose route hands {parameter}={handed!r} where {statement} printed {hole}={printed!r}",
+    "p209b-by-service": ("{way}, which runs in {processes:join=, } ({services:join= / }), while {log} is written by "
+                         "{writers:join= / }'s processes alone"),
+    "p209b-equal": "; {ways:join=; }",
+    "p209b-equal-way": "{way} hands the values printed in {holes:join=, }",
+    "p209b-hole-as-handed": "{statement}'s {hole} prints the {parameter} a route hands{via}{others}",
+    "p209b-hole-via": ", past {calls:join=, }",
+    "p209b-hole-others": ", not a value of its other sources ({at:join=, })",
+    "p209b-values-as-str": "a literal or default a route hands prints as its str()",
+    "p209b-service-run": "{process} runs {way} ({rule}: {premises:join=, })",
+    "p209b-log-services": "{log} is written by {services:join= / }'s processes alone (the logger declared in {declared})",
+    "a-way-left": "{at} ({readers:join=, }), {state}",
+    "a-way-left-bare": "{at}, {state}",
+    "an-open-way-left": "{at} (a way in the map leaves open, {what}: {text}), {state}",
+    "an-open-way-alone": "{at} (a way in the map leaves open, {what}: {text})",
+    "way-ran": "ran for the key around the write",
     "open-kind-hole": "a call no reading placed",
     "open-kind-open_call": "a call placed elsewhere that may land here too",
     "open-kind-taken": "its value taken where nothing calls it",
@@ -1012,6 +1052,79 @@ TEMPLATES: dict[str, str] = {
     "past-the-returns-before": ", two or more times, so past its returns before the loop ({returns:join=; })",
     "the-take-s-process-replaced": "{machine}'s next selection read after the take, at {first}, ran under another process's mark than the take's ({callee}'s mark holds {field}, one per {agent} object; {n} such mark(s) after it, the take's none): the one process selecting there was replaced before it handed the row on",
     "the-take-s-process-went-on": "the process that took it on {machine} selected there again at {first}",
+    # P208 (walk-w60, NT-prepared-late 5): the ways the map gives for the replaced process to end
+    "what-ended-the-process": "what ended it is not read: {processes:join=; }{unread}{streams} (P208)",
+    "a-process-s-ends": ("the process {starter} starts at {site} on {target}{via} ends by {kills:join=; by }; by its "
+                         "own ends, {ends:join=; }; or by a kill from outside PanDA, which prints nothing"),
+    "dispatching-to": " (dispatching to {to:join=, })",
+    "a-kill-of-it": "{kill} ({by} {signal}, {whom}){when}{handler}, {prints}",
+    # P208 step 2: the conditions the map's ProcessKill.conditions give the kill statement's own path
+    "kill-when": ", when {conditions:join= and }",
+    "kill-of-its-start": "of it, by its start",
+    "kill-of-its-group": "of its own group",
+    "kill-of-its-starter-s-group": "of the group of the process that started it, which holds it unless it left (a premise)",
+    "from-a-handler-it-keeps": ", from {handler} on {signals:join=, } ({at}; kept in it: {premise})",
+    "printing-before-it": "printing {at:join=, } before it",
+    "no-print-before-it": "no print before it",
+    "no-print-given-before-it": "the map giving no print before it",
+    "an-own-end": "{target}'s {kind} at {line}, {prints}",
+    "an-uncaught-raise": ("a raise uncaught at {lines:join=, }, whose traceback goes to the process's stderr{files}, of "
+                          "which the map gives no row"),
+    "in-files": " ({files:join=, })",
+    "streams-not-read": "; the map gives no print in {files:join=, }, so they are not read",
+    # P208 step 2 (the map's batch 2: PR / KP / UT): the uncaught rows, and the streams read for the map's prints
+    "an-uncaught-raise-rows": ("a raise uncaught at {lines:join=, }, whose traceback goes to the process's "
+                               "stderr{files}: {rows:join=; } ({premises:join=; })"),
+    "an-uncaught-row": "{text!r} then {then!r}",
+    "streams-read": "; its streams: {reads:join=; }",
+    "stream-read": "{file} on {machine}, {start} .. {end}, read for {what}: {found}",
+    "stream-asked": "{file} on {machine}, {start} .. {end}, is asked for {what} ({n} ask(s), kept)",
+    "stream-for-prints": "the {n} print(s) the map places there",
+    "stream-for-traceback": "the traceback line the map's uncaught rows print ({then!r})",
+    "stream-for-both": "{prints} and {traceback}",
+    "stream-lines": "{lines:join=; }{others}",
+    "stream-line": "{print} at {first}{more}",
+    "stream-line-more": " .. {last} ({n} lines)",
+    "stream-line-unstamped": "{print}: {n} unstamped line(s) in its file covering the window",
+    "stream-others": "; no line of the other {n}",
+    "stream-no-line": "no line found",
+    "stream-no-text": "{file}: the map's prints there hold no text to ask by, so it is not read",
+    "for-a-replaced-process-s-stream": "for {file} on {machine}, {start} .. {end}, after the take (P208)",
+    # P207 (walk-w61, NJ-defined-late 7): the run the stay's writer handed the row to
+    "p207-the-start-write": "{where}, printed at {printed}, at {at} on {host}",
+    "p207-handed": ("the run of {targets:join= / } that {callers:join= / } started after the write that began the stay "
+                    "({sites:join= / }, {kinds:join= / }; {write})"),
+    "p207-no-start-after-the-call": ("the write that began the stay ({write}) is {writer}'s, and {callers:join= / } "
+                                     "start(s) {targets:join= / } only at or before its call into it "
+                                     "({sites:join= / }) (P207)"),
+    "p207-run-not-timed": "{handed}: the map does not mark its run by its start time, so the run is not picked out (P207)",
+    "p207-ask-the-key": "for the key's lines of {targets:join= / }'s run on {host}, from the write that began the stay to the move (P207)",
+    "p207-ask-the-run": "for the lines of the run {mark} on {host}, from its start to the move (P207)",
+    "p207-asked": "{handed}: its lines naming the key in {logs:join=, } on {host} are asked (P207)",
+    "p207-no-run": "{handed}: no run of it in {logs:join=, } on {host} names the key from {lo} to the move (P207)",
+    "p207-run-asked": "{handed} took the row ({took}, its mark {mark}{more}): its lines are asked (P207)",
+    "p207-more-runs": "; {n} run(s) after it name the key too",
+    "p207-ran-and-stopped": ("{handed} took the row (its line naming the key at {took}, its mark {mark}{more}) and "
+                             "reached {func}; {stopped}{reaches}{rotation} (P207)"),
+    "p207-the-call-reaches": "; the call reaches {movers:join=, }",
+    "p207-rotation": ("; its lines end {gap} s after {log}'s rotation on {host}, in the rotated file ({file}, mtime "
+                      "{mtime}): written after the rotation took it, and the next file ({next}, searched for the run's "
+                      "mark to {next_end}) holds none of them; {tie}"),
+    "p207-rotation-tied": ("the map's rotation of it ({stanza}, {globs:join=, }) stops at its line {stop} "
+                           "(`{command}`) {processes:join= / }, the process {callers:join= / } ran in "
+                           "({rules:join= / }), with {signals:join= / } first (via {via:join=, }); taken that {host} "
+                           "runs that rotation and those units as the map reads them: {premises:join=; }"),
+    "p207-rotation-no-stanza": "the map holds no rotation of {log}, so no stop is tied to the process the run was in",
+    "p207-rotation-no-service": ("the map names no service whose process runs the start(s) {callers:join= / } made, "
+                                 "so no rotation's stop is tied to the process the run was in"),
+    "p207-rotation-not-reached": ("the map's rotation of it ({stanzas:join=, }) stops {reached:join= / }, not "
+                                  "{missing:join= / }; {callers:join= / } ran in {processes:join= / }"),
+    "p207-the-call-s-movers": "{name}: the call it stopped in, at {call}, reaches {movers:join=, }, {verdict} (P207)",
+    "p207-each-did-not-run": "each read here as did not run: the call did not reach the row",
+    "p207-verdicts-read": "read here as {verdicts:join=, }: what the call did on the row is not read",
+    "p212-ran-and-came-back": ("{handed} took the row (its line naming the key at {took}, its mark {mark}{more}) and ran "
+                               "{func} (rows {rows:join=, }, from {first} to {last}); the run went on after them, to "
+                               "{end}, so it came back (P212)"),
     "the-take-s-process-asked": "{machine}'s selections after the take, by {head!r}, are asked: whether its process went on is read next round",
     "for-a-take-s-process": "for {machine}'s selections by {head!r} from {start} to {end}, whether the process that took the row went on (S1)",
     "its-worker-pass-after": "a pass of {worker} on the row there at {at}",
@@ -1047,6 +1160,12 @@ TEMPLATES: dict[str, str] = {
     # P83: a writer copying another object's column, the row's reference naming the object (rerun.Rerun._copied_off)
     "copy-of": ("  if {arms:join=, } wrote it, the value is a copy of {copied} of {key}, the object the row's {column} "
                 "names ({ties:join=, } write(s) it off the same {param}): what wrote it there (P83)"),
+    # W41: P83's copy gone on to only where H2 left its arm (rerun.Rerun._copied_next)
+    "copy-gone-on": "  H2 {how}: what wrote {copied} of {key} there (P83)",
+    "copy-not-gone-on": "  H2 {how}, not {arms:join=, }: the copy of {copied} of {key} is not gone on to (W41)",
+    "h2-chose": "chose {arm}",
+    "h2-left": "left {arms:join=, }",
+    "h2-stopped": "stopped before choosing",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)
     "h-next-read": "{next} -- read on: {read}",

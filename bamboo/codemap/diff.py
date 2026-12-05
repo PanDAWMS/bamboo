@@ -398,6 +398,18 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: service template lines sending a corpus script's stream to a file -- "
         "see StreamRedirect; a dump's section compare reads them"
     ),
+    "service_processes": (
+        "records beside the nodes, not nodes: the processes the systemd units start running corpus files -- see "
+        "ServiceProcess; a dump's section compare reads them"
+    ),
+    "log_rotations": (
+        "records beside the nodes, not nodes: a host's logrotate stanzas and what their postrotate stops -- see "
+        "LogRotation; a dump's section compare reads them"
+    ),
+    "whole_writes": (
+        "records beside the nodes, not nodes: what is set on the object a changed-attributes write writes, way by "
+        "way -- see WholeWrite; a dump's section compare reads them"
+    ),
     "handler_marks": (
         "records beside the nodes, not nodes: what each except handler prints when it is entered -- see "
         "HandlerMark; a dump's section compare reads them"

@@ -462,6 +462,9 @@ class Log:
     #: each machine read with its service as the record says (``server``, ``jedi``; empty in a file handed in): bundle
     #: H's H-3 reads a moving run's machine by it
     services: dict[str, str] = field(default_factory=dict)
+    #: P207: the files a recorded answer read, as its records list them (``recorded._File``: the machine, the file's
+    #: covers, its own mtime where it is a rotated one, and how far it was read for each string); empty in a file handed in
+    files: tuple = ()
 
     @property
     def name(self) -> str:

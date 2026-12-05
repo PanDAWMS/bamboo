@@ -9754,3 +9754,161 @@ def test_a_marks_list_a_loop_hands_each_element_of_as_a_rows_key_is_a_list_of_th
     (other,) = keys[_line(_REASSIGN, "CN_OTHERS")]
     assert (other.columns, other.listed) == ([], False)
     assert [stop.kind for stop in other.stops] == ["no_caller", "no_use"]
+
+
+# As pin s's setupper.py and setupper_atlas_plugin.py: the setupper binds a run stamped with the time and hands its
+# logger to the plugin, whose methods build their own runs over it.
+SETUPPER = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = None
+
+
+class PluginBase:
+    def __init__(self, logger):
+        self.logger = logger
+
+
+class AtlasPlugin(PluginBase):
+    def __init__(self, logger, **params):
+        PluginBase.__init__(self, logger)
+
+    def run(self):
+        tmp_logger = LogWrapper(self.logger, "<run>")  # P0
+        tmp_logger.debug("start")
+
+
+class Setupper:
+    def run(self):
+        tmp_log = LogWrapper(_logger, None)  # S0
+        tmp_log.debug("start")
+        plugin = AtlasPlugin(tmp_log, resubmit=False)
+        plugin.run()
+
+
+def wrap(log):
+    tmp_log = LogWrapper(log, "<wrap>")  # W0
+    tmp_log.debug("wrap")
+
+
+class Proxy:
+    def create_tagged_logger(self, comment, tag=None):
+        return LogWrapper(_logger, f"{comment} < {tag} >")
+
+    def archive(self):
+        tmp_log = self.create_tagged_logger("archive")  # C0
+        tmp_log.debug("archive")
+"""
+
+
+def test_a_run_built_over_a_handed_run_s_logger_says_that_run(tmp_path: Path) -> None:
+    """``SetupperAtlasPlugin.run``'s ``LogWrapper(self.logger, "<run>")`` wraps the ``tmp_log`` ``Setupper.run`` binds
+    and hands the plugin: its lines carry that run's stamp first.  A run over the module's logger is over none; one
+    over a parameter no call hands is open; one ``create_tagged_logger`` makes wraps the logger its body names."""
+    fragment = _build(tmp_path, [], spec=SPEC, setupper=SETUPPER)
+    runs_by = {(run.at, run.line): run for node in fragment.function_prints for run in node.runs}
+    plugin = runs_by[("pkg/setupper.py::AtlasPlugin.run", _line(SETUPPER, "P0"))]
+    assert (plugin.over, plugin.over_open) == (
+        [RunRef(owner="pkg/setupper.py::Setupper.run", line=_line(SETUPPER, "S0"))],
+        False,
+    )
+    setupper = runs_by[("pkg/setupper.py::Setupper.run", _line(SETUPPER, "S0"))]
+    assert (setupper.over, setupper.over_open) == ([], False)
+    wrapped = runs_by[("pkg/setupper.py::wrap", _line(SETUPPER, "W0"))]
+    assert (wrapped.over, wrapped.over_open) == ([], True)
+    tagged = runs_by[("pkg/setupper.py::Proxy.archive", _line(SETUPPER, "C0"))]
+    assert (tagged.builder, tagged.over, tagged.over_open) == ("create_tagged_logger", [], False)
+
+
+# As pin j's send_command_task_panda_db: the proxy prints what TaskBuffer's forwarder hands it, and each caller of the
+# forwarder hands com_str a literal, an expression, or leaves comment to its default.
+HANDED_LITERALS = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = None
+
+
+class Proxy:
+    def send(self, task_id, com_str, comment=None):
+        tmp_log = LogWrapper(_logger, f"<jediTaskID={task_id}>")
+        tmp_log.debug(f"start com={com_str} comment={comment}")  # P1
+        tmp_log.debug(f"done {task_id}")  # P2
+        tmp_log.debug("plain")  # P3
+
+
+class Buffer:
+    def __init__(self):
+        self.proxy = Proxy()
+
+    def send_command(self, task_id, com_str, comment=None):
+        return self.proxy.send(task_id, com_str, comment)
+
+
+def watchdog(buffer: Buffer, task_id, why):
+    buffer.send_command(task_id, "pause", f"due to {why}")  # W1
+
+
+def commando(buffer: Buffer, task_id, command, note):
+    buffer.send_command(task_id, command, note)  # C1
+
+
+def refiner(buffer: Buffer, task_id):
+    buffer.send_command(task_id, "finish")  # R1
+
+
+def nightly(buffer: Buffer):
+    buffer.send_command(42, f"{buffer}")  # N1
+"""
+
+
+def test_a_print_says_the_literals_and_defaults_its_holes_parameters_are_handed(tmp_path: Path) -> None:
+    """``start com={com_str} comment={comment}`` reads two parameters: the watchdog hands com_str ``'pause'``, the
+    refiner ``'finish'`` and comment its default, both past the forwarder.  The commando hands each an expression, so
+    its route is not said.  ``done {task_id}`` hears the task 42 the nightly call hands, and so does ``plain``,
+    whose line holds the run's prefix."""
+    from bamboo.codemap.models import KEY_PARAMETER, HeldSource
+
+    fragment = _build(tmp_path, [], spec=SPEC, la=HANDED_LITERALS)
+    nodes = {node.owner: node for node in fragment.function_prints}
+    statements = {statement.line: statement for statement in nodes["pkg/la.py::Proxy.send"].statements}
+    printed = statements[_line(HANDED_LITERALS, "P1")]
+    for row in printed.rows:
+        for hole in row.holes:
+            hole.sources = [HeldSource(kind=KEY_PARAMETER, name=hole.expression)]
+    for row in statements[_line(HANDED_LITERALS, "P2")].rows:
+        for hole in row.holes:
+            hole.sources = [HeldSource(kind=KEY_PARAMETER, name=hole.expression)]
+    plain = statements[_line(HANDED_LITERALS, "P3")]
+    for row in plain.rows:
+        for hole in row.prefix_holes:
+            hole.sources = [HeldSource(kind=KEY_PARAMETER, name=hole.expression)]
+    modules = [
+        SourceModule(
+            package=PACKAGE,
+            rel_path=f"{PACKAGE}/{name}.py",
+            tree=calls_mod.parsed(tmp_path / PACKAGE / f"{name}.py")[1],
+            source=text,
+            blob_sha=blob_sha(text),
+        )
+        for name, text in (("spec", SPEC), ("la", HANDED_LITERALS))
+    ]
+    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    with sql.across_calls(calls):
+        reader = runs.start(fragment, modules, calls)
+        given = runs.print_handed(reader)
+
+    said = {
+        call.chain[-1]: [(one.parameter, one.how, one.value, one.at) for one in call.handed]
+        for call in printed.handed
+    }
+    r1, w1, n1 = (f"pkg/la.py:{_line(HANDED_LITERALS, mark)}" for mark in ("R1", "W1", "N1"))
+    assert said == {
+        r1: [("com_str", "literal", "'finish'", r1), ("comment", HANDED_DEFAULT, "None", r1)],
+        w1: [("com_str", "literal", "'pause'", w1), ("comment", HANDED_EXPRESSION, "f'due to {why}'", w1)],
+        n1: [("com_str", HANDED_EXPRESSION, "f'{buffer}'", n1), ("comment", HANDED_DEFAULT, "None", n1)],
+    }
+    for statement in (statements[_line(HANDED_LITERALS, "P2")], plain):
+        assert [[(one.parameter, one.how, one.value, one.at) for one in call.handed] for call in statement.handed] == [
+            [("task_id", "literal", "42", n1)]
+        ]
+    assert given == 3

@@ -5393,6 +5393,32 @@ def test_the_statement_can_name_the_class_outright():
     assert attributor.class_for_table("filesTable4") == "FileSpec"
 
 
+def test_an_inferred_class_must_declare_every_column_written_to_its_table():
+    """As pin j's data_carousel_relations: a one-column ``UPDATE ... SET request_id`` fits DataCarouselRequestSpec
+    alone, while the table's ``INSERT (request_id, task_id)`` fits no spec -- the table holds none.  A table with no
+    wider write keeps the class its writes fit, and a class a statement names keeps the table whatever else is
+    written to it."""
+    source = (
+        "def relate(self):\n"
+        "    sqlI = 'INSERT INTO ATLAS_PANDA.task_relations (jediTaskID, request_id) VALUES(:a, :b) '\n"
+        "    self.cur.execute(sqlI + comment, varMap)\n"
+        "    sqlU = 'UPDATE ATLAS_PANDA.task_relations SET jediTaskID=:new WHERE jediTaskID=:old '\n"
+        "    self.cur.execute(sqlU + comment, varMap)\n"
+        "    sqlO = 'UPDATE ATLAS_PANDA.task_only SET jediTaskID=:new WHERE jediTaskID=:old '\n"
+        "    self.cur.execute(sqlO + comment, varMap)\n"
+        "    sqlF = f'INSERT INTO ATLAS_PANDA.filesTable4 ({FileSpec.columnNames()}) '\n"
+        "    self.cur.execute(sqlF + comment, varMap)\n"
+        "    sqlM = 'UPDATE ATLAS_PANDA.filesTable4 SET modificationTime=CURRENT_DATE WHERE lfn=:lfn '\n"
+        "    self.cur.execute(sqlM + comment, varMap)\n"
+    )
+    _s, _j, _c, _u, conflicts, attributor = _sql_extract(source)
+
+    assert conflicts == {}
+    assert attributor.class_for_table("task_relations") is None
+    assert attributor.class_for_table("task_only") == "JediTaskSpec"
+    assert attributor.class_for_table("filesTable4") == "FileSpec"
+
+
 def test_bind_writes_become_branches_with_their_conditions():
     """The junction is anchored at the bind, where the value and its ``if`` are."""
     _s, junctions, _c, _u, _conf, _a = _sql_extract(_SQL_SOURCE)
@@ -17159,6 +17185,55 @@ def test_a_functions_prints_name_the_files_its_module_writes_to(tmp_path):
         ],
         "pandaserver/taskbuffer/OraDBProxy.py::DBProxy.connect": ["panda-DBProxy.log"],
         "pandaserver/daemons/scripts/quiet.py::main": [],
+    }
+
+
+def test_a_print_has_no_logger_s_file_and_a_module_s_body_is_a_node_both_readings_count(tmp_path):
+    """A built-in ``print()``'s line goes to its stream, not to the module's logger's file: no file of its own
+    (basis ``stream``; a template's redirect places it), its stream kept.  The ``__main__`` block's prints are the
+    node ``file::<module>``, anchored on the file; the calls off the syntax tree (``prints-are-counted``'s other
+    reading) count both."""
+    from bamboo.codemap.models import LOG_FILES_STREAM, MODULE_BODY
+    from bamboo.codemap.panda.plugin import PandaCodeMapPlugin, _print_calls
+
+    rel = "pandajedi/jediorder/JediMaster.py"
+    source = (
+        "import sys\n"
+        "_logger = PandaLogger().getLogger('JediMaster')\n"
+        "def start(job):\n"
+        "    _logger.info('starting')\n"
+        "    print(f'start {job}', file=sys.stderr)\n"
+        "    print('pandaid', job)\n"
+        "    print()\n"
+        "if __name__ == '__main__':\n"
+        "    print('master up')\n"
+        "    start(1)\n"
+    )
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source)
+    plugin = PandaCodeMapPlugin()
+    plugin.prepare(tmp_path)
+
+    nodes = {node.owner: node for node in plugin._function_prints()}
+
+    started, body = nodes[f"{rel}::start"], nodes[f"{rel}::<module>"]
+    assert sorted(nodes) == [f"{rel}::<module>", f"{rel}::start"]
+    logged, *printed = started.statements
+    assert (logged.line, logged.level, logged.log_files) == (4, "info", ["panda-JediMaster.log"])
+    assert logged.log_files_basis != LOG_FILES_STREAM
+    assert [(s.line, s.level, s.log_files, s.log_files_basis, s.log_streams) for s in printed] == [
+        (5, "print", [], LOG_FILES_STREAM, ["stderr"]),
+        (6, "print", [], LOG_FILES_STREAM, ["stdout"]),
+    ]
+    assert started.log_files == ["panda-JediMaster.log"]
+    assert (body.function, body.cls, body.count, body.log_files) == (MODULE_BODY, "", 1, [])
+    assert (body.anchor.line_start, body.anchor.line_end) == (1, 10)
+    assert [(s.line, s.log_streams, [row.text for row in s.rows]) for s in body.statements] == [
+        (9, ["stdout"], ["'master up'"])
+    ]
+    assert _print_calls(plugin._modules) == {
+        owner: [s.line for s in node.statements] for owner, node in nodes.items()
     }
 
 

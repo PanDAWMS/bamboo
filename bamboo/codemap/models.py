@@ -4466,6 +4466,31 @@ START_PROCESS = "process"
 #: :attr:`ProcessStart.kind`: the target runs on a thread of its own, in its starter's process (``threading.Thread``).
 START_THREAD = "thread"
 
+#: :attr:`ServiceRun.rule`: an :class:`Endpoint` runs where the server whose routing names it runs
+#: (``pandaserver/server/panda.py``, httpd's WSGI daemons); a :class:`ProcessStart`'s targets run in the unit of the
+#: process whose function starts them -- a child process or a thread stays in its starter's unit.
+SERVICE_ROUTED = "routed"
+SERVICE_STARTED_IN = "started in"
+
+
+class ServiceRun(BaseModel):
+    """A service whose processes run an endpoint or a started target: the :class:`ServiceProcess` and why.
+
+    ``send_command_task_panda_db`` (pin j) is reached from the API's ``task/resume`` -- an Endpoint, run by
+    panda_httpd.service's WSGI daemons -- and from JEDI's knights -- ProcessStarts in ``JediMaster.start``, run by
+    panda_jedi.service: which machine's log holds its line is the service's."""
+
+    process: str = Field(description="``<unit>:<line>`` of the :class:`ServiceProcess`.")
+    entry: str = Field(description="The corpus file the service's process runs (:attr:`ServiceProcess.entry`).")
+    rule: str = Field(description=f"{SERVICE_ROUTED!r} or {SERVICE_STARTED_IN!r}.")
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What the reading rests on: the unit as taken or as its template writes it, whether the record's host "
+            "enables it, the service process's own (:attr:`ServiceProcess.premises`), and the rule's."
+        ),
+    )
+
 
 class ProcessStart(BaseModel):
     """Where a function of the corpus is started in a process, or on a thread, of its own.
@@ -4489,6 +4514,33 @@ class ProcessStart(BaseModel):
     by: str = Field(
         description="The starter: ``multiprocessing.Process`` or ``threading.Thread``, or ``<file>::<class>`` of a class built on one."
     )
+    services: list[ServiceRun] = Field(
+        default_factory=list,
+        description=(
+            f"The services whose processes run the targets ({SERVICE_STARTED_IN!r}): each whose entry's process runs "
+            "*owner* -- ``JediMaster.start``'s knights in panda_jedi.service.  Empty where no unit's process reaches "
+            "it."
+        ),
+    )
+
+
+class ModuleCall(BaseModel):
+    """One call of a function importing the module its parameter names, naming a module of the corpus
+    (:attr:`ModuleDispatch.named`): ``self.launcher("pandajedi.jediorder.PostProcessor", child_conn, ...)`` handed
+    to the start at ``JediMaster.py:130`` runs ``PostProcessor.py``'s ``launcher(child_conn, ...)``."""
+
+    at: str = Field(
+        description="``file:line`` of the call; for a start's (*started*), the construction's, as "
+        ":attr:`ProcessStart.line` names it."
+    )
+    caller: str = Field(description="``<file>::<id>`` of the function making the call, as the reach graph names it.")
+    module: str = Field(
+        description="The module's dotted name, as its file names it: ``pandajedi.jediorder.PostProcessor``."
+    )
+    target: str = Field(description="``<file>::<id>`` of the function it runs there.")
+    started: bool = Field(
+        default=False, description="The call is a start's: the function runs in the process or on the thread it starts."
+    )
 
 
 class ModuleDispatch(BaseModel):
@@ -4501,6 +4553,12 @@ class ModuleDispatch(BaseModel):
     rule: each module-level function of the corpus with the called name whose parameters take the calls' arguments.
     There, each daemon script's ``main``: add_main's ``main`` runs in daemon_loop's run of the daemon whose
     module it is.
+
+    A function importing the module its parameter names and calling a function of it with its own arguments --
+    ``JediMaster.launcher``'s ``mod = __import__(moduleName)``, ``mod = getattr(mod, sub)`` for each dotted part after
+    the first, ``mod.launcher(*args, **kwargs)`` (:meth:`~bamboo.codemap.calls.Calls.by_module`) -- has its record too,
+    and each of its calls naming a module of the corpus says the one function it runs (*named*): the knight
+    ``JediMaster.start`` starts at 130 runs ``PostProcessor``'s ``launcher``.
     """
 
     owner: str = Field(description="``<file>::<id>`` of the function making the calls, as the reach graph names it.")
@@ -4512,6 +4570,19 @@ class ModuleDispatch(BaseModel):
     package: str = Field(default="", description="The package handed to it, as written: ``mod_package``; empty where none.")
     candidates: list[str] = Field(
         description="``<file>::<id>`` of each module-level function of the corpus with that name taking the calls' arguments."
+    )
+    named: list[ModuleCall] = Field(
+        default_factory=list,
+        description=(
+            "For a function importing the module its parameter names: each call of it handing that parameter a string "
+            "constant naming a module of the corpus that defines the function at its top level, and the function it "
+            "runs there.  Empty for daemon_loop's, whose names come from the config."
+        ),
+    )
+    whole: bool = Field(
+        default=False,
+        description="Every call of the function is one of *named*: no other module runs.  False where a call hands a "
+        "name the map cannot read, or where the names come from outside the calls.",
     )
 
 
@@ -6496,6 +6567,13 @@ class Endpoint(BaseModel):
             "call without changing anything is its own definition, read off *writes*, *changes* and these."
         ),
     )
+    services: list[ServiceRun] = Field(
+        default_factory=list,
+        description=(
+            f"The services whose processes run it ({SERVICE_ROUTED!r}): each whose entry is the server whose routing "
+            "names it -- panda_httpd.service's WSGI daemons running ``pandaserver/server/panda.py``."
+        ),
+    )
 
 
 class CoverageStat(BaseModel):
@@ -7628,6 +7706,24 @@ class MapFragment(BaseModel):
             "The service templates' lines starting a corpus script with a stream sent to a file "
             "(:class:`StreamRedirect`); the stream prints of its process name the file (:attr:`PrintStatement"
             ".log_files_from`)."
+        ),
+    )
+    service_processes: list["ServiceProcess"] = Field(
+        default_factory=list,
+        description="The processes the systemd units start running corpus files (:class:`ServiceProcess`).",
+    )
+    log_rotations: list["LogRotation"] = Field(
+        default_factory=list,
+        description=(
+            "The logrotate stanzas the instance record's host runs, and the processes their ``postrotate`` stops "
+            "(:class:`LogRotation`)."
+        ),
+    )
+    whole_writes: list["WholeWrite"] = Field(
+        default_factory=list,
+        description=(
+            "Each statement writing the attributes changed on an object, and where those are set before it, way by "
+            "way (:class:`WholeWrite`)."
         ),
     )
     handler_marks: list[HandlerMark] = Field(
@@ -9580,9 +9676,15 @@ class PrintRow(BaseModel):
 #: ``partly``: some paths were followed and some were not, and the module's own
 #: files stand in for the rest -- the list can name a file the line never
 #: reaches.  ``module``: nothing was followed, and the list is the module's.
+#: ``stream``: a built-in ``print()``, no logger: the list is the files a
+#: service template sends its stream to (:attr:`PrintStatement.log_files_from`),
+#: empty where no template's process running it sends it to one.
 LOG_FILES_FOLLOWED = "logger"
 LOG_FILES_PARTLY = "partly"
 LOG_FILES_OF_MODULE = "module"
+LOG_FILES_STREAM = "stream"
+#: :attr:`FunctionPrintsNode.function` of a module's own body, whose owner is ``file::<module>``.
+MODULE_BODY = "<module>"
 
 
 class RunRef(BaseModel):
@@ -9600,10 +9702,15 @@ class RunRef(BaseModel):
 
 
 class PrintStatement(BaseModel):
-    """One logging call and every way it can print, in the order the skeleton gives them."""
+    """One logging call or built-in ``print()`` and every way it can print, in the order the skeleton gives them."""
 
     line: int = Field(description="The statement's first line, where the skeleton puts its rows.")
-    level: str = Field(description="The logger method called: debug, info, warning, error, critical.")
+    level: str = Field(
+        description=(
+            "The logger method called: debug, info, warning, error, critical; ``print`` for a built-in ``print()``, "
+            "whose line is its arguments joined by its separator, with no prefix."
+        )
+    )
     rows: list[PrintRow] = Field(
         default_factory=list,
         description=(
@@ -9623,7 +9730,7 @@ class PrintStatement(BaseModel):
         default="",
         description=(
             f"How ``log_files`` was found: {LOG_FILES_FOLLOWED!r}, "
-            f"{LOG_FILES_PARTLY!r} or {LOG_FILES_OF_MODULE!r}."
+            f"{LOG_FILES_PARTLY!r}, {LOG_FILES_OF_MODULE!r} or {LOG_FILES_STREAM!r}."
         ),
     )
     log_streams: list[str] = Field(
@@ -9631,8 +9738,9 @@ class PrintStatement(BaseModel):
         description=(
             "The streams this call's lines are written to where its logger is the standard library's with a "
             "``StreamHandler`` on one -- ``stdout`` or ``stderr`` of the process running it --, followed as "
-            "``log_files`` is: the daemon master's lines, written to its stdout.  The file a stream goes to is "
-            "the service template's (:attr:`log_files_from`)."
+            "``log_files`` is: the daemon master's lines, written to its stdout.  A ``print()``'s: its ``file=``'s "
+            "where that is ``sys.stdout`` or ``sys.stderr``, else ``stdout``; none where it names another file.  The "
+            "file a stream goes to is the service template's (:attr:`log_files_from`)."
         ),
     )
     log_files_from: list[str] = Field(
@@ -9677,6 +9785,17 @@ class PrintStatement(BaseModel):
             "``insertNewJob``'s print at 3560 (pin s) sits under 3555 ``useJEDI and ...`` and 3559 "
             "``no_late_bulk_exec``, its print at 3564 under 3555 alone -- a pass printing 3564 and not 3560 went "
             "past 3559 on its false side.  Empty where no ``if`` holds it."
+        ),
+    )
+    handed: list["RunCall"] = Field(
+        default_factory=list,
+        description=(
+            "Each route of calls into the owner, out through each forwarder handing one of its own parameters on, "
+            "that hands a parameter the rows' holes read a literal, its default or a constant bound again, with what "
+            "it hands each such parameter (:class:`RunCall`, as :attr:`RunStart.calls` says a run's tests'): "
+            "``send_command_task_panda_db``'s ``start com=...`` (pin j) hears ``comStr`` ``'pause'`` from "
+            "AtlasProdWatchDog 229 through ``TaskBuffer.sendCommandTaskPanda``.  A route handing each only an "
+            "expression is not here: the holes' sources say those."
         ),
     )
 
@@ -10538,6 +10657,88 @@ class SetFrom(BaseModel):
     _call: Any = PrivateAttr(default=None)
 
 
+#: :attr:`SpecSet.how`: an attribute stored on the object (``obj.status = ...``, ``setattr(obj, "status", ...)``), or a
+#: method of it called that stores the attribute on its ``self`` (``obj.update_parameters(...)``).
+SPEC_SET_STORE = "store"
+SPEC_SET_CALL = "call"
+
+
+class SpecSet(BaseModel):
+    """An attribute set on the object a whole-spec write writes, before the write: the value it holds there."""
+
+    attribute: str = Field(description="The attribute, as the code spells it: ``status``.")
+    at: str = Field(description="``<file>:<line>`` of the store or the call.")
+    value: str = Field(
+        description="As written: the store's value, or the call (``dc_req_spec.update_parameters(...)``)."
+    )
+    how: str = Field(description=f"{SPEC_SET_STORE!r} or {SPEC_SET_CALL!r}.")
+
+
+class SpecWay(BaseModel):
+    """One way into a whole-spec write's function, caller by caller while the object is the parameter the caller was
+    handed: the attributes each sets on it before its call, and where the walk ends."""
+
+    chain: list[str] = Field(
+        default_factory=list,
+        description="``<file>:<line>`` of each call walked, the call into the write's function first.",
+    )
+    names: list[str] = Field(
+        default_factory=list, description="The object's name in each caller read, as *chain*'s calls hand it."
+    )
+    sets: list[SpecSet] = Field(default_factory=list, description="What each caller sets on it before its call.")
+    open: list[str] = Field(
+        default_factory=list,
+        description="``<file>:<line> <statement>`` of each call handed the object before: it may set more, not read.",
+    )
+    origin: str = Field(
+        default="",
+        description=(
+            "Where the walk ends: the binding of the object reaching the call (``<file>:<line> dc_req_spec = "
+            "locked_spec``), an expression handed (not a name), or a parameter no call placed hands on."
+        ),
+    )
+    missed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where the walk ends at a parameter, why calls into its function may be missing (:meth:`Calls.missed`): "
+            "TaskBuffer's ``update_data_carousel_request_JEDI`` (pin s), ``8 call(s) by its name not placed -- the "
+            "receiver's class is not declared (self.taskBufferIF 8)``."
+        ),
+    )
+
+
+class WholeWrite(BaseModel):
+    """A statement writing the attributes changed on an object (:attr:`SetFrom.only_changed`), and where those are set
+    before it: in its function and on each way in (:mod:`bamboo.codemap.panda.wholewrites`).
+
+    ``update_data_carousel_request_JEDI`` (pin j) writes ``data_carousel_requests`` at 144 from ``dc_req_spec``: it
+    sets ``modification_time`` at 138; ``stage_request``, reached through ``TaskBuffer``, sets ``status`` and
+    ``start_time`` (2683-2684) on the spec it read under its lock (2634).  Which of them changed in a run, and so which
+    columns the run wrote, is the run's."""
+
+    owner: str = Field(description="The function running the write (``file::name``), as :attr:`SetFrom.owner`.")
+    statement: int = Field(description="The line the write runs on.")
+    table: str = Field(description="The table written, as the statement names it.")
+    object: str = Field(description="The name of the object whose map the statement writes: ``dc_req_spec``.")
+    sets: list[SpecSet] = Field(default_factory=list, description="What the function sets on it before the write.")
+    open: list[str] = Field(
+        default_factory=list, description="As :attr:`SpecWay.open`, in the write's function."
+    )
+    origin: str = Field(
+        default="",
+        description=(
+            "Where the object comes from in the function, where it is not its parameter: as :attr:`SpecWay.origin`."
+        ),
+    )
+    ways: list[SpecWay] = Field(
+        default_factory=list, description="Where the object is the function's parameter: each way in."
+    )
+    missed: list[str] = Field(
+        default_factory=list,
+        description="Where no way is placed: why calls into the function may be missing, as :attr:`SpecWay.missed`.",
+    )
+
+
 #: Why a definition of the corpus may not be run by a reader with a run's values (:attr:`Runnable.stops`): it changes
 #: what it is handed, ``self``, a module's or a class's names; it reaches the database, or a file, a process, another
 #: system; it reads the clock, a draw or the machine, the configuration, a module's or a class's name that is not a
@@ -10747,6 +10948,20 @@ class ProcessKill(BaseModel):
             "parameter no way hands, a call's value, an element taken out of a container."
         ),
     )
+    conditions: list[str] = Field(
+        default_factory=list,
+        description=(
+            ":func:`~bamboo.codemap.pathcond.arm_condition` of the call: the owner's tests it sits under, its marks "
+            "the owner's lines -- as a way's (:attr:`EnteredSite.conditions`)."
+        ),
+    )
+    prints: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The owner's prints before the call in its block, as a way's (:attr:`KillWay.prints`): "
+            "``JediMaster.start``'s ``print()`` 172 before its ``os.killpg`` 173."
+        ),
+    )
     ways: list[KillWay] = Field(default_factory=list)
 
 
@@ -10771,6 +10986,38 @@ class ProcessExit(BaseModel):
         default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
     )
     prints: list[int] = Field(default_factory=list, description="The prints before it in its own block.")
+
+
+class UncaughtRow(BaseModel):
+    """What Python's runtime writes to a started process's stderr when its target raises past every handler of its
+    own (:attr:`ProcessEnd.uncaught`, a ``raise`` exit): multiprocessing's ``BaseProcess._bootstrap`` writes
+    ``Process <name>:``, then the traceback, and the process exits with code 1.  A JEDI knight's lands in
+    ``panda_jedi_stderr.log``: ``JediMaster.start`` runs in the process ``panda_jedi.service`` starts with its stderr
+    sent there, and a started process writes to the stderr it inherits."""
+
+    text: str = Field(description="The first line as written: ``Process Process-<n>:``, ``Process {name}:``.")
+    pattern: str = Field(
+        description="The first line as a pattern: the name the start gives as written, its default as ``<class>-n``."
+    )
+    then: str = Field(
+        default="Traceback (most recent call last):",
+        description="The line after it, the traceback's first; its last names the exception.",
+    )
+    files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The files the process's stderr is sent to: each template redirect's (:class:`StreamRedirect`) whose "
+            "entry's process runs the start's owner, as a print's :attr:`PrintStatement.log_files`."
+        ),
+    )
+    files_from: list[str] = Field(
+        default_factory=list, description="``<template>:<line>`` of each of those redirects."
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description="What the row rests on, each a short sentence a reader prints as it is: the runtime's writing, "
+        "the name, the stream inherited.",
+    )
 
 
 class ProcessEnd(BaseModel):
@@ -10799,6 +11046,13 @@ class ProcessEnd(BaseModel):
         description=(
             "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.reaching.may_raise`) "
             "outside a ``try`` of it catching every exception."
+        ),
+    )
+    uncaught_rows: list[UncaughtRow] = Field(
+        default_factory=list,
+        description=(
+            "What the runtime writes where the target raises past its handlers (*uncaught*, a ``raise`` exit): "
+            "one row; none where it cannot."
         ),
     )
 
@@ -10868,9 +11122,18 @@ class FieldState(BaseModel):
 class SignalHandler(BaseModel):
     """A function set to run when the process gets a signal: ``signal.signal(sig, handler)``.  ``daemon_loop`` sets
     ``got_end_sig`` for ``END_SIGNALS`` (SIGINT, SIGHUP, SIGTERM): a worker the master sends SIGKILL -- which no
-    handler can catch -- ends with no line of its own."""
+    handler can catch -- ends with no line of its own.
 
-    owner: str = Field(description="``<file>::<id>`` of the function setting it, as the reach graph names it.")
+    A set in a module's own body is one too: ``JediMaster.py``'s ``__main__`` block sets ``catch_sig`` for SIGINT,
+    SIGHUP and SIGTERM before ``master.start()``.  And a process started by fork keeps its parent's handlers
+    (multiprocessing's fork start sets none), so the knights ``JediMaster.start`` starts after the set keep
+    ``catch_sig``: a SIGTERM sent to one runs it there, and its ``kill_whole`` sends SIGKILL to the whole group
+    (*kept_by*, under *kept_premise*)."""
+
+    owner: str = Field(
+        description="``<file>::<id>`` of the function setting it, as the reach graph names it; ``<file>::<module>`` "
+        "for a set in the module's own body."
+    )
     file: str
     line: int
     signals: list[str] = Field(
@@ -10883,6 +11146,33 @@ class SignalHandler(BaseModel):
         default_factory=list, description="``<file>::<id>`` of each definition the handler expression names."
     )
     handler_text: str = Field(description="The handler expression as written: ``got_end_sig``, ``signal.SIG_IGN``.")
+    script: bool = Field(
+        default=False,
+        description="Set in the module's ``if __name__ == \"__main__\":`` block: only where the file runs as a "
+        "script.  A set elsewhere in a module's body runs at import, in each process importing it.",
+    )
+    kept_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<owner>:<line>`` of each start of a process (:class:`ProcessStart`, kind process) a run reaches after "
+            "the set -- through the statements after it in its body and the blocks around it, their calls, the "
+            "targets started and the functions a module dispatch runs (:attr:`ModuleDispatch.named`, else its "
+            "candidates), the setting function's own dispatch included -- whose process sets no handler of its own "
+            "for these signals: it keeps this one.  The starts such a process reaches are read the same way, and so "
+            "on down.  A start reached only after the setting function returns is not followed."
+        ),
+    )
+    replaced_in: list[str] = Field(
+        default_factory=list,
+        description="``<owner>:<line>`` of each start reached as for *kept_by* whose process sets a handler for one "
+        "of these signals itself (a signal not read as written counts as one of them).  The starts its process "
+        "reaches are not followed: they take its handler, or the one before its set, and the order is not read.",
+    )
+    kept_premise: str = Field(
+        default="",
+        description="What *kept_by* rests on -- the start method -- or why it is empty where starts are reached: the "
+        "corpus sets a start method, or the setting process sets these signals again after this.",
+    )
 
 
 class StreamRedirect(BaseModel):
@@ -10900,6 +11190,118 @@ class StreamRedirect(BaseModel):
     path: str = Field(description="The file as the template writes it.")
     at: list[int] = Field(
         default_factory=list, description="The lines setting the variables the script or the file is given through."
+    )
+
+
+#: :attr:`ServiceProcess.source` and :attr:`LogRotation.source`: the text read is a host's, as the instance record
+#: holds it (its ``deployment``'s ``files``), or the corpus template installed under the same name.
+SOURCE_TAKEN = "taken"
+SOURCE_TEMPLATE = "template"
+
+
+class ServiceProcess(BaseModel):
+    """A process a systemd unit starts running a corpus file: the line starting it and the file it runs.
+
+    ``panda_httpd.service``'s ``httpd $OPTIONS -k start -D FOREGROUND`` runs, in the WSGI daemon processes of the
+    conf its ``OPTIONS`` name, ``pandaserver/server/panda.py`` (``WSGIDaemonProcess pandasrv_daemon``, the conf's
+    ``WSGIScriptAliasMatch``); ``panda_daemon.service``'s ``python -u .../master_systemd.py`` runs that script.  The
+    unit is the host's where the instance record holds it, else the corpus template installed under its name."""
+
+    unit: str = Field(description="The unit's name: ``panda_httpd.service``.")
+    line: int = Field(description="The unit's ``ExecStart`` line, in the text read (*source*).")
+    source: str = Field(description=f"{SOURCE_TAKEN!r} or {SOURCE_TEMPLATE!r}: whose text the unit is read from.")
+    template: str = Field(default="", description="The corpus template the unit is read from, where it is one.")
+    entry: str = Field(description="The corpus file the process runs.")
+    name: str = Field(description="The process's name, its program's: ``python``, ``httpd``.")
+    kill_mode: str = Field(
+        default="control-group", description="The unit's ``KillMode``, as written; systemd's default where none."
+    )
+    kill_signal: str = Field(default="SIGTERM", description="The unit's ``KillSignal``; systemd's default where none.")
+    through: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each line the entry is read through, past the unit's: the environment file setting "
+            "``OPTIONS``, the conf's ``WSGIDaemonProcess`` and ``WSGIScriptAlias*`` lines."
+        ),
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What reading the entry rests on, each a short sentence a reader prints as it is: a host file read as the "
+            "corpus template whose name begins with its name, httpd's stop ending its WSGI daemon processes."
+        ),
+    )
+    service: str = Field(
+        default="",
+        description=(
+            f"{SERVICE_SERVER!r} or {SERVICE_JEDI!r}: the service whose package holds *entry* "
+            "(:data:`~bamboo.codemap.panda.recognizers.logfile.SERVICE_PACKAGES`), as :attr:`LogFileServices.services` "
+            "names the processes writing a log file; empty where neither does.  The package's, not what the entry "
+            "imports -- JediMaster imports its knights by a name it is handed --: a process importing less than its "
+            "package's modules (panda_mcp.service's ``mcp_main.py``, a client of the API) is read as writing every "
+            "file its service writes."
+        ),
+    )
+    service_premises: list[str] = Field(
+        default_factory=list,
+        description="What *service* rests on, each a short sentence a reader prints as it is.",
+    )
+
+
+class StopReach(BaseModel):
+    """A :class:`ServiceProcess` one stop of a rotation reaches, and how."""
+
+    process: str = Field(description="``<unit>:<line>`` of the :class:`ServiceProcess`.")
+    signal: str = Field(description="What its unit's stop sends it first: its *kill_signal*.")
+    via: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``<file>:<line>`` of each line the stop reaches the unit by: ``PartOf=panda.service`` where it stops "
+            "with the unit stopped."
+        ),
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What the tie rests on, each a short sentence a reader prints as it is: the host's files as taken, the "
+            "units and files read as the corpus templates write them, how systemd stops the unit."
+        ),
+    )
+
+
+class RotationStop(BaseModel):
+    """One line of a rotation's ``postrotate`` that stops processes: ``systemctl stop panda.service``."""
+
+    line: int = Field(description="The line, in the stanza's text.")
+    command: str = Field(description="The line as written.")
+    units: list[str] = Field(
+        default_factory=list, description="The units it stops: the one named, and those ``PartOf`` it."
+    )
+    reaches: list[StopReach] = Field(default_factory=list)
+
+
+class LogRotation(BaseModel):
+    """A logrotate stanza a host runs, and the processes its ``postrotate`` stops (:attr:`MapFragment.log_rotations`).
+
+    Production's server machines rotate ``/var/log/panda/*log`` daily by a stanza Puppet writes, not the corpus's
+    template: its ``postrotate`` runs ``systemctl stop panda.service``, which stops ``panda_httpd.service`` (``PartOf``
+    it) and so httpd's WSGI daemon processes running ``panda.py``.  Read from the instance record's ``deployment``:
+    the corpus does not say which stanza a host runs."""
+
+    file: str = Field(description="The stanza's file on the host, as the instance record names it.")
+    line: int = Field(description="The stanza's first line.")
+    source: str = Field(description=f"{SOURCE_TAKEN!r}: the record's ``taken`` says by whom and when.")
+    taken: str = Field(default="", description="The instance record's ``taken`` for the host's files.")
+    logs: list[str] = Field(default_factory=list, description="The globs it rotates, as written.")
+    period: str = Field(default="", description="``daily``, ``weekly``, ``monthly`` or ``hourly``; empty where none.")
+    options: list[str] = Field(
+        default_factory=list,
+        description="Every other directive, as written: ``compress``, ``rotate 120``, ``sharedscripts``.",
+    )
+    stops: list[RotationStop] = Field(default_factory=list)
+    open: list[str] = Field(
+        default_factory=list,
+        description="``<line> <command>`` of each ``postrotate`` line not read as a stop or as none.",
     )
 
 
@@ -11293,6 +11695,22 @@ class RunStart(BaseModel):
             "otherwise."
         ),
     )
+    over: list[RunRef] = Field(
+        default_factory=list,
+        description=(
+            "The runs of the logger the builder wraps (its logger argument), found back on every path as "
+            ":attr:`PrintStatement.handed_runs` are: a line of this run carries that run's mark first, then this "
+            "one's.  ``SetupperAtlasPlugin.run``'s ``LogWrapper(self.logger, \"<run>\")`` at 99 (pin s) wraps the "
+            "``tmp_log`` ``Setupper.run`` binds at 79 and hands the plugin, so its lines carry 79's time stamp.  One "
+            "level: a run of *over* says its own.  Empty for a wrapped module logger, and for a builder wrapping "
+            "none (``create_tagged_logger``)."
+        ),
+    )
+    over_open: bool = Field(
+        default=False,
+        description="A path back from the wrapped logger stops short of where it is made: a run it wraps may be "
+        "missing from *over*.",
+    )
 
 
 class PrintSkip(BaseModel):
@@ -11399,7 +11817,13 @@ class FunctionPrintsNode(BaseNode):
     node_type: NodeType = NodeType.FUNCTION_PRINTS
     map_id: str
     derived_from: str
-    owner: str = Field(..., description="``file::qualified.name``, the nesting spelled out.")
+    owner: str = Field(
+        ...,
+        description=(
+            "``file::qualified.name``, the nesting spelled out; ``file::<module>`` for a module's own body, which "
+            "prints with ``print()`` (``JediMaster.py``'s ``__main__`` block)."
+        ),
+    )
     cls: str = Field(
         default="",
         description=(
@@ -11407,8 +11831,12 @@ class FunctionPrintsNode(BaseNode):
             "empty for a function no class holds directly."
         ),
     )
-    function: str = Field(..., description="The function's own name.")
-    count: int = Field(..., description="How many logging calls the function makes; one statement each.")
+    function: str = Field(
+        ..., description=f"The function's own name; {MODULE_BODY!r} for a module's body, anchored on the whole file."
+    )
+    count: int = Field(
+        ..., description="How many logging calls and ``print()`` calls the function makes; one statement each."
+    )
     statements: list[PrintStatement] = Field(default_factory=list)
     log_files: list[str] = Field(
         default_factory=list,

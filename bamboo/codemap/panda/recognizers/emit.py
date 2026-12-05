@@ -167,6 +167,45 @@ def own_logging_arguments(func: ast.AST) -> list[ast.expr]:
     return found
 
 
+#: :attr:`~bamboo.codemap.models.PrintStatement.level` of a built-in ``print()``: no logger, a line written on the
+#: stream its ``file=`` names (:func:`print_stream`).
+PRINT_LEVEL = "print"
+#: :func:`print_stream`: the process's standard output or error, as a :class:`~bamboo.codemap.models.StreamRedirect`
+#: names a stream.
+STREAM_STDOUT = "stdout"
+STREAM_STDERR = "stderr"
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def print_calls(func: ast.AST) -> list[ast.Call]:
+    """Every built-in ``print(...)`` *func* makes itself, as a statement of its own, with something to print.
+
+    As :func:`own_logging_arguments`, a ``def``, ``lambda`` or ``class`` nested in *func* makes its own.  A module's
+    body is a *func* too: its own calls are those under no ``def``, ``lambda`` or ``class`` -- ``JediMaster.py``'s
+    ``__main__`` block.  ``print()`` with nothing to print writes an empty line, which no reader can match: no call.
+    The name is read as the built-in: no file of the corpus binds ``print``."""
+    found: list[ast.Call] = []
+    for node in walk(func):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"):
+            continue
+        if not node.args or not isinstance(getattr(node, "parent", None), ast.Expr):
+            continue
+        scope = next((ancestor for ancestor in ancestors(node) if isinstance(ancestor, _SCOPES)), None)
+        if scope is func or (scope is None and isinstance(func, ast.Module)):
+            found.append(node)
+    return found
+
+
+def print_stream(call: ast.Call) -> Optional[str]:
+    """The stream a ``print()`` writes to: its ``file=`` where that is ``sys.stdout`` or ``sys.stderr``, standard
+    output where none is given; None where it names another file, which is not read."""
+    named = next((keyword.value for keyword in call.keywords if keyword.arg == "file"), None)
+    if named is None:
+        return STREAM_STDOUT
+    spelled = ast.unparse(named)
+    return {"sys.stdout": STREAM_STDOUT, "sys.stderr": STREAM_STDERR}.get(spelled)
+
+
 def _row_counts(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Locals holding what a write returned -- ``nRows = self.cur.rowcount``.
 

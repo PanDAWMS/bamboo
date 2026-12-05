@@ -1540,7 +1540,7 @@ class Calls:
         self._module_made[key] = made
         return made
 
-    def _module_calls_whole(self, file: str, func: ast.AST) -> bool:
+    def module_calls_whole(self, file: str, func: ast.AST) -> bool:
         """Whether every call of the launcher by a module's name *func* is placed (:meth:`missed`) and names a module
         of the corpus its call is read at (:meth:`module_calls`): its own call of the module is then no stop."""
         owned = self.types.method_class(file, func)
@@ -2672,7 +2672,7 @@ class Calls:
             landed = self.callees(site.file, site.func, site.call)
             if landed.targets and (not landed.unplaced or any(one.func is target.func for one in landed.targets)):
                 continue
-            if landed.unplaced == UNPLACED_BY_MODULE and self._module_calls_whole(site.file, site.func):
+            if landed.unplaced == UNPLACED_BY_MODULE and self.module_calls_whole(site.file, site.func):
                 continue
             called = site.call.func
             if isinstance(called, ast.Attribute) and called.attr == "__init__" and not self._in_subclass(site, target):

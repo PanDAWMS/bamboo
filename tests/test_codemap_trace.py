@@ -1751,6 +1751,85 @@ class Bridge:
     assert [row.line for row in rows] == [5]
 
 
+def test_a_print_is_a_line_on_its_stream_and_a_module_s_body_prints_as_its_own(tmp_path):
+    """A built-in ``print()`` writes its arguments joined by its separator, with no logger and so no prefix, on the
+    stream its ``file=`` names; a line not written out says why; a module's body prints as ``file::<module>``, its
+    names read as its own; a class body's print and an empty ``print()`` are no statements."""
+    roots = _tree(
+        tmp_path,
+        master='''\
+import sys
+
+GREETING = "hello"
+
+
+def run(job, items, out):
+    print(f"start {job}")
+    print("pandaid", job, 7, "done")
+    print(file=sys.stderr)
+    print("oops", file=sys.stderr)
+    msg = "bye"
+    print(msg)
+    print("a", "b", sep="-")
+    print(*items)
+    print("x", end="")
+    print("y", job, sep=out)
+    print(None, sep=out)
+    print("to a file", file=out)
+
+
+def nested():
+    def inner():
+        print("inner")
+
+    inner()
+
+
+class Holder:
+    print("class body")
+
+
+if __name__ == "__main__":
+    print(GREETING)
+    print(f"main {sys.argv}")
+    run(1, [], None)
+''',
+    )
+
+    found = {one.owner: one for one in trace_mod.function_prints(roots, [f"{PACKAGE}/master"])}
+
+    run, inner, module = (f"{PACKAGE}/master::{name}" for name in ("run", "nested.inner", "<module>"))
+    assert sorted(found) == sorted([module, run, inner])
+    said = {
+        owner: [
+            (s.line, s.level, s.log_streams, [(r.text, r.refused, r.prefix, r.prefix_hole) for r in s.rows])
+            for s in one.statements
+        ]
+        for owner, one in found.items()
+    }
+    unread = trace_mod.PREFIX_REFUSED
+    assert said[run] == [
+        (7, "print", ["stdout"], [("f'start {job}'", "", "", "")]),
+        (8, "print", ["stdout"], [("f'pandaid {job} 7 done'", "", "", "")]),
+        (10, "print", ["stderr"], [("'oops'", "", "", "")]),
+        (12, "print", ["stdout"], [("'bye'", "", "", "")]),
+        (13, "print", ["stdout"], [("f'a-b'", "", "", "")]),
+        (14, "print", ["stdout"], [("*items", trace_mod.REFUSED_PRINT_STARRED, "", unread)]),
+        (15, "print", ["stdout"], [("'x'", trace_mod.REFUSED_PRINT_END, "", unread)]),
+        (16, "print", ["stdout"], [("'y'", trace_mod.REFUSED_PRINT_SEP, "", unread)]),
+        # One argument has nothing to separate: its sep, unread, does not matter; a constant prints as its str().
+        (17, "print", ["stdout"], [("'None'", "", "", "")]),
+        (18, "print", [], [("'to a file'", "", "", "")]),
+    ]
+    assert found[run].statements[1].rows[0].pattern == r"pandaid\ [^\ ]*\ 7\ done"
+    assert said[inner] == [(23, "print", ["stdout"], [("'inner'", "", "", "")])]
+    assert said[module] == [
+        (33, "print", ["stdout"], [("'hello'", "", "", "")]),
+        (34, "print", ["stdout"], [("f'main {sys.argv}'", "", "", "")]),
+    ]
+    assert (found[module].cls, type(found[module].func).__name__) == ("", "Module")
+
+
 # ---------------------------------------------------------------------------
 # What a site has to be able to reach
 # ---------------------------------------------------------------------------

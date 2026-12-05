@@ -180,6 +180,9 @@ class _File:
     #: string -> (read up to, the closed stretches it was read in -- None: all of it up to there --, why it stops
     #: early): a cut string as the record says (``_read_for``), every other one as the file
     strings: dict[str, tuple[datetime.datetime | None, tuple | None, str]] = field(default_factory=dict)
+    #: P207: a rotated file's own mtime, the end of its covers less its ``margin_s`` (logrotate keeps the mtime it saw
+    #: before renaming the file); None for today's file, which has no margin
+    mtime: datetime.datetime | None = None
 
     def covers(self, t: datetime.datetime) -> bool:
         return (self.start is None or self.start <= t) and t <= self.end
@@ -316,7 +319,8 @@ class _Gathered:
                     else:
                         strings[s] = (read_to, searched, f"the answer of {name} was cut at 1 MB, and its record says every "
                                                          "string was read only so far")
-                self.files.append(_File(machine, _t(start) if start else None, end, read_to, name, stop, strings))
+                mtime = end - datetime.timedelta(seconds=f["margin_s"]) if f.get("margin_s") else None
+                self.files.append(_File(machine, _t(start) if start else None, end, read_to, name, stop, strings, mtime))
 
     def log(self, name: str) -> Log:
         order = sorted(self.records.values(), key=lambda r: (r.machine, self.rank.get((r.machine, r.file), datetime.datetime.max), r.offset))
@@ -496,8 +500,12 @@ def _record(machine: str, file: str, r: dict) -> Record:
     if m:
         token, message = cut_mark(log_name(file), m["token"], m["message"])
         rec = Record(file, 0, m["stamp"], m["logger"], m["level"], token, message, list(rest))
-    else:
+    elif STAMP.match(head):
         rec = Record(file, 0, head[:23], "", "", "", head[24:], list(rest))
+    else:
+        # P208 step 2: a head with no stamp (a traceback's first line in a process's stderr) has no stamp to cut: its
+        # message is the line whole (none in the records of 2026-12-05)
+        rec = Record(file, 0, "", "", "", "", head, list(rest))
     rec.machine, rec.offset, rec.cut = machine, r["offset"], bool(r.get("cut"))
     return rec
 
@@ -700,6 +708,7 @@ class RecordedLogs:
             log.jedi = frozenset(m for m, service in got.services.items() if service == "jedi")
             log.services = dict(got.services)
             log.machines = frozenset(got.listed)
+            log.files = tuple(got.files)
             log.notes = list(dict.fromkeys([*notes, "the asked strings' own lines alone: no run made whole (P107)"]))
             return log
 
@@ -816,6 +825,7 @@ class RecordedLogs:
         log.jedi = frozenset(m for m, service in got.services.items() if service == "jedi")
         log.services = dict(got.services)
         log.machines = frozenset(got.listed)
+        log.files = tuple(got.files)
         if partial:
             kinds = sorted(set(partial.values()))
             notes.append(f"{len(partial)} mark(s) read from the key's records alone, as cut: {'; '.join(kinds)}")

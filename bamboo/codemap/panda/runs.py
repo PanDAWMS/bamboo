@@ -195,6 +195,7 @@ from bamboo.codemap.models import (
     HISTORY_EITHER,
     HISTORY_ROW_CAN,
     HISTORY_ROW_SAME,
+    KEY_PARAMETER,
     PASSTHROUGH_OUTCOME,
     ROWS_ONE,
     ROWS_SOME,
@@ -563,6 +564,12 @@ def attach(
     )
 
 
+def print_handed(reader: "_Reader") -> int:
+    """Give each print statement the routes handing a parameter its holes read a literal or a constant
+    (:meth:`_Reader.attach_print_handed`), once :func:`heldfrom.hole_ways` has read the holes' sources."""
+    return reader.attach_print_handed()
+
+
 def history_writers(functions: list[tuple[str, ast.AST, str]]) -> dict[str, str]:
     """``owner -> subject`` for every function whose SQL inserts a row into a history table."""
     found: dict[str, str] = {}
@@ -723,6 +730,14 @@ class _Reader:
             statement.handed_runs = self._handed_through(
                 file, func, site, statement.level, node.runs, named
             )
+        # The runs each run's logger is built over, once a run, on every node holding it.
+        over: dict[tuple[str, int], tuple[list[RunRef], bool]] = {}
+        for node in self.fragment.function_prints:
+            for run in node.runs:
+                key = (run.at, run.line)
+                if key not in over:
+                    over[key] = self._over(run, named)
+                run.over, run.over_open = [one.model_copy() for one in over[key][0]], over[key][1]
         return found
 
     def runs_of(self, owner: str) -> list[RunStart]:
@@ -872,6 +887,11 @@ class _Reader:
                 if isinstance(name, ast.Name) and name.id in parameters
             }
         )
+        return self._routes_handing(file, func, statement, names)
+
+    def _routes_handing(self, file: str, func: ast.AST, statement: ast.stmt, names: list[str]) -> list[RunCall]:
+        """Each route of calls into *func* and what it hands its parameters *names*, *statement*'s tests ruling the
+        route out where the route's constants decide them (:meth:`_run_calls`)."""
         if not names:
             return []
         owned = self.types.method_class(file, func)
@@ -902,6 +922,39 @@ class _Reader:
                 )
             )
         return sorted(found, key=lambda one: [(at.rsplit(":", 1)[0], int(at.rsplit(":", 1)[1])) for at in one.chain])
+
+    def attach_print_handed(self) -> int:
+        """Each print statement's :attr:`PrintStatement.handed`: the routes into its function handing a parameter its
+        holes read (a hole's ``parameter`` source, :func:`heldfrom.hole_ways`) a literal, its default or a constant
+        bound again.  The number of statements given one."""
+        kept = (HANDED_LITERAL, HANDED_DEFAULT, HANDED_BOUND)
+        given = 0
+        for node in self.fragment.function_prints:
+            held = self.funcs.get(node.owner)
+            if held is None:
+                continue
+            file, func = held
+            parameters = set(C.parameter_names(func))
+            for statement in node.statements or []:
+                names = sorted(
+                    {
+                        source.name
+                        for row in statement.rows
+                        for hole in [*row.holes, *row.prefix_holes]
+                        for source in hole.sources
+                        if source.kind == KEY_PARAMETER and source.name in parameters
+                    }
+                )
+                site = [one for one in walk(func) if isinstance(one, ast.stmt) and one.lineno == statement.line]
+                if not names or not site:
+                    continue
+                statement.handed = [
+                    route
+                    for route in self._routes_handing(file, func, site[-1], names)
+                    if any(one.how in kept for one in route.handed)
+                ]
+                given += bool(statement.handed)
+        return given
 
     def _written(self, name: str, target: C.Target, route: C.Route) -> RunHanded:
         """What *route* hands *target*'s parameter *name*, read at the call it is written at: out through each call
@@ -1088,10 +1141,20 @@ class _Reader:
         call = _logging_call(site, level)
         if call is None:
             return []
+        makers, _stopped = self._logger_files().makers_of(file, func, call)
+        return self._run_refs(makers, named, {(run.at, run.line) for run in runs})
+
+    def _logger_files(self) -> logfile.LoggerFiles:
         if self._loggers is None:
             self._loggers = logfile.LoggerFiles(self.calls, {}, {})
-        makers, _stopped = self._loggers.makers_of(file, func, call)
-        own = {(run.at, run.line) for run in runs}
+        return self._loggers
+
+    def _run_refs(
+        self, makers: list[logfile.Maker], named: dict[tuple[str, int], str], own: set[tuple[str, int]]
+    ) -> list[RunRef]:
+        """The runs *makers* bind, *own* left out: a maker is a run where it binds a logger a node holds (*named*),
+        in the function it is in, or, reached through a call it returns from (``create_tagged_logger``'s
+        ``LogWrapper``), where the caller binds what the call returns."""
         found: set[tuple[str, int]] = set()
         for maker in makers:
             if maker.call is None or maker.func is None:
@@ -1106,6 +1169,22 @@ class _Reader:
             if key in named and key not in own:
                 found.add((named[key], key[1]))
         return [RunRef(owner=owner, line=line) for owner, line in sorted(found)]
+
+    def _over(self, run: RunStart, named: dict[tuple[str, int], str]) -> tuple[list[RunRef], bool]:
+        """``(over, over_open)`` of *run* (:attr:`RunStart.over`): the runs the walk of
+        :meth:`_handed_through` finds back from the logger its builder wraps, read where the builder is called."""
+        position = callfacts.LOGGER_MAKERS[run.builder].logger
+        if position is None:
+            return [], False
+        held = self.funcs.get(run.at)
+        bound = next((one for one in self.built(held[1]) if one.statement.lineno == run.line), None) if held else None
+        if held is None or bound is None or len(bound.call.args) <= position:
+            return [], True
+        file, func = held
+        makers, stopped = self._logger_files().makers_of_value(
+            file, func, bound.call.args[position], pathcond.site_of(bound.call)
+        )
+        return self._run_refs(makers, named, set()), stopped
 
     def _holding(
         self, func: ast.AST, site: ast.AST, name: Optional[str] = None

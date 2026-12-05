@@ -68,6 +68,7 @@ from bamboo.codemap.gitsource import blob_sha as git_blob_sha
 from bamboo.codemap.models import (
     ARRIVES_BY_CALL,
     ARRIVES_BY_DISPATCH,
+    MODULE_BODY,
     ROLE_ITERATION,
     SKELETON_ARM,
     SKELETON_BRANCH,
@@ -103,8 +104,11 @@ from bamboo.codemap.panda import mapentries
 # and is still one hole there.  Two readings of one thing; the build's is the
 # narrower, and stored ``Branch.messages`` still come from it.
 from bamboo.codemap.panda.recognizers.emit import (
+    PRINT_LEVEL,
     logging_arguments,
     own_logging_arguments,
+    print_calls,
+    print_stream,
 )
 from bamboo.codemap.panda.recognizers.selection import log_level
 from bamboo.codemap.panda.runnable import read_call
@@ -1283,6 +1287,55 @@ REFUSED_UNRENDERED = "the message is not a literal this walk can render"
 REFUSED_HANDED_IN = "the message is handed in by the caller"
 REFUSED_SET_ELSEWHERE = "the message is a value set outside this function"
 REFUSED_RETURNED = "the message is what a call returns"
+#: A ``print()`` whose line is not its arguments joined by a written separator and ended by a newline.
+REFUSED_PRINT_SEP = "the print()'s separator is not written out"
+REFUSED_PRINT_END = "the print() ends its line with a text of its own"
+REFUSED_PRINT_STARRED = "the print() prints the items of a sequence"
+
+
+def _printed(call: ast.Call) -> tuple[Optional[ast.expr], str]:
+    """``(message, refusal)`` of a ``print()`` (:func:`emit.print_calls`): its one argument as a logging call's
+    message is read; several, joined by its separator (a space where none is written) -- ``print("pandaid", job,
+    "done")`` prints ``pandaid {job} done``; or why the line cannot be written out."""
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    end = keywords.get("end")
+    if end is not None and not (isinstance(end, ast.Constant) and end.value == "\n"):
+        return None, REFUSED_PRINT_END
+    if any(isinstance(argument, ast.Starred) for argument in call.args):
+        return None, REFUSED_PRINT_STARRED
+    sep = keywords.get("sep")
+    # One argument has nothing to separate.
+    if len(call.args) > 1 and sep is not None and not (isinstance(sep, ast.Constant) and isinstance(sep.value, str)):
+        return None, REFUSED_PRINT_SEP
+    # A constant prints as its str(): ``print(0)`` writes ``0``.
+    texts = [
+        ast.Constant(value=str(argument.value))
+        if isinstance(argument, ast.Constant) and not isinstance(argument.value, str)
+        else argument
+        for argument in call.args
+    ]
+    if len(texts) == 1:
+        return texts[0], ""
+    joint = sep.value if isinstance(sep, ast.Constant) else " "
+    pieces: list[ast.expr] = []
+    for index, argument in enumerate(texts):
+        if index:
+            pieces.append(ast.Constant(value=joint))
+        if isinstance(argument, ast.Constant):
+            pieces.append(argument)
+        elif isinstance(argument, ast.JoinedStr):
+            pieces.extend(argument.values)
+        else:
+            pieces.append(_hole(argument))
+    return ast.JoinedStr(values=_merged(pieces)), ""
+
+
+def _print_of(argument: ast.expr) -> Optional[ast.Call]:
+    """The ``print()`` *argument* is the first argument of, if it is one's."""
+    call = getattr(argument, "parent", None)
+    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print":
+        return call
+    return None
 
 
 def _refusal(message: ast.expr) -> str:
@@ -2506,16 +2559,6 @@ def _module_bindings(tree: ast.Module, name: str) -> list[ast.expr]:
     return found
 
 
-def _is_main_test(test: ast.expr) -> bool:
-    """Whether *test* is ``__name__ == "__main__"``, either way round."""
-    return (
-        isinstance(test, ast.Compare)
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and {ast.unparse(test.left), ast.unparse(test.comparators[0])} == {"__name__", "'__main__'"}
-    )
-
-
 def _caught_as(func: ast.AST, name: str) -> list[ast.ExceptHandler]:
     """Handlers that bind *name* as the exception they caught."""
     return [
@@ -3360,21 +3403,29 @@ class _Walk:
         if key in self._logged:
             return self._logged[key]
         out: list[tuple[ast.expr, _Message]] = []
+        # A built-in print() is a line too (:func:`emit.print_calls`), and a module's body makes its own.
+        said: list[tuple[ast.expr, Optional[ast.expr], str]] = []
         if isinstance(frame.func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for argument in logging_arguments(frame.func):
-                if isinstance(argument, (ast.JoinedStr, ast.Constant)):
-                    # Written at the call: rendered as it always was.
-                    out.append((argument, _Message(argument)))
-                    continue
-                ways, refused = self._message_ways(frame, argument, argument, 0, frozenset())
-                for pieces in ways:
-                    if len(pieces) == 1 and isinstance(pieces[0], ast.Constant):
-                        message: ast.expr = pieces[0]
-                    else:
-                        message = ast.JoinedStr(values=_merged(pieces))
-                    out.append((argument, _Message(message)))
-                for reason in dict.fromkeys(refused):
-                    out.append((argument, _Message(argument, reason)))
+            said += [(argument, argument, "") for argument in logging_arguments(frame.func)]
+        if isinstance(frame.func, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            said += [(call.args[0], *_printed(call)) for call in print_calls(frame.func)]
+        for argument, written, why in said:
+            if written is None:
+                out.append((argument, _Message(argument, why)))
+                continue
+            if isinstance(written, (ast.JoinedStr, ast.Constant)):
+                # Written at the call: rendered as it always was.
+                out.append((argument, _Message(written)))
+                continue
+            ways, refused = self._message_ways(frame, written, argument, 0, frozenset())
+            for pieces in ways:
+                if len(pieces) == 1 and isinstance(pieces[0], ast.Constant):
+                    message: ast.expr = pieces[0]
+                else:
+                    message = ast.JoinedStr(values=_merged(pieces))
+                out.append((argument, _Message(message)))
+            for reason in dict.fromkeys(refused):
+                out.append((argument, _Message(argument, reason)))
         self._logged[key] = out
         return out
 
@@ -3847,7 +3898,8 @@ class _Walk:
         survives by enclosing something shown rather than by its own line.
         """
         func = frame.func
-        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # A module's body is a frame of its own prints (:func:`emit.print_calls`).
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
             return []
 
         def within(statement: ast.stmt) -> bool:
@@ -3954,10 +4006,15 @@ class _Walk:
                     groups = []
                     value, hole, because = "", "", ""
                 refused = "" if pattern else _refusal(message)
-                # A row per mark the logger is made with on its paths: the line carries one of them.
-                for prefix, prefix_hole, prefix_holes, prefix_capture, prefix_stamp in (
-                    self.prefixes_of(frame, argument) if pattern else [("", PREFIX_REFUSED, [], "", False)]
-                ):
+                # A row per mark the logger is made with on its paths: the line carries one of them.  A print() has
+                # no logger: its line starts with the message.
+                if not pattern:
+                    prefixes: list[_Prefix] = [("", PREFIX_REFUSED, [], "", False)]
+                elif _print_of(argument) is not None:
+                    prefixes = [("", "", [], "", False)]
+                else:
+                    prefixes = self.prefixes_of(frame, argument)
+                for prefix, prefix_hole, prefix_holes, prefix_capture, prefix_stamp in prefixes:
                     # Deduped on what the row would *say*, refusals included: one
                     # call can resolve to several messages that render the same,
                     # and three identical refusals on one line tell a reader
@@ -5133,9 +5190,7 @@ class _Walk:
         into it -- as for a binding at module scope.  A value it can classify
         says so, as that binding's does.
         """
-        script = any(
-            isinstance(one, ast.If) and _is_main_test(one.test) for one in pathcond.ancestors(statement)
-        )
+        script = pathcond.under_main(statement)
         step.unseen.append(
             f"{MODULE_SCOPE} at {step.line}: "
             + ("run when the file is run as a script" if script else "run when the file is imported")
@@ -6308,7 +6363,8 @@ class FunctionPrints(NamedTuple):
     owner: str
     #: ``file::Class`` for a method, as ``TraceStep.cls`` spells it, else ``""``.
     cls: str
-    func: ast.FunctionDef | ast.AsyncFunctionDef
+    #: The function, or the module whose body prints (*owner* ``file::<module>``).
+    func: ast.FunctionDef | ast.AsyncFunctionDef | ast.Module
     #: The hash of the text the rows were read from.
     blob_sha: str
     statements: list[PrintStatement]
@@ -6317,7 +6373,12 @@ class FunctionPrints(NamedTuple):
 def function_prints(
     roots: dict[str, Path], files: Sequence[str], calls: Optional["calls_mod.Calls"] = None
 ) -> Iterator[FunctionPrints]:
-    """Every function in *files* that makes a logging call, with the rows each call prints.
+    """Every function in *files* that makes a logging call or a built-in ``print()``, with the rows each call prints;
+    and each module whose own body prints (:func:`emit.print_calls`), as ``file::<module>``.
+
+    A ``print()`` has the level :data:`emit.PRINT_LEVEL` and its stream (:func:`emit.print_stream`): no logger, so no
+    prefix and no file of a logger -- the file its stream goes to is a service template's
+    (:mod:`bamboo.codemap.panda.streamfiles`).  A module's own logging calls are not read.
 
     The skeleton's print rows with nothing asked: no arm, so no row is placed
     beside one, and no observed value, so none is filled in.  What is left
@@ -6349,18 +6410,30 @@ def function_prints(
             continue
         source, tree = parsed
         imports = _imported_names(tree)
-        for func, _cls in pathcond.functions_with_owner(tree):
+        frames: list[ast.AST] = [func for func, _cls in pathcond.functions_with_owner(tree)]
+        for func in [*frames, tree]:
             levels: dict[int, str] = {}
-            for argument in own_logging_arguments(func):
-                statement = _enclosing_statement(argument)
+            streams: dict[int, list[str]] = {}
+            if not isinstance(func, ast.Module):
+                for argument in own_logging_arguments(func):
+                    statement = _enclosing_statement(argument)
+                    if statement is not None:
+                        levels.setdefault(statement.lineno, log_level(argument) or "")
+            # A print() writes its line on a stream of the process running it, which a template may send to a file
+            # (:mod:`bamboo.codemap.panda.streamfiles`); a module's body prints as its own owner, ``<file>::<module>``.
+            for call in print_calls(func):
+                statement = _enclosing_statement(call)
                 if statement is not None:
-                    levels.setdefault(statement.lineno, log_level(argument) or "")
+                    levels.setdefault(statement.lineno, PRINT_LEVEL)
+                    stream = print_stream(call)
+                    streams.setdefault(statement.lineno, [stream] if stream else [])
             if not levels:
                 continue
-            owner = f"{file}::{pathcond.qualified_name(func)}"
+            module = isinstance(func, ast.Module)
+            owner = f"{file}::{MODULE_BODY}" if module else f"{file}::{pathcond.qualified_name(func)}"
             # The line keeps two functions of one name apart in the walk's
             # memo, which is keyed on the owner.
-            frame = _Frame(file, f"{owner}@{func.lineno}", func, (), imports)
+            frame = _Frame(file, f"{owner}@{getattr(func, 'lineno', 0)}", func, (), imports)
             rows: dict[int, list[PrintRow]] = {}
             for row in state.skeleton(frame):
                 if row.kind != SKELETON_PRINT:
@@ -6380,7 +6453,7 @@ def function_prints(
                         prefix_capture=row.prefix_capture,
                     )
                 )
-            cls = pathcond.class_of(tree, func)
+            cls = None if module else pathcond.class_of(tree, func)
             yield FunctionPrints(
                 file=file,
                 owner=owner,
@@ -6388,7 +6461,12 @@ def function_prints(
                 func=func,  # type: ignore[arg-type]
                 blob_sha=git_blob_sha(source),
                 statements=[
-                    PrintStatement(line=line, level=levels.get(line, ""), rows=held)
+                    PrintStatement(
+                        line=line,
+                        level=levels.get(line, ""),
+                        rows=held,
+                        log_streams=streams.get(line, []) if levels.get(line) == PRINT_LEVEL else [],
+                    )
                     for line, held in sorted(rows.items())
                 ],
             )

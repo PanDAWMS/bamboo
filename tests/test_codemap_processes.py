@@ -23,6 +23,7 @@ from bamboo.codemap.models import (
     FieldChange,
     FieldState,
     KillWay,
+    ModuleCall,
     ModuleDispatch,
     PrintStatement,
     ProcessEnd,
@@ -610,7 +611,12 @@ def test_a_started_process_ends_by_its_target_s_returns_end_and_the_breaks_out_o
             failed,
         ],
         uncaught=ends[1].uncaught,
+        uncaught_rows=ends[1].uncaught_rows,
     )
+    # What the runtime writes where it raises past them: the start gives no name; no template, no file yet.
+    assert [(row.text, row.pattern, row.files) for row in ends[1].uncaught_rows] == [
+        ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [])
+    ]
     # Outside the try: the process may end there with no line of loop's; inside it, the handler takes the raise.
     assert _line(KILLS, 'log = logging.getLogger("worker")') in ends[1].uncaught
     assert _line(KILLS, "the_module = importlib") not in ends[1].uncaught
@@ -632,6 +638,112 @@ def test_a_started_process_ends_by_its_target_s_returns_end_and_the_breaks_out_o
             handler=_line(KILLS, "except Exception:"),
             raised=[failed],
         )
+    ]
+
+
+KNIGHTS = """\
+import multiprocessing
+
+
+def risky(conn):
+    conn.recv()
+
+
+def safe(conn):
+    try:
+        conn.recv()
+    except Exception:
+        pass
+
+
+def raises(conn):
+    raise RuntimeError("no")
+
+
+class Knight(multiprocessing.Process):
+    def run(self):
+        self.conn.recv()
+
+
+def start(conn, label):
+    multiprocessing.Process(target=risky, args=(conn,)).start()
+    multiprocessing.Process(target=risky, args=(conn,), name="feeder").start()
+    multiprocessing.Process(target=risky, args=(conn,), name=f"knight-{label}").start()
+    multiprocessing.Process(target=safe, args=(conn,)).start()
+    multiprocessing.Process(target=raises, args=(conn,)).start()
+    knight = Knight()
+    knight.start()
+    Knight().start()
+"""
+
+
+def test_a_process_whose_target_raises_past_its_handlers_says_the_runtime_s_first_line_with_its_name(tmp_path):
+    """multiprocessing writes ``Process <name>:`` and the traceback: the name the start is built with, or the class's
+    default; a start read at its ``start()`` call does not read the name its object was built with; a target
+    catching everything writes none."""
+    calls, modules = _corpus(tmp_path, knights=KNIGHTS)
+    starts = processes.process_starts(calls, modules)
+
+    ends, _runs = processes.process_ends(calls, modules, starts, [], {})
+
+    said = {
+        (end.start.rpartition(":")[2], end.target.rpartition("::")[2]): [
+            (row.text, row.pattern, row.premises[1:]) for row in end.uncaught_rows
+        ]
+        for end in ends
+    }
+    default, given, unread = processes.PREMISE_NAME_DEFAULT, processes.PREMISE_NAME_GIVEN, processes.PREMISE_NAME_UNREAD
+    assert said == {
+        (str(_line(KNIGHTS, "(conn,)).start()")), "risky"): [
+            ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [default])
+        ],
+        (str(_line(KNIGHTS, 'name="feeder"')), "risky"): [("Process feeder:", r"Process\ feeder:", [given])],
+        (str(_line(KNIGHTS, 'name=f"knight-')), "risky"): [("Process {f'knight-{label}'}:", r"Process\ .*:", [given])],
+        (str(_line(KNIGHTS, "target=safe")), "safe"): [],
+        (str(_line(KNIGHTS, "target=raises")), "raises"): [
+            ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [default])
+        ],
+        (str(_line(KNIGHTS, "knight.start()")), "Knight.run"): [("Process {name}:", r"Process\ .*:", [unread])],
+        # Built where it is started, with no name: its class's default.
+        (str(_line(KNIGHTS, "Knight().start()")), "Knight.run"): [
+            ("Process Knight-{n}:", r"Process\ Knight-[\d:]+:", [default])
+        ],
+    }
+    assert all(row.premises[0] == processes.PREMISE_BOOTSTRAP for end in ends for row in end.uncaught_rows)
+
+
+STOPPER = """\
+import os
+import signal
+import sys
+
+
+def start(fatal):
+    log.info("starting")
+    if fatal:
+        print(f"killing the group {os.getpgrp()}", file=sys.stderr)
+        log.error("killing")
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    os.kill(os.getpid(), signal.SIGTERM)
+"""
+
+
+def test_a_kill_says_the_tests_it_sits_under_and_the_prints_before_it_in_its_block(tmp_path):
+    """As a way's: ``JediMaster.start``'s ``os.killpg`` 173 under its test, after its ``print()`` 172 -- a print
+    outside the kill's block (``starting``) is not one before it there."""
+    calls, modules = _corpus(tmp_path, stopper=STOPPER)
+    file = f"{PACKAGE}/stopper.py"
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        kills = processes.process_kills(calls, modules, record, processes.process_starts(calls, modules))
+    processes.attach_kill_prints(
+        kills, modules, {file: {number for number, line in enumerate(STOPPER.splitlines(), 1) if "print(" in line
+                                or "log." in line}}
+    )
+
+    assert [(kill.line, kill.own, kill.conditions, kill.prints) for kill in kills] == [
+        (_line(STOPPER, "os.killpg("), True, ["fatal"], [_line(STOPPER, "print("), _line(STOPPER, '"killing"')]),
+        (_line(STOPPER, "os.kill("), True, [], [_line(STOPPER, '"starting"')]),
     ]
 
 
@@ -692,3 +804,400 @@ def test_the_fields_a_kill_s_classes_test_name_every_change_of_them(tmp_path):
             ],
         ),
     ]
+
+
+# JediMaster.py on pin 88de65c7: launcher whole, two of start's process starts as written (the modules renamed into
+# the fixture's package), kill_whole and the __main__ block whole.
+JEDI_MASTER = """\
+import grp
+import multiprocessing
+import optparse
+import os
+import pwd
+import signal
+import sys
+import time
+from multiprocessing.synchronize import Event
+from types import FrameType
+from typing import Any
+
+import daemon
+from pandacommon.pandautils.PandaUtils import naive_utcnow
+
+from pandajedi.jediconfig import jedi_config
+
+
+# the master class of JEDI which runs the main process
+class JediMaster:
+    # constrictor
+    def __init__(self) -> None:
+        self.stopEventList: list[Event] = []
+
+    # spawn a knight to have own file descriptors
+    def launcher(self, moduleName: str, *args: Any, **kwargs: Any) -> None:
+        # import module
+        mod = __import__(moduleName)
+        for subModuleName in moduleName.split(".")[1:]:
+            mod = getattr(mod, subModuleName)
+        # launch
+        timeNow = naive_utcnow()
+        print(f"{str(timeNow)} {moduleName}: INFO    start launcher with pid={os.getpid()}")
+        mod.launcher(*args, **kwargs)
+
+    # main loop
+    def start(self) -> None:
+        taskBufferIF = None
+        ddmIF = None
+        # the list of JEDI knights
+        knightList = []
+        # setup TaskRefiner
+        for itemStr in jedi_config.taskrefine.procConfig.split(";"):
+            items = self.convParams(itemStr)
+            vo = items[0]
+            plabel = items[1]
+            nProc = items[2]
+            for iproc in range(nProc):
+                parent_conn, child_conn = multiprocessing.Pipe()
+                proc = multiprocessing.Process(
+                    target=self.launcher, args=("pkg.knight_a", child_conn, taskBufferIF, ddmIF, vo, plabel)
+                )
+                proc.start()
+                knightList.append(proc)
+        # setup PostProcessor
+        for itemStr in jedi_config.postprocessor.procConfig.split(";"):
+            items = self.convParams(itemStr)
+            vo = items[0]
+            plabel = items[1]
+            nProc = items[2]
+            for iproc in range(nProc):
+                parent_conn, child_conn = multiprocessing.Pipe()
+                proc = multiprocessing.Process(
+                    target=self.launcher, args=("pkg.knight_b", child_conn, taskBufferIF, ddmIF, vo, plabel)
+                )
+                proc.start()
+                knightList.append(proc)
+        # join
+        for knight in knightList:
+            knight.join()
+
+    def convParams(self, itemStr: str) -> list[Any]:
+        return itemStr.split(":")
+
+    # graceful stop
+    def stop(self) -> None:
+        for stop_event in self.stopEventList:
+            stop_event.set()
+
+
+# kill whole process
+def kill_whole(sig: int, frame: FrameType | None) -> None:
+    # kill
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+
+
+# main
+if __name__ == "__main__":
+    # parse option
+    parser = optparse.OptionParser()
+    parser.add_option("--pid", action="store", dest="pid", default=None, help="pid filename")
+    options, args = parser.parse_args()
+    uid = None
+    gid = None
+    if "PANDA_NO_ROOT" not in os.environ:
+        if jedi_config.master.uname:
+            uid = pwd.getpwnam(jedi_config.master.uname).pw_uid
+        if jedi_config.master.gname:
+            gid = grp.getgrnam(jedi_config.master.gname).gr_gid
+    timeNow = naive_utcnow()
+    print(f"{str(timeNow)} JediMaster: INFO    start")
+    # make daemon context
+    dc = daemon.DaemonContext(stdout=sys.stdout, stderr=sys.stderr, uid=uid, gid=gid)
+    with dc:
+        # record PID
+        go_ahead = True
+        try:
+            if options.pid:  # pid files are no longer necessary in systemd
+                pidFile = open(options.pid, "x")
+        except FileExistsError:
+            print(f"{str(timeNow)} JediMaster: ERROR    terminated since pid file {options.pid} already exists")
+            go_ahead = False
+        if go_ahead:
+            if options.pid:  # pid files are no longer necessary in systemd
+                pidFile.write(f"{os.getpid()}")
+                pidFile.close()
+
+            # master
+            master = JediMaster()
+
+            # set handler
+            def catch_sig(sig: int, frame: FrameType | None) -> None:
+                master.stop()
+                time.sleep(3)
+                kill_whole(sig, frame)
+
+            signal.signal(signal.SIGINT, catch_sig)
+            signal.signal(signal.SIGHUP, catch_sig)
+            signal.signal(signal.SIGTERM, catch_sig)
+            # start master
+            master.start()
+"""
+
+KNIGHT_A = """\
+def launcher(commuChannel, taskBufferIF, ddmIF, vo=None, prodSourceLabel=None):
+    return commuChannel
+"""
+
+# A knight whose own process sets SIGTERM again.
+KNIGHT_B = """\
+import signal
+
+
+def stop(sig, frame):
+    return sig
+
+
+def launcher(commuChannel, taskBufferIF, ddmIF, vo=None, prodSourceLabel=None):
+    signal.signal(signal.SIGTERM, stop)
+    return commuChannel
+"""
+
+# A set at import, not in a __main__ block.
+AT_IMPORT = "import signal\n\nsignal.signal(signal.SIGUSR1, signal.SIG_IGN)\n"
+
+# A call of the launcher handing a name the map cannot read.
+UNNAMED = """\
+from pkg.master import JediMaster
+
+
+def run(name):
+    JediMaster().launcher(name, None, None, None)
+"""
+
+
+# As pin s's master.py and daemons/utils.py: the master sets a handler and starts a worker, whose loop sets one of
+# its own and runs a script by name; the script starts a process (add_main.py's AdderThread.proc_launch).
+SUPERVISOR = """\
+import importlib
+import multiprocessing
+import signal
+
+
+def got_end(sig, frame):
+    return sig
+
+
+def end_master(sig, frame):
+    return sig
+
+
+def worker_loop(names, package):
+    signal.signal(signal.SIGTERM, got_end)
+    for name in names:
+        the_module = importlib.import_module(f".{name}", package)
+        the_module.main(argv=())
+
+
+def main():
+    signal.signal(signal.SIGTERM, end_master)
+    worker = multiprocessing.Process(target=worker_loop, args=(["adder"], "pkg"))
+    worker.start()
+"""
+
+ADDER = """\
+import multiprocessing
+
+
+def run():
+    pass
+
+
+def main(argv=()):
+    child = multiprocessing.Process(target=run)
+    child.start()
+"""
+
+
+# A knight whose process starts a child that sets SIGTERM itself.
+KNIGHT_PARENT = """\
+import multiprocessing
+import signal
+
+
+def quiet(sig, frame):
+    return sig
+
+
+def helper():
+    signal.signal(signal.SIGTERM, quiet)
+
+
+def launcher(commuChannel, taskBufferIF, ddmIF, vo=None, prodSourceLabel=None):
+    child = multiprocessing.Process(target=helper)
+    child.start()
+    return commuChannel
+"""
+
+
+def _knight_starts():
+    # The construction's line: the one before its arguments'.
+    return [_line(JEDI_MASTER, '"pkg.knight_a"') - 1, _line(JEDI_MASTER, '"pkg.knight_b"') - 1]
+
+
+def test_a_launcher_by_a_module_s_name_says_the_function_each_call_naming_a_module_runs(tmp_path):
+    calls, modules = _corpus(tmp_path, master=JEDI_MASTER, knight_a=KNIGHT_A, knight_b=KNIGHT_B)
+    file = f"{PACKAGE}/master.py"
+    first, second = _knight_starts()
+
+    found = processes.module_dispatches(calls, modules)
+
+    assert found == [
+        ModuleDispatch(
+            owner=f"{file}::JediMaster.launcher",
+            file=file,
+            lines=[_line(JEDI_MASTER, "mod.launcher(*args, **kwargs)")],
+            function="launcher",
+            imported_at=[_line(JEDI_MASTER, "mod = __import__(moduleName)")],
+            name="moduleName",
+            package="",
+            candidates=[f"{PACKAGE}/knight_a.py::launcher", f"{PACKAGE}/knight_b.py::launcher"],
+            named=[
+                ModuleCall(
+                    at=f"{file}:{first}",
+                    caller=f"{file}::JediMaster.start",
+                    module="pkg.knight_a",
+                    target=f"{PACKAGE}/knight_a.py::launcher",
+                    started=True,
+                ),
+                ModuleCall(
+                    at=f"{file}:{second}",
+                    caller=f"{file}::JediMaster.start",
+                    module="pkg.knight_b",
+                    target=f"{PACKAGE}/knight_b.py::launcher",
+                    started=True,
+                ),
+            ],
+            whole=True,
+        )
+    ]
+    starts = processes.process_starts(calls, modules)
+    assert [(one.line, one.targets) for one in starts if one.kind == START_PROCESS] == [
+        (first, [f"{file}::JediMaster.launcher"]),
+        (second, [f"{file}::JediMaster.launcher"]),
+    ]
+
+
+def test_a_launcher_called_with_a_name_the_map_cannot_read_is_not_whole(tmp_path):
+    calls, modules = _corpus(tmp_path, master=JEDI_MASTER, knight_a=KNIGHT_A, knight_b=KNIGHT_B, unnamed=UNNAMED)
+
+    (found,) = processes.module_dispatches(calls, modules)
+
+    assert [one.module for one in found.named] == ["pkg.knight_a", "pkg.knight_b"]
+    assert found.whole is False
+
+
+def test_a_handler_a_main_block_sets_is_kept_by_the_processes_started_after_it_unless_one_sets_it_again(tmp_path):
+    calls, modules = _corpus(
+        tmp_path, master=JEDI_MASTER, knight_a=KNIGHT_A, knight_b=KNIGHT_B, at_import=AT_IMPORT
+    )
+    file = f"{PACKAGE}/master.py"
+    first, second = _knight_starts()
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    starts = processes.process_starts(calls, modules)
+    dispatches = processes.module_dispatches(calls, modules)
+
+    found = processes.signal_handlers(calls, modules, record, starts, dispatches)
+
+    both = [f"{file}::JediMaster.start:{first}", f"{file}::JediMaster.start:{second}"]
+
+    def jedi(signal: str, kept: list[str], replaced: list[str]) -> SignalHandler:
+        return SignalHandler(
+            owner=f"{file}::<module>",
+            file=file,
+            line=_line(JEDI_MASTER, f"signal.signal({signal}, catch_sig)"),
+            signals=[signal],
+            handler=[f"{file}::catch_sig"],
+            handler_text="catch_sig",
+            script=True,
+            kept_by=kept,
+            replaced_in=replaced,
+            kept_premise=processes.KEPT_FORK,
+        )
+
+    assert found == [
+        SignalHandler(
+            owner=f"{PACKAGE}/at_import.py::<module>",
+            file=f"{PACKAGE}/at_import.py",
+            line=3,
+            signals=["signal.SIGUSR1"],
+            handler=[],
+            handler_text="signal.SIG_IGN",
+        ),
+        SignalHandler(
+            owner=f"{PACKAGE}/knight_b.py::launcher",
+            file=f"{PACKAGE}/knight_b.py",
+            line=_line(KNIGHT_B, "signal.signal("),
+            signals=["signal.SIGTERM"],
+            handler=[f"{PACKAGE}/knight_b.py::stop"],
+            handler_text="stop",
+        ),
+        jedi("signal.SIGINT", both, []),
+        jedi("signal.SIGHUP", both, []),
+        jedi("signal.SIGTERM", both[:1], both[1:]),
+    ]
+
+
+def test_a_handler_set_again_after_it_in_the_same_process_is_kept_by_no_start(tmp_path):
+    again = JEDI_MASTER.replace(
+        "            # start master\n",
+        "            signal.signal(signal.SIGINT, signal.SIG_DFL)\n            # start master\n",
+    )
+    calls, modules = _corpus(tmp_path, master=again, knight_a=KNIGHT_A, knight_b=KNIGHT_B)
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    starts = processes.process_starts(calls, modules)
+    dispatches = processes.module_dispatches(calls, modules)
+
+    found = processes.signal_handlers(calls, modules, record, starts, dispatches)
+
+    sigint = next(one for one in found if one.handler_text == "catch_sig" and one.signals == ["signal.SIGINT"])
+    assert sigint.kept_by == [] and sigint.replaced_in == []
+    assert sigint.kept_premise == (
+        f"the setting process sets these signals again ({PACKAGE}/master.py:"
+        f"{_line(again, 'signal.SIG_DFL')}): not read"
+    )
+
+
+def test_a_start_in_a_process_that_sets_the_signal_again_keeps_that_process_s_handler_not_the_first(tmp_path):
+    calls, modules = _corpus(tmp_path, supervisor=SUPERVISOR, adder=ADDER)
+    file = f"{PACKAGE}/supervisor.py"
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    starts = processes.process_starts(calls, modules)
+    dispatches = processes.module_dispatches(calls, modules)
+
+    found = processes.signal_handlers(calls, modules, record, starts, dispatches)
+
+    worker = f"{file}::main:{_line(SUPERVISOR, 'multiprocessing.Process(')}"
+    child = f"{PACKAGE}/adder.py::main:{_line(ADDER, 'multiprocessing.Process(')}"
+    assert [(one.owner, one.kept_by, one.replaced_in, one.kept_premise) for one in found] == [
+        (f"{file}::worker_loop", [child], [], processes.KEPT_FORK),
+        (f"{file}::main", [], [worker], ""),
+    ]
+
+
+def test_the_starts_a_process_keeping_the_handler_reaches_are_read_the_same_way(tmp_path):
+    calls, modules = _corpus(tmp_path, master=JEDI_MASTER, knight_a=KNIGHT_PARENT, knight_b=KNIGHT_A)
+    file = f"{PACKAGE}/master.py"
+    first, second = (f"{file}::JediMaster.start:{line}" for line in _knight_starts())
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    starts = processes.process_starts(calls, modules)
+    dispatches = processes.module_dispatches(calls, modules)
+
+    found = processes.signal_handlers(calls, modules, record, starts, dispatches)
+
+    child = f"{PACKAGE}/knight_a.py::launcher:{_line(KNIGHT_PARENT, 'multiprocessing.Process(')}"
+    jedi = {one.signals[0]: one for one in found if one.handler_text == "catch_sig"}
+    assert (jedi["signal.SIGINT"].kept_by, jedi["signal.SIGINT"].replaced_in) == ([child, first, second], [])
+    assert (jedi["signal.SIGTERM"].kept_by, jedi["signal.SIGTERM"].replaced_in) == ([first, second], [child])
