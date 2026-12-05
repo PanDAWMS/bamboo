@@ -1509,7 +1509,7 @@ def birth_arm(owner: str, branch, subject: str) -> bool:
 
 #: S1's verdicts (and L2's, spelled with hyphens) that rule a mover out: it did not move the row in the window
 RULED_OUT = ("did-not-run", "refused", "not-reached", "reaches-no-write", "write-refuses", "writes-only-it",
-             "through-ruled-out", "ran-and-stopped")
+             "through-ruled-out", "ran-and-stopped", "ran-wrote-no-row", "ran-moved-no-row")
 
 
 def _ruled_out_said(history: Any) -> str:
@@ -1931,6 +1931,20 @@ def _timed_run_logs(target: str) -> list[str]:
     return sorted({log for log, runs in runs_into(fragment).items() for r in runs
                    if (str(r.at) == target and int(r.line) in timed)
                    or any(str(o.owner) == target and int(o.line) in timed for o in getattr(r, "over", None) or [])})
+
+
+def _placed_before_more(fn: R.Function, run: Run, mode: str) -> tuple[list[int], list[int]] | None:
+    """P212: the rows of *fn* the matcher places in *run* (``Seen.unambiguous``: a record one row of *fn* reads and no
+    other function prints whole, K42 -- the plugin's 101 'start' is its own, correct_lfn's 1154 'start' its), and the
+    indices of their records, where a line of the run follows the last of them: *fn* ran in the run and came back.
+    None where no row of it is placed, or its last placed line is the run's last."""
+    placed = {line: idx for line, idx in (getattr(R.seen(fn, run, mode), "unambiguous", None) or {}).items() if idx}
+    if not placed:
+        return None
+    at = sorted(i for idx in placed.values() for i in idx)
+    if at[-1] >= len(run.records) - 1:
+        return None
+    return sorted(placed), at
 
 
 def _no_arm_closed(entries: list, ran: list, unsearched: list) -> list[dict]:
@@ -26031,7 +26045,7 @@ class Rerun:
             out.append((owner, verdict))
             entries.append({"owner": owner, "reached": "select" if paths else "guard" if owner in guarded else "key",
                             "statements": [f"{st.owner.split('::')[-1]}@{st.line}" for st in paths],
-                            "verdict": verdict.replace(" ", "-"), "reasons": reasons, "premises": premises,
+                            "verdict": verdict.replace(",", "").replace(" ", "-"), "reasons": reasons, "premises": premises,
                             **({"gaps": gaps} if gaps else {})})
         # P207 (d): the writers the call a handed run stopped in reaches, with their verdicts here
         verdicts = dict(out)
@@ -26047,7 +26061,8 @@ class Rerun:
                 else T.Said("p207-verdicts-read", {"verdicts": [f"{o.rpartition('::')[2]} {v}" for o, v in got]})})))
         self.result["movers"] = entries
         left = [o for o, v in out if v not in ("moved it", "write refuses", "refused", "not reached", "did not run", "reaches no write",
-                                               "writes only it", "ran and stopped")]
+                                               "writes only it", "ran and stopped", "ran, wrote no row",
+                                               "ran, moved no row")]
         self.say(f"not ruled out: {len(left)} mover(s)")
         return out
 
@@ -26192,12 +26207,15 @@ class Rerun:
                     said.append(unwritten)
                     reasons.append({"code": "K15", "record": unwritten})
                     # P207: the run the stay's writer handed the row to, where one reaches the mover
-                    hop, stopped = self._handed_run(q, owner, lines)
+                    hop, ran = self._handed_run(q, owner, lines)
                     if hop is not None:
                         said.append(hop)
-                        reasons.append({"code": "P207", "record": hop})
+                        reasons.append({"code": "P212" if ran == "ran, wrote no row" else "P207", "record": hop})
+                    if ran == "ran, wrote no row" and getattr(unwritten, "kind", None) == "history-shows-no-move":
+                        # P170's history: an arm writing a value known at run time may have written the stay's own
+                        ran = "ran, moved no row"
                     self._say_judged(owner, key, asking, rest, owners(), said, reasons, q.subject.partition(".")[0])
-                    return "ran and stopped" if stopped else "did not run", {**static, **held}
+                    return ran or "did not run", {**static, **held}
                 return verdict, {"window": {"held": None, "why": T.Said("window-not-asked")}, **static}
         entry: dict = {"verdict": None, "reasons": [], "premises": None}
         passes, missed = self._absence(owner, arms, today, entry, q.writers, q.subject, key, asking, rest, way, owners())
@@ -26269,7 +26287,7 @@ class Rerun:
         memo[at] = found
         return found
 
-    def _handed_run(self, q: Missed, owner: str, lines: list[int]) -> tuple[T.Said | None, bool]:
+    def _handed_run(self, q: Missed, owner: str, lines: list[int]) -> tuple[T.Said | None, str | None]:
         """P207 (out/gm/p207-design.md part 2, tmaeno's OK 2026-12-04; the investigator's walk-w61, NJ-defined-late 7):
         for a late mover L2 reads off the history alone (its logs not asked), the run the stay's writer handed the row
         to.  (a) The write that began the stay (:meth:`_stay_start_write`: resetDefinedJob's at 08:13:58.647 on m), and
@@ -26283,16 +26301,22 @@ class Rerun:
         m, stamped after the file's own mtime, and the next file, searched for the run's mark, holds none of its lines:
         said, with the stop that is not tied to the run's process in the map (R3 waits on the map's ES).
 
-        ``(what is said, whether it ran and stopped)``.  Nothing said where no start of the writer's caller reaches
-        *owner*; where the run is read and not stopped in *owner* (a function of the run that returned), nothing either
-        (KNOWN_ISSUES.md)."""
+        P212 (out/gm/p212-design.md, tmaeno's OK 2026-12-05): where P55 reads the run stopped in *owner* in no log, and
+        the matcher places rows of *owner*'s own in it (:func:`_placed_before_more`) with a line of the run after the
+        last of them, it ran in the run that took the row and came back: its rows, their first and last times, and the
+        run's last line are said.  Which job each of its lines was about is not read (the run held 459); the history
+        says no arm of it wrote this row.
+
+        ``(what is said, "ran and stopped" / "ran, wrote no row" / None)``.  Nothing said where no start of the writer's
+        caller reaches *owner*; where the run is read and neither holds (no row of *owner*'s placed in it, or none of the
+        run's lines after them), nothing either."""
         start = self._stay_start_write(q)
         if start is None:
-            return None, False
+            return None, None
         at, where, writer, host, printed = start
         found = _handed_starts(writer, owner)
         if not found:
-            return None, False
+            return None, None
 
         def short(o: str) -> str:
             return o.rpartition("::")[2]
@@ -26311,7 +26335,7 @@ class Rerun:
             return T.Said("p207-no-start-after-the-call", {
                 "write": write, "writer": short(writer), "callers": sorted({short(c) for c, *_ in found}),
                 "targets": sorted({short(t) for *_, t in found}),
-                "sites": sites(found)}), False
+                "sites": sites(found)}), None
         targets = sorted({t for *_, t in after})
         callers = sorted({short(c) for c, *_ in after})
         handed = T.Said("p207-handed", {
@@ -26320,14 +26344,14 @@ class Rerun:
             "kinds": sorted({f"a {s.kind}" for _, _, s, _ in after})})
         logs = sorted({log for t in targets for log in _timed_run_logs(t)})
         if not logs:
-            return T.Said("p207-run-not-timed", {"handed": handed}), False
+            return T.Said("p207-run-not-timed", {"handed": handed}), None
         key = self.args.key
         lo, hi = f"{at:%Y-%m-%d %H:%M:%S}", f"{q.moved:%Y-%m-%d %H:%M:%S}"
         asking = W.Asking((lo, hi), host, T.Said("p207-ask-the-key", {"targets": [short(t) for t in targets], "host": host}))
         got, missed = self._logs_at(key, logs, asking, None, lines=True)
         if missed:
             self._keep_unanswered(missed, ASK_CONTEXT)
-            return T.Said("p207-asked", {"handed": handed, "logs": logs, "host": host}), False
+            return T.Said("p207-asked", {"handed": handed, "logs": logs, "host": host}), None
         # (c) the runs naming the key, by their start-time mark at the head of the token: the first at or after the write
         named: dict[str, list[Record]] = {}
         for g in got.values():
@@ -26335,7 +26359,7 @@ class Rerun:
                 if r.machine == host and (m := _TIME_MARK.match(r.token or "")) and _when(m.group(0).replace("/", " ")) >= at:
                     named.setdefault(m.group(0), []).append(r)
         if not named:
-            return T.Said("p207-no-run", {"handed": handed, "logs": logs, "host": host, "lo": lo}), False
+            return T.Said("p207-no-run", {"handed": handed, "logs": logs, "host": host, "lo": lo}), None
         mark = min(named, key=lambda m: _when(m.replace("/", " ")))
         took = min(r.stamp for r in named[mark])
         more = T.Said("p207-more-runs", {"n": len(named) - 1}) if len(named) > 1 else ""
@@ -26344,13 +26368,14 @@ class Rerun:
         got, missed = self._logs_at(key, logs, asking, None, lines=True)
         if missed:
             self._keep_unanswered(missed, ASK_CONTEXT)
-            return T.Said("p207-run-asked", {"handed": handed, "took": took, "mark": mark, "more": more}), False
+            return T.Said("p207-run-asked", {"handed": handed, "took": took, "mark": mark, "more": more}), None
         # (d) P55 on the run, in each log it prints into
         rel, _, func = owner.partition("::")
         try:
             fn = R.function(rel, func.rpartition(".")[2], (), lines)
         except (LookupError, ValueError, SyntaxError):
-            return None, False
+            return None, None
+        came: tuple[Run, list[int], list[int]] | None = None
         for log in got.values():
             records = [r for r in log.records if r.machine == host and (r.token or "").startswith(mark)]
             if not records:
@@ -26358,6 +26383,9 @@ class Rerun:
             run = Run(log, mark, records, [r for r in records if r.stamp in {x.stamp for x in named[mark]}])
             stopped = self._stopped_in_call(fn, run)
             if stopped is None:
+                # P212: not stopped in it here; its own rows in the run, with a line of the run after them
+                if came is None and (placed := _placed_before_more(fn, run, self.mode)) is not None:
+                    came = (run, *placed)
                 continue
             text, call = stopped
             reaches = self._call_reaches(q, owner, call)
@@ -26367,8 +26395,14 @@ class Rerun:
                 "handed": handed, "took": took, "mark": mark, "more": more, "func": short(owner), "stopped": text,
                 "reaches": T.Said("p207-the-call-reaches", {"movers": [f"{short(o)}:{'/'.join(map(str, ls))}" for o, ls in reaches]})
                 if reaches else "",
-                "rotation": self._rotation_said(log, run, host, q, callers) or ""}), True
-        return None, False
+                "rotation": self._rotation_said(log, run, host, q, callers) or ""}), "ran and stopped"
+        if came is not None:
+            run, rows, at_ = came
+            return T.Said("p212-ran-and-came-back", {
+                "handed": handed, "took": took, "mark": mark, "more": more, "func": short(owner),
+                "rows": [str(n) for n in rows], "first": run.records[at_[0]].stamp, "last": run.records[at_[-1]].stamp,
+                "end": run.records[-1].stamp}), "ran, wrote no row"
+        return None, None
 
     def _call_reaches(self, q: Missed, owner: str, call: int) -> list[tuple[str, list[int]]]:
         """P207 (d): the writers of another value of the question's column the call at *call* of *owner* reaches (the

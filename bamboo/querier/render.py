@@ -1076,6 +1076,9 @@ TEMPLATES: dict[str, str] = {
     "p207-the-call-s-movers": "{name}: the call it stopped in, at {call}, reaches {movers:join=, }, {verdict} (P207)",
     "p207-each-did-not-run": "each read here as did not run: the call did not reach the row",
     "p207-verdicts-read": "read here as {verdicts:join=, }: what the call did on the row is not read",
+    "p212-ran-and-came-back": ("{handed} took the row (its line naming the key at {took}, its mark {mark}{more}) and ran "
+                               "{func} (rows {rows:join=, }, from {first} to {last}); the run went on after them, to "
+                               "{end}, so it came back (P212)"),
     "the-take-s-process-asked": "{machine}'s selections after the take, by {head!r}, are asked: whether its process went on is read next round",
     "for-a-take-s-process": "for {machine}'s selections by {head!r} from {start} to {end}, whether the process that took the row went on (S1)",
     "its-worker-pass-after": "a pass of {worker} on the row there at {at}",

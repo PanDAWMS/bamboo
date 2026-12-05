@@ -5583,12 +5583,32 @@ process.
 Where the hop stops it says why, once a start of the writer's caller reaches the mover: a start only at or before the
 call; the run not marked by its start time; its asks kept (ASK_CONTEXT); no run naming the key on the host.  Nothing
 is said where no such start reaches the mover.
-Not said: a mover of the same run that ran and returned (the plugin's setup_source ... update_jobs' callers) keeps
-`did not run`, its history reading.  P55 does not read it stopped, and no rule here reads `ran` off its lines in the
-run.  That is a gap of the same class (a run read in plain words) for a later part.
+Not said as built: a mover of the same run that ran and returned keeps `did not run`, its history reading.  P55 does
+not read it stopped, and no rule here read `ran` off its lines in the run.  P212 (the next entry) reads it.
 Measured on x120m (tree-QX120A = the map's 99cb8ea3 with these files; lss / lsd / lsa, and qm4j for the j case;
 67 runs) against x119a: only NJ-defined-late moves -- update_jobs' line and the line after the movers; the END is
 P9's as before, and the asks are the same.  No other case says a P207 clause.
+
+*Changed (P212, 2026-12-05, after P207 on NJ-defined-late; out/gm/p212-design.md, tmaeno's OK):*
+After P207, four movers the handed run reached still said `did not run` on NJ-defined-late, though their own rows were
+in that run: the plugin's run, assign_dispatch_data_blocks, correct_lfn and setup_destination.  The history reading
+behind the label is right (no arm of theirs wrote the row in the stay); the label was not: they ran in the run that
+took the row, and came back.
+In P207's hop (`_handed_run`), where P55 reads the run stopped in the mover in no log, the matcher's placed rows of the
+mover in the run are read (`_placed_before_more`: `Seen.unambiguous`, a record one row of the mover reads and no other
+function prints whole, K42).  Where a line of the run follows the last of them, the verdict becomes `ran, wrote no
+row` (`ran, moved no row` where the history is P170's), and the line says the run, the rows with their first and last
+times, and the run's last line: so it came back.  The mover is not fed to `_late_ran`; the END stays P9's.
+`_handed_run` now returns its verdict (`ran and stopped`, `ran, wrote no row`, or None) in place of a bool; both new
+labels are in RULED_OUT and the movers' `left` list, and the movers' JSON spells them without the comma.
+Placed rows, not every hit: the plugin's run lists 101, 112, 121, 129, 206, not 205.  Its 205 (`{bunch_tag} took
+{n}sec`) is also read by its 112 (`debug(bunch_tag)`, a bare variable), so K42 places that record to neither row.
+Not claimed: that the mover worked on this row (the run held 459 jobs; the history says no arm of it wrote this one);
+that a mover with no row placed in the run did not run (setup_source has none there, though the plugin's 129 says
+it is being run).
+Measured on x121m (tree-QX121A = tree-QX120A with these files; lss / lsd / lsa, and qm4j for the j case; 67 runs)
+against x120m: only NJ-defined-late moves -- the four movers' lines; the END is P9's as before, and the asks are the
+same.  No other case says a P212 clause.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

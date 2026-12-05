@@ -36527,7 +36527,9 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
     stopped, with the writers the call reaches.  Where its last line is in a rotated file, stamped after that file's
     mtime, and the next file, read whole for the mark, holds none: the rotation said, the map tying no stop to the
     process.  Asks no record answers, a start only before the call, a run not stopped in the mover, no start reaching
-    the mover: each said or left as the design says."""
+    the mover: each said or left as the design says.  P212 (out/gm/p212-design.md): a run not stopped in the mover,
+    where the matcher places rows of the mover's own in it and a line of the run follows the last: ran, wrote no row,
+    and came back; its placed rows ending the run, or none placed: nothing said."""
     out = _ok(_run(tmp_path, """
         import datetime, json
         from types import SimpleNamespace as N
@@ -36555,6 +36557,8 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
         }.get(list(begin)[0], {})
         RR.arms_of = lambda writers, o, subject, observed: {72: None} if o == "w::activateJob" else {}
         RR.R.function = lambda rel, name, arms=(), within=(): N(rel=rel, name=name)
+        placing = {}
+        RR.R.seen = lambda fn, run, mode: N(unambiguous=dict(placing), hits={k: [(i, 9, "") for i in v] for k, v in placing.items()})
         mark = "2026-11-14/08:13:59.971808"
         rec = lambda stamp, file="panda-setupper.log-1114.gz", token=mark: N(machine="m1", token=token, stamp=stamp, file=file)
         f14 = _File("m1", T("2026-11-13 07:53:41"), T("2026-11-14 08:23:50"), T("2026-11-14 08:23:50"), "panda-setupper.log-1114.gz",
@@ -36562,9 +36566,13 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
         f15 = _File("m1", T("2026-11-14 08:13:50"), T("2026-11-15 08:08:02"), T("2026-11-15 08:08:02"), "panda-setupper.log-1115.gz",
                     "", {mark: (T("2026-11-15 08:08:02"), None, "")}, T("2026-11-15 07:58:02"))
 
-        def go(mover="s::update_jobs", unanswered=False, after=True, stopped=True, last="2026-11-14 08:14:00,534", in15=False):
+        def go(mover="s::update_jobs", unanswered=False, after=True, stopped=True, last="2026-11-14 08:14:00,534", in15=False,
+               placed=None):
             starts[0].line = 1217 if after else 1150
+            placing.clear()
+            placing.update(placed or {})
             r = RR.Rerun.__new__(RR.Rerun)
+            r.mode = "m"
             r.args = N(key="77", subject="JobSpec.jobStatus")
             r.data = {"statuslog": {"states": [{"time": "2026-11-14 08:13:58", "time_extended": "2026-11-14 08:13:58.653060",
                                                 "host": "m1"}]}}
@@ -36600,6 +36608,8 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
             "stopped": go(), "before the rotation": go(last="2026-11-14 08:13:49,000"), "in the next file": go(in15=True),
             "asked": go(unanswered=True), "no start after": go(after=False), "not stopped": go(stopped=False),
             "not reached": go(mover="x::other"),
+            "came back": go(stopped=False, placed={101: [0], 205: [1]}),
+            "placed last": go(stopped=False, placed={101: [0], 206: [2]}),
         }))
         """))
     got = json.loads(out.splitlines()[-1])
@@ -36613,15 +36623,22 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
         "panda-setupper.log's rotation on m1, in the rotated file (panda-setupper.log-1114.gz, mtime 2026-11-14 08:13:50): "
         "written after the rotation took it, and the next file (panda-setupper.log-1115.gz, searched for the run's mark "
         "to 2026-11-15 07:58:02) holds none of them; the map ties no rotation's stop to the process the run was in, the "
-        "one C.reassignJobs ran in (P207)"), "ran": True, "kept": [], "calls": [["s::update_jobs", 218]]}, got
+        "one C.reassignJobs ran in (P207)"), "ran": "ran and stopped", "kept": [], "calls": [["s::update_jobs", 218]]}, got
     # R1 false (the last line at or before the file's mtime) or R2 false (a line in the next file): no rotation said
     for k in ("before the rotation", "in the next file"):
         assert got[k]["ran"] and "rotation" not in got[k]["said"] and got[k]["said"].endswith("activateJob:72 (P207)"), got[k]
     assert got["asked"] == {"said": f"{handed}: its lines naming the key in panda-setupper.log on m1 are asked (P207)",
-                            "ran": False, "kept": [1], "calls": []}, got
+                            "ran": None, "kept": [1], "calls": []}, got
     assert got["no start after"]["said"] == (
         "the write that began the stay (resetDefinedJob:405, printed at 391, at 2026-11-14 08:13:58,647 on m1) is "
         "resetDefinedJob's, and C.reassignJobs start(s) S.run only at or before its call into it (c.py:1100 / 1150) "
         "(P207)") and not got["no start after"]["ran"], got
-    assert got["not stopped"] == {"said": None, "ran": False, "kept": [], "calls": []}, got
-    assert got["not reached"] == {"said": None, "ran": False, "kept": [], "calls": []}, got
+    assert got["not stopped"] == {"said": None, "ran": None, "kept": [], "calls": []}, got
+    assert got["not reached"] == {"said": None, "ran": None, "kept": [], "calls": []}, got
+    # P212: rows of its own placed in the run, a line of the run after them -- it came back; none after them: nothing
+    assert got["came back"] == {"said": (
+        f"{handed} took the row (its line naming the key at 2026-11-14 08:14:00,266, its mark 2026-11-14/08:13:59.971808) "
+        "and ran update_jobs (rows 101, 205, from 2026-11-14 08:13:59,972 to 2026-11-14 08:14:00,266); the run went on "
+        "after them, to 2026-11-14 08:14:00,534, so it came back (P212)"), "ran": "ran, wrote no row", "kept": [],
+        "calls": []}, got
+    assert got["placed last"] == {"said": None, "ran": None, "kept": [], "calls": []}, got
