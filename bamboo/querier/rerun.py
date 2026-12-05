@@ -10317,6 +10317,52 @@ class Rerun:
 
     def _which_wrote(self, subject: str, value: str, key: str, state: dict | None = None, reach: VR.Reach | None = None,
                      before: str = "") -> Wrote | OneOf:
+        """:meth:`_which_wrote_h`, and then P83's copies gone on to by its answer (:meth:`_copied_next`, W41)."""
+        # a nested reading's copies are its own: the outer's are kept aside and put back
+        saved = self.__dict__.pop("_copy_nexts", None)
+        self.__dict__["_copy_nexts"] = []
+        try:
+            try:
+                w = self._which_wrote_h(subject, value, key, state, reach, before)
+            except Stop:
+                self._copied_next(None)
+                raise
+            self._copied_next(w)
+            return w
+        finally:
+            self.__dict__.pop("_copy_nexts", None)
+            if saved is not None:
+                self.__dict__["_copy_nexts"] = saved
+
+    def _copied_next(self, w: Wrote | OneOf | None) -> None:
+        """W41 (the investigator's findings-hops, NR-J VO): P83's copies (:meth:`_copied_off`) gone on to only where
+        H2 left the copying arm -- the one it chose (*w* a :class:`Wrote`), one of those it left (a :class:`OneOf`), or
+        any where it stopped choosing (*w* None).  A copy by an arm H2 did not leave is said not gone on to: the
+        value is not that copy (NR-J VO: insertNewJob:3088 wrote it last, not doGenerate:1252's copy of the task's
+        vo)."""
+        pending = self.__dict__.pop("_copy_nexts", None) or []
+
+        def arm(file: str, func: str, line: object) -> tuple[str, str, str]:
+            # an arm as file name, function name (its class dropped: the arms are spelt both ways) and line
+            return Path(file).name, func.rpartition(".")[2], str(line)
+        if isinstance(w, Wrote):
+            left = {arm(w.chosen.candidate.rel, w.chosen.candidate.func, w.chosen.line)}
+            how = T.Said("h2-chose", {"arm": f"{w.chosen.candidate.func}:{w.chosen.line}"})
+        elif isinstance(w, OneOf):
+            parts = [(a.partition("::")[0], *a.partition("::")[2].rpartition(":")[::2]) for a in (p.arm for p in w.left)]
+            left = {arm(f, fn, ln) for f, fn, ln in parts}
+            how = T.Said("h2-left", {"arms": list(dict.fromkeys(f"{fn}:{ln}" for _, fn, ln in parts))})
+        else:
+            left, how = set(), T.Said("h2-stopped")
+        for question, entry, copied, key, arms, owners in pending:
+            if w is not None and not {arm(o.partition("::")[0], o.partition("::")[2], n) for o, n in owners} & left:
+                self.say(T.text(T.Said("copy-not-gone-on", {"how": how, "arms": arms, "copied": copied, "key": key})))
+                continue
+            said = T.Said("copy-gone-on", {"how": how, "copied": copied, "key": key})
+            self.say(T.text(self._go_on(question, entry, said)))
+
+    def _which_wrote_h(self, subject: str, value: str, key: str, state: dict | None = None,
+                       reach: VR.Reach | None = None, before: str = "") -> Wrote | OneOf:
         """H1 and H2: the map's writers of ``subject=value``, and which of them the run of the key at the statuslog
         row *state* shows ran -- or, where that decides nothing, the arms left (:class:`OneOf`).
 
@@ -12563,7 +12609,11 @@ class Rerun:
             # P202: kept for a guard on the column as its object came in (H3's _guard_by_copied_column)
             self.__dict__.setdefault("_copies", {}).setdefault(subject, []).append(
                 {"copied": copied, "key": key, "arms": list(found["arms"]), "owners": list(found["owners"])})
-            self.say(T.text(self._go_on(question, entry, said)))
+            # W41 (the investigator's findings-hops, NR-J VO): the copy is said here, its next only once H2 has read
+            # which arm wrote (:meth:`_copied_next`) -- a copy by an arm H2 did not leave is no question to go on to
+            self.say(T.text(said))
+            self.__dict__.setdefault("_copy_nexts", []).append(
+                (question, entry, copied, key, list(found["arms"]), list(found["owners"])))
 
     def _calls_handing(self, subject: str, value: str, owner: str, line: int) -> dict[str, tuple[list[str], list[str]]] | None:
         """The calls a value of *subject* written at *owner*'s *line* comes in by, where the map's branches there all

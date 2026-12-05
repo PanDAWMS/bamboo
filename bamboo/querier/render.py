@@ -1122,6 +1122,12 @@ TEMPLATES: dict[str, str] = {
     # P83: a writer copying another object's column, the row's reference naming the object (rerun.Rerun._copied_off)
     "copy-of": ("  if {arms:join=, } wrote it, the value is a copy of {copied} of {key}, the object the row's {column} "
                 "names ({ties:join=, } write(s) it off the same {param}): what wrote it there (P83)"),
+    # W41: P83's copy gone on to only where H2 left its arm (rerun.Rerun._copied_next)
+    "copy-gone-on": "  H2 {how}: what wrote {copied} of {key} there (P83)",
+    "copy-not-gone-on": "  H2 {how}, not {arms:join=, }: the copy of {copied} of {key} is not gone on to (W41)",
+    "h2-chose": "chose {arm}",
+    "h2-left": "left {arms:join=, }",
+    "h2-stopped": "stopped before choosing",
     "h-next-none": "why {cls} {key} had not moved on (its history holds no row)",
     # P79b: the next question read on in the same process, on the rows the harness laid for it (rerun._read_on)
     "h-next-read": "{next} -- read on: {read}",

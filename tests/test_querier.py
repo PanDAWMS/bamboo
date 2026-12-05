@@ -32169,9 +32169,11 @@ def test_p82_rest_a_turns_list_time_is_asked_by_the_candidates_mark_over_the_lat
 def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_reference_comes_from_goes_on_to_it(tmp_path):
     """P83 (a) (walk W4-d; u4 NR-J-7424203630-gshare 3): doGenerate's 1301 writes ``taskSpec.gshare`` onto the job it
     gives ``taskSpec.jediTaskID`` at 1233, and JobSpec.jediTaskID references the task: the value is a copy of the
-    gshare of the task the job's jediTaskID names, said once with its arms and gone on to as an asked question, the
-    task's row asked (P123).  An arm writing another parameter's attribute, and the referencing column itself, are no
-    copy."""
+    gshare of the task the job's jediTaskID names, said once with its arms, and gone on to as an asked question once
+    H2 has left the copying arm (W41, :meth:`Rerun._copied_next`), the task's row asked (P123).  An arm writing
+    another parameter's attribute, and the referencing column itself, are no copy.  W41 (the investigator's
+    findings-hops, NR-J VO): H2 choosing another arm (insertNewJob:3088), or leaving none of the copy's, goes on to
+    no question; H2 leaving it among others, or stopping before it chose, goes on."""
     out = _ok(_run(tmp_path, """
         import json
         from types import SimpleNamespace as N
@@ -32199,8 +32201,25 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
         r._hop_entry = lambda q: None
         r._ask_next_rows = lambda q: asked.append(q) or True
         readings = [N(owner="p/JobGenerator.py::JobGeneratorThread.doGenerate", lines=[1301, 1310])]
+        cand = lambda rel, func, line: N(candidate=N(rel=rel, func=func), line=line)
+        chose = lambda rel, func, line: RR.Wrote(readings=[], question=None, cands=[], env=None, chosen=cand(rel, func, line))
         r._copied_off("JobSpec.gshare", "User Analysis", readings)
-        got = {"said": list(said), "asked": list(asked), "next": [e["question"] for e in r.result["next"]]}
+        got = {"pending": list(said), "next_before": list((getattr(r, "result", None) or {}).get("next", []))}
+        said.clear()
+        r._copied_next(chose("p/JobGenerator.py", "JobGeneratorThread.doGenerate", 1301))
+        got.update({"said": list(said), "asked": list(asked), "next": [e["question"] for e in r.result["next"]]})
+        w41 = {}
+        for name, w in (("other", chose("p/job_complex_module.py", "insertNewJob", 3088)),
+                        ("left with", RR.OneOf([N(arm="JobGenerator.py::doGenerate:1301"), N(arm="job_complex_module.py::insertNewJob:3088")], 2)),
+                        ("left without", RR.OneOf([N(arm="job_complex_module.py::insertNewJob:3088")], 1)),
+                        ("stopped", None)):
+            said.clear()
+            r.result = {}
+            r.__dict__["_copy_nexts"] = []
+            r._copied_off("JobSpec.gshare", "User Analysis", readings)
+            r._copied_next(w)
+            w41[name] = [list(said)[1:], [e["question"]["subject"] for e in r.result.get("next", [])]]
+        got["w41"] = w41
         said.clear()
         r.result = {}
         r._copied_off("JobSpec.jediTaskID", "53", readings)
@@ -32213,11 +32232,21 @@ def test_p83_a_writer_copying_another_objects_column_off_the_parameter_its_refer
     got = json.loads(out.splitlines()[-1])
     question = {"kind": "asked", "subject": "JediTaskSpec.gshare", "observed": "User Analysis", "key": "53"}
     assert got["asked"] == [question] and got["next"] == [question], got
-    assert len(got["said"]) == 1, got
-    assert got["said"][0].startswith("  if doGenerate:1301 wrote it, the value is a copy of JediTaskSpec.gshare of 53, "
-                                     "the object the row's JobSpec.jediTaskID names (doGenerate:1233 write(s) it off "
-                                     "the same taskSpec)"), got
-    assert got["said"][0].endswith("its row and history asked, to read on (P123)"), got
+    assert got["next_before"] == [], got
+    assert got["pending"] == ["  if doGenerate:1301 wrote it, the value is a copy of JediTaskSpec.gshare of 53, "
+                              "the object the row's JobSpec.jediTaskID names (doGenerate:1233 write(s) it off "
+                              "the same taskSpec): what wrote it there (P83)"], got
+    assert got["said"] == ["  H2 chose JobGeneratorThread.doGenerate:1301: what wrote JediTaskSpec.gshare of 53 there (P83); "
+                           "its row and history asked, to read on (P123)"], got
+    w41 = got["w41"]
+    assert w41["other"] == [["  H2 chose insertNewJob:3088, not doGenerate:1301: the copy of JediTaskSpec.gshare of 53 is "
+                             "not gone on to (W41)"], []], got
+    assert w41["left with"][1] == ["JediTaskSpec.gshare"], got
+    assert w41["left with"][0][0].startswith("  H2 left doGenerate:1301, insertNewJob:3088: what wrote"), got
+    assert w41["left without"] == [["  H2 left insertNewJob:3088, not doGenerate:1301: the copy of JediTaskSpec.gshare "
+                                    "of 53 is not gone on to (W41)"], []], got
+    assert w41["stopped"][1] == ["JediTaskSpec.gshare"], got
+    assert w41["stopped"][0][0].startswith("  H2 stopped before choosing: what wrote"), got
     assert got["self"] == [] and got["deep"] == [], got
 
 
@@ -32259,6 +32288,7 @@ def test_p83b_a_copy_made_at_the_rows_birth_is_read_on_as_the_value_read_then(tm
             RR.birth_arm = lambda o, b, s, births=births: births
             r.result, r.__dict__["_hops_read"] = {}, {}
             r._copied_off("JobSpec.gshare", "User Analysis", readings)
+            r._copied_next(None)
             got[str(births)] = [[e.get("read_at") for e in r.result["next"]], list(handed)]
             handed.clear()
         q = object.__new__(RR.Rerun)

@@ -1356,6 +1356,7 @@ references -- the reference's value as the rows file fetched it, the object the 
 premise, `Rerun._fetched_row`) -- once per column and object, with its arms (`Rerun._copied_off`, `copy-of`); and the
 question goes on to it as an asked one (asked JediTaskSpec.gshare of the task) through `_note_next`'s tail
 (`Rerun._go_on`): read on where the rows file lays its hop (P79b), else the object's row asked as P123's (place `hop`).
+W41 (an entry below): it goes on only after H2, where H2 chose the copying arm, left it among others or stopped.
 A records tie (one parameter's ways, one object, the schema's reference), not a spelling; not in a read-on, nor for the
 referencing column itself.  Not built: (b), what the read-on says of the birth arm's value (TaskRefinerBase.
 extractCommon 501's get_initial_global_share: the task params' 'gshare' or a share's name, the map's WriteFrom ends);
@@ -5630,6 +5631,22 @@ explanation ends there (not read here; the END is P9's).
 Measured on x122m (tree-QX122A = the map's 3d32dc7b with these files; lbs / lbd, and lbj for the j case; 67 runs)
 against x121m: only NJ-defined-late moves -- update_jobs' rotation clause, now tied (= single x122a-t1); the END is
 P9's as before, and the asks are the same.  No other case moves with the map's batch 1.
+
+*Changed (W41, 2026-12-05, the investigator's findings-hops, the NR-J VO value case; a defect in P83):*
+P83 went on to a copy's question (what wrote the copied value there) in H1, before H2 read which arm wrote.  On the
+NR-J VO case H1 read doGenerate:1252 (and the build / prepro twins) as a copy of the task's vo, and H2 then chose
+insertNewJob:3088 (userVO), which wrote the value last.  The next (JediTaskSpec.vo) stayed, with its rows ask: a
+question about a value the row does not hold.
+`_which_wrote` now wraps H1 / H2 (`_which_wrote_h`): `_copied_off` says the copy in H1 as before and keeps its next
+pending; `_copied_next` goes on to it after H2 only where H2 chose the copying arm, left it among others, or stopped
+before choosing.  Otherwise it says H2's answer and that the copy is not gone on to.  Arms are matched by file name,
+function name less its class, and line (H2's arms are spelt both ways).  A nested reading's copies are its own.
+P202's record of the copies (`_copies`) is unchanged.
+Measured on x123m (tree-QX123A = the map's 3d32dc7b with these files; lbs / lbd, and lbj for the j case; 67 runs)
+against x122m: 3 of 67 move, END unchanged.  NR-J VO: H2 chose insertNewJob:3088, so the copy is not gone on to; its
+rows ask goes (1 -> 0; = single x123a-t1).  NR-J cloud (H2 left doGenerate:1248 among four) and NR-J gshare (H2 left
+doGenerate:1301 and its twins with insertNewJob:3136): the copy is gone on to after H2 instead of in H1, its read-on
+the same (cloud's 13 log asks, gshare's END at extractCommon:501).
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
