@@ -24,8 +24,10 @@ from typing import Iterable, Optional
 from bamboo.codemap import reach
 from bamboo.codemap.calls import Calls, Target, def_ids
 from bamboo.codemap.models import (
+    MODULE_BODY,
     FunctionPrintsNode,
     ModuleDispatch,
+    ProcessEnd,
     SourceModule,
     StreamRedirect,
 )
@@ -176,6 +178,40 @@ def attach(
     return len(placed)
 
 
+#: :attr:`UncaughtRow.premises` of a row placed in a redirect's file.
+PREMISE_INHERITED = "a started process writes to the stderr it inherits from the process starting it"
+
+
+def attach_uncaught(
+    ends: list[ProcessEnd],
+    found: list[StreamRedirect],
+    calls: Calls,
+    record: reach.ReachGraph,
+    dispatches: Iterable[ModuleDispatch] = (),
+) -> int:
+    """Add to each uncaught row of a process's end (:attr:`ProcessEnd.uncaught_rows`) the files its stderr is sent
+    to: each stderr redirect whose entry's process runs the start's owner -- the process the start's process inherits
+    its stderr from; the number of rows placed."""
+    rows = [(end.start.rpartition(":")[0], row) for end in ends for row in end.uncaught_rows]
+    by_entry: dict[str, list[StreamRedirect]] = {}
+    for one in found:
+        if one.stream == "stderr":
+            by_entry.setdefault(one.entry, []).append(one)
+    dispatches = list(dispatches)
+    placed: set[int] = set()
+    for entry, its in sorted(by_entry.items()) if rows else ():
+        process = _process(entry, calls, record, dispatches)
+        for owner, row in rows:
+            if owner not in process:
+                continue
+            row.files = sorted({*row.files, *(redirect.file for redirect in its)})
+            row.files_from = sorted({*row.files_from, *(f"{redirect.template}:{redirect.line}" for redirect in its)})
+            if PREMISE_INHERITED not in row.premises:
+                row.premises.append(PREMISE_INHERITED)
+            placed.add(id(row))
+    return len(placed)
+
+
 def _process(
     entry: str,
     calls: Calls,
@@ -184,9 +220,10 @@ def _process(
     roots: Iterable[str] = (),
 ) -> set[str]:
     """``<file>::<id>`` of every function a process running *entry* as its script runs, with *roots* -- the functions
-    its own routing runs by name (the server's endpoints).  A request sent over HTTP (:data:`reach.HOW_SENT`) runs
-    in the server's process, not the sender's: ``Client.reassign_jobs`` in a JEDI knight does not run
-    ``job_api.reassign`` there."""
+    its own routing runs by name (the server's endpoints) --, and the script's own body, ``<entry>::<module>``.  A
+    request sent over HTTP (:data:`reach.HOW_SENT`) runs in the server's process, not the sender's:
+    ``Client.reassign_jobs`` in a JEDI knight does not run ``job_api.reassign`` there.  Another module's body runs
+    where the module is imported, which the record does not say: not counted."""
     tree = calls.types.tree(entry)
     if not isinstance(tree, ast.Module):
         return set()
@@ -203,7 +240,7 @@ def _process(
             if spelled is not None:
                 queue.append(spelled)
     queue.extend(roots)
-    seen: set[str] = set()
+    seen: set[str] = {f"{entry}::{MODULE_BODY}"}
     runs: dict[str, list[str]] = {}
     for one in dispatches:
         runs.setdefault(one.owner, []).extend(one.candidates)

@@ -13,8 +13,10 @@ from bamboo.codemap.models import (
     FunctionPrintsNode,
     ModuleDispatch,
     PrintStatement,
+    ProcessEnd,
     SourceModule,
     StreamRedirect,
+    UncaughtRow,
 )
 from bamboo.codemap.panda import sql, streamfiles
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
@@ -265,3 +267,52 @@ def test_a_stream_print_of_a_process_a_template_starts_lands_in_the_file_its_str
     assert placed == 6
     assert nodes["pkg/work.py::alone"].log_files == ["bg.log", "bg_err.log", "kept.log"]
     assert nodes["pkg/master.py::unused"].log_files == ["kept.log"]
+
+
+def test_a_print_in_the_script_s_own_body_lands_in_its_stream_s_file_and_another_module_s_body_is_not_placed(
+    tmp_path,
+):
+    """The entry script's ``__main__`` block runs in its process: a ``print()`` there (``file::<module>``) is in the
+    file its stream is sent to.  Another module's body runs where it is imported, which the record does not say."""
+    calls, modules = _corpus(tmp_path)
+    found = streamfiles.redirects(tmp_path, modules)
+    nodes = {owner: _node(owner, ["stdout"], ["stderr"]) for owner in ("pkg/master.py::<module>", "pkg/work.py::<module>")}
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        placed = streamfiles.attach(list(nodes.values()), found, calls, record)
+
+    systemd = "templates/systemd/master.service.template:3"
+    initd = f"templates/init.d/master.exe.template:{_line(INITD, '$PROGNAME --pidfile')}"
+    assert [(s.log_files, s.log_files_from) for s in nodes["pkg/master.py::<module>"].statements] == [
+        (["kept.log", "master_stdout.log"], [initd, systemd]),
+        (["master_err.log", "master_stderr.log"], [initd, systemd]),
+    ]
+    assert [(s.log_files, s.log_files_from) for s in nodes["pkg/work.py::<module>"].statements] == [
+        (["kept.log"], []),
+        ([], []),
+    ]
+    assert placed == 2
+
+
+def test_a_started_process_s_traceback_is_in_the_file_its_starter_s_stderr_is_sent_to(tmp_path):
+    """A process started in the entry's process inherits its stderr: the runtime's ``Process <name>:`` lands in each
+    template's file for it.  A start no template's process runs places none."""
+    calls, modules = _corpus(tmp_path)
+    found = streamfiles.redirects(tmp_path, modules)
+
+    def end(owner: str) -> ProcessEnd:
+        row = UncaughtRow(text="Process Process-{n}:", pattern=r"Process\ Process-[\d:]+:", premises=["runtime"])
+        return ProcessEnd(start=f"{owner}:9", target="pkg/work.py::loop", uncaught=[3], uncaught_rows=[row])
+
+    ends = [end("pkg/master.py::main"), end("pkg/work.py::never")]
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        placed = streamfiles.attach_uncaught(ends, found, calls, record)
+
+    systemd = "templates/systemd/master.service.template:3"
+    initd = f"templates/init.d/master.exe.template:{_line(INITD, '$PROGNAME --pidfile')}"
+    (started,), (never,) = (one.uncaught_rows for one in ends)
+    assert (started.files, started.files_from) == (["master_err.log", "master_stderr.log"], [initd, systemd])
+    assert started.premises == ["runtime", streamfiles.PREMISE_INHERITED]
+    assert (never.files, never.files_from, never.premises) == ([], [], ["runtime"])
+    assert placed == 1

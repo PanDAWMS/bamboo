@@ -32,6 +32,8 @@ from bamboo.codemap.gitsource import blob_sha
 from bamboo.codemap.gitsource import describe as _git_describe
 from bamboo.codemap.models import (
     LOG_FILES_OF_MODULE,
+    LOG_FILES_STREAM,
+    MODULE_BODY,
     Anchor,
     AnnotationAudit,
     CallStop,
@@ -121,18 +123,23 @@ def _print_calls(modules: list[SourceModule]) -> dict[str, list[int]]:
 
     The other reading of ``FunctionPrintsNode.statements``: no skeleton, no
     message, only the calls -- each the value of a statement of its own, so
-    the statement's line.  Spelled with the owner the node carries.
+    the statement's line.  Spelled with the owner the node carries.  A built-in
+    ``print()`` is one too (:func:`emit.print_calls`), and a module's body
+    makes its own (``file::<module>``).
     """
     lines: dict[str, list[int]] = {}
     for module in modules:
         attach_parents(module.tree)
-        for func, _cls in functions_with_owner(module.tree):
-            calls = emit.own_logging_arguments(func)
-            if calls:
-                lines[f"{module.rel_path}::{qualified_name(func)}"] = sorted(
-                    argument.parent.parent.lineno  # type: ignore[attr-defined]
-                    for argument in calls
-                )
+        for func, _cls in [*functions_with_owner(module.tree), (module.tree, None)]:
+            made = [
+                *(argument.parent.parent.lineno for argument in (  # type: ignore[attr-defined]
+                    emit.own_logging_arguments(func) if not isinstance(func, ast.Module) else []
+                )),
+                *(call.parent.lineno for call in emit.print_calls(func)),  # type: ignore[attr-defined]
+            ]
+            if made:
+                owner = MODULE_BODY if isinstance(func, ast.Module) else qualified_name(func)
+                lines[f"{module.rel_path}::{owner}"] = sorted(made)
     return lines
 
 
@@ -1146,10 +1153,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 placed_streams = streamfiles.attach(
                     fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
                 )
+                # A started process's traceback, where its target raises past its handlers, is in its stderr's file.
+                placed_rows = streamfiles.attach_uncaught(
+                    fragment.process_ends, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                )
                 logger.info(
-                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) placed in their files",
+                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) and %d traceback(s) placed in "
+                    "their files",
                     len(fragment.stream_redirects),
                     placed_streams,
+                    placed_rows,
                 )
         lap("process ends")
         # The processes the systemd units start, and what the host's logrotate stanzas stop at a rotation: production's
@@ -1347,10 +1360,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 )
             own = logfile.files_of(found.file, declared, inherited)
             for statement in found.statements:
+                if statement.level == emit.PRINT_LEVEL:
+                    # No logger: the stream's file is a template's, placed by streamfiles; its stream is trace's.
+                    statement.log_files = []
+                    statement.log_files_basis = LOG_FILES_STREAM
+                    continue
                 landing = landings.get((found.owner, statement.line))
                 statement.log_files = landing.files if landing else list(own)
                 statement.log_files_basis = landing.basis if landing else LOG_FILES_OF_MODULE
                 statement.log_streams = list(landing.streams) if landing else []
+            module = isinstance(found.func, ast.Module)
             nodes.append(
                 FunctionPrintsNode(
                     name=FunctionPrintsNode.make_name(self.map_id, found.owner),
@@ -1358,15 +1377,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     derived_from=self._version,
                     owner=found.owner,
                     cls=found.cls,
-                    function=found.func.name,
+                    function=MODULE_BODY if module else found.func.name,  # type: ignore[union-attr]
                     count=len(found.statements),
                     statements=found.statements,
                     log_files=sorted({file for statement in found.statements for file in statement.log_files}),
                     anchor=Anchor(
                         package=found.file.split("/", 1)[0],
                         file=found.file,
-                        line_start=found.func.lineno,
-                        line_end=found.func.end_lineno,
+                        line_start=1 if module else found.func.lineno,  # type: ignore[union-attr]
+                        line_end=(
+                            max((getattr(one, "end_lineno", 0) or 0 for one in found.func.body), default=1)
+                            if module
+                            else found.func.end_lineno  # type: ignore[union-attr]
+                        ),
                         blob_sha=found.blob_sha,
                     ),
                 )

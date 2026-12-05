@@ -12,6 +12,7 @@ script is imported by a name the deploy config gives.  These records say both, a
 from __future__ import annotations
 
 import ast
+import re
 from typing import Optional, Sequence
 
 from bamboo.codemap import callfacts, pathcond, reach, reaching
@@ -45,6 +46,7 @@ from bamboo.codemap.models import (
     RunEnd,
     SignalHandler,
     SourceModule,
+    UncaughtRow,
 )
 from bamboo.codemap.panda import entered
 
@@ -701,6 +703,7 @@ def process_kills(
                     made=sorted(made),
                     started=sorted({*_started(calls, starts, fields), *_built(starts, made)}),
                     open=sorted(set(opened)),
+                    conditions=pathcond.arm_condition(site.call),
                     ways=ways,
                 )
             )
@@ -1170,6 +1173,38 @@ def _process_end(start: ProcessStart, target: str, func: ast.AST, printed: set[i
     )
 
 
+#: :attr:`UncaughtRow.premises`.
+PREMISE_BOOTSTRAP = (
+    "multiprocessing's BaseProcess._bootstrap writes 'Process <name>:' and the traceback to the process's sys.stderr "
+    "when its run raises, and the process exits with code 1; a SystemExit ends it with its code and no traceback"
+)
+PREMISE_NAME_DEFAULT = "no name= where the start is built: the class's default, '<class>-<n>', n its count"
+PREMISE_NAME_GIVEN = "the name= the start is built with; a name set after (p.name = ..., the class's own) is not read"
+PREMISE_NAME_UNREAD = "the start is read at its start() call: the name its object was built with is not read"
+
+
+def _uncaught_rows(trees: dict[str, ast.AST], start: ProcessStart, end: ProcessEnd) -> list[UncaughtRow]:
+    """What the runtime writes where *end*'s target raises past its handlers: ``Process <name>:``, the name read off
+    the start's construction (:attr:`UncaughtRow.text`); none where the target cannot raise past them."""
+    if not end.uncaught and not any(one.kind == EXIT_RAISE for one in end.exits):
+        return []
+    tree = trees.get(start.file)
+    at = [node for node in (ast.walk(tree) if tree is not None else ()) if isinstance(node, ast.Call)
+          and node.lineno == start.line]
+    built = next((node for node in at if not (isinstance(node.func, ast.Attribute) and node.func.attr == "start")), None)
+    named = next((keyword.value for keyword in built.keywords if keyword.arg == "name"), None) if built else None
+    cls = start.by.rpartition("::")[2].rpartition(".")[2]
+    if built is None:
+        text, pattern, premise = "Process {name}:", r"Process\ .*:", PREMISE_NAME_UNREAD
+    elif named is None:
+        text, pattern, premise = f"Process {cls}-{{n}}:", rf"Process\ {re.escape(cls)}-[\d:]+:", PREMISE_NAME_DEFAULT
+    elif isinstance(named, ast.Constant) and isinstance(named.value, str):
+        text, pattern, premise = f"Process {named.value}:", re.escape(f"Process {named.value}:"), PREMISE_NAME_GIVEN
+    else:
+        text, pattern, premise = f"Process {{{ast.unparse(named)}}}:", r"Process\ .*:", PREMISE_NAME_GIVEN
+    return [UncaughtRow(text=text, pattern=pattern, premises=[PREMISE_BOOTSTRAP, premise])]
+
+
 def _run_end(owner: str, file: str, func: ast.AST, call: ast.Call, printed: set[int]) -> RunEnd:
     statement = pathcond.site_of(call)
     returned: list[int] = []
@@ -1236,6 +1271,7 @@ def process_ends(
         for node in ast.walk(module.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (spelled := ids.of(module.rel_path, node)):
                 defs[spelled] = (module.rel_path, node)
+    trees = {module.rel_path: module.tree for module in modules}
     ends = [
         _process_end(start, target, defs[target][1], printed.get(defs[target][0], set()))
         for start in starts
@@ -1243,6 +1279,9 @@ def process_ends(
         for target in start.targets
         if target in defs
     ]
+    by_start = {f"{start.owner}:{start.line}": start for start in starts}
+    for end in ends:
+        end.uncaught_rows = _uncaught_rows(trees, by_start[end.start], end)
     runs: list[RunEnd] = []
     for dispatch in dispatches:
         held = defs.get(dispatch.owner)
@@ -1257,23 +1296,27 @@ def process_ends(
 
 
 def attach_kill_prints(kills: list[ProcessKill], modules: list[SourceModule], printed: dict[str, set[int]]) -> None:
-    """Each kill way's prints: the caller's before the call in its block (:attr:`KillWay.prints`)."""
+    """Each kill's prints and each of its ways': the owner's, or the caller's, before the call in its block
+    (:attr:`ProcessKill.prints`, :attr:`KillWay.prints`)."""
     trees = {module.rel_path: module.tree for module in modules}
+
+    def before(file: str, line: int) -> list[int]:
+        tree = trees.get(file)
+        statement = next(
+            (
+                node
+                for node in (ast.walk(tree) if tree is not None else ())
+                if isinstance(node, ast.stmt) and node.lineno == line and not isinstance(node, ast.Try)
+                and _block(node)
+            ),
+            None,
+        )
+        return _prints_before(statement, printed.get(file, set())) if statement is not None else []
+
     for kill in kills:
+        kill.prints = before(kill.file, kill.line)
         for way in kill.ways:
-            file = _file_of(way.caller)
-            tree = trees.get(file)
-            statement = next(
-                (
-                    node
-                    for node in (ast.walk(tree) if tree is not None else ())
-                    if isinstance(node, ast.stmt) and node.lineno == way.line and not isinstance(node, ast.Try)
-                    and _block(node)
-                ),
-                None,
-            )
-            if statement is not None:
-                way.prints = _prints_before(statement, printed.get(file, set()))
+            way.prints = before(_file_of(way.caller), way.line)
 
 
 def kill_owners(kills: list[ProcessKill]) -> set[str]:

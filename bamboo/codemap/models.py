@@ -9676,9 +9676,15 @@ class PrintRow(BaseModel):
 #: ``partly``: some paths were followed and some were not, and the module's own
 #: files stand in for the rest -- the list can name a file the line never
 #: reaches.  ``module``: nothing was followed, and the list is the module's.
+#: ``stream``: a built-in ``print()``, no logger: the list is the files a
+#: service template sends its stream to (:attr:`PrintStatement.log_files_from`),
+#: empty where no template's process running it sends it to one.
 LOG_FILES_FOLLOWED = "logger"
 LOG_FILES_PARTLY = "partly"
 LOG_FILES_OF_MODULE = "module"
+LOG_FILES_STREAM = "stream"
+#: :attr:`FunctionPrintsNode.function` of a module's own body, whose owner is ``file::<module>``.
+MODULE_BODY = "<module>"
 
 
 class RunRef(BaseModel):
@@ -9696,10 +9702,15 @@ class RunRef(BaseModel):
 
 
 class PrintStatement(BaseModel):
-    """One logging call and every way it can print, in the order the skeleton gives them."""
+    """One logging call or built-in ``print()`` and every way it can print, in the order the skeleton gives them."""
 
     line: int = Field(description="The statement's first line, where the skeleton puts its rows.")
-    level: str = Field(description="The logger method called: debug, info, warning, error, critical.")
+    level: str = Field(
+        description=(
+            "The logger method called: debug, info, warning, error, critical; ``print`` for a built-in ``print()``, "
+            "whose line is its arguments joined by its separator, with no prefix."
+        )
+    )
     rows: list[PrintRow] = Field(
         default_factory=list,
         description=(
@@ -9719,7 +9730,7 @@ class PrintStatement(BaseModel):
         default="",
         description=(
             f"How ``log_files`` was found: {LOG_FILES_FOLLOWED!r}, "
-            f"{LOG_FILES_PARTLY!r} or {LOG_FILES_OF_MODULE!r}."
+            f"{LOG_FILES_PARTLY!r}, {LOG_FILES_OF_MODULE!r} or {LOG_FILES_STREAM!r}."
         ),
     )
     log_streams: list[str] = Field(
@@ -9727,8 +9738,9 @@ class PrintStatement(BaseModel):
         description=(
             "The streams this call's lines are written to where its logger is the standard library's with a "
             "``StreamHandler`` on one -- ``stdout`` or ``stderr`` of the process running it --, followed as "
-            "``log_files`` is: the daemon master's lines, written to its stdout.  The file a stream goes to is "
-            "the service template's (:attr:`log_files_from`)."
+            "``log_files`` is: the daemon master's lines, written to its stdout.  A ``print()``'s: its ``file=``'s "
+            "where that is ``sys.stdout`` or ``sys.stderr``, else ``stdout``; none where it names another file.  The "
+            "file a stream goes to is the service template's (:attr:`log_files_from`)."
         ),
     )
     log_files_from: list[str] = Field(
@@ -10936,6 +10948,20 @@ class ProcessKill(BaseModel):
             "parameter no way hands, a call's value, an element taken out of a container."
         ),
     )
+    conditions: list[str] = Field(
+        default_factory=list,
+        description=(
+            ":func:`~bamboo.codemap.pathcond.arm_condition` of the call: the owner's tests it sits under, its marks "
+            "the owner's lines -- as a way's (:attr:`EnteredSite.conditions`)."
+        ),
+    )
+    prints: list[int] = Field(
+        default_factory=list,
+        description=(
+            "The owner's prints before the call in its block, as a way's (:attr:`KillWay.prints`): "
+            "``JediMaster.start``'s ``print()`` 172 before its ``os.killpg`` 173."
+        ),
+    )
     ways: list[KillWay] = Field(default_factory=list)
 
 
@@ -10960,6 +10986,38 @@ class ProcessExit(BaseModel):
         default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
     )
     prints: list[int] = Field(default_factory=list, description="The prints before it in its own block.")
+
+
+class UncaughtRow(BaseModel):
+    """What Python's runtime writes to a started process's stderr when its target raises past every handler of its
+    own (:attr:`ProcessEnd.uncaught`, a ``raise`` exit): multiprocessing's ``BaseProcess._bootstrap`` writes
+    ``Process <name>:``, then the traceback, and the process exits with code 1.  A JEDI knight's lands in
+    ``panda_jedi_stderr.log``: ``JediMaster.start`` runs in the process ``panda_jedi.service`` starts with its stderr
+    sent there, and a started process writes to the stderr it inherits."""
+
+    text: str = Field(description="The first line as written: ``Process Process-<n>:``, ``Process {name}:``.")
+    pattern: str = Field(
+        description="The first line as a pattern: the name the start gives as written, its default as ``<class>-n``."
+    )
+    then: str = Field(
+        default="Traceback (most recent call last):",
+        description="The line after it, the traceback's first; its last names the exception.",
+    )
+    files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The files the process's stderr is sent to: each template redirect's (:class:`StreamRedirect`) whose "
+            "entry's process runs the start's owner, as a print's :attr:`PrintStatement.log_files`."
+        ),
+    )
+    files_from: list[str] = Field(
+        default_factory=list, description="``<template>:<line>`` of each of those redirects."
+    )
+    premises: list[str] = Field(
+        default_factory=list,
+        description="What the row rests on, each a short sentence a reader prints as it is: the runtime's writing, "
+        "the name, the stream inherited.",
+    )
 
 
 class ProcessEnd(BaseModel):
@@ -10988,6 +11046,13 @@ class ProcessEnd(BaseModel):
         description=(
             "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.reaching.may_raise`) "
             "outside a ``try`` of it catching every exception."
+        ),
+    )
+    uncaught_rows: list[UncaughtRow] = Field(
+        default_factory=list,
+        description=(
+            "What the runtime writes where the target raises past its handlers (*uncaught*, a ``raise`` exit): "
+            "one row; none where it cannot."
         ),
     )
 
@@ -11737,7 +11802,13 @@ class FunctionPrintsNode(BaseNode):
     node_type: NodeType = NodeType.FUNCTION_PRINTS
     map_id: str
     derived_from: str
-    owner: str = Field(..., description="``file::qualified.name``, the nesting spelled out.")
+    owner: str = Field(
+        ...,
+        description=(
+            "``file::qualified.name``, the nesting spelled out; ``file::<module>`` for a module's own body, which "
+            "prints with ``print()`` (``JediMaster.py``'s ``__main__`` block)."
+        ),
+    )
     cls: str = Field(
         default="",
         description=(
@@ -11745,8 +11816,12 @@ class FunctionPrintsNode(BaseNode):
             "empty for a function no class holds directly."
         ),
     )
-    function: str = Field(..., description="The function's own name.")
-    count: int = Field(..., description="How many logging calls the function makes; one statement each.")
+    function: str = Field(
+        ..., description=f"The function's own name; {MODULE_BODY!r} for a module's body, anchored on the whole file."
+    )
+    count: int = Field(
+        ..., description="How many logging calls and ``print()`` calls the function makes; one statement each."
+    )
     statements: list[PrintStatement] = Field(default_factory=list)
     log_files: list[str] = Field(
         default_factory=list,

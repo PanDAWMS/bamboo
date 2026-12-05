@@ -611,7 +611,12 @@ def test_a_started_process_ends_by_its_target_s_returns_end_and_the_breaks_out_o
             failed,
         ],
         uncaught=ends[1].uncaught,
+        uncaught_rows=ends[1].uncaught_rows,
     )
+    # What the runtime writes where it raises past them: the start gives no name; no template, no file yet.
+    assert [(row.text, row.pattern, row.files) for row in ends[1].uncaught_rows] == [
+        ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [])
+    ]
     # Outside the try: the process may end there with no line of loop's; inside it, the handler takes the raise.
     assert _line(KILLS, 'log = logging.getLogger("worker")') in ends[1].uncaught
     assert _line(KILLS, "the_module = importlib") not in ends[1].uncaught
@@ -633,6 +638,112 @@ def test_a_started_process_ends_by_its_target_s_returns_end_and_the_breaks_out_o
             handler=_line(KILLS, "except Exception:"),
             raised=[failed],
         )
+    ]
+
+
+KNIGHTS = """\
+import multiprocessing
+
+
+def risky(conn):
+    conn.recv()
+
+
+def safe(conn):
+    try:
+        conn.recv()
+    except Exception:
+        pass
+
+
+def raises(conn):
+    raise RuntimeError("no")
+
+
+class Knight(multiprocessing.Process):
+    def run(self):
+        self.conn.recv()
+
+
+def start(conn, label):
+    multiprocessing.Process(target=risky, args=(conn,)).start()
+    multiprocessing.Process(target=risky, args=(conn,), name="feeder").start()
+    multiprocessing.Process(target=risky, args=(conn,), name=f"knight-{label}").start()
+    multiprocessing.Process(target=safe, args=(conn,)).start()
+    multiprocessing.Process(target=raises, args=(conn,)).start()
+    knight = Knight()
+    knight.start()
+    Knight().start()
+"""
+
+
+def test_a_process_whose_target_raises_past_its_handlers_says_the_runtime_s_first_line_with_its_name(tmp_path):
+    """multiprocessing writes ``Process <name>:`` and the traceback: the name the start is built with, or the class's
+    default; a start read at its ``start()`` call does not read the name its object was built with; a target
+    catching everything writes none."""
+    calls, modules = _corpus(tmp_path, knights=KNIGHTS)
+    starts = processes.process_starts(calls, modules)
+
+    ends, _runs = processes.process_ends(calls, modules, starts, [], {})
+
+    said = {
+        (end.start.rpartition(":")[2], end.target.rpartition("::")[2]): [
+            (row.text, row.pattern, row.premises[1:]) for row in end.uncaught_rows
+        ]
+        for end in ends
+    }
+    default, given, unread = processes.PREMISE_NAME_DEFAULT, processes.PREMISE_NAME_GIVEN, processes.PREMISE_NAME_UNREAD
+    assert said == {
+        (str(_line(KNIGHTS, "(conn,)).start()")), "risky"): [
+            ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [default])
+        ],
+        (str(_line(KNIGHTS, 'name="feeder"')), "risky"): [("Process feeder:", r"Process\ feeder:", [given])],
+        (str(_line(KNIGHTS, 'name=f"knight-')), "risky"): [("Process {f'knight-{label}'}:", r"Process\ .*:", [given])],
+        (str(_line(KNIGHTS, "target=safe")), "safe"): [],
+        (str(_line(KNIGHTS, "target=raises")), "raises"): [
+            ("Process Process-{n}:", r"Process\ Process-[\d:]+:", [default])
+        ],
+        (str(_line(KNIGHTS, "knight.start()")), "Knight.run"): [("Process {name}:", r"Process\ .*:", [unread])],
+        # Built where it is started, with no name: its class's default.
+        (str(_line(KNIGHTS, "Knight().start()")), "Knight.run"): [
+            ("Process Knight-{n}:", r"Process\ Knight-[\d:]+:", [default])
+        ],
+    }
+    assert all(row.premises[0] == processes.PREMISE_BOOTSTRAP for end in ends for row in end.uncaught_rows)
+
+
+STOPPER = """\
+import os
+import signal
+import sys
+
+
+def start(fatal):
+    log.info("starting")
+    if fatal:
+        print(f"killing the group {os.getpgrp()}", file=sys.stderr)
+        log.error("killing")
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    os.kill(os.getpid(), signal.SIGTERM)
+"""
+
+
+def test_a_kill_says_the_tests_it_sits_under_and_the_prints_before_it_in_its_block(tmp_path):
+    """As a way's: ``JediMaster.start``'s ``os.killpg`` 173 under its test, after its ``print()`` 172 -- a print
+    outside the kill's block (``starting``) is not one before it there."""
+    calls, modules = _corpus(tmp_path, stopper=STOPPER)
+    file = f"{PACKAGE}/stopper.py"
+    with sql.across_calls(calls):
+        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        kills = processes.process_kills(calls, modules, record, processes.process_starts(calls, modules))
+    processes.attach_kill_prints(
+        kills, modules, {file: {number for number, line in enumerate(STOPPER.splitlines(), 1) if "print(" in line
+                                or "log." in line}}
+    )
+
+    assert [(kill.line, kill.own, kill.conditions, kill.prints) for kill in kills] == [
+        (_line(STOPPER, "os.killpg("), True, ["fatal"], [_line(STOPPER, "print("), _line(STOPPER, '"killing"')]),
+        (_line(STOPPER, "os.kill("), True, [], [_line(STOPPER, '"starting"')]),
     ]
 
 
