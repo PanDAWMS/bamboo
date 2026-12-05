@@ -11231,6 +11231,21 @@ class ServiceProcess(BaseModel):
             "corpus template whose name begins with its name, httpd's stop ending its WSGI daemon processes."
         ),
     )
+    service: str = Field(
+        default="",
+        description=(
+            f"{SERVICE_SERVER!r} or {SERVICE_JEDI!r}: the service whose package holds *entry* "
+            "(:data:`~bamboo.codemap.panda.recognizers.logfile.SERVICE_PACKAGES`), as :attr:`LogFileServices.services` "
+            "names the processes writing a log file; empty where neither does.  The package's, not what the entry "
+            "imports -- JediMaster imports its knights by a name it is handed --: a process importing less than its "
+            "package's modules (panda_mcp.service's ``mcp_main.py``, a client of the API) is read as writing every "
+            "file its service writes."
+        ),
+    )
+    service_premises: list[str] = Field(
+        default_factory=list,
+        description="What *service* rests on, each a short sentence a reader prints as it is.",
+    )
 
 
 class StopReach(BaseModel):

@@ -32,6 +32,7 @@ from bamboo.codemap.models import (
     StopReach,
 )
 from bamboo.codemap.panda import endpoints, streamfiles
+from bamboo.codemap.panda.recognizers.logfile import SERVICE_PACKAGES
 
 if TYPE_CHECKING:
     from bamboo.codemap import reach
@@ -64,6 +65,11 @@ PREMISE_ROUTED = "the routing of {entry} names the endpoint, and its process run
 PREMISE_STARTED_IN = "a process or a thread started in a unit's process stays in that unit"
 PREMISE_PART_OF = "systemd stops a unit with the unit it is PartOf"
 PREMISE_WSGI = "httpd's stop ends the processes it runs its WSGI scripts in"
+#: :attr:`ServiceProcess.service_premises`.
+PREMISE_SERVICE = (
+    "{entry} is under {package}: the process is {service}'s, whose processes the log files' services read as "
+    "importing what {package}'s modules import"
+)
 #: How systemd stops a unit's processes, by its KillMode.
 PREMISE_KILL = {
     "control-group": "systemd sends {signal} to every process of {unit}",
@@ -224,7 +230,7 @@ def service_processes(
             for script in streamfiles._SCRIPT.finditer(value):
                 entry = streamfiles._entry(script.group(1), files)
                 if entry is not None:
-                    found.append(ServiceProcess(**common, line=number, entry=entry, name="python"))
+                    found.append(ServiceProcess(**common, **_service(entry), line=number, entry=entry, name="python"))
             httpd = _HTTPD.search(value)
             if httpd is None:
                 continue
@@ -233,6 +239,7 @@ def service_processes(
                 found.append(
                     ServiceProcess(
                         **common,
+                        **_service(entry),
                         line=number,
                         entry=entry,
                         name="httpd",
@@ -241,6 +248,15 @@ def service_processes(
                     )
                 )
     return found
+
+
+def _service(entry: str) -> dict[str, Any]:
+    """:attr:`ServiceProcess.service` and its premises: the service whose package holds *entry*."""
+    for service, package in SERVICE_PACKAGES:
+        if entry.startswith(package):
+            said = PREMISE_SERVICE.format(entry=entry, package=package, service=service)
+            return {"service": service, "service_premises": [said]}
+    return {}
 
 
 def _conf(

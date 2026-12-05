@@ -8,7 +8,9 @@ from pathlib import Path
 from bamboo.codemap import calls as calls_mod
 from bamboo.codemap import reach
 from bamboo.codemap.models import (
+    SERVICE_JEDI,
     SERVICE_ROUTED,
+    SERVICE_SERVER,
     SERVICE_STARTED_IN,
     SOURCE_TAKEN,
     SOURCE_TEMPLATE,
@@ -211,6 +213,35 @@ def test_a_unit_s_httpd_runs_the_scripts_its_conf_s_wsgi_daemons_run_and_a_pytho
         "control-group",
         [],
     )
+
+
+def test_a_unit_s_process_is_the_service_whose_package_holds_its_entry(tmp_path):
+    root = _root(tmp_path)
+    (root / "templates/systemd/panda_jedi.service.template").write_text(
+        "[Service]\nExecStart=/bin/sh -c '@@virtual_env_setup@@ && python -u "
+        "@@install_purelib@@/pandajedi/jediorder/JediMaster.py >> /var/log/panda/panda_jedi_stdout.log'\n"
+    )
+    (root / "templates/systemd/panda_tool.service.template").write_text(
+        "[Service]\nExecStart=/bin/sh -c 'python -u @@install_purelib@@/tools/tool.py'\n"
+    )
+    more = ["pandajedi/jediorder/JediMaster.py", "tools/tool.py"]
+    modules = _modules() + [SourceModule(package="x", rel_path=one, tree=None, source="", blob_sha="") for one in more]
+
+    found = {one.unit: (one.service, one.service_premises) for one in deploy.service_processes(root, modules, None)}
+
+    def said(entry: str, package: str, service: str) -> list[str]:
+        return [deploy.PREMISE_SERVICE.format(entry=entry, package=package, service=service)]
+
+    assert found == {
+        "panda_daemon.service": (
+            SERVICE_SERVER,
+            said("pandaserver/daemons/master_systemd.py", "pandaserver/", SERVICE_SERVER),
+        ),
+        "panda_httpd.service": (SERVICE_SERVER, said("pandaserver/server/panda.py", "pandaserver/", SERVICE_SERVER)),
+        "panda_mcp.service": (SERVICE_SERVER, said("pandaserver/pandamcp/mcp_main.py", "pandaserver/", SERVICE_SERVER)),
+        "panda_jedi.service": (SERVICE_JEDI, said("pandajedi/jediorder/JediMaster.py", "pandajedi/", SERVICE_JEDI)),
+        "panda_tool.service": ("", []),
+    }
 
 
 def test_a_stop_in_the_host_s_postrotate_reaches_the_processes_of_the_units_part_of_the_unit_it_stops(tmp_path):
