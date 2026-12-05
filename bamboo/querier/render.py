@@ -1071,8 +1071,16 @@ TEMPLATES: dict[str, str] = {
     "p207-the-call-reaches": "; the call reaches {movers:join=, }",
     "p207-rotation": ("; its lines end {gap} s after {log}'s rotation on {host}, in the rotated file ({file}, mtime "
                       "{mtime}): written after the rotation took it, and the next file ({next}, searched for the run's "
-                      "mark to {next_end}) holds none of them; the map ties no rotation's stop to the process the run "
-                      "was in, the one {callers:join= / } ran in"),
+                      "mark to {next_end}) holds none of them; {tie}"),
+    "p207-rotation-tied": ("the map's rotation of it ({stanza}, {globs:join=, }) stops at its line {stop} "
+                           "(`{command}`) {processes:join= / }, the process {callers:join= / } ran in "
+                           "({rules:join= / }), with {signals:join= / } first (via {via:join=, }); taken that {host} "
+                           "runs that rotation and those units as the map reads them: {premises:join=; }"),
+    "p207-rotation-no-stanza": "the map holds no rotation of {log}, so no stop is tied to the process the run was in",
+    "p207-rotation-no-service": ("the map names no service whose process runs the start(s) {callers:join= / } made, "
+                                 "so no rotation's stop is tied to the process the run was in"),
+    "p207-rotation-not-reached": ("the map's rotation of it ({stanzas:join=, }) stops {reached:join= / }, not "
+                                  "{missing:join= / }; {callers:join= / } ran in {processes:join= / }"),
     "p207-the-call-s-movers": "{name}: the call it stopped in, at {call}, reaches {movers:join=, }, {verdict} (P207)",
     "p207-each-did-not-run": "each read here as did not run: the call did not reach the row",
     "p207-verdicts-read": "read here as {verdicts:join=, }: what the call did on the row is not read",

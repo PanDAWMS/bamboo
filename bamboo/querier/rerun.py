@@ -77,6 +77,7 @@ import asyncio
 import builtins
 import copy
 import datetime
+import fnmatch
 import functools
 import hashlib
 import importlib
@@ -1931,6 +1932,46 @@ def _timed_run_logs(target: str) -> list[str]:
     return sorted({log for log, runs in runs_into(fragment).items() for r in runs
                    if (str(r.at) == target and int(r.line) in timed)
                    or any(str(o.owner) == target and int(o.line) in timed for o in getattr(r, "over", None) or [])})
+
+
+def _rotation_tie(log: str, starts: list, callers: list[str], host: str) -> T.Said:
+    """P207 (g) R3 (out/gm/p207-design.md; the map's RS and ES, batch 1): a stop of the map's rotation of *log* (a
+    stanza whose globs name it, :attr:`LogRotation.logs`) reaching every process the run's *starts* run in
+    (:attr:`ProcessStart.services`): the panda* stanza's line 12, ``systemctl stop panda.service``, reaches
+    panda_httpd.service:11 through its PartOf, the process reassignJobs' 1217 / 1221 run in (started in the API's
+    request).  Said with the stop, the process, the rule and both readings' premises, and that *host* runs the stanza
+    and the units as the map reads them.  Where the map holds no rotation of *log*, names no service running a start,
+    or no stop reaches every one of them, that is said instead."""
+    stanzas = [r for r in getattr(mapdump.fragment(), "log_rotations", None) or []
+               if any(fnmatch.fnmatch(log, Path(str(g)).name) for g in r.logs or [])]
+    if not stanzas:
+        return T.Said("p207-rotation-no-stanza", {"log": log})
+    runs_in: dict[str, Any] = {}
+    for s in starts:
+        for sv in getattr(s, "services", None) or []:
+            runs_in.setdefault(str(sv.process), sv)
+    if not runs_in:
+        return T.Said("p207-rotation-no-service", {"callers": callers})
+    for r in stanzas:
+        for stop in r.stops or []:
+            reached = {str(x.process): x for x in stop.reaches or []}
+            if not set(runs_in) <= set(reached):
+                continue
+            premises: list[str] = []
+            for p in runs_in:
+                for text in [*runs_in[p].premises, *reached[p].premises]:
+                    premises += [str(text)] if str(text) not in premises else []
+            return T.Said("p207-rotation-tied", {
+                "stanza": f"{r.file}:{r.line}", "globs": list(r.logs), "stop": stop.line, "command": stop.command,
+                "processes": sorted(runs_in), "callers": callers, "rules": sorted({str(runs_in[p].rule) for p in runs_in}),
+                "signals": sorted({str(reached[p].signal) for p in runs_in}),
+                "via": list(dict.fromkeys(str(v) for p in sorted(runs_in) for v in reached[p].via)),
+                "host": host, "premises": premises})
+    reached_any = {str(x.process) for r in stanzas for st in r.stops or [] for x in st.reaches or []}
+    return T.Said("p207-rotation-not-reached", {
+        "stanzas": [f"{r.file}:{r.line}" for r in stanzas], "reached": sorted(reached_any) or ["nothing"],
+        "missing": sorted(set(runs_in) - reached_any) or sorted(runs_in), "processes": sorted(runs_in),
+        "callers": callers})
 
 
 def _placed_before_more(fn: R.Function, run: Run, mode: str) -> tuple[list[int], list[int]] | None:
@@ -26299,7 +26340,8 @@ class Rerun:
         after that call is not in the run; the call's reach into other writers of the row is said, and their verdicts
         after the movers (:meth:`_movers_in_window`).  (g) Where the run's last line is in a rotated file of its log on
         m, stamped after the file's own mtime, and the next file, searched for the run's mark, holds none of its lines:
-        said, with the stop that is not tied to the run's process in the map (R3 waits on the map's ES).
+        said, with R3 (:func:`_rotation_tie`): the map's stop of the log's rotation reaching the process the start runs
+        in, or why none is tied.
 
         P212 (out/gm/p212-design.md, tmaeno's OK 2026-12-05): where P55 reads the run stopped in *owner* in no log, and
         the matcher places rows of *owner*'s own in it (:func:`_placed_before_more`) with a line of the run after the
@@ -26395,7 +26437,8 @@ class Rerun:
                 "handed": handed, "took": took, "mark": mark, "more": more, "func": short(owner), "stopped": text,
                 "reaches": T.Said("p207-the-call-reaches", {"movers": [f"{short(o)}:{'/'.join(map(str, ls))}" for o, ls in reaches]})
                 if reaches else "",
-                "rotation": self._rotation_said(log, run, host, q, callers) or ""}), "ran and stopped"
+                "rotation": self._rotation_said(log, run, host, q, callers, [s for _, _, s, _ in after]) or ""}), \
+                "ran and stopped"
         if came is not None:
             run, rows, at_ = came
             return T.Said("p212-ran-and-came-back", {
@@ -26420,12 +26463,12 @@ class Rerun:
                 out.append((o, sorted(arms)))
         return out
 
-    def _rotation_said(self, log: Log, run: Run, host: str, q: Missed, callers: list[str]) -> T.Said | None:
+    def _rotation_said(self, log: Log, run: Run, host: str, q: Missed, callers: list[str],
+                       starts: list) -> T.Said | None:
         """P207 (g), R1 and R2: the run's last line is in a rotated file of its log on *host*, stamped after that file's
         own mtime (``recorded._File.mtime``), and the next file, read for the run's mark to its end, holds none of its
-        lines.  R3 -- a rotation's stop the map ties to the process the run was in -- waits on the map's ES (which
-        service runs an entry): said as not tied.  None where R1 or R2 fails, or the records say nothing of the
-        files."""
+        lines.  R3 (:func:`_rotation_tie`): whether a stop of the map's rotation of the log reaches the process the
+        run's *starts* run in.  None where R1 or R2 fails, or the records say nothing of the files."""
         files = [f for f in getattr(log, "files", ()) if f.machine == host]
         last = run.records[-1]
         name = Path(last.file).name
@@ -26451,7 +26494,7 @@ class Rerun:
         return T.Said("p207-rotation", {
             "gap": int((_when(last.stamp) - rotated.mtime).total_seconds()), "log": log.name, "host": host, "file": name,
             "mtime": f"{rotated.mtime:%Y-%m-%d %H:%M:%S}", "next": later[0].name,
-            "next_end": f"{end:%Y-%m-%d %H:%M:%S}", "callers": callers})
+            "next_end": f"{end:%Y-%m-%d %H:%M:%S}", "tie": _rotation_tie(log.name, starts, callers, host)})
 
     def _history_shows_no_write(self, q: Missed, owner: str, lines: list[int], stuck: bool = False) -> T.Said | None:
         """P1's value-free way (walk w6's W6-b, the investigator's u4 NT-exhausted-late 5; walk w7's q4 for P20, u2

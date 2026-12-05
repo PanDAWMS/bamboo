@@ -5577,15 +5577,14 @@ did not reach the row.  The mover is not fed to `_late_ran`: no S2 / S3 starts, 
 (`recorded._File.mtime`, the covers' end less `margin_s`; `Log.files`).  The next file, read whole for the run's mark,
 holds none of its lines.  NJ-defined-late: 10 s after panda-setupper.log's rotation (mtime 08:13:50), the next file
 searched to its rotation the next day.
-R3 (a rotation stop the map ties to the run's process) waits on the map's ES (which service runs an entry): panda.py's
-reach does not reach job_api.reassign (routing by name).  So the clause says the map ties no rotation's stop to that
-process.
+R3 (a rotation stop the map ties to the run's process) waited on the map's ES (which service runs an entry); P207 R3
+(an entry below) reads it.
 Where the hop stops it says why, once a start of the writer's caller reaches the mover: a start only at or before the
 call; the run not marked by its start time; its asks kept (ASK_CONTEXT); no run naming the key on the host.  Nothing
 is said where no such start reaches the mover.
 Not said as built: a mover of the same run that ran and returned keeps `did not run`, its history reading.  P55 does
 not read it stopped, and no rule here read `ran` off its lines in the run.  P212 (the next entry) reads it.
-Measured on x120m (tree-QX120A = the map's 99cb8ea3 with these files; lss / lsd / lsa, and qm4j for the j case;
+Measured on x120m (tree-QX120A = the map's 99cb8ea3 with these files; lss / lsd, and qm4j for the j case;
 67 runs) against x119a: only NJ-defined-late moves -- update_jobs' line and the line after the movers; the END is
 P9's as before, and the asks are the same.  No other case says a P207 clause.
 
@@ -5606,9 +5605,31 @@ Placed rows, not every hit: the plugin's run lists 101, 112, 121, 129, 206, not 
 Not claimed: that the mover worked on this row (the run held 459 jobs; the history says no arm of it wrote this one);
 that a mover with no row placed in the run did not run (setup_source has none there, though the plugin's 129 says
 it is being run).
-Measured on x121m (tree-QX121A = tree-QX120A with these files; lss / lsd / lsa, and qm4j for the j case; 67 runs)
+Measured on x121m (tree-QX121A = tree-QX120A with these files; lss / lsd, and qm4j for the j case; 67 runs)
 against x120m: only NJ-defined-late moves -- the four movers' lines; the END is P9's as before, and the asks are the
 same.  No other case says a P212 clause.
+
+*Changed (P207 R3, 2026-12-05, NJ-defined-late; P207's OK; the map's batch 1 ES / RS, codemap-li 3d32dc7b):*
+P207's rotation clause said the map ties no rotation's stop to the process the run was in: the map named no service
+for a start under an endpoint.  The map now gives each process start the services its process runs in
+(`ProcessStart.services`: `ServiceRun`, routed or started in), and each rotation stanza its stops' reach
+(`LogRotation.stops`: `RotationStop.reaches`, each a `StopReach` with its process, the signal sent first and the units
+via).  R3 (`_rotation_tie`) reads them for the run's log: the stanzas one of whose globs' basenames matches the log
+name, and the processes the run's starts run in.  Where one stop reaches every one of those processes, the clause says
+the stanza, the stop's line and command, the processes and how the starts run in them, the signal and the units via,
+then the premises of both (deduplicated, printed as the map writes them), taken of the host the run printed on.
+Otherwise it says which is missing: no rotation of the log, no service for the starts, or the processes the stops
+reach against those the run's starts ran in.
+NJ-defined-late: panda-setupper.log is under /etc/logrotate.d/panda*:4 (/var/log/panda/*log), whose line 12 stops
+panda.service; that stop reaches panda_httpd.service:11 (PartOf), SIGTERM first.  The starts at TaskBuffer.py:1217 /
+1221 run in panda_httpd.service:11, started in job_api.reassign's routed process.
+Not claimed: that the stop ran at that rotation (the stop's own log is not read; R1 / R2 read the time: the run's
+last line is 10 s after the rotated file's mtime, and the next file holds none of its lines); that the host ran these
+units then (the premises say what the map read, and when); that the stop is outside PanDA, so that the stay's
+explanation ends there (not read here; the END is P9's).
+Measured on x122m (tree-QX122A = the map's 3d32dc7b with these files; lbs / lbd, and lbj for the j case; 67 runs)
+against x121m: only NJ-defined-late moves -- update_jobs' rotation clause, now tied (= single x122a-t1); the END is
+P9's as before, and the asks are the same.  No other case moves with the map's batch 1.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

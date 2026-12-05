@@ -36525,8 +36525,9 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
     whose target's tree reaches the mover (reassignJobs' 1217; its 1100 is before the call at 1200), the key's lines of
     that target's start-time-marked run, the first such run's own lines by its mark, and P55's read of it: ran and
     stopped, with the writers the call reaches.  Where its last line is in a rotated file, stamped after that file's
-    mtime, and the next file, read whole for the mark, holds none: the rotation said, the map tying no stop to the
-    process.  Asks no record answers, a start only before the call, a run not stopped in the mover, no start reaching
+    mtime, and the next file, read whole for the mark, holds none: the rotation said, with R3 -- the map's stop of the
+    log's rotation reaching the process the start runs in (httpd), or why none is tied (a process it does not reach,
+    one of two, no service, no rotation of the log).  Asks no record answers, a start only before the call, a run not stopped in the mover, no start reaching
     the mover: each said or left as the design says.  P212 (out/gm/p212-design.md): a run not stopped in the mover,
     where the matcher places rows of the mover's own in it and a line of the run follows the last: ran, wrote no row,
     and came back; its placed rows ending the run, or none placed: nothing said."""
@@ -36541,9 +36542,17 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
         RR._TREES.clear()
         run79 = N(line=79, at="s::S.run", key=[N(columns=["time"])], over=[])
         run99 = N(line=99, at="p::P.run", key=[], over=[N(owner="s::S.run", line=79)])
-        starts = [N(owner="c::C.reassignJobs", line=1217, file="c.py", kind="thread", targets=["s::S.run"]),
-                  N(owner="c::C.reassignJobs", line=1100, file="c.py", kind="thread", targets=["s::S.run"])]
-        fragment = N(process_starts=starts, module_dispatches=[], function_prints=[N(owner="s::S.run", runs=[run79])])
+        httpd = N(process="panda_httpd.service:11", rule="started in", premises=["routed by name", "a thread stays"])
+        jedi = N(process="panda_jedi.service:15", rule="started in", premises=["jedi template"])
+        starts = [N(owner="c::C.reassignJobs", line=1217, file="c.py", kind="thread", targets=["s::S.run"], services=[httpd]),
+                  N(owner="c::C.reassignJobs", line=1100, file="c.py", kind="thread", targets=["s::S.run"], services=[httpd])]
+        stop = N(line=12, command="systemctl stop panda.service", reaches=[
+            N(process="panda_daemon.service:11", signal="SIGTERM", via=["panda*:12", "daemon.service:3"], premises=["daemon"]),
+            N(process="panda_httpd.service:11", signal="SIGTERM", via=["panda*:12", "httpd.service:4"],
+              premises=["stanza as taken", "a thread stays"])])
+        rotation = N(file="/etc/logrotate.d/panda*", line=4, logs=["/var/log/panda/*log"], stops=[stop])
+        fragment = N(process_starts=starts, module_dispatches=[], function_prints=[N(owner="s::S.run", runs=[run79])],
+                     log_rotations=[rotation])
         RR.mapdump.fragment = lambda: fragment
         RR.runs_into = lambda frag: {"panda-setupper.log": [run79, run99], "panda-other.log": []}
         record = N(rows={"c::C.reassignJobs": N(calls=[N(to="w::W.resetDefinedJob", lines=[1200])]),
@@ -36567,8 +36576,11 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
                     "", {mark: (T("2026-11-15 08:08:02"), None, "")}, T("2026-11-15 07:58:02"))
 
         def go(mover="s::update_jobs", unanswered=False, after=True, stopped=True, last="2026-11-14 08:14:00,534", in15=False,
-               placed=None):
+               placed=None, services=None, rotations=True):
             starts[0].line = 1217 if after else 1150
+            for s in starts:
+                s.services = [httpd] if services is None else services
+            fragment.log_rotations = [rotation] if rotations else []
             placing.clear()
             placing.update(placed or {})
             r = RR.Rerun.__new__(RR.Rerun)
@@ -36609,6 +36621,8 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
             "asked": go(unanswered=True), "no start after": go(after=False), "not stopped": go(stopped=False),
             "not reached": go(mover="x::other"),
             "came back": go(stopped=False, placed={101: [0], 205: [1]}),
+            "jedi only": go(services=[jedi]), "jedi and httpd": go(services=[jedi, httpd]), "no service": go(services=[]),
+            "no rotation": go(rotations=False),
             "placed last": go(stopped=False, placed={101: [0], 206: [2]}),
         }))
         """))
@@ -36622,8 +36636,24 @@ def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_c
         "and reached update_jobs; STOPPED (P55); the call reaches activateJob:72; its lines end 10 s after "
         "panda-setupper.log's rotation on m1, in the rotated file (panda-setupper.log-1114.gz, mtime 2026-11-14 08:13:50): "
         "written after the rotation took it, and the next file (panda-setupper.log-1115.gz, searched for the run's mark "
-        "to 2026-11-15 07:58:02) holds none of them; the map ties no rotation's stop to the process the run was in, the "
-        "one C.reassignJobs ran in (P207)"), "ran": "ran and stopped", "kept": [], "calls": [["s::update_jobs", 218]]}, got
+        "to 2026-11-15 07:58:02) holds none of them; the map's rotation of it (/etc/logrotate.d/panda*:4, "
+        "/var/log/panda/*log) stops at its line 12 (`systemctl stop panda.service`) panda_httpd.service:11, the process "
+        "C.reassignJobs ran in (started in), with SIGTERM first (via panda*:12, httpd.service:4); taken that m1 runs that "
+        "rotation and those units as the map reads them: routed by name; a thread stays; stanza as taken (P207)"),
+        "ran": "ran and stopped", "kept": [], "calls": [["s::update_jobs", 218]]}, got
+    # R3 not tied: a process the stop does not reach, no service named, no rotation of the log
+    tail = {k: got[k]["said"].rpartition("holds none of them; ")[2] for k in ("jedi only", "jedi and httpd", "no service",
+                                                                               "no rotation")}
+    assert tail == {
+        "jedi only": ("the map's rotation of it (/etc/logrotate.d/panda*:4) stops panda_daemon.service:11 / "
+                      "panda_httpd.service:11, not panda_jedi.service:15; C.reassignJobs ran in panda_jedi.service:15 (P207)"),
+        "jedi and httpd": ("the map's rotation of it (/etc/logrotate.d/panda*:4) stops panda_daemon.service:11 / "
+                           "panda_httpd.service:11, not panda_jedi.service:15; C.reassignJobs ran in "
+                           "panda_httpd.service:11 / panda_jedi.service:15 (P207)"),
+        "no service": ("the map names no service whose process runs the start(s) C.reassignJobs made, so no rotation's "
+                       "stop is tied to the process the run was in (P207)"),
+        "no rotation": "the map holds no rotation of panda-setupper.log, so no stop is tied to the process the run was in (P207)",
+    }, tail
     # R1 false (the last line at or before the file's mtime) or R2 false (a line in the next file): no rotation said
     for k in ("before the rotation", "in the next file"):
         assert got[k]["ran"] and "rotation" not in got[k]["said"] and got[k]["said"].endswith("activateJob:72 (P207)"), got[k]
