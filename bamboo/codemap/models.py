@@ -4466,6 +4466,31 @@ START_PROCESS = "process"
 #: :attr:`ProcessStart.kind`: the target runs on a thread of its own, in its starter's process (``threading.Thread``).
 START_THREAD = "thread"
 
+#: :attr:`ServiceRun.rule`: an :class:`Endpoint` runs where the server whose routing names it runs
+#: (``pandaserver/server/panda.py``, httpd's WSGI daemons); a :class:`ProcessStart`'s targets run in the unit of the
+#: process whose function starts them -- a child process or a thread stays in its starter's unit.
+SERVICE_ROUTED = "routed"
+SERVICE_STARTED_IN = "started in"
+
+
+class ServiceRun(BaseModel):
+    """A service whose processes run an endpoint or a started target: the :class:`ServiceProcess` and why.
+
+    ``send_command_task_panda_db`` (pin j) is reached from the API's ``task/resume`` -- an Endpoint, run by
+    panda_httpd.service's WSGI daemons -- and from JEDI's knights -- ProcessStarts in ``JediMaster.start``, run by
+    panda_jedi.service: which machine's log holds its line is the service's."""
+
+    process: str = Field(description="``<unit>:<line>`` of the :class:`ServiceProcess`.")
+    entry: str = Field(description="The corpus file the service's process runs (:attr:`ServiceProcess.entry`).")
+    rule: str = Field(description=f"{SERVICE_ROUTED!r} or {SERVICE_STARTED_IN!r}.")
+    premises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What the reading rests on: the unit as taken or as its template writes it, whether the record's host "
+            "enables it, the service process's own (:attr:`ServiceProcess.premises`), and the rule's."
+        ),
+    )
+
 
 class ProcessStart(BaseModel):
     """Where a function of the corpus is started in a process, or on a thread, of its own.
@@ -4488,6 +4513,14 @@ class ProcessStart(BaseModel):
     kind: str = Field(description=f"{START_PROCESS!r} or {START_THREAD!r}: what the starter is built on.")
     by: str = Field(
         description="The starter: ``multiprocessing.Process`` or ``threading.Thread``, or ``<file>::<class>`` of a class built on one."
+    )
+    services: list[ServiceRun] = Field(
+        default_factory=list,
+        description=(
+            f"The services whose processes run the targets ({SERVICE_STARTED_IN!r}): each whose entry's process runs "
+            "*owner* -- ``JediMaster.start``'s knights in panda_jedi.service.  Empty where no unit's process reaches "
+            "it."
+        ),
     )
 
 
@@ -6534,6 +6567,13 @@ class Endpoint(BaseModel):
             "call without changing anything is its own definition, read off *writes*, *changes* and these."
         ),
     )
+    services: list[ServiceRun] = Field(
+        default_factory=list,
+        description=(
+            f"The services whose processes run it ({SERVICE_ROUTED!r}): each whose entry is the server whose routing "
+            "names it -- panda_httpd.service's WSGI daemons running ``pandaserver/server/panda.py``."
+        ),
+    )
 
 
 class CoverageStat(BaseModel):
@@ -7677,6 +7717,13 @@ class MapFragment(BaseModel):
         description=(
             "The logrotate stanzas the instance record's host runs, and the processes their ``postrotate`` stops "
             "(:class:`LogRotation`)."
+        ),
+    )
+    whole_writes: list["WholeWrite"] = Field(
+        default_factory=list,
+        description=(
+            "Each statement writing the attributes changed on an object, and where those are set before it, way by "
+            "way (:class:`WholeWrite`)."
         ),
     )
     handler_marks: list[HandlerMark] = Field(
@@ -9728,6 +9775,17 @@ class PrintStatement(BaseModel):
             "past 3559 on its false side.  Empty where no ``if`` holds it."
         ),
     )
+    handed: list["RunCall"] = Field(
+        default_factory=list,
+        description=(
+            "Each route of calls into the owner, out through each forwarder handing one of its own parameters on, "
+            "that hands a parameter the rows' holes read a literal, its default or a constant bound again, with what "
+            "it hands each such parameter (:class:`RunCall`, as :attr:`RunStart.calls` says a run's tests'): "
+            "``send_command_task_panda_db``'s ``start com=...`` (pin j) hears ``comStr`` ``'pause'`` from "
+            "AtlasProdWatchDog 229 through ``TaskBuffer.sendCommandTaskPanda``.  A route handing each only an "
+            "expression is not here: the holes' sources say those."
+        ),
+    )
 
 
 #: :attr:`RunKey.columns` for a mark the logger stamps with the time it was made.
@@ -10585,6 +10643,88 @@ class SetFrom(BaseModel):
     _reads: list = PrivateAttr(default_factory=list)
     #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).
     _call: Any = PrivateAttr(default=None)
+
+
+#: :attr:`SpecSet.how`: an attribute stored on the object (``obj.status = ...``, ``setattr(obj, "status", ...)``), or a
+#: method of it called that stores the attribute on its ``self`` (``obj.update_parameters(...)``).
+SPEC_SET_STORE = "store"
+SPEC_SET_CALL = "call"
+
+
+class SpecSet(BaseModel):
+    """An attribute set on the object a whole-spec write writes, before the write: the value it holds there."""
+
+    attribute: str = Field(description="The attribute, as the code spells it: ``status``.")
+    at: str = Field(description="``<file>:<line>`` of the store or the call.")
+    value: str = Field(
+        description="As written: the store's value, or the call (``dc_req_spec.update_parameters(...)``)."
+    )
+    how: str = Field(description=f"{SPEC_SET_STORE!r} or {SPEC_SET_CALL!r}.")
+
+
+class SpecWay(BaseModel):
+    """One way into a whole-spec write's function, caller by caller while the object is the parameter the caller was
+    handed: the attributes each sets on it before its call, and where the walk ends."""
+
+    chain: list[str] = Field(
+        default_factory=list,
+        description="``<file>:<line>`` of each call walked, the call into the write's function first.",
+    )
+    names: list[str] = Field(
+        default_factory=list, description="The object's name in each caller read, as *chain*'s calls hand it."
+    )
+    sets: list[SpecSet] = Field(default_factory=list, description="What each caller sets on it before its call.")
+    open: list[str] = Field(
+        default_factory=list,
+        description="``<file>:<line> <statement>`` of each call handed the object before: it may set more, not read.",
+    )
+    origin: str = Field(
+        default="",
+        description=(
+            "Where the walk ends: the binding of the object reaching the call (``<file>:<line> dc_req_spec = "
+            "locked_spec``), an expression handed (not a name), or a parameter no call placed hands on."
+        ),
+    )
+    missed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where the walk ends at a parameter, why calls into its function may be missing (:meth:`Calls.missed`): "
+            "TaskBuffer's ``update_data_carousel_request_JEDI`` (pin s), ``8 call(s) by its name not placed -- the "
+            "receiver's class is not declared (self.taskBufferIF 8)``."
+        ),
+    )
+
+
+class WholeWrite(BaseModel):
+    """A statement writing the attributes changed on an object (:attr:`SetFrom.only_changed`), and where those are set
+    before it: in its function and on each way in (:mod:`bamboo.codemap.panda.wholewrites`).
+
+    ``update_data_carousel_request_JEDI`` (pin j) writes ``data_carousel_requests`` at 144 from ``dc_req_spec``: it
+    sets ``modification_time`` at 138; ``stage_request``, reached through ``TaskBuffer``, sets ``status`` and
+    ``start_time`` (2683-2684) on the spec it read under its lock (2634).  Which of them changed in a run, and so which
+    columns the run wrote, is the run's."""
+
+    owner: str = Field(description="The function running the write (``file::name``), as :attr:`SetFrom.owner`.")
+    statement: int = Field(description="The line the write runs on.")
+    table: str = Field(description="The table written, as the statement names it.")
+    object: str = Field(description="The name of the object whose map the statement writes: ``dc_req_spec``.")
+    sets: list[SpecSet] = Field(default_factory=list, description="What the function sets on it before the write.")
+    open: list[str] = Field(
+        default_factory=list, description="As :attr:`SpecWay.open`, in the write's function."
+    )
+    origin: str = Field(
+        default="",
+        description=(
+            "Where the object comes from in the function, where it is not its parameter: as :attr:`SpecWay.origin`."
+        ),
+    )
+    ways: list[SpecWay] = Field(
+        default_factory=list, description="Where the object is the function's parameter: each way in."
+    )
+    missed: list[str] = Field(
+        default_factory=list,
+        description="Where no way is placed: why calls into the function may be missing, as :attr:`SpecWay.missed`.",
+    )
 
 
 #: Why a definition of the corpus may not be run by a reader with a run's values (:attr:`Runnable.stops`): it changes

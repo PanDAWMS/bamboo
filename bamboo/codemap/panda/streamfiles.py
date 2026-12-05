@@ -176,8 +176,17 @@ def attach(
     return len(placed)
 
 
-def _process(entry: str, calls: Calls, record: reach.ReachGraph, dispatches: list[ModuleDispatch]) -> set[str]:
-    """``<file>::<id>`` of every function a process running *entry* as its script runs."""
+def _process(
+    entry: str,
+    calls: Calls,
+    record: reach.ReachGraph,
+    dispatches: list[ModuleDispatch],
+    roots: Iterable[str] = (),
+) -> set[str]:
+    """``<file>::<id>`` of every function a process running *entry* as its script runs, with *roots* -- the functions
+    its own routing runs by name (the server's endpoints).  A request sent over HTTP (:data:`reach.HOW_SENT`) runs
+    in the server's process, not the sender's: ``Client.reassign_jobs`` in a JEDI knight does not run
+    ``job_api.reassign`` there."""
     tree = calls.types.tree(entry)
     if not isinstance(tree, ast.Module):
         return set()
@@ -193,6 +202,7 @@ def _process(entry: str, calls: Calls, record: reach.ReachGraph, dispatches: lis
             spelled = _spelled_id(calls, ids, target)
             if spelled is not None:
                 queue.append(spelled)
+    queue.extend(roots)
     seen: set[str] = set()
     runs: dict[str, list[str]] = {}
     for one in dispatches:
@@ -203,7 +213,7 @@ def _process(entry: str, calls: Calls, record: reach.ReachGraph, dispatches: lis
             continue
         seen.add(owner)
         row = record.rows.get(owner)
-        queue.extend(call.to for call in (row.calls if row is not None else []))
+        queue.extend(call.to for call in (row.calls if row is not None else []) if call.how != reach.HOW_SENT)
         queue.extend(runs.get(owner, []))
     return seen
 

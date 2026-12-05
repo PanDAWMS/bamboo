@@ -5393,6 +5393,32 @@ def test_the_statement_can_name_the_class_outright():
     assert attributor.class_for_table("filesTable4") == "FileSpec"
 
 
+def test_an_inferred_class_must_declare_every_column_written_to_its_table():
+    """As pin j's data_carousel_relations: a one-column ``UPDATE ... SET request_id`` fits DataCarouselRequestSpec
+    alone, while the table's ``INSERT (request_id, task_id)`` fits no spec -- the table holds none.  A table with no
+    wider write keeps the class its writes fit, and a class a statement names keeps the table whatever else is
+    written to it."""
+    source = (
+        "def relate(self):\n"
+        "    sqlI = 'INSERT INTO ATLAS_PANDA.task_relations (jediTaskID, request_id) VALUES(:a, :b) '\n"
+        "    self.cur.execute(sqlI + comment, varMap)\n"
+        "    sqlU = 'UPDATE ATLAS_PANDA.task_relations SET jediTaskID=:new WHERE jediTaskID=:old '\n"
+        "    self.cur.execute(sqlU + comment, varMap)\n"
+        "    sqlO = 'UPDATE ATLAS_PANDA.task_only SET jediTaskID=:new WHERE jediTaskID=:old '\n"
+        "    self.cur.execute(sqlO + comment, varMap)\n"
+        "    sqlF = f'INSERT INTO ATLAS_PANDA.filesTable4 ({FileSpec.columnNames()}) '\n"
+        "    self.cur.execute(sqlF + comment, varMap)\n"
+        "    sqlM = 'UPDATE ATLAS_PANDA.filesTable4 SET modificationTime=CURRENT_DATE WHERE lfn=:lfn '\n"
+        "    self.cur.execute(sqlM + comment, varMap)\n"
+    )
+    _s, _j, _c, _u, conflicts, attributor = _sql_extract(source)
+
+    assert conflicts == {}
+    assert attributor.class_for_table("task_relations") is None
+    assert attributor.class_for_table("task_only") == "JediTaskSpec"
+    assert attributor.class_for_table("filesTable4") == "FileSpec"
+
+
 def test_bind_writes_become_branches_with_their_conditions():
     """The junction is anchored at the bind, where the value and its ``if`` are."""
     _s, junctions, _c, _u, _conf, _a = _sql_extract(_SQL_SOURCE)

@@ -611,10 +611,15 @@ class SpecAttributor:
 
         Returns the tables whose evidence disagreed, for the gate to report.
         Tables that match no spec are left out, not forced: ``async_results``
-        and DEFT's ``T_TASK`` are real tables that hold no spec.
+        and DEFT's ``T_TASK`` are real tables that hold no spec.  So is a table
+        whose inferred class misses a column some statement writes to it:
+        ``data_carousel_relations`` and ``jobsDebug`` (``PandaID``, ``stdOut``)
+        hold no spec, though one narrow ``UPDATE`` of each fits one.
         """
         stated: dict[str, set[str]] = {}
         inferred: dict[str, set[str]] = {}
+        # Every column the corpus's INSERTs and UPDATEs write to a table, by the table's name lowered.
+        written: dict[str, set[str]] = {}
         for module in modules:
             for func, _owner in functions_with_owner(module.tree):
                 for table, spec_class in sql.declared_row_classes(
@@ -627,9 +632,19 @@ class SpecAttributor:
                         continue
                     seen.add(run.reading)
                     for write in sqltext.writes(run.reading):
+                        written.setdefault(write.table.lower(), set()).update(c.lower() for c in write.columns)
                         only = self._only_class_declaring(set(write.columns))
                         if only is not None:
                             inferred.setdefault(write.table, set()).add(only)
+        # An inferred class holds the table's rows only if it declares every column written to the table: a
+        # one-column ``UPDATE data_carousel_relations SET request_id=...`` fits DataCarouselRequestSpec alone, while
+        # the table's ``INSERT (request_id, task_id)`` fits no spec -- the table holds none.
+        for table, classes in list(inferred.items()):
+            if len(classes) != 1:
+                continue
+            declared = {attribute.lower() for attribute in self._declarations.get(next(iter(classes)), ())}
+            if not written.get(table.lower(), set()) <= declared:
+                del inferred[table]
 
         conflicts = {
             table: classes

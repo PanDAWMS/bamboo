@@ -87,6 +87,7 @@ from bamboo.codemap.panda import (
     transactions,
     turncarry,
     wakers,
+    wholewrites,
 )
 from bamboo.codemap.panda.attribution import (
     SpecAttributor,
@@ -930,6 +931,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             ),
         )
         logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
+        # What is set on the object a changed-attributes write writes, in its function and on each way in: which
+        # columns a run of it can write.
+        if self._calls is not None:
+            wholes = wholewrites.attach(fragment, self._calls)
+            logger.info("PandaCodeMapPlugin: %d changed-attribute write(s) read way by way", wholes)
         lap("guard sources")
         # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
         # before it on every way -- in the function, or in the callers the parameter's ways reach.
@@ -1234,6 +1240,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 "PandaCodeMapPlugin: holes read to their ways, their rows: %s",
                 ", ".join(f"{row} {count}" for row, count in holed.most_common()),
             )
+            # The routes handing a parameter a print's holes read a literal or a constant: the value a line says.
+            if run_reader is not None:
+                handed = runs.print_handed(run_reader)
+                logger.info("PandaCodeMapPlugin: %d print(s) with a route handing a literal or a constant", handed)
             # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
             # route's statement's.
             routed = heldfrom.route_runs(
@@ -1284,6 +1294,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info(
                 "PandaCodeMapPlugin: %d endpoint(s), %d statement(s) they read", len(fragment.endpoints), read
             )
+            # The services whose processes run each endpoint and each started target: which machines' logs hold a
+            # way's lines.
+            served = deploy.attach_services(fragment, self._calls, record, self._deployment)
+            logger.info("PandaCodeMapPlugin: %d endpoint(s) and start(s) with a service", served)
             # What each except handler prints when it is entered: the marks a reader of a run knows the handlers it
             # entered by, to hand the flow and the walker.
             marked = handlermarks.attach(fragment, self._modules, self._calls)

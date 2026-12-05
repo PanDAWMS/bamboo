@@ -406,6 +406,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: a host's logrotate stanzas and what their postrotate stops -- see "
         "LogRotation; a dump's section compare reads them"
     ),
+    "whole_writes": (
+        "records beside the nodes, not nodes: what is set on the object a changed-attributes write writes, way by "
+        "way -- see WholeWrite; a dump's section compare reads them"
+    ),
     "handler_marks": (
         "records beside the nodes, not nodes: what each except handler prints when it is entered -- see "
         "HandlerMark; a dump's section compare reads them"

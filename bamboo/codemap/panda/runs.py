@@ -195,6 +195,7 @@ from bamboo.codemap.models import (
     HISTORY_EITHER,
     HISTORY_ROW_CAN,
     HISTORY_ROW_SAME,
+    KEY_PARAMETER,
     PASSTHROUGH_OUTCOME,
     ROWS_ONE,
     ROWS_SOME,
@@ -563,6 +564,12 @@ def attach(
     )
 
 
+def print_handed(reader: "_Reader") -> int:
+    """Give each print statement the routes handing a parameter its holes read a literal or a constant
+    (:meth:`_Reader.attach_print_handed`), once :func:`heldfrom.hole_ways` has read the holes' sources."""
+    return reader.attach_print_handed()
+
+
 def history_writers(functions: list[tuple[str, ast.AST, str]]) -> dict[str, str]:
     """``owner -> subject`` for every function whose SQL inserts a row into a history table."""
     found: dict[str, str] = {}
@@ -880,6 +887,11 @@ class _Reader:
                 if isinstance(name, ast.Name) and name.id in parameters
             }
         )
+        return self._routes_handing(file, func, statement, names)
+
+    def _routes_handing(self, file: str, func: ast.AST, statement: ast.stmt, names: list[str]) -> list[RunCall]:
+        """Each route of calls into *func* and what it hands its parameters *names*, *statement*'s tests ruling the
+        route out where the route's constants decide them (:meth:`_run_calls`)."""
         if not names:
             return []
         owned = self.types.method_class(file, func)
@@ -910,6 +922,39 @@ class _Reader:
                 )
             )
         return sorted(found, key=lambda one: [(at.rsplit(":", 1)[0], int(at.rsplit(":", 1)[1])) for at in one.chain])
+
+    def attach_print_handed(self) -> int:
+        """Each print statement's :attr:`PrintStatement.handed`: the routes into its function handing a parameter its
+        holes read (a hole's ``parameter`` source, :func:`heldfrom.hole_ways`) a literal, its default or a constant
+        bound again.  The number of statements given one."""
+        kept = (HANDED_LITERAL, HANDED_DEFAULT, HANDED_BOUND)
+        given = 0
+        for node in self.fragment.function_prints:
+            held = self.funcs.get(node.owner)
+            if held is None:
+                continue
+            file, func = held
+            parameters = set(C.parameter_names(func))
+            for statement in node.statements or []:
+                names = sorted(
+                    {
+                        source.name
+                        for row in statement.rows
+                        for hole in [*row.holes, *row.prefix_holes]
+                        for source in hole.sources
+                        if source.kind == KEY_PARAMETER and source.name in parameters
+                    }
+                )
+                site = [one for one in walk(func) if isinstance(one, ast.stmt) and one.lineno == statement.line]
+                if not names or not site:
+                    continue
+                statement.handed = [
+                    route
+                    for route in self._routes_handing(file, func, site[-1], names)
+                    if any(one.how in kept for one in route.handed)
+                ]
+                given += bool(statement.handed)
+        return given
 
     def _written(self, name: str, target: C.Target, route: C.Route) -> RunHanded:
         """What *route* hands *target*'s parameter *name*, read at the call it is written at: out through each call

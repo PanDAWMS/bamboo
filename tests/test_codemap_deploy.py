@@ -5,8 +5,22 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bamboo.codemap.models import SOURCE_TAKEN, SOURCE_TEMPLATE, SourceModule
-from bamboo.codemap.panda import deploy
+from bamboo.codemap import calls as calls_mod
+from bamboo.codemap import reach
+from bamboo.codemap.models import (
+    SERVICE_ROUTED,
+    SERVICE_STARTED_IN,
+    SOURCE_TAKEN,
+    SOURCE_TEMPLATE,
+    Endpoint,
+    MapFragment,
+    ReachCall,
+    ServiceProcess,
+    ServiceRun,
+    SourceModule,
+)
+from bamboo.codemap.panda import deploy, processes, sql
+from bamboo.codemap.panda.plugin import _DatabaseLeaves
 
 # Pin s's templates (88de65c7), the lines that bear on a stop.
 UNITS = {
@@ -276,3 +290,147 @@ def test_a_wsgi_alias_runs_in_httpd_whether_or_not_the_conf_names_its_daemon_gro
 
         assert found[httpd].through[1:] == [*daemon, f"{conf_file}:{_line(text, 'WSGIScriptAliasMatch')}"]
         assert found[httpd].premises[-1] == deploy.PREMISE_WSGI
+
+
+# The services running a way's entry: the server's routing runs an endpoint in panda.py's process; JediMaster.py's
+# process starts the knights.
+SERVED = {
+    "pandaserver/server/panda.py": """\
+from pandaserver.api.v1 import task_api
+
+
+def application(environ, start_response):
+    return task_api.resume(environ)
+""",
+    "pandaserver/api/v1/task_api.py": """\
+import threading
+
+
+def resume(req):
+    threading.Thread(target=send, args=(req,)).start()
+    return send(req)
+
+
+def send(name):
+    return name
+""",
+    "pandajedi/jediorder/JediMaster.py": """\
+import multiprocessing
+
+from pandaserver.api.v1 import task_api
+
+
+class JediMaster:
+    def launcher(self, name):
+        task_api.send(name)
+
+    def start(self):
+        proc = multiprocessing.Process(target=self.launcher, args=("x",))
+        proc.start()
+
+
+if __name__ == "__main__":
+    master = JediMaster()
+    master.start()
+""",
+    "pandaserver/daemons/lonely.py": """\
+import threading
+
+
+def tick():
+    pass
+
+
+def lonely():
+    threading.Thread(target=tick).start()
+""",
+}
+
+
+def test_an_endpoint_runs_in_the_server_s_service_and_a_start_in_its_starter_s_unit(tmp_path):
+    """An endpoint and a start its function makes run in the server's process; a knight's start in JediMaster.py's,
+    whose request sent to the endpoint runs in the server's, not the knight's; a thread no unit reaches has none."""
+    roots = {}
+    for rel, text in SERVED.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        package = rel.split("/")[0]
+        roots[package] = tmp_path / package
+        for parent in path.relative_to(tmp_path / package).parents:
+            (tmp_path / package / parent / "__init__.py").touch()
+    calls = calls_mod.Calls(calls_mod.Types(roots, {}))
+    modules = [
+        SourceModule(package=rel.split("/")[0], rel_path=rel, tree=calls.types.tree(rel), source=text, blob_sha="")
+        for rel, text in SERVED.items()
+    ]
+    httpd = ServiceProcess(
+        unit="panda_httpd.service",
+        line=11,
+        source=SOURCE_TAKEN,
+        entry="pandaserver/server/panda.py",
+        name="httpd",
+        premises=[deploy.PREMISE_WSGI],
+    )
+    jedi = ServiceProcess(
+        unit="panda_jedi.service",
+        line=15,
+        source=SOURCE_TEMPLATE,
+        template="templates/systemd/panda_jedi.service.template",
+        entry="pandajedi/jediorder/JediMaster.py",
+        name="python",
+    )
+    deployment = deploy.Deployment("by tmaeno", "aipanda099", "2026-12-04", {}, ["panda_httpd.service"])
+    with sql.across_calls(calls):
+        fragment = MapFragment(
+            map_id="m",
+            derived_from="v",
+            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            service_processes=[httpd, jedi],
+            endpoints=[Endpoint(route="task/resume", version="v1", function="pandaserver/api/v1/task_api.py::resume")],
+            process_starts=processes.process_starts(calls, modules),
+        )
+        # The knight's client sends the API a request (as Client.reassign_jobs does job_api.reassign): the handler runs
+        # in the server's process, not the knight's.
+        (launcher,) = [node for node in fragment.reach_graph if node.owner.endswith("JediMaster.launcher")]
+        launcher.calls.append(
+            ReachCall(line=1, callee="resume", to="pandaserver/api/v1/task_api.py::resume", how=reach.HOW_SENT)
+        )
+        record = reach.ReachGraph(fragment.reach_graph)
+
+        given = deploy.attach_services(fragment, calls, record, deployment)
+
+    (endpoint,) = fragment.endpoints
+    assert endpoint.services == [
+        ServiceRun(
+            process="panda_httpd.service:11",
+            entry="pandaserver/server/panda.py",
+            rule=SERVICE_ROUTED,
+            premises=[
+                "/etc/systemd/system/panda_httpd.service as taken on aipanda099, 2026-12-04",
+                "panda_httpd.service enabled on aipanda099",
+                deploy.PREMISE_WSGI,
+                deploy.PREMISE_ROUTED.format(entry="pandaserver/server/panda.py"),
+            ],
+        )
+    ]
+    starts = {start.owner: start for start in fragment.process_starts}
+    knight_start = "pandajedi/jediorder/JediMaster.py::JediMaster.start"
+    resume_start = "pandaserver/api/v1/task_api.py::resume"
+    assert sorted(starts) == [knight_start, resume_start, "pandaserver/daemons/lonely.py::lonely"]
+    # The endpoint's thread runs in the server's process alone.
+    (served,) = starts[resume_start].services
+    assert (served.process, served.rule) == ("panda_httpd.service:11", SERVICE_STARTED_IN)
+    assert served.premises[-1] == (
+        f"{deploy.PREMISE_ROUTED.format(entry='pandaserver/server/panda.py')}; {deploy.PREMISE_STARTED_IN}"
+    )
+    knight = starts[knight_start]
+    assert [(one.process, one.rule) for one in knight.services] == [("panda_jedi.service:15", SERVICE_STARTED_IN)]
+    assert knight.services[0].premises == [
+        "/etc/systemd/system/panda_jedi.service as the corpus template "
+        "templates/systemd/panda_jedi.service.template writes it",
+        "panda_jedi.service not enabled on aipanda099: the record does not say which machines run it",
+        deploy.PREMISE_STARTED_IN,
+    ]
+    assert starts["pandaserver/daemons/lonely.py::lonely"].services == []
+    assert given == 3

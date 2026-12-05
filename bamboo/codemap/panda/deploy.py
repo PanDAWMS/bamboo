@@ -16,18 +16,26 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from bamboo.codemap.models import (
+    SERVICE_ROUTED,
+    SERVICE_STARTED_IN,
     SOURCE_TAKEN,
     SOURCE_TEMPLATE,
     LogRotation,
+    MapFragment,
     RotationStop,
     ServiceProcess,
+    ServiceRun,
     SourceModule,
     StopReach,
 )
-from bamboo.codemap.panda import streamfiles
+from bamboo.codemap.panda import endpoints, streamfiles
+
+if TYPE_CHECKING:
+    from bamboo.codemap import reach
+    from bamboo.codemap.calls import Calls
 
 #: Where the corpus keeps its templates, and its systemd units' (pyproject: installed under ``etc/systemd/system``).
 TEMPLATES = streamfiles.TEMPLATES
@@ -51,6 +59,9 @@ _WSGI_SCRIPT = re.compile(r"^\s*WSGIScriptAlias(?:Match)?\s+\S+\s+(\S+)")
 PREMISE_TAKEN = "{file} as taken on {host}, {date}"
 PREMISE_TEMPLATE = "{file} as the corpus template {template} writes it"
 PREMISE_ENABLED = "{unit} enabled on {host}"
+PREMISE_NOT_ENABLED = "{unit} not enabled on {host}: the record does not say which machines run it"
+PREMISE_ROUTED = "the routing of {entry} names the endpoint, and its process runs it"
+PREMISE_STARTED_IN = "a process or a thread started in a unit's process stays in that unit"
 PREMISE_PART_OF = "systemd stops a unit with the unit it is PartOf"
 PREMISE_WSGI = "httpd's stop ends the processes it runs its WSGI scripts in"
 #: How systemd stops a unit's processes, by its KillMode.
@@ -335,14 +346,7 @@ def _postrotate(
     for process in processes:
         if process.unit not in stopped:
             continue
-        unit = units[process.unit]
-        premises = [taken]
-        if unit.source == SOURCE_TAKEN:
-            premises.append(PREMISE_TAKEN.format(file=unit.file, host=deployment.host, date=deployment.date))
-        else:
-            premises.append(PREMISE_TEMPLATE.format(file=UNITS_DIR + unit.name, template=unit.file))
-        if deployment.enabled:
-            premises.append(PREMISE_ENABLED.format(unit=process.unit, host=deployment.host))
+        premises = [taken, *_unit_premises(process, deployment)]
         if stopped[process.unit]:
             premises.append(PREMISE_PART_OF)
         premises.append(PREMISE_KILL.get(process.kill_mode, PREMISE_KILL["control-group"]).format(
@@ -357,3 +361,64 @@ def _postrotate(
             )
         )
     rotation.stops.append(stop)
+
+
+def _unit_premises(process: ServiceProcess, deployment: Optional[Deployment]) -> list[str]:
+    """The unit *process* is read from, as taken or as its template writes it, and whether the record's host
+    enables it."""
+    file = UNITS_DIR + process.unit
+    if process.source == SOURCE_TAKEN and deployment is not None:
+        said = [PREMISE_TAKEN.format(file=file, host=deployment.host, date=deployment.date)]
+    else:
+        said = [PREMISE_TEMPLATE.format(file=file, template=process.template)]
+    if deployment is not None and deployment.enabled:
+        held = PREMISE_ENABLED if process.unit in deployment.enabled else PREMISE_NOT_ENABLED
+        said.append(held.format(unit=process.unit, host=deployment.host))
+    return said
+
+
+def attach_services(
+    fragment: MapFragment,
+    calls: Optional["Calls"],
+    record: Optional["reach.ReachGraph"],
+    deployment: Optional[Deployment],
+) -> int:
+    """Give each endpoint and each process start the services whose processes run it (:class:`ServiceRun`): an
+    endpoint the server's, whose routing names it; a start's targets the unit of each service whose entry's process
+    runs the start's owner (:func:`streamfiles._process`).  The number of records given one."""
+    by_entry: dict[str, list[ServiceProcess]] = {}
+    for process in fragment.service_processes:
+        by_entry.setdefault(process.entry, []).append(process)
+
+    def run(process: ServiceProcess, rule: str, said: str) -> ServiceRun:
+        premises = [*_unit_premises(process, deployment), *process.premises, said]
+        return ServiceRun(process=f"{process.unit}:{process.line}", entry=process.entry, rule=rule, premises=premises)
+
+    given = 0
+    for endpoint in fragment.endpoints:
+        endpoint.services = [
+            run(process, SERVICE_ROUTED, PREMISE_ROUTED.format(entry=process.entry))
+            for process in by_entry.get(endpoints.SERVER, [])
+        ]
+        given += bool(endpoint.services)
+    if calls is None or record is None:
+        return given
+    # The server's process runs the endpoints its routing names, by name: no call of panda.py's body reaches them.
+    routed = [endpoint.function for endpoint in fragment.endpoints]
+    reached = {
+        entry: streamfiles._process(
+            entry, calls, record, list(fragment.module_dispatches), routed if entry == endpoints.SERVER else ()
+        )
+        for entry in by_entry
+    }
+    for start in fragment.process_starts:
+        start.services = [
+            run(process, SERVICE_STARTED_IN, PREMISE_STARTED_IN)
+            if entry != endpoints.SERVER
+            else run(process, SERVICE_STARTED_IN, f"{PREMISE_ROUTED.format(entry=entry)}; {PREMISE_STARTED_IN}")
+            for entry, held in sorted(by_entry.items())
+            if start.owner in reached[entry]
+            for process in held
+        ]
+        given += bool(start.services)
+    return given
