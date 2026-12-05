@@ -500,8 +500,12 @@ def _record(machine: str, file: str, r: dict) -> Record:
     if m:
         token, message = cut_mark(log_name(file), m["token"], m["message"])
         rec = Record(file, 0, m["stamp"], m["logger"], m["level"], token, message, list(rest))
-    else:
+    elif STAMP.match(head):
         rec = Record(file, 0, head[:23], "", "", "", head[24:], list(rest))
+    else:
+        # P208 step 2: a head with no stamp (a traceback's first line in a process's stderr) has no stamp to cut: its
+        # message is the line whole (none in the records of 2026-12-05)
+        rec = Record(file, 0, "", "", "", "", head, list(rest))
     rec.machine, rec.offset, rec.cut = machine, r["offset"], bool(r.get("cut"))
     return rec
 

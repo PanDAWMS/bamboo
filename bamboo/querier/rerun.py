@@ -162,6 +162,7 @@ from bamboo.querier import windows as W
 from bamboo.querier.recorded import EDGE, RecordedLogs, references_to
 from bamboo.querier.records import (
     CORPUS,
+    STAMP,
     FileLogs,
     Log,
     Logs,
@@ -1798,17 +1799,24 @@ def _kill_said(kill: Any, whom: T.Said, ways: list[tuple[Any, int]], handler: T.
     """P208: one way a kill ends a process, with the prints the map gives before it -- on its ways up
     (:func:`_kill_prints`), or in its own block where the map keeps them (``ProcessKill.prints``)."""
     own = getattr(kill, "prints", None)
+    conditions = [str(c) for c in getattr(kill, "conditions", None) or []]
     lines = [f"{str(w.caller).rpartition('::')[2]}:{p}" for w, p in ways]
     lines += [f"{str(kill.owner).rpartition('::')[2]}:{p}" for p in own or []]
     known = bool(kill.ways) or own is not None
     prints = (T.Said("printing-before-it", {"at": lines}) if lines else T.Said("no-print-before-it", {}) if known
               else T.Said("no-print-given-before-it", {}))
     return T.Said("a-kill-of-it", {"kill": f"{str(kill.owner).rpartition('::')[2]}:{kill.line}", "by": str(kill.by),
-                                   "signal": str(kill.signal).rpartition(".")[2], "whom": whom, "handler": handler,
-                                   "prints": prints})
+                                   "signal": str(kill.signal).rpartition(".")[2], "whom": whom,
+                                   "when": T.Said("kill-when", {"conditions": conditions}) if conditions else "",
+                                   "handler": handler, "prints": prints})
 
 
-def _what_ended(selecting: str) -> T.Said | None:
+#: P208 step 2: reads a stream *file* of the replaced process for the map's prints placed in it and the uncaught rows
+#: printed to it (:meth:`Rerun._stream_read`)
+StreamReader = Callable[[str, list[tuple[str, Any]], list[Any]], T.Said]
+
+
+def _what_ended(selecting: str, read: StreamReader | None = None) -> T.Said | None:
     """P208 (the investigator's walk-w60, NT-prepared-late 5): the ways the map gives for the process running
     *selecting* to end, for S1's take whose process was replaced -- each process start whose own process (not one it
     starts) runs *selecting* (:func:`_process_tree`, the dispatch narrowed to the start's module: JediMaster.start's
@@ -1817,8 +1825,13 @@ def _what_ended(selecting: str) -> T.Said | None:
     kills a signal handler it keeps runs (catch_sig's kill_whole:187 on SIGINT / SIGHUP / SIGTERM, kept by the start
     as ``SignalHandler.kept_by`` says, with its premise); its own ends (``process_ends``: launcher's end at 38, a raise
     uncaught at 32-38, its traceback to the stderr the starter's script is redirected to); and a kill from outside
-    PanDA.  Each kill with the prints the map gives before it, or that it gives none.  The redirected stdout / stderr
-    files no map print lands in are said not read.  None where no start's process runs *selecting*."""
+    PanDA.  Each kill with the prints the map gives before it, or that it gives none, and the conditions it is made
+    under (``ProcessKill.conditions``: start:173's ``not knight.is_alive()``).  P208 step 2 (the map's batch 2): a
+    raise uncaught is said with the rows the map gives it (``ProcessEnd.uncaught_rows``: 'Process Process-{n}:' then
+    the traceback, to the stderr files the starter's script is redirected to, with their premises), not the querier's
+    own reading of the redirects; and the redirected stdout / stderr files of the start's entry are read by *read*
+    where the map places a print in them or an uncaught row prints to them (:meth:`Rerun._stream_read`), else said
+    not read.  None where no start's process runs *selecting*."""
     fragment = mapdump.fragment()
     kills = list(getattr(fragment, "process_kills", None) or [])
     handlers = list(getattr(fragment, "signal_handlers", None) or [])
@@ -1827,6 +1840,8 @@ def _what_ended(selecting: str) -> T.Said | None:
     printed = {f for fp in getattr(fragment, "function_prints", None) or [] for f in fp.log_files or []}
     processes: list[T.Said] = []
     unread: set[str] = set()
+    # each redirected stream file of a start's entry, with the uncaught rows its process's ends print to it
+    streams: dict[str, list[Any]] = {}
     for s in getattr(fragment, "process_starts", None) or []:
         if str(getattr(s, "kind", "")) != "process":
             continue
@@ -1861,8 +1876,8 @@ def _what_ended(selecting: str) -> T.Said | None:
                         "premise": str(getattr(hs[0], "kept_premise", "") or "")})
                     said.append(_kill_said(k, T.Said("kill-of-its-group", {}), [x for x in _kill_prints(k) if x[0] in ways],
                                            handler))
-            err = sorted({str(r.file) for r in redirects if str(r.entry) == str(s.file) and str(r.stream) == "stderr"})
             own_ends: list[T.Said] = []
+            mine_rows: list[Any] = []
             for e in ends:
                 if str(e.start) != start or _bare(str(e.target)) != _bare(str(target)):
                     continue
@@ -1870,10 +1885,20 @@ def _what_ended(selecting: str) -> T.Said | None:
                     "target": str(target).rpartition("::")[2].rpartition(".")[2], "kind": str(x.kind), "line": x.line,
                     "prints": T.Said("printing-before-it", {"at": [f"{str(target).rpartition('::')[2]}:{p}" for p in x.prints]})
                     if x.prints else T.Said("no-print-before-it", {})}) for x in e.exits or []]
-                if e.uncaught:
-                    own_ends.append(T.Said("an-uncaught-raise", {
-                        "lines": list(e.uncaught), "files": T.Said("in-files", {"files": err}) if err else ""}))
-            unread |= {str(r.file) for r in redirects if str(r.entry) == str(s.file) and str(r.file) not in printed}
+                rows = list(getattr(e, "uncaught_rows", None) or [])
+                if e.uncaught and rows:
+                    files = sorted({str(f) for u in rows for f in u.files or []})
+                    own_ends.append(T.Said("an-uncaught-raise-rows", {
+                        "lines": list(e.uncaught), "files": T.Said("in-files", {"files": files}) if files else "",
+                        "rows": [T.Said("an-uncaught-row", {"text": str(u.text), "then": str(u.then)}) for u in rows],
+                        "premises": list(dict.fromkeys(str(x) for u in rows for x in u.premises or []))}))
+                    mine_rows += rows
+                elif e.uncaught:
+                    own_ends.append(T.Said("an-uncaught-raise", {"lines": list(e.uncaught), "files": ""}))
+            for r in redirects:
+                if str(r.entry) == str(s.file):
+                    got = streams.setdefault(str(r.file), [])
+                    got += [u for u in mine_rows if str(r.file) in [str(f) for f in u.files or []] and u not in got]
             via = [step.partition(DISPATCH_TO)[2].rpartition("/")[2] for step in chain if DISPATCH_TO in step]
             processes.append(T.Said("a-process-s-ends", {
                 "starter": str(s.owner).rpartition("::")[2], "site": f"{Path(str(s.file)).name}:{s.line}",
@@ -1881,8 +1906,20 @@ def _what_ended(selecting: str) -> T.Said | None:
                 "via": T.Said("dispatching-to", {"to": via}) if via else "", "kills": said, "ends": own_ends}))
     if not processes:
         return None
+    placed: dict[str, list[tuple[str, Any]]] = {}
+    for fp in getattr(fragment, "function_prints", None) or []:
+        for st in getattr(fp, "statements", None) or []:
+            for f in st.log_files or []:
+                placed.setdefault(str(f), []).append((str(fp.owner), st))
+    reads: list[T.Said] = []
+    for file, rows in sorted(streams.items()):
+        if read is not None and (rows or file in printed):
+            reads.append(read(file, placed.get(file, []), rows))
+        elif file not in printed:
+            unread.add(file)
     return T.Said("what-ended-the-process", {
-        "processes": processes, "unread": T.Said("streams-not-read", {"files": sorted(unread)}) if unread else ""})
+        "processes": processes, "unread": T.Said("streams-not-read", {"files": sorted(unread)}) if unread else "",
+        "streams": T.Said("streams-read", {"reads": reads}) if reads else ""})
 
 
 def _handed_starts(writer: str, mover: str) -> list[tuple[str, int, Any, str]]:
@@ -17938,6 +17975,76 @@ class Rerun:
                     found.append((rec.stamp, rec.text, row.capture(rec)))
         return names, sorted(found), unanswered
 
+    def _stream_read(self, file: str, placed: list[tuple[str, Any]], rows: list[Any], machine: str, lo: str,
+                     hi: str) -> T.Said:
+        """P208 step 2 (the map's batch 2: PR / KP / UT): a stream file the replaced process's entry is redirected to
+        (``stream_redirects``: panda_jedi_stdout.log / panda_jedi_stderr.log), read on the take's *machine* from *lo* to
+        *hi* (:meth:`_process_end`'s window after the take) for the prints the map places in it
+        (``PrintStatement.log_files``: <module>:204's start, launcher:37, start:172 before the kill at 173, ...), each
+        by its longest literal text, and for the line the map's uncaught rows print after their own
+        (``ProcessEnd.uncaught_rows``' ``then``: 'Traceback (most recent call last):', which every uncaught raise's
+        traceback prints, a wider search than the row's own 'Process Process-{n}:').  A line found is named by the
+        print whose pattern its message holds, the one with the most literal text where several do, with its stamp; a
+        line with no stamp (a traceback's) counts where its file covers the window.  Asks the records do not answer are
+        kept, and said."""
+        wanted: list[tuple[str, str, str]] = []
+        for owner, st in placed:
+            for row in getattr(st, "rows", None) or []:
+                pattern = str(getattr(row, "pattern", "") or "")
+                if not pattern or getattr(row, "refused", None):
+                    continue
+                literal = max((re.sub(r"\\(.)", r"\1", seg, flags=re.S).strip() for seg in R._MAP_HOLE.split(pattern)),
+                              key=len, default="")
+                if len(literal.replace(" ", "")) >= R.MIN_SHAPE:
+                    wanted.append((f"{owner.rpartition('::')[2]}:{st.line}", pattern, literal))
+        # a line is the print's whose pattern it holds, the most literal text first (P194's choice): ': INFO' is
+        # every INFO print's, 'JediMaster: INFO    start' one
+        wanted.sort(key=lambda w: (-len(w[2]), w[0]))
+        thens = sorted({str(u.then) for u in rows if getattr(u, "then", "")})
+        if not wanted and not thens:
+            return T.Said("stream-no-text", {"file": file})
+        for_prints = T.Said("stream-for-prints", {"n": len({w[0] for w in wanted})}) if wanted else ""
+        for_tb = T.Said("stream-for-traceback", {"then": thens[0]}) if thens else ""
+        what = (T.Said("stream-for-both", {"prints": for_prints, "traceback": for_tb}) if for_prints and for_tb
+                else for_prints or for_tb)
+        short = machine.split(".")[0]
+        asking = W.Asking((lo, hi), machine, T.Said("for-a-replaced-process-s-stream", {
+            "file": file, "machine": short, "start": lo, "end": hi}), strings=tuple(sorted({w[2] for w in wanted} | set(thens))))
+        logs, unanswered = self._logs_at(self.args.key, [file], asking, None, lines=True)
+        if unanswered:
+            self._keep_unanswered(unanswered)
+            return T.Said("stream-asked", {"file": file, "machine": short, "start": lo, "end": hi, "what": what,
+                                           "n": len(unanswered)})
+        stamps: dict[str, list[str]] = {}
+        unstamped: dict[str, int] = {}
+        for log in logs.values():
+            for rec in log.records:
+                if rec.machine and rec.machine != machine:
+                    continue
+                stamped = bool(STAMP.match(rec.stamp))
+                if stamped and not lo <= rec.stamp[:19] <= hi:
+                    continue
+                name = next((n for n, pattern, _ in wanted if re.search(pattern, rec.message)), None)
+                if name is None and any(x in rec.text for x in thens):
+                    name = "the traceback line"
+                if name is None:
+                    continue
+                if stamped:
+                    stamps.setdefault(name, []).append(rec.stamp[:23])
+                else:
+                    unstamped[name] = unstamped.get(name, 0) + 1
+        lines: list[T.Said] = []
+        for name, got in sorted(stamps.items(), key=lambda x: min(x[1])):
+            got.sort()
+            lines.append(T.Said("stream-line", {"print": name, "first": got[0], "more": T.Said(
+                "stream-line-more", {"last": got[-1], "n": len(got)}) if len(got) > 1 else ""}))
+        lines += [T.Said("stream-line-unstamped", {"print": name, "n": n}) for name, n in sorted(unstamped.items())]
+        names = {w[0] for w in wanted} | ({"the traceback line"} if thens else set())
+        others = len(names - set(stamps) - set(unstamped))
+        found: T.Said = (T.Said("stream-lines", {"lines": lines, "others": T.Said("stream-others", {"n": others})
+                                                 if others else ""}) if lines else T.Said("stream-no-line", {}))
+        return T.Said("stream-read", {"file": file, "machine": short, "start": lo, "end": hi, "what": what, "found": found})
+
     def _stopped_ends(self, q: Blocked) -> list[T.Said | None]:
         """P193: for each pass of *q* that stopped in a call (P55), how the process it ran in ended
         (:meth:`_process_end`), None where that is not read."""
@@ -22027,8 +22134,17 @@ class Rerun:
             if isinstance(gone, T.Said):
                 premises.append(gone)
             # P208: what ended the replaced process, as far as the map gives its ways to end
-            if isinstance(gone, T.Said) and gone.kind == "the-take-s-process-replaced" and (ended := _what_ended(c.owner)):
-                premises.append(ended)
+            if isinstance(gone, T.Said) and gone.kind == "the-take-s-process-replaced":
+                lo = pick.at[:19]
+                hi = min(str(gone.facts.get("first") or "")[:19] or "9999",
+                         W._down(W.when(pick.at) + self.PROCESS_END_AFTER))
+                # read inside the call: the defaults bind this turn's machine and window
+                def streams_of(f: str, placed: list[tuple[str, Any]], rows: list[Any], m: str = pick.machine,
+                               a: str = lo, b: str = hi) -> T.Said:
+                    return self._stream_read(f, placed, rows, m, a, b)
+
+                if ended := _what_ended(c.owner, streams_of):
+                    premises.append(ended)
             if not isinstance(gone, T.Said) or gone.kind != "the-take-s-process-replaced":
                 not_known.append(T.Said("why-a-cycle-left-it", {"machine": w.machine, "files": files, "at": pick.at[:19]}))
         # P47: a way in by a message is read in the map's message receivers: whether any send could hand it the parts

@@ -1035,11 +1035,13 @@ TEMPLATES: dict[str, str] = {
     "the-take-s-process-replaced": "{machine}'s next selection read after the take, at {first}, ran under another process's mark than the take's ({callee}'s mark holds {field}, one per {agent} object; {n} such mark(s) after it, the take's none): the one process selecting there was replaced before it handed the row on",
     "the-take-s-process-went-on": "the process that took it on {machine} selected there again at {first}",
     # P208 (walk-w60, NT-prepared-late 5): the ways the map gives for the replaced process to end
-    "what-ended-the-process": "what ended it is not read: {processes:join=; }{unread} (P208)",
+    "what-ended-the-process": "what ended it is not read: {processes:join=; }{unread}{streams} (P208)",
     "a-process-s-ends": ("the process {starter} starts at {site} on {target}{via} ends by {kills:join=; by }; by its "
                          "own ends, {ends:join=; }; or by a kill from outside PanDA, which prints nothing"),
     "dispatching-to": " (dispatching to {to:join=, })",
-    "a-kill-of-it": "{kill} ({by} {signal}, {whom}){handler}, {prints}",
+    "a-kill-of-it": "{kill} ({by} {signal}, {whom}){when}{handler}, {prints}",
+    # P208 step 2: the conditions the map's ProcessKill.conditions give the kill statement's own path
+    "kill-when": ", when {conditions:join= and }",
     "kill-of-its-start": "of it, by its start",
     "kill-of-its-group": "of its own group",
     "kill-of-its-starter-s-group": "of the group of the process that started it, which holds it unless it left (a premise)",
@@ -1052,6 +1054,24 @@ TEMPLATES: dict[str, str] = {
                           "which the map gives no row"),
     "in-files": " ({files:join=, })",
     "streams-not-read": "; the map gives no print in {files:join=, }, so they are not read",
+    # P208 step 2 (the map's batch 2: PR / KP / UT): the uncaught rows, and the streams read for the map's prints
+    "an-uncaught-raise-rows": ("a raise uncaught at {lines:join=, }, whose traceback goes to the process's "
+                               "stderr{files}: {rows:join=; } ({premises:join=; })"),
+    "an-uncaught-row": "{text!r} then {then!r}",
+    "streams-read": "; its streams: {reads:join=; }",
+    "stream-read": "{file} on {machine}, {start} .. {end}, read for {what}: {found}",
+    "stream-asked": "{file} on {machine}, {start} .. {end}, is asked for {what} ({n} ask(s), kept)",
+    "stream-for-prints": "the {n} print(s) the map places there",
+    "stream-for-traceback": "the traceback line the map's uncaught rows print ({then!r})",
+    "stream-for-both": "{prints} and {traceback}",
+    "stream-lines": "{lines:join=; }{others}",
+    "stream-line": "{print} at {first}{more}",
+    "stream-line-more": " .. {last} ({n} lines)",
+    "stream-line-unstamped": "{print}: {n} unstamped line(s) in its file covering the window",
+    "stream-others": "; no line of the other {n}",
+    "stream-no-line": "no line found",
+    "stream-no-text": "{file}: the map's prints there hold no text to ask by, so it is not read",
+    "for-a-replaced-process-s-stream": "for {file} on {machine}, {start} .. {end}, after the take (P208)",
     # P207 (walk-w61, NJ-defined-late 7): the run the stay's writer handed the row to
     "p207-the-start-write": "{where}, printed at {printed}, at {at} on {host}",
     "p207-handed": ("the run of {targets:join= / } that {callers:join= / } started after the write that began the stay "

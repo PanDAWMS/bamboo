@@ -5549,7 +5549,7 @@ starter's script); and a kill from outside PanDA.  Each kill comes with the prin
 map giving no print before it" where it keeps none (start:173: `KillWay.prints` holds only a caller's).  The clause
 begins "what ended it is not read": the master's stdout / stderr (rr36's record) are not read, since the map gives no
 print row in them.  Bare print() calls, a kill's own prints and an uncaught raise's traceback are asked of the map;
-the second step reads rr36 when they come.
+the second step reads rr36 when they come.  Step 2 (an entry below): stderr read from rr36, stdout asked anew.
 
 P193's process tree (`_process_tree`) entered a thread start's target on its own, as every class: TaskRefiner.start's
 `thr.start()` into WorkerThread.run reached every agent's runImpl, so every knight's process ran PostProcessorThread's
@@ -5647,6 +5647,33 @@ against x122m: 3 of 67 move, END unchanged.  NR-J VO: H2 chose insertNewJob:3088
 rows ask goes (1 -> 0; = single x123a-t1).  NR-J cloud (H2 left doGenerate:1248 among four) and NR-J gshare (H2 left
 doGenerate:1301 and its twins with insertNewJob:3136): the copy is gone on to after H2 instead of in H1, its read-on
 the same (cloud's 13 log asks, gshare's END at extractCommon:501).
+
+*Changed (P208 step 2, 2026-12-05, NT-prepared-late; P208's OK; the map's batch 2 PR / KP / UT, codemap-li ca48fb44):*
+P208 said the ways the map gave for the replaced process to end, and that its redirected streams were not read: the
+map placed no print in panda_jedi_stdout.log / panda_jedi_stderr.log, gave an uncaught raise's traceback no row, and a
+kill made in its own block no conditions.  The map's batch 2 gives print() calls as prints placed in a stream
+redirect's file (PR), a kill's own conditions and prints (KP: JediMaster.start:173 when `not knight.is_alive()`,
+printing 172 before it), and an uncaught raise's rows (UT: 'Process Process-{n}:' then the traceback, to the stderr
+files the start's entry is redirected to, with their premises).
+Now a kill is said with its conditions, and an uncaught raise with the map's rows and premises, which replace the
+querier's own reading of the stderr redirect.  Each redirected stream file of the start's entry where the map places a
+print, or an uncaught row prints, is read (`Rerun._stream_read`) on the take's machine from the take to the next
+selection under another mark, at most PROCESS_END_AFTER after it (P193's window), by each print's longest literal and
+the uncaught rows' traceback line (a wider search than their 'Process Process-{n}:' header).  A line found is named by
+the print whose pattern its message holds, the one with the most literal text where several do; an unstamped line
+counts where its file covers the window.  Asks the records do not answer are kept and said; the END stays.
+`recorded._record`: a recorded head with no stamp keeps its line whole as its message (stamp ""), where it took the
+first 23 characters as a stamp; no recorded head outside records-a had none (2026-12-05).
+NT-prepared-late: stderr is read from rr36's record (its 'Traceback' over the file covering the window): no line.
+stdout is asked: rr36 asked it by the minutes 07:08 to 07:11, which hold none of the prints' literals, and the window
+runs to 07:19:15.
+Not claimed: that a line found is the replaced process's (no pid is matched to the take's mark), nor which way ended
+it.
+Measured on x125m (tree-QX125A = the map's ca48fb44 with these files; lcs / lcd, and lcj for the j case; 67 runs)
+against x124m: only NT-prepared-late moves (= single x125a-s1, its wording since) -- start:173's condition, the
+uncaught rows and their premises, stderr read (no traceback line) and stdout asked (one ask of 10 literals); the
+END stays, asks 0 -> 1.  The map's batch 2 alone (x124m against x123m) moved the same clause only: start:172 and
+launcher:37 as prints before the kill and the end, and panda_jedi_stdout.log out of the files said not read.
 
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone

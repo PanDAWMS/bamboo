@@ -36544,9 +36544,105 @@ def test_p208_what_ended_a_replaced_process_by_the_map_s_ways_to_end(tmp_path):
         "it unless it left (a premise)), the map giving no print before it; by kill_whole:187 (os.killpg SIGKILL, of its "
         "own group), from catch_sig on SIGINT, SIGTERM (m.py:230, 232; kept in it: fork keeps them), no print before "
         "it; by its own ends, launcher's end at 38, no print before it; a raise uncaught at 32, 38, whose traceback "
-        "goes to the process's stderr (err.log), of which the map gives no row; or by a kill from outside PanDA, which "
-        "prints nothing; the map gives no print in err.log, so they are not read (P208)"), got
+        "goes to the process's stderr, of which the map gives no row; or by a kill from outside PanDA, which prints "
+        "nothing; the map gives no print in err.log, so they are not read (P208)"), got
     assert got["none"] is None, got
+
+
+def test_p208_step2_the_replaced_process_s_streams_read_for_the_map_s_prints_and_uncaught_rows(tmp_path):
+    """P208 step 2 (the map's batch 2: PR / KP / UT): a kill is said with the conditions the map gives its own path
+    (start:173 when ``not knight.is_alive()``) and the print in its block (172); a raise uncaught with the rows the map
+    gives it ('Process Process-{n}:' then the traceback, to the stderr files, with their premises), not the querier's
+    own reading of the redirects; and the entry's redirected streams are read where the map places a print in them or
+    an uncaught row prints to them.  A stream is read on the take's machine over the window, by each print's longest
+    literal and the uncaught rows' traceback line: a line is named by the print whose pattern its message holds, a
+    line out of the window or of another machine left out, an unstamped one counted in its file.  Unanswered asks are
+    kept and said.  A recorded head with no stamp is its message whole."""
+    out = _ok(_run(tmp_path, """
+        import json, re
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        import bamboo.querier.recorded as RD
+
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        starts = [N(owner="m::M.start", line=130, file="d/m.py", kind="process", targets=["m::M.launcher"])]
+        kills = [N(owner="m::M.start", line=173, by="os.killpg", signal="signal.SIGKILL", own=True, ways=[], started=[],
+                   conditions=["not knight.is_alive()"], prints=[172])]
+        row = lambda text: N(pattern=re.escape(text), refused="")
+        st = lambda line, text, files: N(line=line, rows=[row(text)], log_files=files)
+        prints = [N(owner="m::M.start", log_files=["out.log"], statements=[st(172, " M: ERROR    pid= died", ["out.log"])]),
+                  N(owner="w::W.main", log_files=["out.log"], statements=[st(26, ": INFO", ["out.log"])]),
+                  N(owner="m::<module>", log_files=["out.log"], statements=[st(204, " M: INFO    start", ["out.log"])]),
+                  N(owner="m::M.launcher", log_files=["out.log"], statements=[st(37, ": INFO    start launcher", ["out.log"])])]
+        uncaught = N(text="Process Process-{n}:", then="Traceback (most recent call last):", files=["err.log"],
+                     premises=["the default name", "the inherited stderr"])
+        fragment = N(process_starts=starts, module_dispatches=[], process_kills=kills, signal_handlers=[],
+                     process_ends=[N(start="m::M.start:130", target="m::M.launcher", exits=[], uncaught=[32],
+                                     uncaught_rows=[uncaught])],
+                     stream_redirects=[N(entry="d/m.py", stream="stderr", file="err.log"),
+                                       N(entry="d/m.py", stream="stdout", file="out.log")],
+                     function_prints=prints)
+        RR.mapdump.fragment = lambda: fragment
+        RR.MR.reached = lambda begin, depth=None, cut=None: {"m::M.launcher": {"m::M.launcher": 0, "p::P.run": 1}}.get(
+            begin[0], {begin[0]: 0})
+        asked = []
+
+        def read(f, placed, rows):
+            asked.append([f, [(o, s.line) for o, s in placed], [u.text for u in rows]])
+            return RR.T.Said("stream-no-text", {"file": f})
+
+        got = {"said": RR.T.text(RR._what_ended("p::P.run", read)), "asked": asked}
+
+        # the reader, on records the door makes of the answers' lines
+        r = RR.Rerun.__new__(RR.Rerun)
+        r.args = N(key="k")
+        kept = []
+        r._keep_unanswered = lambda u, role=None: kept.extend(u)
+        rec = lambda m, line: RD._record(m, "out.log", {"lines": [line], "offset": 0})
+        answers = {"out.log": [rec("h1.x", "2026-11-14 07:10:06.655442 M: INFO    start"),
+                               rec("h1.x", "2026-11-14 07:10:18.100000 p.P: INFO    start launcher with pid=1"),
+                               rec("h1.x", "2026-11-14 07:10:19.200000 p.Q: INFO    start launcher with pid=2"),
+                               rec("h1.x", "2026-11-14 07:30:00.000000 M: INFO    start"),
+                               rec("h2.x", "2026-11-14 07:10:07.000000 M: ERROR    pid= died")],
+                   "err.log": [], "tb.log": [rec("h1.x", "Traceback (most recent call last):")]}
+        r._logs_at = lambda key, names, asking, owners, lines=False: (
+            {n: N(records=answers[n]) for n in names if n in answers}, [] if names != ["ask.log"] else [("an ask", "why")])
+        placed = [(o.owner, s) for o in prints for s in o.statements]
+        read_ = lambda f, pl, rows: RR.T.text(r._stream_read(f, pl, rows, "h1.x", "2026-11-14 07:09:15", "2026-11-14 07:19:15"))
+        got["out"] = read_("out.log", placed, [])
+        got["err"] = read_("err.log", [], [uncaught])
+        got["tb"] = read_("tb.log", [], [uncaught])
+        got["ask"] = read_("ask.log", placed, [])
+        got["kept"] = kept
+        head = RD._record("h1.x", "tb.log", {"lines": ["Traceback (most recent call last):", "  File x"], "offset": 3})
+        got["head"] = [head.stamp, head.message, head.text]
+        print(json.dumps(got))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["said"] == (
+        "what ended it is not read: the process M.start starts at m.py:130 on M.launcher ends by M.start:173 "
+        "(os.killpg SIGKILL, of the group of the process that started it, which holds it unless it left (a premise)), "
+        "when not knight.is_alive(), printing M.start:172 before it; by its own ends, a raise uncaught at 32, whose "
+        "traceback goes to the process's stderr (err.log): 'Process Process-{n}:' then 'Traceback (most recent call "
+        "last):' (the default name; the inherited stderr); or by a kill from outside PanDA, which prints nothing; its "
+        "streams: err.log: the map's prints there hold no text to ask by, so it is not read; out.log: the map's prints "
+        "there hold no text to ask by, so it is not read (P208)"), got
+    # each stream with the prints the map places there and the uncaught rows printing to it
+    assert got["asked"] == [["err.log", [], ["Process Process-{n}:"]], ["out.log", [
+        ["m::M.start", 172], ["w::W.main", 26], ["m::<module>", 204], ["m::M.launcher", 37]], []]], got
+    assert got["out"] == (
+        "out.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, read for the 4 print(s) the map places there: "
+        "<module>:204 at 2026-11-14 07:10:06.655; M.launcher:37 at 2026-11-14 07:10:18.100 .. 2026-11-14 "
+        "07:10:19.200 (2 lines); no line of the other 2"), got
+    assert got["err"] == (
+        "err.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, read for the traceback line the map's uncaught "
+        "rows print ('Traceback (most recent call last):'): no line found"), got
+    assert got["tb"].endswith(": the traceback line: 1 unstamped line(s) in its file covering the window"), got
+    assert got["ask"] == ("ask.log on h1, 2026-11-14 07:09:15 .. 2026-11-14 07:19:15, is asked for the 4 print(s) the "
+                          "map places there (1 ask(s), kept)"), got
+    assert got["kept"] == [["an ask", "why"]], got
+    assert got["head"] == ["", "Traceback (most recent call last):", "Traceback (most recent call last):\n  File x"], got
 
 
 def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_call_after_a_rotation(tmp_path):
