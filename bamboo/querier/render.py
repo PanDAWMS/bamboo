@@ -1052,6 +1052,30 @@ TEMPLATES: dict[str, str] = {
                           "which the map gives no row"),
     "in-files": " ({files:join=, })",
     "streams-not-read": "; the map gives no print in {files:join=, }, so they are not read",
+    # P207 (walk-w61, NJ-defined-late 7): the run the stay's writer handed the row to
+    "p207-the-start-write": "{where}, printed at {printed}, at {at} on {host}",
+    "p207-handed": ("the run of {targets:join= / } that {callers:join= / } started after the write that began the stay "
+                    "({sites:join= / }, {kinds:join= / }; {write})"),
+    "p207-no-start-after-the-call": ("the write that began the stay ({write}) is {writer}'s, and {callers:join= / } "
+                                     "start(s) {targets:join= / } only at or before its call into it "
+                                     "({sites:join= / }) (P207)"),
+    "p207-run-not-timed": "{handed}: the map does not mark its run by its start time, so the run is not picked out (P207)",
+    "p207-ask-the-key": "for the key's lines of {targets:join= / }'s run on {host}, from the write that began the stay to the move (P207)",
+    "p207-ask-the-run": "for the lines of the run {mark} on {host}, from its start to the move (P207)",
+    "p207-asked": "{handed}: its lines naming the key in {logs:join=, } on {host} are asked (P207)",
+    "p207-no-run": "{handed}: no run of it in {logs:join=, } on {host} names the key from {lo} to the move (P207)",
+    "p207-run-asked": "{handed} took the row ({took}, its mark {mark}{more}): its lines are asked (P207)",
+    "p207-more-runs": "; {n} run(s) after it name the key too",
+    "p207-ran-and-stopped": ("{handed} took the row (its line naming the key at {took}, its mark {mark}{more}) and "
+                             "reached {func}; {stopped}{reaches}{rotation} (P207)"),
+    "p207-the-call-reaches": "; the call reaches {movers:join=, }",
+    "p207-rotation": ("; its lines end {gap} s after {log}'s rotation on {host}, in the rotated file ({file}, mtime "
+                      "{mtime}): written after the rotation took it, and the next file ({next}, searched for the run's "
+                      "mark to {next_end}) holds none of them; the map ties no rotation's stop to the process the run "
+                      "was in, the one {callers:join= / } ran in"),
+    "p207-the-call-s-movers": "{name}: the call it stopped in, at {call}, reaches {movers:join=, }, {verdict} (P207)",
+    "p207-each-did-not-run": "each read here as did not run: the call did not reach the row",
+    "p207-verdicts-read": "read here as {verdicts:join=, }: what the call did on the row is not read",
     "the-take-s-process-asked": "{machine}'s selections after the take, by {head!r}, are asked: whether its process went on is read next round",
     "for-a-take-s-process": "for {machine}'s selections by {head!r} from {start} to {end}, whether the process that took the row went on (S1)",
     "its-worker-pass-after": "a pass of {worker} on the row there at {at}",

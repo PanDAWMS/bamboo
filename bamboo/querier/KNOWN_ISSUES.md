@@ -5558,6 +5558,38 @@ Measured on x119a (tree-QX119A = the map's b18692a6 with these files; lis / lid,
 built; 67 runs) against x118a: only NT-prepared-late's END moves, by the P208 clause naming start 130 alone (= single
 x119a-s2).  No P193 line moves with the thread change.  Not read: which way ended the process, and who sent a signal.
 
+*Changed (P207, 2026-12-05, walk-w61, NJ-defined-late 7; tmaeno's OK; the map's HL / RS, codemap-li 99cb8ea3):*
+L2 said `did not run` for a late mover read off the history alone, its logs not asked (K15), though the hand
+explanation has it run.  The stay's writer handed the row to a thread that reached the mover and stopped in a call.
+It now reads that run (`_handed_run`) in that branch of `_late_absence`, in five steps.
+(a) The write that began the stay: of the arms writing the stay's value, the one read within a second of the start
+row, on the row's host (`_stay_start_write`, as P132 reads it, asking nothing).  Then a start its writer's caller makes
+after its call into it, whose target's tree reaches the mover (`_handed_starts`): resetDefinedJob:405 <- reassignJobs'
+call at 1200, its thread starts at 1217 / 1221 into Setupper.run.
+(b) The key's lines in the logs that target's start-time-marked run prints into (`_timed_run_logs`: RunStart.key
+`time`, with the runs over it, HL), on that host, from the write to the move, as the asked lines alone (P107's form).
+(c) The first run whose mark is at or after the write, by its mark's own lines from its start to the move.
+(d) P55 (`_stopped_in_call`) on that run: its last line is the mover's 217, the next statement calls activateJobs
+(218), and 219 is not in the run.  The verdict becomes `ran and stopped`, with the writers the call reaches
+(`_call_reaches`: activateJob:72).  After the movers, a line gives their verdicts here; each did not run, so the call
+did not reach the row.  The mover is not fed to `_late_ran`: no S2 / S3 starts, and the END stays P9's.
+(g) R1 and R2: the run's last line is in a rotated file of its log on that host, stamped after that file's own mtime
+(`recorded._File.mtime`, the covers' end less `margin_s`; `Log.files`).  The next file, read whole for the run's mark,
+holds none of its lines.  NJ-defined-late: 10 s after panda-setupper.log's rotation (mtime 08:13:50), the next file
+searched to its rotation the next day.
+R3 (a rotation stop the map ties to the run's process) waits on the map's ES (which service runs an entry): panda.py's
+reach does not reach job_api.reassign (routing by name).  So the clause says the map ties no rotation's stop to that
+process.
+Where the hop stops it says why, once a start of the writer's caller reaches the mover: a start only at or before the
+call; the run not marked by its start time; its asks kept (ASK_CONTEXT); no run naming the key on the host.  Nothing
+is said where no such start reaches the mover.
+Not said: a mover of the same run that ran and returned (the plugin's setup_source ... update_jobs' callers) keeps
+`did not run`, its history reading.  P55 does not read it stopped, and no rule here reads `ran` off its lines in the
+run.  That is a gap of the same class (a run read in plain words) for a later part.
+Measured on x120m (tree-QX120A = the map's 99cb8ea3 with these files; lss / lsd / lsa, and qm4j for the j case;
+67 runs) against x119a: only NJ-defined-late moves -- update_jobs' line and the line after the movers; the END is
+P9's as before, and the asks are the same.  No other case says a P207 clause.
+
 *Changed (P20, the investigator's u11 NJ-merging-late 2, 2026-11-19, delegated design):* the ways the moving run of a
 late value came in by are read by the parameters it printed over the whole way, not its first call alone
 (`Rerun._ways_in`): a way handing another literal is not its (G-5's reading); a way ending at a binding no literal is

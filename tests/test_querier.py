@@ -36517,3 +36517,111 @@ def test_p208_what_ended_a_replaced_process_by_the_map_s_ways_to_end(tmp_path):
         "goes to the process's stderr (err.log), of which the map gives no row; or by a kill from outside PanDA, which "
         "prints nothing; the map gives no print in err.log, so they are not read (P208)"), got
     assert got["none"] is None, got
+
+
+def test_p207_the_run_the_stay_s_writer_handed_the_row_to_ran_and_stopped_in_a_call_after_a_rotation(tmp_path):
+    """P207 (the investigator's walk-w61, NJ-defined-late 7): for a late mover read off the history alone, the write that
+    began the stay (resetDefinedJob:405 on the start row's host), its caller's thread start after its call into it
+    whose target's tree reaches the mover (reassignJobs' 1217; its 1100 is before the call at 1200), the key's lines of
+    that target's start-time-marked run, the first such run's own lines by its mark, and P55's read of it: ran and
+    stopped, with the writers the call reaches.  Where its last line is in a rotated file, stamped after that file's
+    mtime, and the next file, read whole for the mark, holds none: the rotation said, the map tying no stop to the
+    process.  Asks no record answers, a start only before the call, a run not stopped in the mover, no start reaching
+    the mover: each said or left as the design says."""
+    out = _ok(_run(tmp_path, """
+        import datetime, json
+        from types import SimpleNamespace as N
+        import bamboo.querier.rerun as RR
+        from bamboo.querier.recorded import _File
+
+        T = lambda s: datetime.datetime.fromisoformat(s)
+        RR._bare = lambda o: o
+        RR._TREES.clear()
+        run79 = N(line=79, at="s::S.run", key=[N(columns=["time"])], over=[])
+        run99 = N(line=99, at="p::P.run", key=[], over=[N(owner="s::S.run", line=79)])
+        starts = [N(owner="c::C.reassignJobs", line=1217, file="c.py", kind="thread", targets=["s::S.run"]),
+                  N(owner="c::C.reassignJobs", line=1100, file="c.py", kind="thread", targets=["s::S.run"])]
+        fragment = N(process_starts=starts, module_dispatches=[], function_prints=[N(owner="s::S.run", runs=[run79])])
+        RR.mapdump.fragment = lambda: fragment
+        RR.runs_into = lambda frag: {"panda-setupper.log": [run79, run99], "panda-other.log": []}
+        record = N(rows={"c::C.reassignJobs": N(calls=[N(to="w::W.resetDefinedJob", lines=[1200])]),
+                         "s::S.update_jobs": N(calls=[N(to="t::T.activateJobs", lines=[218])])})
+        RR.MR.graph = lambda: record
+        RR.MR.owners = lambda name, rec: {"w::resetDefinedJob": ["w::W.resetDefinedJob"],
+                                          "s::update_jobs": ["s::S.update_jobs"]}.get(name, [name])
+        RR.MR.callers = lambda o: {"c::C.reassignJobs"} if o == "w::W.resetDefinedJob" else set()
+        RR.MR.reached = lambda begin, depth=None, cut=None: {
+            "s::S.run": {"s::S.run": 0, "s::update_jobs": 1}, "t::T.activateJobs": {"t::T.activateJobs": 0, "w::activateJob": 1},
+        }.get(list(begin)[0], {})
+        RR.arms_of = lambda writers, o, subject, observed: {72: None} if o == "w::activateJob" else {}
+        RR.R.function = lambda rel, name, arms=(), within=(): N(rel=rel, name=name)
+        mark = "2026-11-14/08:13:59.971808"
+        rec = lambda stamp, file="panda-setupper.log-1114.gz", token=mark: N(machine="m1", token=token, stamp=stamp, file=file)
+        f14 = _File("m1", T("2026-11-13 07:53:41"), T("2026-11-14 08:23:50"), T("2026-11-14 08:23:50"), "panda-setupper.log-1114.gz",
+                    "", {mark: (T("2026-11-14 08:23:50"), None, "")}, T("2026-11-14 08:13:50"))
+        f15 = _File("m1", T("2026-11-14 08:13:50"), T("2026-11-15 08:08:02"), T("2026-11-15 08:08:02"), "panda-setupper.log-1115.gz",
+                    "", {mark: (T("2026-11-15 08:08:02"), None, "")}, T("2026-11-15 07:58:02"))
+
+        def go(mover="s::update_jobs", unanswered=False, after=True, stopped=True, last="2026-11-14 08:14:00,534", in15=False):
+            starts[0].line = 1217 if after else 1150
+            r = RR.Rerun.__new__(RR.Rerun)
+            r.args = N(key="77", subject="JobSpec.jobStatus")
+            r.data = {"statuslog": {"states": [{"time": "2026-11-14 08:13:58", "time_extended": "2026-11-14 08:13:58.653060",
+                                                "host": "m1"}]}}
+            r._key_columns = lambda subject, key: {"JobSpec.PandaID"}
+            r._column_writes = lambda j, b, keys, window, writers, missed, subject, machine=None: (
+                [(T("2026-11-14 08:13:58.647"), machine, "resetDefinedJob:391", "ran", ())] if b.line == 405 else [], True)
+            kept = []
+            r._keep_unanswered = lambda missed, role=None: kept.append(len(missed))
+            runs = [rec("2026-11-14 08:13:59,972"), rec("2026-11-14 08:14:00,266"), rec(last, "panda-setupper.log-1115.gz" if in15 else
+                                                                                         "panda-setupper.log-1114.gz")]
+
+            def logs_at(key, names, asking, owners, lines=False):
+                if unanswered:
+                    return {}, [("an ask", "why")]
+                if not asking.strings:
+                    return {"panda-setupper.log": N(name="panda-setupper.log", records=[runs[1], rec("2026-11-14 07:00:00,000",
+                                                    token="2026-11-14/06:59:59.000001")], files=())}, []
+                return {"panda-setupper.log": N(name="panda-setupper.log", records=runs, files=(f14, f15))}, []
+
+            r._logs_at = logs_at
+            r._stopped_in_call = lambda fn, p: ("STOPPED (P55)", 218) if stopped and p.token == mark else None
+            q = N(subject="JobSpec.jobStatus", observed="defined", since=T("2026-11-14 08:13:58.653060"),
+                  moved=T("2026-11-15 05:16:36.190070"),
+                  writers=[N(owner="w::resetDefinedJob", branches=[N(line=405, outcome="'defined'"), N(line=300, outcome="'failed'")]),
+                           N(owner="w::activateJob", branches=[N(line=72, outcome="'activated'")])])
+            said, ran = r._handed_run(q, mover, [174])
+            return {"said": RR.T.text(said) if said is not None else None, "ran": ran, "kept": kept,
+                    "calls": [list(x[:2]) for x in r.__dict__.get("_p207_calls", [])]}
+
+        print(json.dumps({
+            "starts": [[c, n, s.line, t] for c, n, s, t in RR._handed_starts("w::resetDefinedJob", "s::update_jobs")],
+            "logs": RR._timed_run_logs("s::S.run"),
+            "stopped": go(), "before the rotation": go(last="2026-11-14 08:13:49,000"), "in the next file": go(in15=True),
+            "asked": go(unanswered=True), "no start after": go(after=False), "not stopped": go(stopped=False),
+            "not reached": go(mover="x::other"),
+        }))
+        """))
+    got = json.loads(out.splitlines()[-1])
+    assert got["starts"] == [["c::C.reassignJobs", 1200, 1217, "s::S.run"], ["c::C.reassignJobs", 1200, 1100, "s::S.run"]], got
+    assert got["logs"] == ["panda-setupper.log"], got
+    handed = ("the run of S.run that C.reassignJobs started after the write that began the stay (c.py:1217, a thread; "
+              "resetDefinedJob:405, printed at 391, at 2026-11-14 08:13:58,647 on m1)")
+    assert got["stopped"] == {"said": (
+        f"{handed} took the row (its line naming the key at 2026-11-14 08:14:00,266, its mark 2026-11-14/08:13:59.971808) "
+        "and reached update_jobs; STOPPED (P55); the call reaches activateJob:72; its lines end 10 s after "
+        "panda-setupper.log's rotation on m1, in the rotated file (panda-setupper.log-1114.gz, mtime 2026-11-14 08:13:50): "
+        "written after the rotation took it, and the next file (panda-setupper.log-1115.gz, searched for the run's mark "
+        "to 2026-11-15 07:58:02) holds none of them; the map ties no rotation's stop to the process the run was in, the "
+        "one C.reassignJobs ran in (P207)"), "ran": True, "kept": [], "calls": [["s::update_jobs", 218]]}, got
+    # R1 false (the last line at or before the file's mtime) or R2 false (a line in the next file): no rotation said
+    for k in ("before the rotation", "in the next file"):
+        assert got[k]["ran"] and "rotation" not in got[k]["said"] and got[k]["said"].endswith("activateJob:72 (P207)"), got[k]
+    assert got["asked"] == {"said": f"{handed}: its lines naming the key in panda-setupper.log on m1 are asked (P207)",
+                            "ran": False, "kept": [1], "calls": []}, got
+    assert got["no start after"]["said"] == (
+        "the write that began the stay (resetDefinedJob:405, printed at 391, at 2026-11-14 08:13:58,647 on m1) is "
+        "resetDefinedJob's, and C.reassignJobs start(s) S.run only at or before its call into it (c.py:1100 / 1150) "
+        "(P207)") and not got["no start after"]["ran"], got
+    assert got["not stopped"] == {"said": None, "ran": False, "kept": [], "calls": []}, got
+    assert got["not reached"] == {"said": None, "ran": False, "kept": [], "calls": []}, got
